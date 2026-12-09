@@ -313,7 +313,8 @@ impl Text {
     }
 
     /// The text as it should be written to a stream: with ANSI escape codes for the
-    /// styles if `color` is true, otherwise [plain](Text::plain).
+    /// styles if `color` is true, otherwise [plain](Text::plain). Whether a stream
+    /// gets color is up to [`term`](crate::term).
     ///
     /// Each styled span sets its whole style and resets afterwards, so a line can be
     /// written anywhere without leaking its style into what follows.
