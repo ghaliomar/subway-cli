@@ -43,8 +43,15 @@
 //! skipped stops do.
 //!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
+//!
+//! # Refreshing
+//!
+//! Alerts change slowly. In watch mode the board refreshes every half minute or so,
+//! but [`AlertCache`] refetches alerts at most every [`REFRESH_EVERY`], and keeps the
+//! last good copy when a fetch fails.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -512,6 +519,88 @@ pub fn disruptions<'a>(
 /// The reason the feed couldn't be loaded (OUT-6).
 pub fn fetch() -> Result<Vec<Alert>, FetchError> {
     parse(&feeds::fetch_bytes(&feeds::agent(), URL)?)
+}
+
+/// How long the [`AlertCache`] keeps alerts before fetching them again (ALR-8). Alerts
+/// change slowly, so watch mode needn't download them on every refresh.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(150);
+
+/// The alerts for watch mode: fetched at most every [`REFRESH_EVERY`], with the last
+/// good copy kept when a fetch fails (ALR-8).
+///
+/// The clock and the fetching are passed in to [`get`](AlertCache::get), so the cache
+/// works without the network in tests:
+///
+/// ```
+/// use std::time::{Duration, Instant};
+/// use subway::alerts::AlertCache;
+/// use subway::feeds::FetchError;
+///
+/// let mut cache = AlertCache::new();
+/// let start = Instant::now();
+/// assert_eq!(cache.get(start, || Ok(Vec::new())), Some(&[][..]));
+/// // Within the refresh interval, nothing is fetched.
+/// let later = start + Duration::from_secs(60);
+/// assert!(cache.get(later, || unreachable!()).is_some());
+/// // After it, a failure keeps the last good copy.
+/// let much_later = start + Duration::from_secs(600);
+/// assert!(cache.get(much_later, || Err(FetchError::TimedOut)).is_some());
+/// assert_eq!(cache.error(), Some(&FetchError::TimedOut));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct AlertCache {
+    /// The last good copy, if there has been one.
+    alerts: Option<Vec<Alert>>,
+    /// Why the latest fetch failed, if it did.
+    error: Option<FetchError>,
+    /// When the last good copy was fetched.
+    fetched_at: Option<Instant>,
+}
+
+impl AlertCache {
+    /// An empty cache, which fetches on first use.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The alerts, fetched with `fetch` if the last good copy is older than
+    /// [`REFRESH_EVERY`] at `now`, or there's none. On failure, the last good copy is
+    /// kept and the reason is available from [`error`](AlertCache::error).
+    ///
+    /// `None` only while no fetch has ever succeeded; the board then says why
+    /// ("Couldn't load service alerts (timed out)") and shows the trains anyway. A
+    /// failure doesn't restart the interval, so the next call tries again, as in the
+    /// Python version.
+    ///
+    /// In the binary, `now` is [`Instant::now()`] and `fetch` is [`fetch`]:
+    /// `cache.get(Instant::now(), alerts::fetch)`.
+    pub fn get(
+        &mut self,
+        now: Instant,
+        fetch: impl FnOnce() -> Result<Vec<Alert>, FetchError>,
+    ) -> Option<&[Alert]> {
+        let due = self
+            .fetched_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= REFRESH_EVERY);
+        if due {
+            match fetch() {
+                Ok(alerts) => {
+                    self.alerts = Some(alerts);
+                    self.fetched_at = Some(now);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.alerts.as_deref()
+    }
+
+    /// Why the latest fetch failed, or `None` if it succeeded or there hasn't been one.
+    #[must_use]
+    pub fn error(&self) -> Option<&FetchError> {
+        self.error.as_ref()
+    }
 }
 
 /// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
@@ -1377,6 +1466,80 @@ mod tests {
             vec![period(now() + SignedDuration::from_mins(5), None)],
         )];
         assert_eq!(disruptions(&soon, now()), Vec::<&Alert>::new());
+    }
+
+    // --- caching (ALR-8) -----------------------------------------------------------
+
+    /// Delays on the 6, as fetched.
+    fn fetched() -> Vec<Alert> {
+        vec![make("Delays", "line delay", &[route("6")])]
+    }
+
+    /// ALR-8: a second call within the interval doesn't fetch again. Ported from
+    /// `test_source_caches`.
+    #[test]
+    fn cache_caches() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        let mut calls = 0;
+        let mut fetch = || {
+            calls += 1;
+            Ok(fetched())
+        };
+        assert_eq!(cache.get(start, &mut fetch), Some(&fetched()[..]));
+        let almost = start + REFRESH_EVERY.checked_sub(Duration::from_millis(1)).unwrap();
+        assert_eq!(cache.get(almost, &mut fetch), Some(&fetched()[..]));
+        assert_eq!(calls, 1);
+        assert_eq!(cache.error(), None);
+    }
+
+    /// ALR-8: after the interval, alerts are fetched again.
+    #[test]
+    fn cache_refetches_after_interval() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        cache.get(start, || Ok(Vec::new()));
+        assert_eq!(
+            cache.get(start + REFRESH_EVERY, || Ok(fetched())),
+            Some(&fetched()[..])
+        );
+    }
+
+    /// ALR-8: a failed fetch keeps the last good copy and says why. Ported from
+    /// `test_source_keeps_last_good_copy`.
+    #[test]
+    fn cache_keeps_last_good_copy() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        cache.get(start, || Ok(fetched()));
+        let later = start + REFRESH_EVERY;
+        assert_eq!(
+            cache.get(later, || Err(FetchError::NoConnection)),
+            Some(&fetched()[..])
+        );
+        assert_eq!(cache.error(), Some(&FetchError::NoConnection));
+        // The failure didn't restart the interval: the next call tries again, and a
+        // success clears the error.
+        let mut calls = 0;
+        cache.get(later + Duration::from_secs(1), || {
+            calls += 1;
+            Ok(Vec::new())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(cache.error(), None);
+    }
+
+    /// ALR-8: when no fetch has ever succeeded, there are no alerts, only the reason.
+    /// Ported from `test_source_first_failure`.
+    #[test]
+    fn cache_first_failure() {
+        let mut cache = AlertCache::new();
+        assert_eq!(
+            cache.get(Instant::now(), || Err(FetchError::TimedOut)),
+            None
+        );
+        assert_eq!(cache.error(), Some(&FetchError::TimedOut));
+        assert_eq!(cache.error().unwrap().to_string(), "timed out");
     }
 
     /// ALR-1: the feed's address.
