@@ -1,0 +1,3 @@
+[alias]
+# Maintenance commands live in the xtask crate: `cargo xtask --help` lists them.
+xtask = "run --quiet --package xtask --"

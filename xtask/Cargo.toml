@@ -1,0 +1,21 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+description = "Maintenance commands for subway-cli: run them with `cargo xtask <command>`"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# A development tool, never published or shipped with the binary.
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+csv = "1.4.0"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[lints]
+workspace = true

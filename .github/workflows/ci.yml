@@ -52,7 +52,7 @@ jobs:
         with:
           # Only main writes caches, so a pull request can't plant a poisoned one.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -71,7 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --all-features --locked
+      - run: cargo test --workspace --all-features --locked
 
   docs:
     name: Docs
@@ -88,7 +88,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo doc --no-deps --all-features --locked
+      - run: cargo doc --workspace --no-deps --all-features --locked
 
   msrv:
     name: MSRV
@@ -106,7 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --all-features --locked
+      - run: cargo test --workspace --all-features --locked
 
   deny:
     name: Dependencies
@@ -117,6 +117,9 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
+          # --workspace: without it, cargo deny checks only the root package and
+          # misses the xtask crate's dependencies.
+          arguments: --all-features --workspace
           command: check
 
   # The one check branch protection requires. Jobs can be added or renamed
