@@ -11,3 +11,5 @@ versions may change the command-line interface.
 
 - `subway --version` and `subway --help`. The rest of the tool is being ported
   from an earlier Python version.
+- `subway search <words>` lists the stations that match, with their stop IDs,
+  lines and boroughs. Words can be abbreviated or a little misspelled.

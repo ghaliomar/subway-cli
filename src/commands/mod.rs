@@ -8,7 +8,9 @@
 pub mod alerts;
 mod error;
 mod output;
+pub mod search;
 pub mod show;
+mod table;
 pub mod target;
 
 pub use error::{CliError, EXIT_FAILURE, EXIT_USAGE, report, report_usage};
@@ -25,8 +27,8 @@ pub fn run(cli: &Cli, output: &mut Output) -> Result<(), CliError> {
     match &cli.command {
         Command::Show(args) => show::run(args, output),
         Command::Alerts(args) => alerts::run(args, output),
-        // TODO: the next commits implement these.
-        Command::Search(_) => Err(CliError::NotImplemented { command: "search" }),
+        Command::Search(args) => search::run(args, output),
+        // TODO: the next commits implement this.
         Command::Fav(_) => Err(CliError::NotImplemented { command: "fav" }),
     }
 }

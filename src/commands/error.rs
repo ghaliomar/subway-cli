@@ -42,6 +42,8 @@ pub enum CliError {
         /// The stations that match, best first.
         stations: Vec<&'static Complex>,
     },
+    /// `subway search` found nothing (CLI-15).
+    NoSearchResults,
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// Writing the output failed.
@@ -65,6 +67,7 @@ impl CliError {
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
             CliError::AmbiguousStation { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
+            | CliError::NoSearchResults
             | CliError::Config(_)
             | CliError::Output(_)
             | CliError::NotImplemented { .. } => EXIT_FAILURE,
@@ -108,6 +111,7 @@ impl CliError {
                 ]));
                 lines
             }
+            CliError::NoSearchResults => vec![Text::from("No matching stations.")],
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],

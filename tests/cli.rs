@@ -212,6 +212,44 @@ fn malformed_config() {
         .stderr(contains(expected));
 }
 
+/// CLI-15: search lists matching stations with their stop IDs. Ported from
+/// `test_search`.
+#[test]
+fn search() {
+    subway(&["search", "bedford"])
+        .success()
+        .stdout(contains("L08"))
+        .stderr("");
+}
+
+/// CLI-15, STN-7: the table has a stop ID, name, lines and borough per station, best
+/// match first, columns two spaces apart.
+#[test]
+fn search_table() {
+    let expected = "\
+Stop ID  Station  Lines        Borough
+R44      86 St     R           Brooklyn
+N10      86 St     N           Brooklyn
+A20      86 St     B   C       Manhattan
+121      86 St     1           Manhattan
+626      86 St     4   5   6   Manhattan
+Q04      86 St     Q           Manhattan
+";
+    subway(&["search", "86", "st"])
+        .success()
+        .stdout(expected)
+        .stderr("");
+}
+
+/// CLI-15, OUT-5: no results exits 1 with a message on stderr.
+#[test]
+fn search_without_results() {
+    subway(&["search", "zzzz"])
+        .code(1)
+        .stdout("")
+        .stderr("No matching stations.\n");
+}
+
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command
 /// that takes one. Ported from `test_bad_direction`.
 #[test]
