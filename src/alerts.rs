@@ -20,6 +20,12 @@
 //!   notices, boarding changes. Worth knowing, not alarming.
 //! - **Not about service:** station notices, boarding changes and extra service don't
 //!   change which trains a rider can catch.
+//!
+//! # When an alert shows
+//!
+//! An alert has active periods. It shows while one of them is under way, and also a
+//! little before one starts, if the MTA asks for that lead time; planned weekend work,
+//! say, can be announced on Friday afternoon ([`Alert::visible`]).
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -159,6 +165,42 @@ impl Alert {
             }
         }
         routes
+    }
+
+    /// Whether the alert applies at `now` (ALR-4): it has no periods, or `now` is within
+    /// one of them, ends included.
+    #[must_use]
+    pub fn active(&self, now: Timestamp) -> bool {
+        self.periods.is_empty()
+            || self
+                .periods
+                .iter()
+                .any(|p| p.start <= now && p.end.is_none_or(|end| now <= end))
+    }
+
+    /// When the alert starts, if it isn't under way at `now` but a period starts within
+    /// its [lead time](Alert::lead) (ALR-4): the earliest such start.
+    #[must_use]
+    pub fn upcoming_start(&self, now: Timestamp) -> Option<Timestamp> {
+        let horizon = now
+            .checked_add(self.lead)
+            .unwrap_or(if self.lead.is_negative() {
+                Timestamp::MIN
+            } else {
+                Timestamp::MAX
+            });
+        self.periods
+            .iter()
+            .map(|p| p.start)
+            .filter(|&start| now < start && start <= horizon)
+            .min()
+    }
+
+    /// Whether to show the alert at `now` (ALR-4): it's [active](Alert::active), or
+    /// [starts soon](Alert::upcoming_start).
+    #[must_use]
+    pub fn visible(&self, now: Timestamp) -> bool {
+        self.active(now) || self.upcoming_start(now).is_some()
     }
 }
 
@@ -513,6 +555,14 @@ mod tests {
         }
     }
 
+    /// An alert like [`make`]'s, with other periods.
+    fn make_at(kind: &str, scopes: &[Scope], periods: Vec<Period>) -> Alert {
+        Alert {
+            periods,
+            ..make(kind, "text", scopes)
+        }
+    }
+
     /// The only alert in a one-entity feed.
     fn parse_one(alert: &serde_json::Value) -> Alert {
         let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": alert }] });
@@ -807,6 +857,87 @@ mod tests {
             assert_eq!(make(kind, "text", &[]).label(), label, "{kind:?}");
             assert!(label.chars().count() <= LABEL_WIDTH);
         }
+    }
+
+    // --- timing (ALR-4) ------------------------------------------------------------
+
+    /// ALR-4: active, upcoming within the lead time, and visible. Ported from
+    /// `test_active_and_upcoming`.
+    #[test]
+    fn active_and_upcoming() {
+        let now = now();
+        let minutes = SignedDuration::from_mins;
+        let current = make("Delays", "text", &[route("6")]);
+        let soon = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now + minutes(30), Some(now + 2 * HOUR))],
+        );
+        let later = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now + 3 * HOUR, Some(now + 4 * HOUR))],
+        );
+        let over = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now - 3 * HOUR, Some(now - HOUR))],
+        );
+        let open_ended = make_at("Delays", &[route("6")], vec![period(now - HOUR, None)]);
+
+        assert!(current.active(now) && current.visible(now));
+        assert!(!soon.active(now));
+        assert_eq!(soon.upcoming_start(now), Some(now + minutes(30)));
+        assert!(soon.visible(now));
+        assert!(!later.visible(now));
+        assert!(!over.visible(now));
+        assert!(open_ended.active(now));
+    }
+
+    /// ALR-4: periods include both ends; an alert without periods is always active.
+    #[test]
+    fn period_bounds() {
+        let now = now();
+        let exactly = |start, end| make_at("Delays", &[], vec![period(start, Some(end))]);
+        assert!(exactly(now, now + HOUR).active(now));
+        assert!(exactly(now - HOUR, now).active(now));
+        assert!(!exactly(now - HOUR, now - SignedDuration::from_secs(1)).active(now));
+        assert!(make_at("Delays", &[], Vec::new()).active(now));
+        assert!(make_at("Delays", &[], vec![period(Timestamp::MIN, None)]).active(now));
+    }
+
+    /// ALR-4: an upcoming start is after now and at most the lead time away; the
+    /// earliest one counts, and an alert with no lead time is never upcoming.
+    #[test]
+    fn upcoming_bounds() {
+        let now = now();
+        let starts = |starts: &[Timestamp]| {
+            make_at(
+                "Planned - Reroute",
+                &[],
+                starts.iter().map(|&start| period(start, None)).collect(),
+            )
+        };
+        let second = SignedDuration::from_secs(1);
+        assert_eq!(starts(&[now + HOUR]).upcoming_start(now), Some(now + HOUR));
+        assert_eq!(starts(&[now + HOUR + second]).upcoming_start(now), None);
+        assert_eq!(
+            starts(&[now + HOUR, now + second, now + 2 * HOUR]).upcoming_start(now),
+            Some(now + second)
+        );
+        let already = starts(&[now]);
+        assert_eq!(already.upcoming_start(now), None);
+        assert!(already.active(now));
+        let no_lead = Alert {
+            lead: SignedDuration::ZERO,
+            ..starts(&[now + second])
+        };
+        assert!(!no_lead.visible(now));
+        let huge_lead = Alert {
+            lead: SignedDuration::MAX,
+            ..starts(&[now + 100 * HOUR])
+        };
+        assert!(huge_lead.visible(now));
     }
 
     /// ALR-1: the feed's address.
