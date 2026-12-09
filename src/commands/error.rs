@@ -1,0 +1,148 @@
+//! What can go wrong in a command, and how it's reported: a message on stderr and an
+//! exit code (OUT-5).
+//!
+//! | Code | Meaning |
+//! |---|---|
+//! | 0 | success |
+//! | 1 | not found, network failure, config error, reserved name ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station ([`EXIT_USAGE`]) |
+//!
+//! Every failure is a [`CliError`] variant, which knows its message and its code, so
+//! the wording of each message lives in one place.
+
+use std::io;
+use std::process::ExitCode;
+
+use super::Sink;
+use crate::config::ConfigError;
+use crate::render::Text;
+
+/// The exit code for a command that couldn't do what was asked: something wasn't
+/// found, the network failed, or the config file is broken (OUT-5).
+pub const EXIT_FAILURE: u8 = 1;
+
+/// The exit code for a command that was used wrongly, including a station name that
+/// fits several stations: the user has to change the command (OUT-5). `clap` uses the
+/// same code for the usage errors it finds.
+pub const EXIT_USAGE: u8 = 2;
+
+/// Why a command failed.
+#[derive(Debug)]
+pub enum CliError {
+    /// The config file couldn't be found, read, written or parsed (CFG-3).
+    Config(ConfigError),
+    /// Writing the output failed.
+    Output(io::Error),
+}
+
+impl CliError {
+    /// The process's exit code for this error (OUT-5).
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            // A reader that stops early, as `subway search st | head` does, isn't a
+            // failure.
+            CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+            CliError::Config(_) | CliError::Output(_) => EXIT_FAILURE,
+        }
+    }
+
+    /// The message for stderr, one [`Text`] per line before wrapping. Empty if there's
+    /// nothing to say.
+    #[must_use]
+    pub fn message(&self) -> Vec<Text> {
+        match self {
+            CliError::Config(error) => vec![Text::from(error.to_string())],
+            CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
+            CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
+        }
+    }
+}
+
+impl From<ConfigError> for CliError {
+    fn from(error: ConfigError) -> Self {
+        CliError::Config(error)
+    }
+}
+
+impl From<io::Error> for CliError {
+    fn from(error: io::Error) -> Self {
+        CliError::Output(error)
+    }
+}
+
+/// Writes `error`'s message to `stderr` and returns the exit code to end the process
+/// with (OUT-1, OUT-5).
+///
+/// Messages are wrapped to the stream's width, except those that name a file: a path
+/// split across lines can't be copied whole.
+pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
+    let has_path = matches!(error, CliError::Config(_) | CliError::Output(_));
+    for line in error.message() {
+        let written = if has_path {
+            stderr.line(&line)
+        } else {
+            stderr.wrapped(&line)
+        };
+        // Nothing more can be done if stderr is broken too.
+        if written.is_err() {
+            break;
+        }
+    }
+    ExitCode::from(error.exit_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::render::ColorMode;
+
+    /// Reports `error` to a buffer, returning what was written.
+    fn reported(error: &CliError) -> String {
+        let mut buffer = Vec::new();
+        let _ = report(error, &mut Sink::new(&mut buffer, ColorMode::Off, 80));
+        String::from_utf8(buffer).unwrap()
+    }
+
+    /// OUT-5, CFG-3: a broken config file says where it's broken, and exits 1.
+    #[test]
+    fn config_errors() {
+        let error = CliError::from(ConfigError::Malformed {
+            path: PathBuf::from("config.toml"),
+            position: Some((3, 7)),
+            message: "expected `=`".to_owned(),
+        });
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "config.toml isn't valid TOML at line 3, column 7: expected `=`\n"
+        );
+
+        // Not wrapped, so the path can be copied whole.
+        let path = PathBuf::from("/a-long-directory-name".repeat(5)).join("config.toml");
+        let error = CliError::from(ConfigError::Malformed {
+            path: path.clone(),
+            position: None,
+            message: "expected `=`".to_owned(),
+        });
+        assert_eq!(
+            reported(&error),
+            format!("{} isn't valid TOML: expected `=`\n", path.display())
+        );
+    }
+
+    /// OUT-5: output that can't be written is a failure, except when the reader has
+    /// gone away, which says nothing and exits 0.
+    #[test]
+    fn output_errors() {
+        let error = CliError::from(io::Error::other("disk full"));
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(reported(&error), "Couldn't write output: disk full\n");
+
+        let error = CliError::from(io::Error::from(io::ErrorKind::BrokenPipe));
+        assert_eq!(error.exit_code(), 0);
+        assert_eq!(reported(&error), "");
+    }
+}
