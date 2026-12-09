@@ -23,7 +23,7 @@ use subway::direction::Direction;
 use subway::feeds;
 use subway::gtfs_rt::FeedMessage;
 use subway::render::{Board, ColorMode, Text, alert_list};
-use subway::stations::{Complex, complex_for_stop};
+use subway::stations::{Complex, complex_for_stop, complexes};
 
 /// The widths every scenario is drawn at: a narrow terminal, the usual 80 columns, and
 /// two wide enough for the side-by-side layout.
@@ -236,6 +236,22 @@ fn board_snapshots() {
 /// old, and both failures are listed under the trains.
 #[test]
 fn warnings_snapshots() {
+    for (width, lines) in WIDTHS.into_iter().zip(draw_warnings(WIDTHS)) {
+        let text = plain(&lines);
+        insta::with_settings!({
+            description => format!(
+                "subway union sq at {width} columns, 5 min later, with N Q R W and alerts failing"
+            ),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_warnings_{width}"), text);
+        });
+    }
+}
+
+/// `subway union sq` five minutes later, with the N Q R W feed and the alerts failing,
+/// at each of `widths`.
+fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
     let feeds = feeds(&["gtfs-nqrw.pb"]);
     let now = snapshot_now() + SignedDuration::from_secs(5 * 60 + 20);
     let scenario = Scenario::new("635", "union sq");
@@ -258,17 +274,7 @@ fn warnings_snapshots() {
         alerts: None,
         hint: "subway alerts union sq",
     };
-    for width in WIDTHS {
-        let text = plain(&board.draw(width));
-        insta::with_settings!({
-            description => format!(
-                "subway union sq at {width} columns, 5 min later, with N Q R W and alerts failing"
-            ),
-            omit_expression => true,
-        }, {
-            insta::assert_snapshot!(format!("board_warnings_{width}"), text);
-        });
-    }
+    widths.into_iter().map(|width| board.draw(width)).collect()
 }
 
 /// An alert list's title and groups, as `(heading, alerts)`.
@@ -362,5 +368,84 @@ fn color_snapshots() {
         }, {
             insta::assert_snapshot!(format!("board_86_st_lex_alerts_80_{name}"), text);
         });
+    }
+}
+
+/// The widths the overflow tests check: every one from 40, which is narrower than
+/// most terminals, to 200.
+const ALL_WIDTHS: std::ops::RangeInclusive<usize> = 40..=200;
+
+/// Checks that no line of `lines` is wider than `width`.
+fn assert_fits(lines: &[Text], width: usize, what: &str) {
+    for line in lines {
+        assert!(
+            line.width() <= width,
+            "{what} at {width} columns: {:?} is {} wide",
+            line.plain(),
+            line.width()
+        );
+    }
+}
+
+/// BRD-1 to BRD-8, ALR-LINE, BRD-10: no line of the fixture boards or alert lists is
+/// wider than the terminal, at any width from 40 to 200. From the Python
+/// `test_real_data_never_overflows` and `test_real_alerts_never_overflow`.
+#[test]
+fn nothing_overflows() {
+    for (name, scenario) in boards() {
+        for (width, lines) in ALL_WIDTHS.zip(scenario.draw_at(ALL_WIDTHS)) {
+            assert_fits(&lines, width, name);
+        }
+    }
+    for (width, lines) in ALL_WIDTHS.zip(draw_warnings(ALL_WIDTHS)) {
+        assert_fits(&lines, width, "warnings");
+    }
+    for (name, list) in alert_lists(&ALERTS) {
+        for width in ALL_WIDTHS {
+            assert_fits(&draw_list(&list, width), width, name);
+        }
+    }
+}
+
+/// BRD-1 to BRD-8, ALR-LINE, BRD-10: every station's board and alert list fits too,
+/// from the fixtures, with and without a line filter, at the widths where the layout
+/// changes and a few between. Station names and platform labels vary more than the
+/// fixture scenarios show: long names, long headings, reroutes.
+#[test]
+fn no_station_overflows() {
+    let widths = [
+        40, 41, 45, 50, 59, 60, 61, 79, 80, 100, 119, 120, 121, 159, 160, 200,
+    ];
+    let now = snapshot_now();
+    for complex in complexes() {
+        let all = Scenario::new(complex.first_stop_id(), &complex.name).with_alerts();
+        let filtered = Scenario::new(complex.first_stop_id(), &complex.name)
+            .lines(
+                &complex
+                    .routes
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            )
+            .with_alerts();
+        for scenario in [all, filtered] {
+            for (width, lines) in widths.into_iter().zip(scenario.draw_at(widths)) {
+                assert_fits(&lines, width, &complex.name);
+            }
+        }
+        let routes: Vec<&str> = complex.routes.iter().map(String::as_str).collect();
+        let stop_ids: Vec<&str> = complex.stop_ids().collect();
+        let found = relevant(ALERTS.iter(), now, &routes, &stop_ids, None);
+        let list = (
+            format!("Alerts · {} ({}) ↓", complex.name, routes.join(" ")),
+            vec![
+                ("At this station", found.here),
+                ("Line-wide", found.line),
+                ("Elsewhere on these lines", found.elsewhere),
+            ],
+        );
+        for width in widths {
+            assert_fits(&draw_list(&list, width), width, &complex.name);
+        }
     }
 }
