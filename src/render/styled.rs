@@ -107,9 +107,9 @@ impl Span {
 
 /// A line of styled text: a sequence of [`Span`]s.
 ///
-/// Build one by pushing spans, [pad](Text::pad_to) or [truncate](Text::truncate) it,
-/// and finally [render](Text::render) it with or without color. Adjacent non-atomic
-/// spans in the same style are merged as they are pushed.
+/// Build one by pushing spans, [pad](Text::pad_to), [truncate](Text::truncate) or
+/// [wrap](super::wrap()) it, and finally [render](Text::render) it with or without
+/// color. Adjacent non-atomic spans in the same style are merged as they are pushed.
 ///
 /// ```
 /// use subway::render::{Style, Text};
