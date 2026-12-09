@@ -10,10 +10,10 @@
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::process::ExitCode;
 
-use super::Sink;
+use super::{Output, Sink};
 use crate::config::ConfigError;
 use crate::render::Text;
 
@@ -33,6 +33,13 @@ pub enum CliError {
     Config(ConfigError),
     /// Writing the output failed.
     Output(io::Error),
+    /// The command isn't written yet. Its arguments are checked, and its station
+    /// resolved, so the errors for those already work.
+    // TODO(M6 part 2): remove once `show` and `alerts` are done.
+    NotImplemented {
+        /// The command, as typed after `subway`.
+        command: &'static str,
+    },
 }
 
 impl CliError {
@@ -43,7 +50,9 @@ impl CliError {
             // A reader that stops early, as `subway search st | head` does, isn't a
             // failure.
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
-            CliError::Config(_) | CliError::Output(_) => EXIT_FAILURE,
+            CliError::Config(_) | CliError::Output(_) | CliError::NotImplemented { .. } => {
+                EXIT_FAILURE
+            }
         }
     }
 
@@ -55,6 +64,9 @@ impl CliError {
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
+            CliError::NotImplemented { command } => vec![Text::from(format!(
+                "`subway {command}` isn't implemented yet."
+            ))],
         }
     }
 }
@@ -90,6 +102,26 @@ pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
         }
     }
     ExitCode::from(error.exit_code())
+}
+
+/// Writes `clap`'s message for a usage error, or the help or version it was asked
+/// for, and returns the exit code to end the process with.
+///
+/// Errors go to stderr, help and the version to stdout, each in its stream's color
+/// mode (OUT-1, OUT-2). Help asked for by giving no arguments goes to stdout too,
+/// though it exits with [`EXIT_USAGE`] (CLI-3), as in the Python version.
+pub fn report_usage(error: &clap::Error, output: &mut Output) -> ExitCode {
+    let help = error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+    let sink = if error.use_stderr() && !help {
+        &mut output.stderr
+    } else {
+        &mut output.stdout
+    };
+    // The text is already styled; the sink strips the styles if its stream gets no
+    // colors. Nothing more can be done if the stream is broken.
+    let _ = write!(sink, "{}", error.render().ansi());
+    let code = u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE);
+    ExitCode::from(code)
 }
 
 #[cfg(test)]

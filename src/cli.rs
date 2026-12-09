@@ -1,0 +1,724 @@
+//! The command line: commands and options (CLI-1 to CLI-7, CLI-11), and the routing
+//! that makes `show` the default command (CLI-2).
+//!
+//! The definitions use `clap`'s derive API. Their doc comments are the `--help` text,
+//! so they're written for users: the first paragraph is the short help (`-h`), and
+//! the rest is added for `--help`.
+//!
+//! Station names are several words without quotes: `subway union sq`. The words are
+//! collected as a list and joined with single spaces (CLI-4).
+
+use std::ffi::{OsStr, OsString};
+
+use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
+
+use crate::direction::{self, Direction};
+
+/// NYC Subway arrivals and service alerts in your terminal.
+///
+/// Run `subway <station or favorite>` to see the next trains at a station, as in
+/// `subway union sq`. Station names don't need quotes, and can be abbreviated or a
+/// little misspelled.
+#[derive(Debug, Parser)]
+#[command(
+    name = "subway",
+    // Not the executable's file name, which is `subway.exe` on Windows.
+    bin_name = "subway",
+    version,
+    subcommand_required = true,
+    arg_required_else_help = true,
+    // `show` is the default command (CLI-2), so say how to use it without the name.
+    override_usage = "subway <STATION>...\n       subway <COMMAND>",
+    after_help = "\
+Examples:
+  subway union sq                 Trains at 14 St-Union Sq
+  subway bedford av -l L -d up    Only L trains, towards Manhattan
+  subway alerts -l 4,5,6          Service alerts for the 4, 5 and 6
+  subway search 86 st             Find a station and its stop ID
+  subway fav add home bedford av  Save a favorite, then run `subway home`"
+)]
+pub struct Cli {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// The commands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Show upcoming trains at a station
+    ///
+    /// The board lists the next trains in each direction, under the platform signs for
+    /// that direction, followed by service alerts that affect them. The station can be
+    /// a name, a stop ID from `subway search`, or a favorite. A favorite's saved lines
+    /// and direction apply unless -l or -d is given.
+    ///
+    /// This is the default command: `subway union sq` means `subway show union sq`.
+    #[command(after_help = "\
+Examples:
+  subway union sq                 Both directions, all lines
+  subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
+  subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
+  subway home -d both             A favorite, in both directions")]
+    Show(ShowArgs),
+
+    /// Show service alerts in full: for a station, for lines, or everywhere
+    ///
+    /// For a station or favorite, the alerts that affect its lines, grouped into those
+    /// at the station, those along whole lines, and those elsewhere on its lines. For
+    /// lines given with -l alone, the alerts for those lines. With neither, the
+    /// disruptions under way across the system now.
+    #[command(after_help = "\
+Examples:
+  subway alerts                   Disruptions under way everywhere
+  subway alerts -l L              Alerts for the L
+  subway alerts 86 st lex         Alerts for 86 St on the Lexington Av line
+  subway alerts home              Alerts for a favorite's lines and direction")]
+    Alerts(AlertsArgs),
+
+    /// Find stations and their stop IDs
+    ///
+    /// Lists up to 10 stations that match, best first, with their lines and borough.
+    /// Words can be abbreviated or a little misspelled; add a line or borough to narrow
+    /// the list down. A stop ID from the list names exactly that station in any
+    /// command.
+    #[command(after_help = "\
+Examples:
+  subway search 86 st             Every 86 St, on six lines
+  subway search 86 st lex         The 86 St on the Lexington Av line
+  subway search bedford           Stations named after Bedford")]
+    Search(SearchArgs),
+
+    /// Manage favorite stations
+    ///
+    /// A favorite is a short name for a station, optionally limited to some lines and
+    /// one direction: `subway home` instead of `subway bedford av -l L -d up`.
+    /// Favorites are kept in a config file, which `subway fav list` shows.
+    #[command(
+        subcommand,
+        subcommand_required = true,
+        arg_required_else_help = true,
+        after_help = "\
+Examples:
+  subway fav add home bedford av -l L -d up
+  subway home
+  subway fav list
+  subway fav rm home"
+    )]
+    Fav(FavCommand),
+}
+
+/// The `-l` and `-d` filters, which `show`, `alerts` and `fav add` share.
+#[derive(Debug, Clone, Args)]
+pub struct Filters {
+    /// Only these lines (repeat, or comma-separate: -l 4,5,6)
+    ///
+    /// Lines are routes as riders name them, in any case. -l 6 includes the 6 express.
+    #[arg(short = 'l', long = "line", value_name = "LINES")]
+    pub lines: Vec<String>,
+
+    /// Only one direction: N/up or S/down (or both)
+    ///
+    /// Accepts n, up, north or uptown; s, down, south or downtown; or both, in any
+    /// case. These are the MTA's railroad directions: north is uptown in Manhattan,
+    /// and the board's headings say where each direction goes elsewhere.
+    #[arg(
+        short = 'd',
+        long = "direction",
+        value_name = "DIRECTION",
+        value_parser = parse_direction
+    )]
+    pub direction: Option<DirectionArg>,
+}
+
+impl Filters {
+    /// The lines given with `-l`, one route per item, uppercased (CLI-5). Empty if
+    /// `-l` wasn't given.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        parse_lines(&self.lines)
+    }
+}
+
+/// A direction given with `-d`, as typed and as parsed (CLI-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectionArg {
+    /// The value as typed, for repeating it back, as in the board's hint at the full
+    /// alerts command (CLI-12).
+    pub typed: String,
+    /// The direction, or `None` for both.
+    pub direction: Option<Direction>,
+}
+
+/// The arguments of `show`.
+#[derive(Debug, Clone, Args)]
+pub struct ShowArgs {
+    /// Station name, stop ID, or favorite
+    #[arg(required = true, value_name = "STATION")]
+    pub station: Vec<String>,
+
+    /// Lines and direction to show.
+    #[command(flatten)]
+    pub filters: Filters,
+
+    /// Keep refreshing until Ctrl-C
+    #[arg(short = 'w', long = "watch")]
+    pub watch: bool,
+
+    /// Seconds between refreshes with --watch (at least 10)
+    #[arg(
+        long = "interval",
+        value_name = "SECONDS",
+        default_value_t = 30,
+        value_parser = parse_interval
+    )]
+    pub interval: u64,
+
+    /// How many minutes ahead to show (1 to 90)
+    #[arg(
+        long = "window",
+        value_name = "MINUTES",
+        default_value_t = 30,
+        value_parser = parse_window
+    )]
+    pub window: u64,
+
+    /// Show service alerts under the board (the default)
+    #[arg(long = "alerts", overrides_with = "no_alerts")]
+    pub alerts: bool,
+
+    /// Don't show service alerts under the board
+    #[arg(long = "no-alerts", overrides_with = "alerts")]
+    pub no_alerts: bool,
+}
+
+impl ShowArgs {
+    /// The station words joined with single spaces (CLI-4).
+    #[must_use]
+    pub fn query(&self) -> String {
+        self.station.join(" ")
+    }
+
+    /// Whether to show alerts under the board: yes unless `--no-alerts` was the last
+    /// of `--alerts` and `--no-alerts` given.
+    #[must_use]
+    pub fn show_alerts(&self) -> bool {
+        !self.no_alerts
+    }
+
+    /// The command for the full list of the alerts the board shows (CLI-12), for its
+    /// "+ N more" line: `subway alerts` with the station as typed, then `-l` with the
+    /// lines given, if any, joined by commas, then `-d` with the direction as typed, if
+    /// given.
+    ///
+    /// ```
+    /// use clap::Parser as _;
+    /// use subway::cli::{Cli, Command};
+    ///
+    /// let cli = Cli::parse_from(["subway", "show", "union", "sq", "-l", "4", "-l", "q", "-d", "Up"]);
+    /// let Command::Show(args) = cli.command else { unreachable!() };
+    /// assert_eq!(args.alerts_hint(), "subway alerts union sq -l 4,Q -d Up");
+    /// ```
+    #[must_use]
+    pub fn alerts_hint(&self) -> String {
+        let mut hint = format!("subway alerts {}", self.query());
+        let lines = self.filters.lines();
+        if !lines.is_empty() {
+            hint.push_str(" -l ");
+            hint.push_str(&lines.join(","));
+        }
+        if let Some(direction) = &self.filters.direction {
+            hint.push_str(" -d ");
+            hint.push_str(&direction.typed);
+        }
+        hint
+    }
+}
+
+/// The arguments of `alerts`.
+#[derive(Debug, Clone, Args)]
+pub struct AlertsArgs {
+    /// Station name, stop ID, or favorite (optional)
+    #[arg(value_name = "STATION")]
+    pub station: Vec<String>,
+
+    /// Lines and direction to show alerts for.
+    #[command(flatten)]
+    pub filters: Filters,
+}
+
+impl AlertsArgs {
+    /// The station words joined with single spaces (CLI-4), or `None` if none were
+    /// given.
+    #[must_use]
+    pub fn query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+}
+
+/// The arguments of `search`.
+#[derive(Debug, Clone, Args)]
+pub struct SearchArgs {
+    /// Words to search for
+    #[arg(required = true, value_name = "WORDS")]
+    pub words: Vec<String>,
+}
+
+impl SearchArgs {
+    /// The words joined with single spaces (CLI-4).
+    #[must_use]
+    pub fn query(&self) -> String {
+        self.words.join(" ")
+    }
+}
+
+/// The `fav` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum FavCommand {
+    /// Save a station under a short name
+    ///
+    /// Optionally with only some lines (-l) and one direction (-d), which then apply
+    /// whenever the favorite is used. The station can be a name or a stop ID, but not
+    /// another favorite. Saving under a name that's taken replaces that favorite.
+    #[command(after_help = "\
+Examples:
+  subway fav add home bedford av -d up
+  subway fav add work union sq -l 4,5,6")]
+    Add(FavAddArgs),
+
+    /// Remove a favorite
+    ///
+    /// The name can be typed in any case.
+    #[command(after_help = "\
+Examples:
+  subway fav rm work")]
+    Rm(FavRmArgs),
+
+    /// List favorites
+    ///
+    /// Shows each favorite's station, lines and direction, sorted by name, and then
+    /// where the config file is.
+    #[command(after_help = "\
+Examples:
+  subway fav list")]
+    List,
+}
+
+/// The arguments of `fav add`.
+#[derive(Debug, Clone, Args)]
+pub struct FavAddArgs {
+    /// Name to call it by, e.g. home
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// Station name or stop ID
+    #[arg(required = true, value_name = "STATION")]
+    pub station: Vec<String>,
+
+    /// Lines and direction to save with the favorite.
+    #[command(flatten)]
+    pub filters: Filters,
+}
+
+impl FavAddArgs {
+    /// The station words joined with single spaces (CLI-4).
+    #[must_use]
+    pub fn query(&self) -> String {
+        self.station.join(" ")
+    }
+}
+
+/// The arguments of `fav rm`.
+#[derive(Debug, Clone, Args)]
+pub struct FavRmArgs {
+    /// Favorite to remove
+    #[arg(value_name = "NAME")]
+    pub name: String,
+}
+
+/// The hint for a direction that isn't one of the words `-d` accepts (CLI-6).
+pub const DIRECTION_HINT: &str = "use N/up, S/down or both";
+
+/// Parses a `-d` value (CLI-6), for `clap`. An unknown word is a usage error, which
+/// `clap` reports with [`DIRECTION_HINT`].
+///
+/// ```
+/// use subway::cli::parse_direction;
+/// use subway::direction::Direction;
+///
+/// assert_eq!(parse_direction("Up").unwrap().direction, Some(Direction::North));
+/// assert_eq!(parse_direction("Up").unwrap().typed, "Up");
+/// assert_eq!(parse_direction("both").unwrap().direction, None);
+/// assert_eq!(parse_direction("sideways").unwrap_err(), "use N/up, S/down or both");
+/// ```
+///
+/// # Errors
+///
+/// [`DIRECTION_HINT`] for a word that isn't a direction.
+pub fn parse_direction(value: &str) -> Result<DirectionArg, String> {
+    let direction = direction::parse(value).map_err(|_| DIRECTION_HINT.to_owned())?;
+    Ok(DirectionArg {
+        typed: value.to_owned(),
+        direction,
+    })
+}
+
+/// Splits `-l` values into routes (CLI-5): each value can hold several, separated by
+/// commas or spaces, and each is uppercased. Empty items are dropped.
+///
+/// ```
+/// use subway::cli::parse_lines;
+///
+/// let values = ["4,5".to_owned(), "q w".to_owned(), "l".to_owned()];
+/// assert_eq!(parse_lines(&values), ["4", "5", "Q", "W", "L"]);
+/// ```
+#[must_use]
+pub fn parse_lines(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.split(|c: char| c == ',' || c.is_whitespace()))
+        .filter(|line| !line.is_empty())
+        .map(str::to_uppercase)
+        .collect()
+}
+
+/// The shortest `--interval`, in seconds: refreshing more often wouldn't show
+/// anything new, because the MTA updates its feeds about every 30 seconds.
+const MIN_INTERVAL: u64 = 10;
+
+/// The longest `--window`, in minutes. The MTA's feeds rarely predict further ahead
+/// than this.
+const MAX_WINDOW: u64 = 90;
+
+/// Parses an `--interval` value: a whole number of seconds, at least
+/// [`MIN_INTERVAL`].
+fn parse_interval(value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(seconds) if seconds >= MIN_INTERVAL => Ok(seconds),
+        _ => Err(format!(
+            "use a whole number of seconds, {MIN_INTERVAL} or more"
+        )),
+    }
+}
+
+/// Parses a `--window` value: a whole number of minutes from 1 to [`MAX_WINDOW`].
+fn parse_window(value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(minutes) if (1..=MAX_WINDOW).contains(&minutes) => Ok(minutes),
+        _ => Err(format!(
+            "use a whole number of minutes from 1 to {MAX_WINDOW}"
+        )),
+    }
+}
+
+/// Flags that belong to `subway` itself rather than to `show` (CLI-2).
+const TOP_LEVEL_FLAGS: [&str; 4] = ["-h", "--help", "-V", "--version"];
+
+/// The names of the subcommands, including `clap`'s `help` (CLI-2).
+#[must_use]
+pub fn subcommand_names() -> Vec<String> {
+    let mut command = Cli::command();
+    command.build();
+    command
+        .get_subcommands()
+        .map(|subcommand| subcommand.get_name().to_owned())
+        .collect()
+}
+
+/// Makes `show` the default command (CLI-2): if the first argument after the
+/// program name isn't a subcommand or one of `subway`'s own flags, `show` is inserted
+/// before it. So `subway union sq` means `subway show union sq`, and `subway -l L
+/// bedford av` means `subway show -l L bedford av`.
+///
+/// `clap` has no default subcommand, so this rewrites the arguments before parsing.
+/// No arguments at all are left alone, so they print the help (CLI-3).
+///
+/// ```
+/// use subway::cli::route_default;
+///
+/// let routed = route_default(["subway", "union", "sq"].map(Into::into));
+/// assert_eq!(routed, ["subway", "show", "union", "sq"]);
+/// let routed = route_default(["subway", "search", "union"].map(Into::into));
+/// assert_eq!(routed, ["subway", "search", "union"]);
+/// ```
+#[must_use]
+pub fn route_default(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = args.into_iter().collect();
+    if let Some(first) = args.get(1)
+        && !is_top_level(first)
+    {
+        args.insert(1, OsString::from("show"));
+    }
+    args
+}
+
+/// Whether `arg` is a subcommand or one of `subway`'s own flags.
+fn is_top_level(arg: &OsStr) -> bool {
+    let Some(arg) = arg.to_str() else {
+        return false;
+    };
+    TOP_LEVEL_FLAGS.contains(&arg) || subcommand_names().iter().any(|name| name == arg)
+}
+
+/// Parses the program's arguments, `show` being the default command
+/// ([`route_default`]). Help is wrapped to `help_width` columns.
+///
+/// # Errors
+///
+/// `clap`'s error for a usage error, and also for `--help` and `--version`, whose
+/// [kind](clap::Error::kind) says so; its message is the help or version text.
+pub fn parse(
+    args: impl IntoIterator<Item = OsString>,
+    help_width: usize,
+) -> Result<Cli, clap::Error> {
+    let mut command = Cli::command().term_width(help_width);
+    let matches = command.try_get_matches_from_mut(route_default(args))?;
+    Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::RESERVED_NAMES;
+
+    /// Parses `args` (without the program name) at 80 columns.
+    fn parse_args(args: &[&str]) -> Result<Cli, clap::Error> {
+        let args = std::iter::once("subway").chain(args.iter().copied());
+        parse(args.map(OsString::from), 80)
+    }
+
+    /// The `show` arguments for `args`, which must parse to `show`.
+    fn show(args: &[&str]) -> ShowArgs {
+        match parse_args(args).unwrap().command {
+            Command::Show(show) => show,
+            other => panic!("not show: {other:?}"),
+        }
+    }
+
+    /// `clap`'s own checks of the definitions.
+    #[test]
+    fn definitions_are_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    /// CLI-2, CFG-4: the subcommands are exactly the names a favorite can't have,
+    /// since `subway <name>` would run the command.
+    #[test]
+    fn subcommands_are_reserved_names() {
+        let mut names = subcommand_names();
+        names.sort();
+        let mut reserved = RESERVED_NAMES.map(str::to_owned).to_vec();
+        reserved.sort();
+        // `completions` comes with its command.
+        reserved.retain(|name| name != "completions");
+        assert_eq!(names, reserved);
+    }
+
+    /// CLI-2: anything but a subcommand or a top-level flag goes to `show`.
+    #[test]
+    fn default_command() {
+        let routed = |args: &[&str]| -> Vec<String> {
+            let args = std::iter::once("subway").chain(args.iter().copied());
+            route_default(args.map(OsString::from))
+                .into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect()
+        };
+        assert_eq!(routed(&["union", "sq"]), ["subway", "show", "union", "sq"]);
+        assert_eq!(
+            routed(&["-l", "L", "bedford", "av"]),
+            ["subway", "show", "-l", "L", "bedford", "av"]
+        );
+        assert_eq!(routed(&["home"]), ["subway", "show", "home"]);
+        assert_eq!(routed(&["Search", "x"]), ["subway", "show", "Search", "x"]);
+        for first in ["show", "alerts", "search", "fav", "help"] {
+            assert_eq!(routed(&[first, "x"]), ["subway", first, "x"]);
+        }
+        for flag in TOP_LEVEL_FLAGS {
+            assert_eq!(routed(&[flag]), ["subway", flag]);
+        }
+        assert_eq!(routed(&[]), ["subway"]);
+    }
+
+    /// CLI-2, CLI-4: `subway union sq` shows the station "union sq", and options can
+    /// come before or after the station.
+    #[test]
+    fn show_by_default() {
+        assert_eq!(show(&["union", "sq"]).query(), "union sq");
+        assert_eq!(show(&["union sq"]).query(), "union sq");
+        let args = show(&["-l", "L", "bedford", "av", "-d", "up"]);
+        assert_eq!(args.query(), "bedford av");
+        assert_eq!(args.filters.lines(), ["L"]);
+        assert_eq!(
+            args.filters.direction.unwrap().direction,
+            Some(Direction::North)
+        );
+    }
+
+    /// CLI-5: `-l` can be repeated, and takes commas or spaces.
+    #[test]
+    fn lines() {
+        assert_eq!(show(&["x", "-l", "4,5,6"]).filters.lines(), ["4", "5", "6"]);
+        assert_eq!(
+            show(&["x", "-l", "4", "-l", "5"]).filters.lines(),
+            ["4", "5"]
+        );
+        assert_eq!(
+            show(&["x", "--line", "n q", "-l", "r,,w,"]).filters.lines(),
+            ["N", "Q", "R", "W"]
+        );
+        assert_eq!(show(&["x"]).filters.lines(), Vec::<String>::new());
+        assert_eq!(parse_lines(&[" 6 ,\tsir ".to_owned()]), ["6", "SIR"]);
+    }
+
+    /// CLI-6: `-d` takes the direction words in any case; anything else is a usage
+    /// error with a hint.
+    #[test]
+    fn directions() {
+        let direction = |word| show(&["x", "-d", word]).filters.direction.unwrap();
+        assert_eq!(direction("UPTOWN").direction, Some(Direction::North));
+        assert_eq!(direction("s").direction, Some(Direction::South));
+        assert_eq!(direction("Both").direction, None);
+        assert_eq!(direction("Both").typed, "Both");
+        assert!(show(&["x"]).filters.direction.is_none());
+
+        let error = parse_args(&["x", "-d", "sideways"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains(DIRECTION_HINT), "{error}");
+    }
+
+    /// CLI-11: the defaults and limits of `show`'s other options.
+    #[test]
+    fn show_options() {
+        let args = show(&["x"]);
+        assert!(!args.watch);
+        assert_eq!(args.interval, 30);
+        assert_eq!(args.window, 30);
+        assert!(args.show_alerts());
+
+        let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);
+        assert!(args.watch);
+        assert_eq!(args.interval, 10);
+        assert_eq!(args.window, 90);
+        assert_eq!(show(&["x", "--window", "1"]).window, 1);
+
+        assert!(!show(&["x", "--no-alerts"]).show_alerts());
+        assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts());
+        assert!(!show(&["x", "--alerts", "--no-alerts"]).show_alerts());
+
+        for bad in [
+            &["x", "--interval", "9"][..],
+            &["x", "--interval", "ten"],
+            &["x", "--window", "0"],
+            &["x", "--window", "91"],
+            &["x", "--window", "-5"],
+        ] {
+            let error = parse_args(bad).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+        }
+    }
+
+    /// CLI-12: the hint repeats the station and the options as typed, with `-l`
+    /// values parsed.
+    #[test]
+    fn alerts_hint() {
+        assert_eq!(
+            show(&["union", "sq"]).alerts_hint(),
+            "subway alerts union sq"
+        );
+        assert_eq!(
+            show(&["86 st", "lex", "-l", "4 5", "-d", "DOWN"]).alerts_hint(),
+            "subway alerts 86 st lex -l 4,5 -d DOWN"
+        );
+        assert_eq!(
+            show(&["home", "-l", ","]).alerts_hint(),
+            "subway alerts home"
+        );
+    }
+
+    /// CLI-13: `alerts` takes an optional station.
+    #[test]
+    fn alerts_arguments() {
+        let Command::Alerts(args) = parse_args(&["alerts"]).unwrap().command else {
+            panic!("not alerts");
+        };
+        assert_eq!(args.query(), None);
+        let Command::Alerts(args) = parse_args(&["alerts", "86", "st", "-l", "6"])
+            .unwrap()
+            .command
+        else {
+            panic!("not alerts");
+        };
+        assert_eq!(args.query().as_deref(), Some("86 st"));
+        assert_eq!(args.filters.lines(), ["6"]);
+    }
+
+    /// CLI-15, CLI-16, CLI-17, CLI-18: the other commands' arguments.
+    #[test]
+    fn other_commands() {
+        let Command::Search(args) = parse_args(&["search", "86", "st"]).unwrap().command else {
+            panic!("not search");
+        };
+        assert_eq!(args.query(), "86 st");
+
+        let cli = parse_args(&["fav", "add", "Home", "bedford", "av", "-d", "up"]).unwrap();
+        let Command::Fav(FavCommand::Add(args)) = cli.command else {
+            panic!("not fav add");
+        };
+        assert_eq!(args.name, "Home");
+        assert_eq!(args.query(), "bedford av");
+
+        let cli = parse_args(&["fav", "rm", "home"]).unwrap();
+        assert!(matches!(cli.command, Command::Fav(FavCommand::Rm(args)) if args.name == "home"));
+        let cli = parse_args(&["fav", "list"]).unwrap();
+        assert!(matches!(cli.command, Command::Fav(FavCommand::List)));
+    }
+
+    /// CLI-3: no arguments asks for help, as a usage error; so does `fav` alone.
+    #[test]
+    fn help_without_arguments() {
+        for args in [&[][..], &["fav"]] {
+            let error = parse_args(args).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+                "{args:?}"
+            );
+            assert_eq!(error.exit_code(), 2);
+        }
+    }
+
+    /// CLI-7: `-V` and `--version` print the version.
+    #[test]
+    fn version() {
+        for flag in ["-V", "--version"] {
+            let error = parse_args(&[flag]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+            assert_eq!(
+                error.to_string(),
+                format!("subway {}\n", env!("CARGO_PKG_VERSION"))
+            );
+        }
+    }
+
+    /// CLI-4, CLI-11, CLI-15, CLI-16: commands that need a station or words say so.
+    #[test]
+    fn missing_arguments() {
+        for args in [
+            &["show"][..],
+            &["show", "-l", "L"],
+            &["search"],
+            &["fav", "add", "home"],
+            &["fav", "rm"],
+        ] {
+            let error = parse_args(args).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+            assert_eq!(error.exit_code(), 2);
+        }
+    }
+}
