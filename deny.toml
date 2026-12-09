@@ -4,6 +4,17 @@
 
 [graph]
 all-features = true
+# Check the dependencies of the platforms we build for, not of every platform a
+# dependency supports. Release targets (RELEASE.md), plus Linux glibc for CI and
+# development. Extend this when a release target is added.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
 
 [advisories]
 # Vulnerabilities always fail. Yanked crates fail too: a yanked version was
