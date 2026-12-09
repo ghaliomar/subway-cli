@@ -22,7 +22,7 @@
 //!   ([`time`](crate::time)).
 //!
 //! Under the board, each alert gets at most two lines ([`alert_line`]): the board is for
-//! glancing at. `subway alerts` shows everything ([`alert_details`]).
+//! glancing at. `subway alerts` shows everything ([`alert_details`], [`alert_list`]).
 
 use anstyle::AnsiColor;
 
@@ -176,6 +176,79 @@ pub fn alert_details(alert: &Alert, now: Timestamp, width: usize) -> Vec<Text> {
         lines.extend(wrap(&description, text_width, None));
     }
     hang(&prefix, lines)
+}
+
+/// The full list of alerts that `subway alerts` prints (BRD-10).
+///
+/// `title` comes first, in bold, wrapped if it's too long for `width`. Then each group that has alerts: a blank line, its
+/// heading (bold and underlined) unless the heading is empty, and its alerts in full
+/// ([`alert_details`]), with a blank line between alerts. Groups without alerts are
+/// left out, and if every group is empty, the list says `No current alerts.` (dim).
+///
+/// ```
+/// use subway::alerts::Alert;
+/// use subway::render::alert_list;
+/// use subway::time::Timestamp;
+///
+/// let alert = Alert {
+///     id: "1".to_owned(),
+///     kind: "Delays".to_owned(),
+///     header: "Uptown [6] trains are delayed".to_owned(),
+///     description: String::new(),
+///     when: String::new(),
+///     periods: Vec::new(),
+///     lead: jiff::SignedDuration::ZERO,
+///     scopes: Vec::new(),
+/// };
+/// let now = Timestamp::from_second(1_794_673_435).unwrap();
+/// let groups = [("At this station", &[][..]), ("Line-wide", &[&alert][..])];
+/// let lines: Vec<String> = alert_list("Alerts · 86 St", &groups, now, 80)
+///     .iter()
+///     .map(|line| line.plain())
+///     .collect();
+/// assert_eq!(
+///     lines,
+///     [
+///         "Alerts · 86 St",
+///         "",
+///         "Line-wide",
+///         "⚠ Delays    Uptown  6  trains are delayed",
+///     ]
+/// );
+///
+/// let lines = alert_list("Current disruptions", &[("", &[][..])], now, 80);
+/// assert_eq!(lines[1].plain(), "No current alerts.");
+/// ```
+#[must_use]
+pub fn alert_list(
+    title: &str,
+    groups: &[(&str, &[&Alert])],
+    now: Timestamp,
+    width: usize,
+) -> Vec<Text> {
+    let mut lines = wrap(&Text::styled(title, Style::new().bold()), width, None);
+    let mut empty = true;
+    for &(heading, alerts) in groups {
+        if alerts.is_empty() {
+            continue;
+        }
+        empty = false;
+        lines.push(Text::new());
+        if !heading.is_empty() {
+            let heading = Text::styled(heading, Style::new().bold().underline());
+            lines.extend(wrap(&heading, width, None));
+        }
+        for (index, alert) in alerts.iter().enumerate() {
+            if index > 0 {
+                lines.push(Text::new());
+            }
+            lines.extend(alert_details(alert, now, width));
+        }
+    }
+    if empty {
+        lines.push(Text::styled("No current alerts.", Style::new().dimmed()));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -372,6 +445,69 @@ mod tests {
         assert_eq!(
             lines[5].spans()[1],
             Span::new("Take the M101.", Style::new().dimmed())
+        );
+    }
+
+    /// BRD-10: groups without alerts are left out, and a list with no alerts at all
+    /// says so. From the Python `test_alert_list`.
+    #[test]
+    fn alert_list_skips_empty_groups() {
+        let delays = alert("Delays", "Downtown [R] trains are delayed");
+        let groups = [("Line-wide", &[&delays][..]), ("Empty", &[][..])];
+        let lines = alert_list("Alerts · X", &groups, now(), 80);
+        assert_eq!(
+            plain(&lines),
+            [
+                "Alerts · X",
+                "",
+                "Line-wide",
+                "⚠ Delays    Downtown  R  trains are delayed",
+            ]
+        );
+        assert_eq!(lines[0].spans()[0].style(), Style::new().bold());
+        assert_eq!(lines[2].spans()[0].style(), Style::new().bold().underline());
+
+        let lines = alert_list("Alerts · X", &[("Line-wide", &[][..])], now(), 80);
+        assert_eq!(plain(&lines), ["Alerts · X", "No current alerts."]);
+        assert_eq!(lines[1].spans()[0].style(), Style::new().dimmed());
+    }
+
+    /// BRD-10: alerts in a group are separated by blank lines, and a group without a
+    /// heading (the system-wide disruptions) starts straight after its blank line.
+    #[test]
+    fn alert_list_layout() {
+        let first = alert("Delays", "First");
+        let second = alert("Part Suspended", "Second");
+        let lines = alert_list(
+            "Current disruptions",
+            &[("", &[&first, &second][..])],
+            now(),
+            80,
+        );
+        assert_eq!(
+            plain(&lines),
+            [
+                "Current disruptions",
+                "",
+                "⚠ Delays    First",
+                "",
+                "⚠ Suspended Second",
+            ]
+        );
+        // A title too long for the width wraps rather than overflowing.
+        let lines = alert_list(
+            "Alerts · Sutphin Blvd-Archer Av-JFK Airport (E J Z) ↓",
+            &[],
+            now(),
+            40,
+        );
+        assert_eq!(
+            plain(&lines),
+            [
+                "Alerts · Sutphin Blvd-Archer Av-JFK",
+                "Airport (E J Z) ↓",
+                "No current alerts."
+            ]
         );
     }
 

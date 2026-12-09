@@ -15,7 +15,7 @@ mod color;
 mod styled;
 mod wrap;
 
-pub use alerts::{BOARD_ALERT_LINES, alert_details, alert_line};
+pub use alerts::{BOARD_ALERT_LINES, alert_details, alert_line, alert_list};
 pub use anstyle::Style;
 pub use badge::{badge, is_known_route, route_text};
 pub use color::ColorMode;
