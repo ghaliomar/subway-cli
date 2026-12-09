@@ -1,0 +1,29 @@
+[package]
+name = "subway-cli"
+version = "0.1.0"
+edition = "2024"
+description = "NYC Subway arrivals and service alerts in your terminal"
+license = "MIT"
+repository = "https://github.com/ghaliomar/subway-cli"
+readme = "README.md"
+keywords = ["nyc", "subway", "mta", "transit", "cli"]
+categories = ["command-line-utilities"]
+# An explicit allowlist, so nothing else in the working directory (local notes,
+# scratch files) can end up in the published crate.
+include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[lib]
+name = "subway"
+
+[[bin]]
+name = "subway"
+path = "src/main.rs"
+# The library has the same name; documenting both would collide.
+doc = false
+
+[features]
+# Test-only hooks (fixture data, frozen clock) for CLI tests. Never enabled in releases.
+test-hooks = []
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
