@@ -46,7 +46,7 @@ use std::collections::HashSet;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::arrivals::route_name;
+use crate::arrivals::{Arrival, route_name};
 use crate::direction::Direction;
 use crate::feeds::FetchError;
 
@@ -459,6 +459,33 @@ pub fn relevant<'a>(
         sort(group, now);
     }
     result
+}
+
+/// The routes whose alerts the board shows (ALR-6): the lines asked for, if any.
+/// Otherwise the station's routes plus the route of every train on the board, so a
+/// service rerouted through the station brings its alerts along. No duplicates.
+#[must_use]
+pub fn board_routes<'a>(
+    lines: &'a [String],
+    station_routes: &'a [String],
+    arrivals: &'a [Arrival],
+) -> Vec<&'a str> {
+    let all: Vec<&str> = if lines.is_empty() {
+        station_routes
+            .iter()
+            .map(String::as_str)
+            .chain(arrivals.iter().map(|a| a.route.as_str()))
+            .collect()
+    } else {
+        lines.iter().map(String::as_str).collect()
+    };
+    let mut routes: Vec<&str> = Vec::new();
+    for route in all {
+        if !routes.contains(&route) {
+            routes.push(route);
+        }
+    }
+    routes
 }
 
 /// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
@@ -1277,6 +1304,35 @@ mod tests {
                 ("Planned - Express to Local", "text", false),
             ]
         );
+    }
+
+    // --- board routes (ALR-6) ------------------------------------------------------
+
+    /// An arrival of `route`.
+    fn arrival(route: &str) -> Arrival {
+        Arrival {
+            route: route.to_owned(),
+            express: false,
+            direction: Direction::North,
+            headsign: "?",
+            platform: "635".to_owned(),
+            time: now(),
+        }
+    }
+
+    /// ALR-6: the lines asked for, or the station's routes plus those of the trains on
+    /// the board.
+    #[test]
+    fn board_routes_rule() {
+        let strings = |routes: &[&str]| routes.iter().map(|&r| r.to_owned()).collect::<Vec<_>>();
+        let station = strings(&["4", "5", "6"]);
+        let arrivals = [arrival("6"), arrival("Q"), arrival("4"), arrival("Q")];
+        assert_eq!(board_routes(&[], &station, &arrivals), ["4", "5", "6", "Q"]);
+        assert_eq!(
+            board_routes(&strings(&["6", "6"]), &station, &arrivals),
+            ["6"]
+        );
+        assert_eq!(board_routes(&[], &station, &[]), ["4", "5", "6"]);
     }
 
     /// ALR-1: the feed's address.
