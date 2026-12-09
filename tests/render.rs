@@ -1,0 +1,255 @@
+//! Boards and alert lists drawn from real MTA data, captured as fixtures.
+//!
+//! The snapshots in `snapshots/` are drawn with color off at 60, 80, 120 and 160
+//! columns. They're the reference for the layout: review any change to them with
+//! `cargo insta review`.
+//!
+//! `fixtures/python-render/` holds what the Python version of `subway` printed for the
+//! same scenarios at 80 and 120 columns, for comparison. The Rust layout is meant to
+//! be faithful to it, not identical; when these tests were added, the only difference
+//! was the trailing spaces that Rich, which drew the Python version's output, left on
+//! some lines. The script that wrote those files is kept outside this repository, with
+//! the private notes for the port.
+//!
+//! The clock is frozen at the newest feed header, as for the arrivals tests, and the
+//! scenarios are what the CLI would draw for the command lines they're named after.
+
+use jiff::{SignedDuration, Timestamp};
+use subway::alerts::{Alert, board_routes, parse, relevant};
+use subway::arrivals::{Arrival, Filter, stale_minutes, upcoming};
+use subway::direction::Direction;
+use subway::feeds;
+use subway::gtfs_rt::FeedMessage;
+use subway::render::{Board, Text};
+use subway::stations::{Complex, complex_for_stop};
+
+/// The widths every scenario is drawn at: a narrow terminal, the usual 80 columns, and
+/// two wide enough for the side-by-side layout.
+const WIDTHS: [usize; 4] = [60, 80, 120, 160];
+
+/// The default window, 30 minutes.
+const WINDOW: u32 = 30;
+
+/// The fixture feeds by file name, in sorted order.
+fn feeds() -> Vec<(&'static str, FeedMessage)> {
+    [
+        ("gtfs-l.pb", &include_bytes!("fixtures/gtfs-l.pb")[..]),
+        ("gtfs-nqrw.pb", &include_bytes!("fixtures/gtfs-nqrw.pb")[..]),
+        ("gtfs.pb", &include_bytes!("fixtures/gtfs.pb")[..]),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| (name, feeds::parse(bytes).unwrap()))
+    .collect()
+}
+
+/// "Now" for the fixtures: the newest feed header timestamp.
+fn snapshot_now() -> Timestamp {
+    let newest = feeds()
+        .iter()
+        .filter_map(|(_, feed)| feed.header.timestamp)
+        .max()
+        .unwrap();
+    Timestamp::from_second(i64::try_from(newest).unwrap()).unwrap()
+}
+
+/// The fixture's service alerts.
+fn snapshot_alerts() -> Vec<Alert> {
+    parse(include_bytes!("fixtures/alerts.json")).unwrap()
+}
+
+/// What the CLI would show for a station: `subway <args> [-l <lines>] [-d <direction
+/// word>]`, with or without alerts.
+struct Scenario {
+    /// A platform of the station.
+    stop_id: &'static str,
+    /// The station as typed, for the alerts hint.
+    args: &'static str,
+    /// The `-l` lines.
+    lines: Vec<String>,
+    /// The `-d` direction word, if any.
+    direction: Option<&'static str>,
+    /// Whether to show alerts (`--alerts`, the default) or not (`--no-alerts`).
+    alerts: bool,
+}
+
+impl Scenario {
+    /// `subway <args> --no-alerts` at the station with `stop_id`.
+    fn new(stop_id: &'static str, args: &'static str) -> Self {
+        Scenario {
+            stop_id,
+            args,
+            lines: Vec::new(),
+            direction: None,
+            alerts: false,
+        }
+    }
+
+    /// With `-l <lines>`.
+    fn lines(mut self, lines: &[&str]) -> Self {
+        self.lines = lines.iter().map(|&line| line.to_owned()).collect();
+        self
+    }
+
+    /// With `-d <word>`.
+    fn direction(mut self, word: &'static str) -> Self {
+        self.direction = Some(word);
+        self
+    }
+
+    /// With alerts.
+    fn with_alerts(mut self) -> Self {
+        self.alerts = true;
+        self
+    }
+
+    /// The station.
+    fn station(&self) -> &'static Complex {
+        complex_for_stop(self.stop_id).unwrap()
+    }
+
+    /// The direction asked for.
+    fn parsed_direction(&self) -> Option<Direction> {
+        self.direction
+            .and_then(|word| subway::direction::parse(word).unwrap())
+    }
+
+    /// The `subway alerts` command for the "+ N more" line (CLI-12).
+    fn hint(&self) -> String {
+        let mut hint = vec!["subway alerts", self.args];
+        let lines = self.lines.join(",");
+        if !lines.is_empty() {
+            hint.extend(["-l", &lines]);
+        }
+        if let Some(word) = self.direction {
+            hint.extend(["-d", word]);
+        }
+        hint.join(" ")
+    }
+
+    /// The arrivals from `feeds` at `now`.
+    fn arrivals(&self, feeds: &[FeedMessage], now: Timestamp) -> Vec<Arrival> {
+        let station = self.station();
+        let platforms: Vec<&str> = station.stop_ids().collect();
+        let filter = Filter {
+            lines: self.lines.clone(),
+            direction: self.parsed_direction(),
+        };
+        let window = SignedDuration::from_mins(WINDOW.into());
+        upcoming(feeds, &platforms, now, window, &filter)
+    }
+
+    /// The board at `width`, from all the fixture feeds at the fixtures' "now".
+    fn draw(&self, width: usize) -> Vec<Text> {
+        let feeds: Vec<FeedMessage> = feeds().into_iter().map(|(_, feed)| feed).collect();
+        let now = snapshot_now();
+        let arrivals = self.arrivals(&feeds, now);
+        let alerts = snapshot_alerts();
+        let station = self.station();
+        let routes = board_routes(&self.lines, &station.routes, &arrivals);
+        let stop_ids: Vec<&str> = station.stop_ids().collect();
+        let relevant = relevant(&alerts, now, &routes, &stop_ids, self.parsed_direction());
+        let hint = self.hint();
+        Board {
+            station,
+            arrivals: &arrivals,
+            now,
+            lines: &self.lines,
+            direction: self.parsed_direction(),
+            window_minutes: WINDOW,
+            stale_minutes: stale_minutes(&feeds, now),
+            failures: &[],
+            alerts: self.alerts.then_some(&relevant),
+            hint: &hint,
+        }
+        .draw(width)
+    }
+}
+
+/// The boards to snapshot, by name: each is `subway <name>`.
+fn boards() -> Vec<(&'static str, Scenario)> {
+    vec![
+        ("union_sq", Scenario::new("635", "union sq")),
+        (
+            "union_sq_l_L",
+            Scenario::new("635", "union sq").lines(&["L"]),
+        ),
+        (
+            "union_sq_d_up",
+            Scenario::new("635", "union sq").direction("up"),
+        ),
+        (
+            "union_sq_alerts",
+            Scenario::new("635", "union sq").with_alerts(),
+        ),
+        (
+            "86_st_lex_alerts",
+            Scenario::new("626", "86 st lex").with_alerts(),
+        ),
+        ("bedford_av", Scenario::new("L08", "bedford av")),
+        ("canarsie_terminal", Scenario::new("L29", "canarsie")),
+    ]
+}
+
+/// Lines as text, one per line, without styles.
+fn plain(lines: &[Text]) -> String {
+    lines.iter().map(|line| line.plain() + "\n").collect()
+}
+
+/// BRD-1 to BRD-9: the fixture boards, with color off, at each width.
+#[test]
+fn board_snapshots() {
+    for (name, scenario) in boards() {
+        for width in WIDTHS {
+            let text = plain(&scenario.draw(width));
+            insta::with_settings!({
+                description => format!("subway {} at {width} columns", name.replace('_', " ")),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(format!("board_{name}_{width}"), text);
+            });
+        }
+    }
+}
+
+/// BRD-7: five minutes later, with the N Q R W feed and the alerts failing: the data is
+/// old, and both failures are listed under the trains.
+#[test]
+fn warnings_snapshots() {
+    let feeds: Vec<FeedMessage> = feeds()
+        .into_iter()
+        .filter(|(name, _)| *name != "gtfs-nqrw.pb")
+        .map(|(_, feed)| feed)
+        .collect();
+    let now = snapshot_now() + SignedDuration::from_secs(5 * 60 + 20);
+    let scenario = Scenario::new("635", "union sq");
+    let arrivals = scenario.arrivals(&feeds, now);
+    let failures = [
+        "N Q R W (timed out)".to_owned(),
+        "service alerts (no connection)".to_owned(),
+    ];
+    let stale = stale_minutes(&feeds, now);
+    assert_eq!(stale, Some(5));
+    let board = Board {
+        station: scenario.station(),
+        arrivals: &arrivals,
+        now,
+        lines: &[],
+        direction: None,
+        window_minutes: WINDOW,
+        stale_minutes: stale,
+        failures: &failures,
+        alerts: None,
+        hint: "subway alerts union sq",
+    };
+    for width in WIDTHS {
+        let text = plain(&board.draw(width));
+        insta::with_settings!({
+            description => format!(
+                "subway union sq at {width} columns, 5 min later, with N Q R W and alerts failing"
+            ),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_warnings_{width}"), text);
+        });
+    }
+}
