@@ -24,9 +24,9 @@ const FILE_NAME: &str = "config.toml";
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// The environment doesn't say where the user's config directory is.
-    #[error("can't find a config directory: {variables} isn't set")]
+    #[error("can't find a config directory: set {variables}")]
     NoLocation {
-        /// The environment variables that were looked at, for the message.
+        /// The environment variables that could say where it is, for the message.
         variables: &'static str,
     },
 }
@@ -41,7 +41,7 @@ pub fn config_path() -> Result<PathBuf, ConfigError> {
     #[cfg(not(windows))]
     let (path, variables) = (
         unix_config_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir()),
-        "neither XDG_CONFIG_HOME nor HOME",
+        "XDG_CONFIG_HOME or HOME",
     );
     #[cfg(windows)]
     let (path, variables) = (windows_config_path(std::env::var_os("APPDATA")), "APPDATA");
@@ -146,6 +146,18 @@ mod tests {
     fn unix_path_text() {
         let path = unix_config_path(None, Some("/Users/me".into())).unwrap();
         assert_eq!(path.to_str(), Some("/Users/me/.config/subway/config.toml"));
+    }
+
+    /// The message for a missing config directory names what to set.
+    #[test]
+    fn no_location_message() {
+        let error = ConfigError::NoLocation {
+            variables: "XDG_CONFIG_HOME or HOME",
+        };
+        assert_eq!(
+            error.to_string(),
+            "can't find a config directory: set XDG_CONFIG_HOME or HOME"
+        );
     }
 
     /// CFG-1: the real environment gives a path in a `subway` directory. This only
