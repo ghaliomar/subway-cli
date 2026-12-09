@@ -21,6 +21,12 @@
 //!   ([`GRACE`]); anything older has left.
 //! - Every feed is searched, not just those of the station's usual routes, so trains
 //!   rerouted through the station show up too.
+//!
+//! # Stale data
+//!
+//! Each feed says when it was generated. If the MTA stops updating a feed, its
+//! predictions go stale without any error, so the board warns when the oldest feed is
+//! more than two minutes old ([`stale_minutes`], ARR-7).
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -191,6 +197,36 @@ fn first_stop_at<'t>(
         .and_then(|event| event.time)
         .or_else(|| update.departure.and_then(|event| event.time))?;
     Some((platform, direction, Timestamp::from_second(seconds).ok()?))
+}
+
+/// How old a feed can get before the board warns that times may be off (ARR-7).
+pub const STALE_AFTER: SignedDuration = SignedDuration::from_mins(2);
+
+/// How old the oldest feed is: `now` minus its header timestamp. `None` if no feed
+/// says when it was generated.
+#[must_use]
+pub fn oldest_feed_age<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedMessage>,
+    now: Timestamp,
+) -> Option<SignedDuration> {
+    feeds
+        .into_iter()
+        .filter_map(|feed| i64::try_from(feed.header.timestamp?).ok())
+        .filter_map(|seconds| Timestamp::from_second(seconds).ok())
+        .map(|generated| now.duration_since(generated))
+        .max()
+}
+
+/// How many whole minutes old the data is, if the oldest feed is more than
+/// [`STALE_AFTER`] old (ARR-7): the board then says "Data is N min old".
+#[must_use]
+pub fn stale_minutes<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedMessage>,
+    now: Timestamp,
+) -> Option<i64> {
+    oldest_feed_age(feeds, now)
+        .filter(|age| *age > STALE_AFTER)
+        .map(|age| age.as_secs() / 60)
 }
 
 #[cfg(test)]
@@ -427,6 +463,37 @@ mod tests {
         let arrivals = at_635(&feed, &filter);
         assert_eq!(arrivals.len(), 1);
         assert_eq!(arrivals[0].direction, Direction::North);
+    }
+
+    /// ARR-7: the oldest feed's age decides, and only more than two minutes is stale.
+    #[test]
+    fn staleness() {
+        let fresh = feed(Vec::new());
+        let mut older = feed(Vec::new());
+        older.header.timestamp = Some((NOW - 90).unsigned_abs());
+        let feeds = [&fresh, &older];
+        assert_eq!(
+            oldest_feed_age(feeds, at(0)),
+            Some(SignedDuration::from_secs(90))
+        );
+        assert_eq!(stale_minutes(feeds, at(0)), None);
+        assert_eq!(
+            stale_minutes(feeds, at(30)),
+            None,
+            "exactly two minutes is fine"
+        );
+        assert_eq!(stale_minutes(feeds, at(31)), Some(2));
+        assert_eq!(stale_minutes(feeds, at(269)), Some(5));
+    }
+
+    /// ARR-7: feeds without a timestamp don't count, and no feeds means no age.
+    #[test]
+    fn staleness_without_timestamps() {
+        let mut undated = feed(Vec::new());
+        undated.header.timestamp = None;
+        assert_eq!(oldest_feed_age([&undated], at(0)), None);
+        assert_eq!(oldest_feed_age(&[], at(0)), None);
+        assert_eq!(stale_minutes([&undated], at(600)), None);
     }
 
     /// ARR-6: minutes round down and never go below 0.

@@ -6,7 +6,7 @@
 
 use jiff::{SignedDuration, Timestamp};
 use prost::Message as _;
-use subway::arrivals::{Arrival, Filter, GRACE, upcoming};
+use subway::arrivals::{Arrival, Filter, GRACE, stale_minutes, upcoming};
 use subway::direction::Direction;
 use subway::gtfs_rt::FeedMessage;
 use subway::stations::complex_for_stop;
@@ -124,4 +124,17 @@ fn direction_filter() {
     let (arrivals, _) = union_sq(WINDOW, &filter);
     assert_ne!(arrivals, []);
     assert!(arrivals.iter().all(|a| a.direction == Direction::South));
+}
+
+/// ARR-7: the fixtures are fresh at their own "now", and stale five minutes later.
+/// Ported from `test_staleness`.
+#[test]
+fn staleness() {
+    let feeds = feeds();
+    let now = snapshot_now(&feeds);
+    assert_eq!(stale_minutes(&feeds, now), None);
+    assert_eq!(
+        stale_minutes(&feeds, now + SignedDuration::from_mins(5)),
+        Some(5)
+    );
 }
