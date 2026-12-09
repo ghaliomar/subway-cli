@@ -3,13 +3,14 @@
 //! A favorite is a short name for a station, optionally with some lines and one
 //! direction; see [`config`] for the file they're kept in.
 
+use super::table::{Table, badges};
 use super::target::resolve_station;
 use super::{CliError, Output};
 use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
 use crate::config::{self, Favorite};
 use crate::direction::Direction;
 use crate::render::{Style, Text};
-use crate::stations::Complex;
+use crate::stations::{self, Complex};
 
 /// Runs a `fav` subcommand.
 ///
@@ -20,9 +21,62 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
     match command {
         FavCommand::Add(args) => add(args, output),
         FavCommand::Rm(args) => remove(args, output),
-        // TODO: the next commit implements this.
-        FavCommand::List => Err(CliError::NotImplemented { command: "fav" }),
+        FavCommand::List => list(output),
     }
+}
+
+/// Lists the favorites (CLI-18), sorted by name, as a table of name, station, lines
+/// and direction, followed by the config file's path. With no favorites, says how to
+/// add one.
+///
+/// # Errors
+///
+/// [`CliError::Config`] if the config file can't be found or read, and
+/// [`CliError::Output`].
+pub fn list(output: &mut Output) -> Result<(), CliError> {
+    let path = config::config_path()?;
+    let favorites = config::load_favorites(&path)?;
+    if favorites.is_empty() {
+        let mut hint = Text::from("No favorites yet. Add one with ");
+        hint.push("subway fav add home bedford av", Style::new().bold())
+            .push(".", Style::new());
+        output.stdout.wrapped(&hint)?;
+        return Ok(());
+    }
+    let mut table = Table::new(["Name", "Station", "Lines", "Direction"]);
+    for (name, favorite) in &favorites {
+        let station = if favorite.name.is_empty() {
+            &favorite.station
+        } else {
+            &favorite.name
+        };
+        let lines = if favorite.lines.is_empty() {
+            Text::from("all")
+        } else {
+            badges(&favorite.lines)
+        };
+        // A favorite written by hand may name its station rather than give a stop
+        // ID; its signs aren't looked up, as in the Python version.
+        let direction = favorite.direction.map_or_else(
+            || "both".to_owned(),
+            |direction| {
+                let station = stations::complex_for_stop(&favorite.station);
+                direction_label(station, direction, &favorite.lines)
+            },
+        );
+        table.push(vec![
+            Text::from(name.as_str()),
+            Text::from(station.as_str()),
+            lines,
+            Text::from(direction),
+        ]);
+    }
+    for line in table.lines() {
+        output.stdout.line(&line)?;
+    }
+    let path = Text::styled(path.display().to_string(), Style::new().dimmed());
+    output.stdout.line(&path)?;
+    Ok(())
 }
 
 /// Removes a favorite, named in any case (CLI-17), and says so.

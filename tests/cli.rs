@@ -379,6 +379,113 @@ fn fav_rm() {
         .stderr("No favorite named Work.\n");
 }
 
+/// CLI-18: with no favorites, `fav list` says how to add one.
+#[test]
+fn fav_list_empty() {
+    subway(&["fav", "list"])
+        .success()
+        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n")
+        .stderr("");
+}
+
+/// CLI-18: `fav list` shows each favorite's station, lines and direction, sorted by
+/// name, then the config file's path.
+#[test]
+fn fav_list() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["fav", "add", "work", "union", "sq", "-l", "4,5,6"][..],
+        &["fav", "add", "home", "bedford", "av", "-d", "up"],
+        &["fav", "add", "odd", "union", "sq", "-l", "7", "-d", "down"],
+    ] {
+        sandbox.run(args).success();
+    }
+    let expected = format!(
+        "\
+Name  Station         Lines        Direction
+home  Bedford Av      all          ↑ Manhattan
+odd   14 St-Union Sq   7           ↓ Southbound
+work  14 St-Union Sq   4   5   6   both
+{}
+",
+        sandbox.config_path().display()
+    );
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(expected)
+        .stderr("");
+}
+
+/// CLI-18, CFG-2: a favorite written by hand shows its station as written.
+#[test]
+fn fav_list_hand_written() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "[favorites.Gym]\nstation = \"bedford av\"\ndirection = \"uptown\"\n",
+    )
+    .unwrap();
+    let expected = format!(
+        "\
+Name  Station     Lines  Direction
+gym   bedford av  all    ↑ Northbound
+{}
+",
+        path.display()
+    );
+    sandbox.run(&["fav", "list"]).success().stdout(expected);
+}
+
+/// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite. Ported
+/// from `test_favorites_flow`, except for the boards, which `show` can't draw yet.
+#[test]
+fn favorites_flow() {
+    let sandbox = Sandbox::new();
+    sandbox.run(&["fav", "list"]).success();
+    sandbox
+        .run(&["fav", "add", "home", "union", "sq", "-l", "L"])
+        .success();
+    // TODO(M6 part 2): check that the board leaves out the 4 train (Woodlawn), and
+    // shows it with `-l 4`.
+    sandbox.run(&["home"]).code(1).stderr(SHOW_NOT_DONE);
+    sandbox
+        .run(&["home", "-l", "4"])
+        .code(1)
+        .stderr(SHOW_NOT_DONE);
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(contains("home"));
+    sandbox.run(&["fav", "rm", "home"]).success();
+    sandbox.run(&["fav", "rm", "home"]).code(1);
+}
+
+/// CLI-8, CLI-16, CLI-18: a favorite's direction is saved, labeled and listed. Ported
+/// from `test_favorite_with_direction`, except for the boards.
+#[test]
+fn favorite_with_direction() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
+        .success()
+        .stdout(contains("↓ Brooklyn"));
+    // TODO(M6 part 2): check that each board shows the right directions.
+    for args in [
+        &["work"][..],
+        &["work", "-d", "up"],
+        &["work", "-d", "both"],
+    ] {
+        sandbox.run(args).code(1).stderr(SHOW_NOT_DONE);
+    }
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(contains("↓ Brooklyn"));
+}
+
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command
 /// that takes one. Ported from `test_bad_direction`.
 #[test]
