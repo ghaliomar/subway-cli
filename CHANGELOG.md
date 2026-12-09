@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0, minor
+versions may change the command-line interface.
+
+## [Unreleased]
+
+### Added
+
+- `subway --version` and `subway --help`. The rest of the tool is being ported
+  from an earlier Python version.
