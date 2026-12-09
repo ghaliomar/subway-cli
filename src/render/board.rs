@@ -38,8 +38,9 @@
 
 use std::collections::HashSet;
 
-use super::alerts::yellow;
+use super::alerts::{alert_line, yellow};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
+use crate::alerts::Relevant;
 use crate::arrivals::Arrival;
 use crate::direction::Direction;
 use crate::stations::Complex;
@@ -70,6 +71,10 @@ const ROW_INDENT: usize = 2;
 
 /// The gap between a row's badge and its destination (BRD-4).
 const BADGE_GAP: usize = 2;
+
+/// The most alerts under the board (BRD-8). The board is about trains; the rest are a
+/// `subway alerts` away, and the board says how many there are.
+const MAX_ALERTS: usize = 4;
 
 /// What a departure board shows: the station and its trains, and what the rider asked
 /// for. [`draw`](Board::draw) lays it out for a terminal width.
@@ -107,6 +112,8 @@ const BADGE_GAP: usize = 2;
 ///     window_minutes: 30,
 ///     stale_minutes: None,
 ///     failures: &[],
+///     alerts: None,
+///     hint: "subway alerts bedford av",
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -145,6 +152,16 @@ pub struct Board<'a> {
     /// `1 2 3 4 5 6 7 S (timed out)` or `service alerts (no connection)`. Each gets a
     /// warning: "Couldn't load …".
     pub failures: &'a [String],
+    /// The service alerts for the station and lines on the board
+    /// ([`relevant`](crate::alerts::relevant) to the station's stops, the direction,
+    /// and the routes [`board_routes`](crate::alerts::board_routes) gives for these
+    /// lines and arrivals), or `None` to leave them out: with
+    /// `--no-alerts`, or when they couldn't be loaded (a [failure](Board::failures)).
+    /// The direction headings are flagged with ⚠ from them too.
+    pub alerts: Option<&'a Relevant<'a>>,
+    /// The command that lists all the alerts for this board, such as `subway alerts
+    /// union sq -l L`, for the line that says how many more there are.
+    pub hint: &'a str,
 }
 
 /// One direction's part of the board, before layout.
@@ -169,7 +186,7 @@ struct Columns {
 
 impl Board<'_> {
     /// The board laid out for a terminal `width` columns wide, as lines to print in
-    /// order (BRD-1 to BRD-7).
+    /// order (BRD-1 to BRD-8).
     ///
     /// No line is wider than `width`, down to about 40 columns: long headings wrap,
     /// destinations are cut, and rows show fewer times.
@@ -206,6 +223,37 @@ impl Board<'_> {
             }
         }
         lines.extend(self.warnings(width));
+        if let Some(alerts) = self.alerts {
+            let block = self.alerts_block(alerts, width);
+            if !block.is_empty() {
+                lines.push(Text::new());
+                lines.extend(block);
+            }
+        }
+        lines
+    }
+
+    /// The alerts under the board (BRD-8): up to [`MAX_ALERTS`] of those at the station
+    /// and line-wide, urgent ones first, then how many more there are and where to see
+    /// them. Empty if there are none at all.
+    fn alerts_block(&self, alerts: &Relevant, width: usize) -> Vec<Text> {
+        let candidates = alerts.board_alerts();
+        let shown = candidates.len().min(MAX_ALERTS);
+        let mut lines: Vec<Text> = candidates[..shown]
+            .iter()
+            .flat_map(|alert| alert_line(alert, self.now, width))
+            .collect();
+        let more = candidates.len() - shown + alerts.elsewhere.len();
+        if more > 0 {
+            let plural = if more == 1 { "" } else { "s" };
+            let mut text = format!("+ {more} more alert{plural} on these lines");
+            if !self.hint.is_empty() {
+                text = format!("{text} · {}", self.hint);
+            }
+            let dim = Style::new().dimmed();
+            let indent = Text::styled("  ", dim);
+            lines.extend(wrap_hanging(&indent, &Text::styled(text, dim), width, None));
+        }
         lines
     }
 
@@ -313,14 +361,22 @@ impl Board<'_> {
         lines
     }
 
-    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5).
+    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5). The
+    /// heading ends with a yellow ⚠ if an alert changes service at the station in that
+    /// direction now.
     fn section(&self, section: &Section, columns: Columns, width: usize) -> Vec<Text> {
         let bold = Style::new().bold();
         let arrow = match section.direction {
             Direction::North => "↑ ",
             Direction::South => "↓ ",
         };
-        let heading = Text::styled(section.labels.join(" · "), bold);
+        let mut heading = Text::styled(section.labels.join(" · "), bold);
+        let flagged = self
+            .alerts
+            .is_some_and(|alerts| alerts.flagged_directions.contains(&section.direction));
+        if flagged {
+            heading.push(" ⚠", yellow().bold());
+        }
         let mut lines = wrap_hanging(&Text::styled(arrow, bold), &heading, width, None);
         if section.arrivals.is_empty() {
             lines.push(Text::styled(
@@ -444,6 +500,7 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::*;
+    use crate::alerts::{Alert, Period, Scope};
     use crate::stations::complex_for_stop;
 
     /// The Python tests' "now": 2026-11-14 08:00 in New York.
@@ -486,6 +543,8 @@ mod tests {
             window_minutes: 30,
             stale_minutes: None,
             failures: &[],
+            alerts: None,
+            hint: "",
         }
     }
 
@@ -800,5 +859,139 @@ mod tests {
                 "⚠ Data is 3 min old; times may be off",
             ]
         );
+    }
+
+    /// An alert of `kind` with `header` on the 6, under way since an hour ago, and with
+    /// a stop if `stop_id` is given: the Python tests' `alert()`.
+    fn alert(kind: &str, header: &str, stop_id: Option<&str>) -> Alert {
+        Alert {
+            id: "id".to_owned(),
+            kind: kind.to_owned(),
+            header: header.to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: vec![Period {
+                start: now() - SignedDuration::from_hours(1),
+                end: None,
+            }],
+            lead: SignedDuration::from_hours(1),
+            scopes: vec![Scope {
+                route: Some("6".to_owned()),
+                stop_id: stop_id.map(str::to_owned),
+                direction: None,
+            }],
+        }
+    }
+
+    /// BRD-3, BRD-8: a flagged direction's heading ends with ⚠, urgent alerts come
+    /// first, alerts elsewhere aren't shown but are counted, with the hint. From the
+    /// Python `test_board_with_alerts`.
+    #[test]
+    fn board_with_alerts() {
+        let arrivals = [
+            train("6", Direction::North, "Pelham Bay Park", 3, "626"),
+            train("6", Direction::South, "Brooklyn Bridge", 4, "626"),
+        ];
+        let here = alert(
+            "Planned - Stops Skipped",
+            "Downtown [4][5][6] skip 86 St",
+            Some("626"),
+        );
+        let delays: Vec<Alert> = (0..2)
+            .map(|i| alert("Delays", &format!("Delay {i}"), None))
+            .collect();
+        let far = alert("Planned - Reroute", "far away", Some("601"));
+        let relevant = Relevant {
+            here: vec![&here],
+            line: delays.iter().collect(),
+            elsewhere: vec![&far],
+            flagged_directions: HashSet::from([Direction::South]),
+        };
+        let mut lex = board("626", &arrivals);
+        lex.alerts = Some(&relevant);
+        lex.hint = "subway alerts 86 st lex";
+        let lines = lex.draw(80);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Uptown & The Bronx",
+                "   6   Pelham Bay Park   3",
+                "",
+                "↓ Downtown & Brooklyn ⚠",
+                "   6   Brooklyn Bridge   4",
+                "",
+                "⚠ Delays    Delay 0",
+                "⚠ Delays    Delay 1",
+                "• Planned   Downtown  4   5   6  skip 86 St",
+                "  + 1 more alert on these lines · subway alerts 86 st lex",
+            ]
+        );
+        let flag = lines[4].spans().last().unwrap();
+        assert_eq!(flag.text(), " ⚠");
+        assert_eq!(flag.style(), yellow().bold());
+        // The count is dim.
+        assert_eq!(lines[10].spans().len(), 1);
+        assert_eq!(lines[10].spans()[0].style(), Style::new().dimmed());
+    }
+
+    /// BRD-8: at most four alerts, and the count says how many more there are. From the
+    /// Python `test_board_alerts_are_capped`.
+    #[test]
+    fn board_alerts_are_capped() {
+        let delays: Vec<Alert> = (0..6)
+            .map(|i| alert("Delays", &format!("Delay {i}"), None))
+            .collect();
+        let relevant = Relevant {
+            line: delays.iter().collect(),
+            ..Relevant::default()
+        };
+        let mut lex = board("626", &[]);
+        lex.alerts = Some(&relevant);
+        let lines = plain(&lex, 80);
+        assert_eq!(
+            lines[lines.len() - 5..],
+            [
+                "⚠ Delays    Delay 0",
+                "⚠ Delays    Delay 1",
+                "⚠ Delays    Delay 2",
+                "⚠ Delays    Delay 3",
+                "  + 2 more alerts on these lines",
+            ]
+        );
+    }
+
+    /// BRD-8: with nothing to show, there's no alerts block at all, not even the blank
+    /// line; with only alerts elsewhere, just the count. A count too long for the line
+    /// wraps under its text.
+    #[test]
+    fn alerts_block_only_when_needed() {
+        let none = Relevant::default();
+        let mut lex = board("626", &[]);
+        lex.alerts = Some(&none);
+        assert_eq!(plain(&lex, 80), plain(&board("626", &[]), 80));
+
+        let far = alert("Planned - Reroute", "far away", Some("601"));
+        let elsewhere = Relevant {
+            elsewhere: vec![&far],
+            ..Relevant::default()
+        };
+        lex.alerts = Some(&elsewhere);
+        lex.hint = "subway alerts lexington av/59 st -l 4,5,6 -d downtown";
+        let lines = plain(&lex, 50);
+        assert_eq!(
+            lines[lines.len() - 3..],
+            [
+                "",
+                "  + 1 more alert on these lines · subway alerts",
+                "  lexington av/59 st -l 4,5,6 -d downtown",
+            ]
+        );
+    }
+
+    /// BRD-3: without alerts, nothing is flagged.
+    #[test]
+    fn no_flags_without_alerts() {
+        let lines = plain(&board("626", &[]), 80);
+        assert!(lines.iter().all(|line| !line.contains('⚠')), "{lines:?}");
     }
 }
