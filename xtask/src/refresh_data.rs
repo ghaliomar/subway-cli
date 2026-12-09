@@ -108,16 +108,11 @@ pub fn run(from: Option<&Path>) -> anyhow::Result<()> {
 
 /// Downloads `url` over HTTPS.
 ///
-/// TLS is rustls with the `ring` crypto provider, which builds with just a C compiler on
-/// every release target, and certificates are checked by the operating system's own
-/// verifier, so no root certificate list is bundled.
+/// TLS is set up as in the `subway` binary: rustls with the aws-lc-rs crypto provider,
+/// and certificates checked by the operating system's own verifier, so no root
+/// certificate list is bundled.
 fn download(url: &str) -> anyhow::Result<Vec<u8>> {
-    #[expect(
-        deprecated,
-        reason = "rustls deprecates ring only for lacking post-quantum key exchange, \
-                  which protects nothing here: the data is public"
-    )]
-    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
