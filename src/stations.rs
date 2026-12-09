@@ -16,6 +16,25 @@
 //! The data is the MTA's "Subway Stations" dataset, compiled into the binary from
 //! `data/stations.csv`.
 //!
+//! # Finding a station
+//!
+//! Users type station names loosely: "14th street union sq", "bedfrod av", "86 st
+//! lex". The MTA's names are abbreviated and punctuated ("14 St-Union Sq", "Bedford
+//! Av"), and one name often belongs to several stations: there are six 86 Sts, on
+//! different lines. So finding a station takes three steps:
+//!
+//! - [`normalize`] reduces queries and names to the same lowercase, abbreviated words,
+//!   so that "14th Street" and "14 St" compare equal.
+//! - [`search`] scores every complex by how well the query's words match the words of
+//!   its name, and of its line names, routes and borough. It accepts prefixes ("lex")
+//!   and tolerates typos.
+//! - [`resolve`] decides what the user meant. A stop ID names its complex directly.
+//!   Otherwise the best search results are either one clear match, or several
+//!   near-equal ones for the user to choose between ([`Resolution`]).
+//!
+//! Scoring reproduces the Python version of this tool exactly, so a query finds the
+//! same stations in both.
+//!
 //! # Directions
 //!
 //! Every subway track has a **railroad direction**, north or south ([`Direction`]).
@@ -270,6 +289,50 @@ pub fn search(query: &str) -> Vec<Match> {
     matches.truncate(MAX_RESULTS);
     matches.retain(|m| m.score >= MIN_SCORE);
     matches
+}
+
+/// How far under the best score a result can be and still count as a tie in
+/// [`resolve`] (STN-8). Scores this close mean the query doesn't really prefer one
+/// station, so the user is asked to choose rather than shown the wrong board.
+const TIE_MARGIN: f64 = 1.0;
+
+/// What a query names: one complex, several, or none (STN-8).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolution {
+    /// Nothing matched.
+    NotFound,
+    /// The query names this complex.
+    Found(&'static Complex),
+    /// The query fits several complexes about equally well, such as "86 st", which
+    /// is a station on six different lines. Best match first.
+    Ambiguous(Vec<&'static Complex>),
+}
+
+/// Finds the complex a user means: by stop ID ("635", "l08") or by name ("union sq",
+/// "86 st lex") (STN-8).
+///
+/// A query that is a platform's stop ID, ignoring case and surrounding spaces, names
+/// that platform's complex. Otherwise the query is [searched](search) for, and every
+/// result within one point of the best score is a candidate.
+#[must_use]
+pub fn resolve(query: &str) -> Resolution {
+    if let Some(complex) = complex_for_stop(query.trim()) {
+        return Resolution::Found(complex);
+    }
+    let results = search(query);
+    let Some(best) = results.first().map(|m| m.score) else {
+        return Resolution::NotFound;
+    };
+    let mut candidates: Vec<&'static Complex> = results
+        .iter()
+        .filter(|m| m.score >= best - TIE_MARGIN)
+        .map(|m| m.complex)
+        .collect();
+    if candidates.len() == 1 {
+        Resolution::Found(candidates.remove(0))
+    } else {
+        Resolution::Ambiguous(candidates)
+    }
 }
 
 /// The mean of [`word_score`] over the query's words.
@@ -777,6 +840,78 @@ mod tests {
             assert!(results.iter().all(|m| m.score >= MIN_SCORE), "{query}");
         }
         assert_eq!(search("st").len(), MAX_RESULTS);
+    }
+
+    /// The complex a query resolves to, failing the test unless there's exactly one.
+    fn only(query: &str) -> &'static Complex {
+        match resolve(query) {
+            Resolution::Found(complex) => complex,
+            other => panic!("{query:?} resolved to {other:?}"),
+        }
+    }
+
+    /// The number of complexes an ambiguous query fits.
+    fn ambiguous_count(query: &str) -> usize {
+        match resolve(query) {
+            Resolution::Ambiguous(complexes) => complexes.len(),
+            other => panic!("{query:?} resolved to {other:?}"),
+        }
+    }
+
+    /// STN-8: names (with typos, ordinals, abbreviations and line or route hints) and
+    /// stop IDs that name exactly one complex. Ported from `test_resolves_to_one`;
+    /// "union square" comes from `test_complex_groups_platforms`.
+    #[test]
+    fn resolves_to_one() {
+        for (query, stop_id) in [
+            ("union square", "635"),
+            ("14th street union sq", "635"),
+            ("bedford av", "L08"),
+            ("bedfrod av", "L08"),
+            ("L08", "L08"),
+            ("l08", "L08"),
+            ("86 st lex", "626"),
+            ("86 st 6", "626"),
+            ("86 st second av", "Q04"),
+            ("times square", "127"),
+            ("smith 9", "F22"),
+        ] {
+            assert!(only(query).has_stop(stop_id), "{query:?}");
+        }
+    }
+
+    /// STN-8: a stop ID is trimmed before it's looked up.
+    #[test]
+    fn stop_id_is_trimmed() {
+        assert_eq!(only("  r20 ").first_stop_id(), "R20");
+    }
+
+    /// STN-8: names shared by several stations are ambiguous. Ported from
+    /// `test_ambiguous`.
+    #[test]
+    fn ambiguous() {
+        assert_eq!(ambiguous_count("86 st"), 6);
+        assert_eq!(ambiguous_count("7 av"), 3);
+        assert_eq!(ambiguous_count("bedford"), 4);
+    }
+
+    /// STN-8: ambiguous candidates are within one point of the best score, best first.
+    #[test]
+    fn ambiguous_within_one_point() {
+        // "14 st": two complexes have a platform named 14 St and score 105 (one is
+        // called 8 Av after its other platform); 14 St-Union Sq scores only 100.
+        let Resolution::Ambiguous(complexes) = resolve("14 st") else {
+            panic!("14 st should be ambiguous");
+        };
+        let names: Vec<&str> = complexes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["8 Av", "14 St"]);
+    }
+
+    /// STN-8: no search results means no match. Ported from `test_no_match`.
+    #[test]
+    fn no_match() {
+        assert_eq!(resolve("xyzzy"), Resolution::NotFound);
+        assert_eq!(resolve(""), Resolution::NotFound);
     }
 
     /// STN-4: the cases from the Python `test_normalize`.
