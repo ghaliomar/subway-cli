@@ -29,12 +29,12 @@ enum Command {
     RefreshData {
         /// Read this GTFS zip instead of downloading the current one.
         #[arg(long, value_name = "ZIP")]
-        from: PathBuf,
+        from: Option<PathBuf>,
     },
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::RefreshData { from } => refresh_data::run(&from),
+        Command::RefreshData { from } => refresh_data::run(from.as_deref()),
     }
 }

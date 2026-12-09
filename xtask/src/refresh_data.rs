@@ -14,11 +14,19 @@
 //!
 //! Both files are sorted, tab-separated tables with a short header, so a refresh shows
 //! up as a readable diff.
+//!
+//! The source is the MTA's *regular* subway GTFS, not the *supplemented* one. The
+//! supplemented feed adds the next week's service changes and is republished hourly, so
+//! it would churn the tables with temporary shapes. It also gives some shapes two
+//! headsigns, and against saved realtime feeds it matched no more trips than the regular
+//! feed.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 
@@ -49,13 +57,30 @@ const STOPS: TableFile = TableFile {
     columns: ["stop_id", "stop_name"],
 };
 
+/// The MTA's regular subway GTFS schedule. It's listed as "Regular GTFS" under "Static
+/// GTFS data", "Subways", at <https://www.mta.info/developers>, and updated a few times a
+/// year. No API key is needed.
+const STATIC_GTFS_URL: &str = "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip";
+
+/// How long the download may take in all. The zip is about 6 MB.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The largest download accepted, well above the zip's size, so a wrong URL can't
+/// fill memory.
+const DOWNLOAD_LIMIT: u64 = 100 * 1024 * 1024;
+
 /// How many added, removed or changed entries the summary lists by name.
 const SUMMARY_EXAMPLES: usize = 10;
 
-/// Runs the command on a static GTFS zip file.
-pub fn run(zip_path: &Path) -> anyhow::Result<()> {
-    let zip =
-        std::fs::read(zip_path).with_context(|| format!("couldn't read {}", zip_path.display()))?;
+/// Runs the command: on the zip file at `from` if given, otherwise on the current
+/// schedule, downloaded.
+pub fn run(from: Option<&Path>) -> anyhow::Result<()> {
+    let zip = if let Some(path) = from {
+        std::fs::read(path).with_context(|| format!("couldn't read {}", path.display()))?
+    } else {
+        println!("Downloading {STATIC_GTFS_URL}");
+        download(STATIC_GTFS_URL).with_context(|| format!("couldn't download {STATIC_GTFS_URL}"))?
+    };
     let gtfs = StaticGtfs::from_zip(&zip)?;
     let root = repo_root();
 
@@ -79,6 +104,36 @@ pub fn run(zip_path: &Path) -> anyhow::Result<()> {
         println!("warning: {warning}");
     }
     Ok(())
+}
+
+/// Downloads `url` over HTTPS.
+///
+/// TLS is rustls with the `ring` crypto provider, which builds with just a C compiler on
+/// every release target, and certificates are checked by the operating system's own
+/// verifier, so no root certificate list is bundled.
+fn download(url: &str) -> anyhow::Result<Vec<u8>> {
+    #[expect(
+        deprecated,
+        reason = "rustls deprecates ring only for lacking post-quantum key exchange, \
+                  which protects nothing here: the data is public"
+    )]
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(crypto)
+        .build();
+    let agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .build()
+        .new_agent();
+    let mut response = agent.get(url).call()?;
+    Ok(response
+        .body_mut()
+        .with_config()
+        .limit(DOWNLOAD_LIMIT)
+        .read_to_vec()?)
 }
 
 /// The repository's root directory: the parent of this crate's.
