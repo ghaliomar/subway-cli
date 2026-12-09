@@ -3,10 +3,14 @@
 //! Each route is drawn the way it appears on signs: its name, bold, in the line's
 //! official color (BRD-9). Routes that share a trunk line share its color, so the 4, 5
 //! and 6 are all green. An express adds a diamond, ` 6◆ `, as on the MTA's maps.
+//!
+//! Alert text names routes in brackets, `[4][5][6]`; [`route_text`] draws those as
+//! badges too.
 
 use anstyle::{Color, RgbColor};
 
-use super::{Span, Style};
+use super::{Span, Style, Text};
+use crate::arrivals::route_name;
 
 /// White text, for badges on dark colors.
 const WHITE: RgbColor = RgbColor(0xFF, 0xFF, 0xFF);
@@ -99,6 +103,69 @@ pub fn badge(route: &str, express: bool) -> Span {
     Span::atomic(format!(" {route}{diamond} "), badge_style(route))
 }
 
+/// Alert text with its route tokens drawn as badges (ALR-LINE).
+///
+/// The MTA writes routes in alert text as `[4]`, and the 6 express as `[6X]`. Each
+/// token naming a [known route](is_known_route) becomes its [`badge`], with feed IDs
+/// mapped as on the board ([`route_name`]); any other token, such as `[foo]`, stays as
+/// written. Adjacent badges are separated by one space, so `[4][5][6]` reads
+/// ` 4   5   6 `.
+///
+/// The rest of the text is in `style`. Its effects (dim, say) apply to the badges too,
+/// on top of their own, so a dimmed alert has dimmed badges; the badges keep their
+/// colors.
+///
+/// ```
+/// use subway::render::{route_text, Style};
+///
+/// let text = route_text("Downtown [4][5][6X] skip [foo]", Style::new());
+/// assert_eq!(text.plain(), "Downtown  4   5   6◆  skip [foo]");
+/// ```
+#[must_use]
+pub fn route_text(text: &str, style: Style) -> Text {
+    let mut out = Text::new();
+    let mut last_was_badge = false;
+    let mut rest = text;
+    while let Some((before, token, after)) = next_token(rest) {
+        if !before.is_empty() {
+            out.push(before, style);
+            last_was_badge = false;
+        }
+        let (route, express) = route_name(token);
+        if is_known_route(route) {
+            if last_was_badge {
+                out.push(" ", style);
+            }
+            let badge = badge(route, express);
+            let effects = badge.style().get_effects() | style.get_effects();
+            out.push_span(Span::atomic(badge.text(), badge.style().effects(effects)));
+            last_was_badge = true;
+        } else {
+            out.push(format!("[{token}]"), style);
+            last_was_badge = false;
+        }
+        rest = after;
+    }
+    out.push(rest, style);
+    out
+}
+
+/// Splits `text` around its first `[token]`: the text before it, the token without
+/// brackets, and the text after it. A token is everything up to the next `]`, and
+/// can't be empty: `[]` isn't one.
+fn next_token(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    loop {
+        let open = from + text[from..].find('[')?;
+        let len = text[open + 1..].find(']')?;
+        if len > 0 {
+            let close = open + 1 + len;
+            return Some((&text[..open], &text[open + 1..close], &text[close + 1..]));
+        }
+        from = open + 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +232,85 @@ mod tests {
         assert_eq!(background(&span).as_deref(), Some("#808183"));
         assert_eq!(foreground(&span).as_deref(), Some("#FFFFFF"));
         assert!(!is_known_route("T"));
+    }
+
+    /// The texts of `text`'s atomic spans: its badges.
+    fn badges(text: &Text) -> Vec<&str> {
+        text.spans()
+            .iter()
+            .filter(|span| span.is_atomic())
+            .map(Span::text)
+            .collect()
+    }
+
+    /// ALR-LINE, BRD-9: route tokens become padded badges, `[6X]` an express badge,
+    /// adjacent badges are one space apart, and unknown tokens stay as written. From
+    /// the Python `test_route_text_draws_padded_badges`.
+    #[test]
+    fn route_text_draws_padded_badges() {
+        let text = route_text(
+            "Downtown [4][5][6] skip 86 St; [6X] runs express; [foo] stays",
+            Style::new(),
+        );
+        assert_eq!(
+            text.plain(),
+            "Downtown  4   5   6  skip 86 St;  6◆  runs express; [foo] stays"
+        );
+        // The padding is inside the colored badge.
+        assert_eq!(badges(&text), [" 4 ", " 5 ", " 6 ", " 6◆ "]);
+    }
+
+    /// ALR-LINE: feed route IDs are mapped as on the board.
+    #[test]
+    fn route_text_maps_feed_ids() {
+        let text = route_text("[GS] and [SI] and [FX]", Style::new());
+        assert_eq!(badges(&text), [" S ", " SIR ", " F◆ "]);
+    }
+
+    /// ALR-LINE: the text's style covers the plain parts, and its effects reach the
+    /// badges without changing their colors.
+    #[test]
+    fn route_text_style() {
+        let dim = Style::new().dimmed();
+        let text = route_text("No [7] at [x]", dim);
+        let spans = text.spans();
+        assert_eq!(spans[0], Span::new("No ", dim));
+        assert_eq!(spans[2], Span::new(" at [x]", dim));
+        let badge_style = spans[1].style();
+        assert!(badge_style.get_effects().contains(anstyle::Effects::BOLD));
+        assert!(badge_style.get_effects().contains(anstyle::Effects::DIMMED));
+        assert_eq!(
+            badge_style.get_bg_color(),
+            badge("7", false).style().get_bg_color()
+        );
+        assert_eq!(
+            route_text("No [7]", Style::new()).spans()[1],
+            badge("7", false)
+        );
+    }
+
+    /// ALR-LINE: brackets that aren't tokens are left alone.
+    #[test]
+    fn route_text_odd_brackets() {
+        for (input, expected) in [
+            ("", ""),
+            ("no tokens", "no tokens"),
+            ("[]", "[]"),
+            ("[] [4]", "[]  4 "),
+            ("[4", "[4"),
+            ("4]", "4]"),
+            ("[[4]", "[[4]"),
+            ("[4]]", " 4 ]"),
+            ("[4] [5]", " 4   5 "),
+            ("[4],[5]", " 4 , 5 "),
+            ("[ 4 ]", "[ 4 ]"),
+            ("[foo][4]", "[foo] 4 "),
+        ] {
+            assert_eq!(
+                route_text(input, Style::new()).plain(),
+                expected,
+                "{input:?}"
+            );
+        }
     }
 }

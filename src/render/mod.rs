@@ -11,5 +11,5 @@ mod badge;
 mod styled;
 
 pub use anstyle::Style;
-pub use badge::{badge, is_known_route};
+pub use badge::{badge, is_known_route, route_text};
 pub use styled::{Span, Text, display_width};
