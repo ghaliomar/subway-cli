@@ -1,0 +1,1553 @@
+//! Service alerts: delays, planned work and station notices from the MTA.
+//!
+//! # The feed
+//!
+//! The MTA publishes subway alerts as GTFS-realtime with its own extensions, which
+//! carry the alert's type ("Delays", "Planned - Stops Skipped") and a human-readable
+//! "when" for planned work. Those extensions aren't in the standard protobuf
+//! definitions, so the JSON flavor of the feed is read instead ([`URL`], [`parse`]).
+//!
+//! Each [`Alert`] applies to one or more [scopes](Scope): a route, a stop, a direction,
+//! or a combination, such as "the 6 at 86 St, downtown".
+//!
+//! # Kinds
+//!
+//! The type sorts alerts into three classes ([`Alert::urgent`],
+//! [`Alert::affects_service`]):
+//!
+//! - **Urgent:** something is wrong right now: delays, suspensions, missing data.
+//! - **Planned and informational:** planned work, reduced or extra service, station
+//!   notices, boarding changes. Worth knowing, not alarming.
+//! - **Not about service:** station notices, boarding changes and extra service don't
+//!   change which trains a rider can catch.
+//!
+//! # When an alert shows
+//!
+//! An alert has active periods. It shows while one of them is under way, and also a
+//! little before one starts, if the MTA asks for that lead time; planned weekend work,
+//! say, can be announced on Friday afternoon ([`Alert::visible`]).
+//!
+//! # Groups
+//!
+//! For a station, [`relevant`] sorts the alerts on the lines a rider is looking at into
+//! three groups ([`Relevant`]):
+//!
+//! - **here:** the alert names one of the station's stops;
+//! - **line:** it covers a whole route, with no particular stop;
+//! - **elsewhere:** it names other stops on those routes, such as planned work further
+//!   down the line.
+//!
+//! When an alert here changes service and is under way, the board marks the affected
+//! direction's heading with ⚠ ([`Relevant::flagged_directions`]), so a rider sees at a
+//! glance that something is off for their train. A stair closure doesn't flag anything;
+//! skipped stops do.
+//!
+//! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
+//!
+//! # Refreshing
+//!
+//! Alerts change slowly. In watch mode the board refreshes every half minute or so,
+//! but [`AlertCache`] refetches alerts at most every [`REFRESH_EVERY`], and keeps the
+//! last good copy when a fetch fails.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::arrivals::{Arrival, route_name};
+use crate::direction::Direction;
+use crate::feeds::{self, FetchError};
+
+/// The JSON flavor of the MTA's subway alerts feed (ALR-1). No API key is needed.
+pub const URL: &str =
+    "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json";
+
+/// One thing an alert applies to: a route, a stop, a direction, or a combination
+/// (ALR-2). `None` means "any".
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Scope {
+    /// The route, as riders name it ([`route_name`]): `6`, not `6X`.
+    pub route: Option<String>,
+    /// The stop ID of a platform, such as `626`.
+    pub stop_id: Option<String>,
+    /// The railroad direction.
+    pub direction: Option<Direction>,
+}
+
+/// A time span when an alert applies (ALR-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    /// When it starts: [`Timestamp::MIN`] if the feed gives no start.
+    pub start: Timestamp,
+    /// When it ends, or `None` if it's open-ended.
+    pub end: Option<Timestamp>,
+}
+
+/// A service alert (ALR-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    /// The feed's ID for the alert.
+    pub id: String,
+    /// The MTA's alert type, such as "Delays" or "Planned - Stops Skipped".
+    pub kind: String,
+    /// The one-line summary.
+    pub header: String,
+    /// The details, as paragraphs separated by `\n`; often empty.
+    pub description: String,
+    /// When it applies, in words, such as "Weekends, 9:45 PM Fri to 5 AM Mon"; mostly
+    /// for planned work, and often empty.
+    pub when: String,
+    /// When it applies. No periods means always.
+    pub periods: Vec<Period>,
+    /// How long before a period starts the MTA suggests showing the alert.
+    pub lead: SignedDuration,
+    /// What it applies to, without duplicates, in feed order.
+    pub scopes: Vec<Scope>,
+}
+
+/// The longest kind label ([`Alert::label`]), in characters: the width of the label
+/// column in alert lists.
+pub const LABEL_WIDTH: usize = 9;
+
+/// Kinds that are informational rather than "something is wrong", even though they
+/// aren't planned work (ALR-3).
+const INFO_KINDS: [&str; 4] = [
+    "Station Notice",
+    "Boarding Change",
+    "Extra Service",
+    "Reduced Service",
+];
+
+/// Kinds that don't change which trains a rider can catch (ALR-3), so they never flag
+/// a direction with ⚠.
+const NON_SERVICE_KINDS: [&str; 3] = ["Station Notice", "Boarding Change", "Extra Service"];
+
+/// Short labels for kinds whose names don't fit the label column (ALR-3).
+const SHORT_LABELS: [(&str, &str); 9] = [
+    ("Delays", "Delays"),
+    ("Expect Delays", "Delays"),
+    ("Information Outage", "No data"),
+    ("Station Notice", "Notice"),
+    ("Boarding Change", "Boarding"),
+    ("Reduced Service", "Reduced"),
+    ("Extra Service", "Extra"),
+    ("Suspended", "Suspended"),
+    ("Part Suspended", "Suspended"),
+];
+
+impl Alert {
+    /// Whether something is wrong right now, as opposed to planned work or information
+    /// (ALR-3). Urgent alerts come first in every list.
+    #[must_use]
+    pub fn urgent(&self) -> bool {
+        !self.kind.starts_with("Planned") && !INFO_KINDS.contains(&self.kind.as_str())
+    }
+
+    /// Whether the alert can change which trains a rider can catch (ALR-3). Station
+    /// notices, boarding changes and extra service don't.
+    #[must_use]
+    pub fn affects_service(&self) -> bool {
+        !NON_SERVICE_KINDS.contains(&self.kind.as_str())
+    }
+
+    /// A short label for the kind, at most [`LABEL_WIDTH`] characters (ALR-3): "Planned"
+    /// for all planned work, "Delays", "No data", and so on.
+    ///
+    /// ```
+    /// # use subway::alerts::Alert;
+    /// # let alert = |kind: &str| Alert {
+    /// #     id: String::new(), kind: kind.to_owned(), header: String::new(),
+    /// #     description: String::new(), when: String::new(), periods: Vec::new(),
+    /// #     lead: jiff::SignedDuration::ZERO, scopes: Vec::new(),
+    /// # };
+    /// assert_eq!(alert("Planned - Stops Skipped").label(), "Planned");
+    /// assert_eq!(alert("Information Outage").label(), "No data");
+    /// assert_eq!(alert("Slow Speeds").label(), "Slow Spee");
+    /// ```
+    #[must_use]
+    pub fn label(&self) -> &str {
+        let label = if self.kind.starts_with("Planned") {
+            "Planned"
+        } else {
+            SHORT_LABELS
+                .iter()
+                .find(|(kind, _)| *kind == self.kind)
+                .map_or(self.kind.as_str(), |&(_, label)| label)
+        };
+        match label.char_indices().nth(LABEL_WIDTH) {
+            Some((end, _)) => &label[..end],
+            None => label,
+        }
+    }
+
+    /// The routes the alert names, without duplicates, in feed order.
+    #[must_use]
+    pub fn routes(&self) -> Vec<&str> {
+        let mut routes: Vec<&str> = Vec::new();
+        for route in self.scopes.iter().filter_map(|s| s.route.as_deref()) {
+            if !routes.contains(&route) {
+                routes.push(route);
+            }
+        }
+        routes
+    }
+
+    /// Whether the alert applies at `now` (ALR-4): it has no periods, or `now` is within
+    /// one of them, ends included.
+    #[must_use]
+    pub fn active(&self, now: Timestamp) -> bool {
+        self.periods.is_empty()
+            || self
+                .periods
+                .iter()
+                .any(|p| p.start <= now && p.end.is_none_or(|end| now <= end))
+    }
+
+    /// When the alert starts, if it isn't under way at `now` but a period starts within
+    /// its [lead time](Alert::lead) (ALR-4): the earliest such start.
+    #[must_use]
+    pub fn upcoming_start(&self, now: Timestamp) -> Option<Timestamp> {
+        let horizon = now
+            .checked_add(self.lead)
+            .unwrap_or(if self.lead.is_negative() {
+                Timestamp::MIN
+            } else {
+                Timestamp::MAX
+            });
+        self.periods
+            .iter()
+            .map(|p| p.start)
+            .filter(|&start| now < start && start <= horizon)
+            .min()
+    }
+
+    /// Whether to show the alert at `now` (ALR-4): it's [active](Alert::active), or
+    /// [starts soon](Alert::upcoming_start).
+    #[must_use]
+    pub fn visible(&self, now: Timestamp) -> bool {
+        self.active(now) || self.upcoming_start(now).is_some()
+    }
+}
+
+/// Removes icon placeholders such as `[shuttle bus icon]` and collapses runs of
+/// whitespace, line breaks included, into single spaces (ALR-2).
+///
+/// The MTA's text marks routes as `[6]`, which is kept, and pictures as `[… icon]`,
+/// which can't be shown in a terminal.
+///
+/// ```
+/// use subway::alerts::clean;
+///
+/// assert_eq!(clean("[shuttle bus icon] Free  shuttle\nbuses"), "Free shuttle buses");
+/// assert_eq!(clean("Take the [4][5][6]"), "Take the [4][5][6]");
+/// ```
+#[must_use]
+pub fn clean(text: &str) -> String {
+    collapse(&strip_icons(text))
+}
+
+/// Like [`clean`], but keeps each non-empty line as a paragraph, separated by `\n`
+/// (ALR-2). For descriptions.
+///
+/// ```
+/// use subway::alerts::clean_paragraphs;
+///
+/// assert_eq!(
+///     clean_paragraphs("Take the [shuttle bus icon] bus.\n\n  Then walk."),
+///     "Take the bus.\nThen walk."
+/// );
+/// ```
+#[must_use]
+pub fn clean_paragraphs(text: &str) -> String {
+    strip_icons(text)
+        .split(is_line_break)
+        .map(collapse)
+        .filter(|paragraph| !paragraph.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Joins the words of `text` with single spaces.
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
+/// used to find paragraphs.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Removes every `[…]` whose text ends with the word "icon", in any case.
+///
+/// The text inside the brackets runs to the first `]`, and "icon" must be a whole word:
+/// `[accessibility icon]` and `[ICON]` go, `[lexicon]` stays.
+fn strip_icons(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']').map(|offset| open + offset) else {
+            break;
+        };
+        kept.push_str(&rest[..open]);
+        // Starting at a later `[` before `close` would give the same answer: the
+        // placeholder's end, and the character before "icon", are the same.
+        if !is_icon(&rest[open + 1..close]) {
+            kept.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// Whether the text inside brackets ends with the whole word "icon".
+fn is_icon(inside: &str) -> bool {
+    let Some(start) = inside.len().checked_sub(4) else {
+        return false;
+    };
+    inside.is_char_boundary(start)
+        && inside[start..].eq_ignore_ascii_case("icon")
+        && inside[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+}
+
+/// Parses the alerts feed's JSON (ALR-2).
+///
+/// Parsing is forgiving: missing fields take defaults (kind "Alert", no periods, empty
+/// text), and entities without an alert are skipped.
+///
+/// # Errors
+///
+/// [`FetchError::BadData`] if the bytes aren't JSON in the feed's shape.
+pub fn parse(json: &[u8]) -> Result<Vec<Alert>, FetchError> {
+    let feed: raw::Feed = serde_json::from_slice(json).map_err(|_| FetchError::BadData)?;
+    let mut alerts = Vec::new();
+    for entity in feed.entity.unwrap_or_default() {
+        // An empty alert object counts as none, as in the Python version.
+        let Some(alert) = entity.alert.filter(|alert| !alert.is_empty()) else {
+            continue;
+        };
+        let alert: raw::Alert = serde_json::from_value(serde_json::Value::Object(alert))
+            .map_err(|_| FetchError::BadData)?;
+        alerts.push(alert.into_alert(entity.id.unwrap_or_default()));
+    }
+    Ok(alerts)
+}
+
+/// Alerts sorted by how they relate to the station and lines on screen (ALR-5).
+///
+/// Each group is in display order: urgent first, then those under way before those
+/// starting soon, then by kind and header.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Relevant<'a> {
+    /// Alerts that name one of the station's stops.
+    pub here: Vec<&'a Alert>,
+    /// Alerts that cover a whole route the rider is looking at.
+    pub line: Vec<&'a Alert>,
+    /// Alerts about other stops on those routes.
+    pub elsewhere: Vec<&'a Alert>,
+    /// The directions with a service change at the station now, which the board marks
+    /// with ⚠.
+    pub flagged_directions: HashSet<Direction>,
+}
+
+impl<'a> Relevant<'a> {
+    /// The alerts for the board under the trains: those [here](Relevant::here) and
+    /// [line-wide](Relevant::line), urgent ones first, otherwise in that order.
+    #[must_use]
+    pub fn board_alerts(&self) -> Vec<&'a Alert> {
+        let both = || self.here.iter().chain(&self.line).copied();
+        both()
+            .filter(|a| a.urgent())
+            .chain(both().filter(|a| !a.urgent()))
+            .collect()
+    }
+}
+
+/// Sorts alerts for display (ALR-5): urgent first, then those under way before those
+/// starting soon, then by kind, then by header. The sort is stable.
+fn sort(alerts: &mut [&Alert], now: Timestamp) {
+    alerts.sort_by(|a, b| {
+        (!a.urgent(), !a.active(now), &a.kind, &a.header).cmp(&(
+            !b.urgent(),
+            !b.active(now),
+            &b.kind,
+            &b.header,
+        ))
+    });
+}
+
+/// Sorts the alerts visible at `now` into groups for a station or for lines (ALR-5).
+///
+/// - `routes`: the routes the rider is looking at, as riders name them, in any case.
+/// - `stop_ids`: the station's platforms, such as all of a complex's; empty when
+///   looking at lines rather than a station.
+/// - `direction`: only this direction, or `None` for both.
+///
+/// A scope matches when its route is unset or one of `routes`, and its direction is
+/// unset or the one asked for. An alert goes to the first group that fits: **here** if
+/// a matching scope names one of `stop_ids`; **line** if a matching scope names a route
+/// and no stop; **elsewhere** if a matching scope names a route. Alerts that fit none
+/// are left out.
+///
+/// An alert here that [affects service](Alert::affects_service) and is
+/// [active](Alert::active) flags the directions of its matching scopes at the station,
+/// or every direction asked for when a scope has none.
+#[must_use]
+pub fn relevant<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    routes: &[&str],
+    stop_ids: &[&str],
+    direction: Option<Direction>,
+) -> Relevant<'a> {
+    let requested: &[Direction] = match direction {
+        Some(Direction::North) => &[Direction::North],
+        Some(Direction::South) => &[Direction::South],
+        None => &[Direction::North, Direction::South],
+    };
+    let matches = |scope: &Scope| {
+        scope
+            .route
+            .as_deref()
+            .is_none_or(|route| routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
+            && scope.direction.is_none_or(|d| requested.contains(&d))
+    };
+    let mut result = Relevant::default();
+    for alert in alerts {
+        if !alert.visible(now) {
+            continue;
+        }
+        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| matches(s)).collect();
+        let here: Vec<&Scope> = scopes
+            .iter()
+            .copied()
+            .filter(|s| {
+                s.stop_id
+                    .as_deref()
+                    .is_some_and(|id| stop_ids.contains(&id))
+            })
+            .collect();
+        if !here.is_empty() {
+            result.here.push(alert);
+            if alert.affects_service() && alert.active(now) {
+                for scope in here {
+                    match scope.direction {
+                        Some(d) => {
+                            result.flagged_directions.insert(d);
+                        }
+                        None => result.flagged_directions.extend(requested),
+                    }
+                }
+            }
+        } else if scopes
+            .iter()
+            .any(|s| s.stop_id.is_none() && s.route.is_some())
+        {
+            result.line.push(alert);
+        } else if scopes.iter().any(|s| s.route.is_some()) {
+            result.elsewhere.push(alert);
+        }
+    }
+    for group in [&mut result.here, &mut result.line, &mut result.elsewhere] {
+        sort(group, now);
+    }
+    result
+}
+
+/// The routes whose alerts the board shows (ALR-6): the lines asked for, if any.
+/// Otherwise the station's routes plus the route of every train on the board, so a
+/// service rerouted through the station brings its alerts along. No duplicates.
+#[must_use]
+pub fn board_routes<'a>(
+    lines: &'a [String],
+    station_routes: &'a [String],
+    arrivals: &'a [Arrival],
+) -> Vec<&'a str> {
+    let all: Vec<&str> = if lines.is_empty() {
+        station_routes
+            .iter()
+            .map(String::as_str)
+            .chain(arrivals.iter().map(|a| a.route.as_str()))
+            .collect()
+    } else {
+        lines.iter().map(String::as_str).collect()
+    };
+    let mut routes: Vec<&str> = Vec::new();
+    for route in all {
+        if !routes.contains(&route) {
+            routes.push(route);
+        }
+    }
+    routes
+}
+
+/// Everything urgent that's under way at `now`, system-wide, in display order (ALR-7).
+#[must_use]
+pub fn disruptions<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+) -> Vec<&'a Alert> {
+    let mut found: Vec<&Alert> = alerts
+        .into_iter()
+        .filter(|a| a.urgent() && a.active(now))
+        .collect();
+    sort(&mut found, now);
+    found
+}
+
+/// Downloads and parses the alerts feed (ALR-1), with the trip feeds' 10 second
+/// timeout ([`feeds::TIMEOUT`]).
+///
+/// # Errors
+///
+/// The reason the feed couldn't be loaded (OUT-6).
+pub fn fetch() -> Result<Vec<Alert>, FetchError> {
+    parse(&feeds::fetch_bytes(&feeds::agent(), URL)?)
+}
+
+/// How long the [`AlertCache`] keeps alerts before fetching them again (ALR-8). Alerts
+/// change slowly, so watch mode needn't download them on every refresh.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(150);
+
+/// The alerts for watch mode: fetched at most every [`REFRESH_EVERY`], with the last
+/// good copy kept when a fetch fails (ALR-8).
+///
+/// The clock and the fetching are passed in to [`get`](AlertCache::get), so the cache
+/// works without the network in tests:
+///
+/// ```
+/// use std::time::{Duration, Instant};
+/// use subway::alerts::AlertCache;
+/// use subway::feeds::FetchError;
+///
+/// let mut cache = AlertCache::new();
+/// let start = Instant::now();
+/// assert_eq!(cache.get(start, || Ok(Vec::new())), Some(&[][..]));
+/// // Within the refresh interval, nothing is fetched.
+/// let later = start + Duration::from_secs(60);
+/// assert!(cache.get(later, || unreachable!()).is_some());
+/// // After it, a failure keeps the last good copy.
+/// let much_later = start + Duration::from_secs(600);
+/// assert!(cache.get(much_later, || Err(FetchError::TimedOut)).is_some());
+/// assert_eq!(cache.error(), Some(&FetchError::TimedOut));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct AlertCache {
+    /// The last good copy, if there has been one.
+    alerts: Option<Vec<Alert>>,
+    /// Why the latest fetch failed, if it did.
+    error: Option<FetchError>,
+    /// When the last good copy was fetched.
+    fetched_at: Option<Instant>,
+}
+
+impl AlertCache {
+    /// An empty cache, which fetches on first use.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The alerts, fetched with `fetch` if the last good copy is older than
+    /// [`REFRESH_EVERY`] at `now`, or there's none. On failure, the last good copy is
+    /// kept and the reason is available from [`error`](AlertCache::error).
+    ///
+    /// `None` only while no fetch has ever succeeded; the board then says why
+    /// ("Couldn't load service alerts (timed out)") and shows the trains anyway. A
+    /// failure doesn't restart the interval, so the next call tries again, as in the
+    /// Python version.
+    ///
+    /// In the binary, `now` is [`Instant::now()`] and `fetch` is [`fetch`]:
+    /// `cache.get(Instant::now(), alerts::fetch)`.
+    pub fn get(
+        &mut self,
+        now: Instant,
+        fetch: impl FnOnce() -> Result<Vec<Alert>, FetchError>,
+    ) -> Option<&[Alert]> {
+        let due = self
+            .fetched_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= REFRESH_EVERY);
+        if due {
+            match fetch() {
+                Ok(alerts) => {
+                    self.alerts = Some(alerts);
+                    self.fetched_at = Some(now);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        self.alerts.as_deref()
+    }
+
+    /// Why the latest fetch failed, or `None` if it succeeded or there hasn't been one.
+    #[must_use]
+    pub fn error(&self) -> Option<&FetchError> {
+        self.error.as_ref()
+    }
+}
+
+/// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
+/// the defaults.
+mod raw {
+    use serde::Deserialize;
+
+    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name};
+    use crate::direction::Direction;
+
+    /// The whole feed.
+    #[derive(Deserialize)]
+    pub(super) struct Feed {
+        /// The alerts, and possibly other entities.
+        pub(super) entity: Option<Vec<Entity>>,
+    }
+
+    /// One entity of the feed.
+    #[derive(Deserialize)]
+    pub(super) struct Entity {
+        /// Its ID.
+        pub(super) id: Option<String>,
+        /// The alert, if it is one. Kept as JSON at first, to skip empty ones.
+        pub(super) alert: Option<serde_json::Map<String, serde_json::Value>>,
+    }
+
+    /// An alert.
+    #[derive(Deserialize)]
+    pub(super) struct Alert {
+        /// When it applies.
+        active_period: Option<Vec<RawPeriod>>,
+        /// What it applies to.
+        informed_entity: Option<Vec<EntitySelector>>,
+        /// The summary.
+        header_text: Option<Translated>,
+        /// The details.
+        description_text: Option<Translated>,
+        /// The MTA's extension.
+        #[serde(rename = "transit_realtime.mercury_alert")]
+        mercury: Option<Mercury>,
+    }
+
+    /// The MTA's extension to an alert.
+    #[derive(Deserialize)]
+    struct Mercury {
+        /// The kind, such as "Delays".
+        alert_type: Option<String>,
+        /// The lead time, in seconds.
+        display_before_active: Option<Int>,
+        /// When it applies, in words.
+        human_readable_active_period: Option<Translated>,
+    }
+
+    /// An active period, in Unix seconds.
+    #[derive(Deserialize)]
+    struct RawPeriod {
+        /// The start.
+        start: Option<Int>,
+        /// The end.
+        end: Option<Int>,
+    }
+
+    /// One of the things an alert applies to.
+    #[derive(Deserialize)]
+    struct EntitySelector {
+        /// The feed's route ID, such as `6X`.
+        #[serde(rename = "route_id")]
+        route: Option<String>,
+        /// The stop ID.
+        #[serde(rename = "stop_id")]
+        stop: Option<String>,
+        /// 0 for north, 1 for south.
+        #[serde(rename = "direction_id")]
+        direction: Option<Int>,
+    }
+
+    /// Text in one or more languages.
+    #[derive(Deserialize)]
+    struct Translated {
+        /// The translations.
+        translation: Option<Vec<Translation>>,
+    }
+
+    /// Text in one language.
+    #[derive(Deserialize)]
+    struct Translation {
+        /// The text.
+        text: Option<String>,
+        /// Its language, such as `en` or `en-html`.
+        language: Option<String>,
+    }
+
+    /// An integer, written as a JSON number or a string of digits. Anything else, or a
+    /// fraction, counts as missing.
+    struct Int(Option<i64>);
+
+    impl<'de> Deserialize<'de> for Int {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Ok(Int(match serde_json::Value::deserialize(deserializer)? {
+                serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|_| i64::MAX)),
+                serde_json::Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            }))
+        }
+    }
+
+    /// The value of an optional [`Int`], with 0 counting as missing, as in the Python
+    /// version.
+    fn nonzero(value: Option<&Int>) -> Option<i64> {
+        value.and_then(|int| int.0).filter(|&n| n != 0)
+    }
+
+    /// An instant from Unix seconds, clamped to the range [`Timestamp`] supports.
+    fn timestamp(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap_or(if seconds < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        })
+    }
+
+    /// The English text, or the first translation's if there's no English (ALR-2).
+    fn english(translated: Option<&Translated>) -> &str {
+        let translations = translated
+            .and_then(|t| t.translation.as_deref())
+            .unwrap_or_default();
+        translations
+            .iter()
+            .find(|t| t.language.as_deref() == Some("en"))
+            .or(translations.first())
+            .and_then(|t| t.text.as_deref())
+            .unwrap_or_default()
+    }
+
+    impl Alert {
+        /// The alert, with defaults for whatever is missing (ALR-2).
+        pub(super) fn into_alert(self, id: String) -> super::Alert {
+            let mercury = self.mercury.as_ref();
+            let periods = self
+                .active_period
+                .unwrap_or_default()
+                .iter()
+                .map(|p| Period {
+                    start: nonzero(p.start.as_ref()).map_or(Timestamp::MIN, timestamp),
+                    end: nonzero(p.end.as_ref()).map(timestamp),
+                })
+                .collect();
+            let mut scopes: Vec<Scope> = Vec::new();
+            for selector in self.informed_entity.unwrap_or_default() {
+                let scope = Scope {
+                    route: selector
+                        .route
+                        .filter(|id| !id.is_empty())
+                        .map(|id| route_name(&id).0.to_owned()),
+                    stop_id: selector.stop,
+                    direction: match selector.direction.and_then(|int| int.0) {
+                        Some(0) => Some(Direction::North),
+                        Some(1) => Some(Direction::South),
+                        _ => None,
+                    },
+                };
+                if !scopes.contains(&scope) {
+                    scopes.push(scope);
+                }
+            }
+            super::Alert {
+                id,
+                kind: mercury
+                    .and_then(|m| m.alert_type.clone())
+                    .unwrap_or_else(|| "Alert".to_owned()),
+                header: clean(english(self.header_text.as_ref())),
+                description: clean_paragraphs(english(self.description_text.as_ref())),
+                when: clean(english(
+                    mercury.and_then(|m| m.human_readable_active_period.as_ref()),
+                )),
+                periods,
+                lead: super::SignedDuration::from_secs(
+                    mercury
+                        .and_then(|m| m.display_before_active.as_ref())
+                        .and_then(|int| int.0)
+                        .unwrap_or(0),
+                ),
+                scopes,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Now" in these tests: 2026-11-14 12:00 New York time.
+    fn now() -> Timestamp {
+        "2026-11-14T17:00:00Z".parse().unwrap()
+    }
+
+    /// One hour.
+    const HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+    /// A scope.
+    fn scope(route: Option<&str>, stop_id: Option<&str>, direction: Option<Direction>) -> Scope {
+        Scope {
+            route: route.map(str::to_owned),
+            stop_id: stop_id.map(str::to_owned),
+            direction,
+        }
+    }
+
+    /// A route-wide scope.
+    fn route(route: &str) -> Scope {
+        scope(Some(route), None, None)
+    }
+
+    /// A period from `start` to `end`.
+    fn period(start: Timestamp, end: Option<Timestamp>) -> Period {
+        Period { start, end }
+    }
+
+    /// An alert of `kind` with `header`, under way from an hour ago to an hour from now,
+    /// with an hour's lead: the Python tests' `make`.
+    fn make(kind: &str, header: &str, scopes: &[Scope]) -> Alert {
+        Alert {
+            id: format!("{kind}:{header}"),
+            kind: kind.to_owned(),
+            header: header.to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: vec![period(now() - HOUR, Some(now() + HOUR))],
+            lead: HOUR,
+            scopes: scopes.to_vec(),
+        }
+    }
+
+    /// An alert like [`make`]'s, with other periods.
+    fn make_at(kind: &str, scopes: &[Scope], periods: Vec<Period>) -> Alert {
+        Alert {
+            periods,
+            ..make(kind, "text", scopes)
+        }
+    }
+
+    /// The only alert in a one-entity feed.
+    fn parse_one(alert: &serde_json::Value) -> Alert {
+        let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": alert }] });
+        let mut alerts = parse(feed.to_string().as_bytes()).unwrap();
+        assert_eq!(alerts.len(), 1);
+        alerts.pop().unwrap()
+    }
+
+    /// The instant `seconds` after the Unix epoch.
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap()
+    }
+
+    // --- parsing (ALR-2) -----------------------------------------------------------
+
+    /// ALR-2, ALR-3, ARR-3: every field, with English preferred over `en-html`, text
+    /// cleaned, feed route IDs mapped and direction IDs read. Ported from
+    /// `test_parse_fields`.
+    #[test]
+    fn parse_fields() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [{"start": 1_794_600_000, "end": 1_794_700_000}, {"start": 1_794_800_000}],
+            "informed_entity": [
+                {"route_id": "6X", "stop_id": "626", "direction_id": 1},
+                {"route_id": "GS", "direction_id": 0},
+            ],
+            "header_text": {"translation": [
+                {"text": "<p>html</p>", "language": "en-html"},
+                {"text": "Downtown [6]  skip\n86 St", "language": "en"},
+            ]},
+            "description_text": {"translation": [
+                {"text": "Take the [shuttle bus icon] bus.\n\nThen walk.", "language": "en"},
+            ]},
+            "transit_realtime.mercury_alert": {
+                "alert_type": "Planned - Stops Skipped",
+                "display_before_active": 3600,
+                "human_readable_active_period": {"translation": [{"text": "Weekends", "language": "en"}]},
+            },
+        }));
+        assert_eq!(alert.id, "x");
+        assert_eq!(alert.kind, "Planned - Stops Skipped");
+        assert_eq!(alert.label(), "Planned");
+        assert_eq!(alert.header, "Downtown [6] skip 86 St");
+        assert_eq!(alert.description, "Take the bus.\nThen walk.");
+        assert_eq!(alert.when, "Weekends");
+        assert_eq!(alert.lead, HOUR);
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("6"), Some("626"), Some(Direction::South)),
+                scope(Some("S"), None, Some(Direction::North)),
+            ]
+        );
+        assert_eq!(
+            alert.periods,
+            [
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(at(1_794_800_000), None), // open-ended
+            ]
+        );
+    }
+
+    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses.
+    /// Ported from `test_clean`.
+    #[test]
+    fn clean_python_cases() {
+        let cases = [
+            (
+                "[shuttle bus icon] Free shuttle buses",
+                "Free shuttle buses",
+            ),
+            (
+                "Use 62 St [accessibility icon] and  transfer",
+                "Use 62 St and transfer",
+            ),
+            ("[4][5][6] keep route tokens", "[4][5][6] keep route tokens"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(clean(raw), expected, "{raw:?}");
+        }
+    }
+
+    /// ALR-2: "icon" in any case, as a whole word at the end of the brackets; brackets
+    /// that don't close are kept.
+    #[test]
+    fn icon_placeholders() {
+        let cases = [
+            ("a [ICON] b", "a b"),
+            ("a [Elevator Icon] b", "a b"),
+            ("a [icon] b", "a b"),
+            ("a [lexicon] b", "a [lexicon] b"),
+            ("a [icons] b", "a [icons] b"),
+            ("a [bus icon b", "a [bus icon b"),
+            ("a [[bus icon] b", "a b"),
+            ("a [x] [bus\nicon] b", "a [x] b"),
+            ("[é icon][É]", "[É]"),
+            ("a [_icon] b", "a [_icon] b"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(clean(raw), expected, "{raw:?}");
+        }
+    }
+
+    /// ALR-2: descriptions keep their non-empty lines as paragraphs, whatever the line
+    /// breaks.
+    #[test]
+    fn paragraphs() {
+        assert_eq!(
+            clean_paragraphs("One  two\r\n\r\n [bus icon] \nthree\u{2028}four"),
+            "One two\nthree\nfour"
+        );
+        assert_eq!(clean_paragraphs(" \n "), "");
+    }
+
+    /// ALR-2: missing fields take their defaults.
+    #[test]
+    fn parse_defaults() {
+        let alert = parse_one(&serde_json::json!({ "informed_entity": [{}] }));
+        assert_eq!(alert.kind, "Alert");
+        assert_eq!(alert.header, "");
+        assert_eq!(alert.description, "");
+        assert_eq!(alert.when, "");
+        assert_eq!(alert.periods, []);
+        assert_eq!(alert.lead, SignedDuration::ZERO);
+        assert_eq!(alert.scopes, [scope(None, None, None)]);
+
+        let alert = parse_one(&serde_json::json!({
+            "header_text": null,
+            "transit_realtime.mercury_alert": { "alert_type": null, "display_before_active": null },
+        }));
+        assert_eq!(
+            (alert.kind.as_str(), alert.lead),
+            ("Alert", SignedDuration::ZERO)
+        );
+    }
+
+    /// ALR-2: entities without an alert, or with an empty one, are skipped; a missing ID
+    /// is empty.
+    #[test]
+    fn parse_skips_entities_without_alerts() {
+        let feed = br#"{"entity": [
+            {"id": "trip", "trip_update": {}},
+            {"id": "empty", "alert": {}},
+            {"id": "null", "alert": null},
+            {"alert": {"header_text": {"translation": [{"text": "kept"}]}}}
+        ]}"#;
+        let alerts = parse(feed).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            (alerts[0].id.as_str(), alerts[0].header.as_str()),
+            ("", "kept")
+        );
+        assert_eq!(parse(b"{}").unwrap(), []);
+        assert_eq!(parse(br#"{"entity": null}"#).unwrap(), []);
+    }
+
+    /// ALR-2: without an English translation, the first one is used.
+    #[test]
+    fn parse_first_translation() {
+        let alert = parse_one(&serde_json::json!({
+            "header_text": {"translation": [
+                {"text": "<b>Retrasos</b>", "language": "es-html"},
+                {"text": "Retrasos", "language": "es"},
+            ]},
+        }));
+        assert_eq!(alert.header, "<b>Retrasos</b>");
+    }
+
+    /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
+    /// is open-ended; times may be written as strings.
+    #[test]
+    fn parse_periods() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [
+                {"end": 1_794_700_000},
+                {"start": 0, "end": 0},
+                {"start": "1794600000", "end": "1794700000"},
+                {"start": 1.5},
+            ],
+        }));
+        assert_eq!(
+            alert.periods,
+            [
+                period(Timestamp::MIN, Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
+            ]
+        );
+    }
+
+    /// ALR-2, ARR-3: direction IDs 0 and 1 are north and south, anything else none;
+    /// route IDs are mapped, and duplicate scopes dropped, in feed order.
+    #[test]
+    fn parse_scopes() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "SI", "direction_id": 1},
+                {"route_id": "6X", "stop_id": "626"},
+                {"route_id": "6", "stop_id": "626"},
+                {"route_id": "", "stop_id": "L08", "direction_id": 2},
+                {"route_id": "SS", "direction_id": 1},
+            ],
+        }));
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("SIR"), None, Some(Direction::South)),
+                scope(Some("6"), Some("626"), None),
+                scope(None, Some("L08"), None),
+            ]
+        );
+        assert_eq!(alert.routes(), ["SIR", "6"]);
+    }
+
+    /// ALR-2, OUT-6: anything that isn't the feed's JSON is bad data.
+    #[test]
+    fn parse_bad_data() {
+        for bad in [
+            &b"<html>busy</html>"[..],
+            b"",
+            b"[]",
+            br#"{"entity": {}}"#,
+            br#"{"entity": [{"alert": {"active_period": 3}}]}"#,
+        ] {
+            assert_eq!(parse(bad), Err(FetchError::BadData), "{bad:?}");
+        }
+    }
+
+    // --- classification (ALR-3) ----------------------------------------------------
+
+    /// ALR-3: urgency and labels. Ported from `test_kinds`.
+    #[test]
+    fn kinds() {
+        let cases = [
+            ("Delays", true, "Delays"),
+            ("Information Outage", true, "No data"),
+            ("Planned - Part Suspended", false, "Planned"),
+            ("Station Notice", false, "Notice"),
+            ("Reduced Service", false, "Reduced"),
+        ];
+        for (kind, urgent, label) in cases {
+            let alert = make(kind, "text", &[route("6")]);
+            assert_eq!((alert.urgent(), alert.label()), (urgent, label), "{kind}");
+        }
+    }
+
+    /// ALR-3: which kinds are urgent and which affect service.
+    #[test]
+    fn urgency_and_service() {
+        let cases = [
+            ("Delays", true, true),
+            ("Suspended", true, true),
+            ("Alert", true, true),
+            ("Planned - Reroute", false, true),
+            ("Planned", false, true),
+            ("Reduced Service", false, true),
+            ("Station Notice", false, false),
+            ("Boarding Change", false, false),
+            ("Extra Service", false, false),
+        ];
+        for (kind, urgent, affects_service) in cases {
+            let alert = make(kind, "text", &[]);
+            assert_eq!(
+                (alert.urgent(), alert.affects_service()),
+                (urgent, affects_service),
+                "{kind}"
+            );
+        }
+    }
+
+    /// ALR-3: every short label, and other kinds cut to 9 characters.
+    #[test]
+    fn labels() {
+        let cases = [
+            ("Delays", "Delays"),
+            ("Expect Delays", "Delays"),
+            ("Information Outage", "No data"),
+            ("Station Notice", "Notice"),
+            ("Boarding Change", "Boarding"),
+            ("Reduced Service", "Reduced"),
+            ("Extra Service", "Extra"),
+            ("Suspended", "Suspended"),
+            ("Part Suspended", "Suspended"),
+            ("Planned - Trains Rerouted", "Planned"),
+            ("Slow Speeds", "Slow Spee"),
+            ("Weekender", "Weekender"),
+            ("Ünterbrüche", "Ünterbrüc"),
+            ("", ""),
+        ];
+        for (kind, label) in cases {
+            assert_eq!(make(kind, "text", &[]).label(), label, "{kind:?}");
+            assert!(label.chars().count() <= LABEL_WIDTH);
+        }
+    }
+
+    // --- timing (ALR-4) ------------------------------------------------------------
+
+    /// ALR-4: active, upcoming within the lead time, and visible. Ported from
+    /// `test_active_and_upcoming`.
+    #[test]
+    fn active_and_upcoming() {
+        let now = now();
+        let minutes = SignedDuration::from_mins;
+        let current = make("Delays", "text", &[route("6")]);
+        let soon = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now + minutes(30), Some(now + 2 * HOUR))],
+        );
+        let later = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now + 3 * HOUR, Some(now + 4 * HOUR))],
+        );
+        let over = make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now - 3 * HOUR, Some(now - HOUR))],
+        );
+        let open_ended = make_at("Delays", &[route("6")], vec![period(now - HOUR, None)]);
+
+        assert!(current.active(now) && current.visible(now));
+        assert!(!soon.active(now));
+        assert_eq!(soon.upcoming_start(now), Some(now + minutes(30)));
+        assert!(soon.visible(now));
+        assert!(!later.visible(now));
+        assert!(!over.visible(now));
+        assert!(open_ended.active(now));
+    }
+
+    /// ALR-4: periods include both ends; an alert without periods is always active.
+    #[test]
+    fn period_bounds() {
+        let now = now();
+        let exactly = |start, end| make_at("Delays", &[], vec![period(start, Some(end))]);
+        assert!(exactly(now, now + HOUR).active(now));
+        assert!(exactly(now - HOUR, now).active(now));
+        assert!(!exactly(now - HOUR, now - SignedDuration::from_secs(1)).active(now));
+        assert!(make_at("Delays", &[], Vec::new()).active(now));
+        assert!(make_at("Delays", &[], vec![period(Timestamp::MIN, None)]).active(now));
+    }
+
+    /// ALR-4: an upcoming start is after now and at most the lead time away; the
+    /// earliest one counts, and an alert with no lead time is never upcoming.
+    #[test]
+    fn upcoming_bounds() {
+        let now = now();
+        let starts = |starts: &[Timestamp]| {
+            make_at(
+                "Planned - Reroute",
+                &[],
+                starts.iter().map(|&start| period(start, None)).collect(),
+            )
+        };
+        let second = SignedDuration::from_secs(1);
+        assert_eq!(starts(&[now + HOUR]).upcoming_start(now), Some(now + HOUR));
+        assert_eq!(starts(&[now + HOUR + second]).upcoming_start(now), None);
+        assert_eq!(
+            starts(&[now + HOUR, now + second, now + 2 * HOUR]).upcoming_start(now),
+            Some(now + second)
+        );
+        let already = starts(&[now]);
+        assert_eq!(already.upcoming_start(now), None);
+        assert!(already.active(now));
+        let no_lead = Alert {
+            lead: SignedDuration::ZERO,
+            ..starts(&[now + second])
+        };
+        assert!(!no_lead.visible(now));
+        let huge_lead = Alert {
+            lead: SignedDuration::MAX,
+            ..starts(&[now + 100 * HOUR])
+        };
+        assert!(huge_lead.visible(now));
+    }
+
+    // --- relevance (ALR-5) ---------------------------------------------------------
+
+    /// Index of skipped stops downtown at 86 St, in [`all`].
+    const SKIP_HERE_DOWNTOWN: usize = 0;
+    /// Index of a stair closure at 86 St, in [`all`].
+    const STAIRS_HERE: usize = 1;
+    /// Index of delays on the whole 6, in [`all`].
+    const LINE_DELAY: usize = 2;
+    /// Index of skipped stops at another 6 station, in [`all`].
+    const SKIP_ELSEWHERE: usize = 3;
+    /// Index of delays on the A, in [`all`].
+    const OTHER_LINE: usize = 4;
+    /// Index of a reroute at 86 St in five hours, in [`all`].
+    const FUTURE_HERE: usize = 5;
+
+    /// The Python tests' alerts for relevance.
+    fn all() -> Vec<Alert> {
+        let south = Some(Direction::South);
+        vec![
+            make(
+                "Planned - Stops Skipped",
+                "skip here",
+                &[scope(Some("6"), Some("626"), south)],
+            ),
+            make(
+                "Station Notice",
+                "stairs",
+                &[scope(Some("6"), Some("626"), None)],
+            ),
+            make("Delays", "line delay", &[route("6")]),
+            make(
+                "Planned - Stops Skipped",
+                "elsewhere",
+                &[scope(Some("6"), Some("621"), south)],
+            ),
+            make("Delays", "A delay", &[route("A")]),
+            make_at(
+                "Planned - Reroute",
+                &[scope(Some("6"), Some("626"), None)],
+                vec![period(now() + 5 * HOUR, None)],
+            ),
+        ]
+    }
+
+    /// ALR-5: the three groups, flags only for service changes, and urgent alerts first
+    /// on the board. Ported from `test_relevant_groups`.
+    #[test]
+    fn relevant_groups() {
+        let all = all();
+        let rel = relevant(&all, now(), &["4", "5", "6"], &["626"], None);
+        assert_eq!(rel.here, [&all[SKIP_HERE_DOWNTOWN], &all[STAIRS_HERE]]);
+        assert_eq!(rel.line, [&all[LINE_DELAY]]);
+        assert_eq!(rel.elsewhere, [&all[SKIP_ELSEWHERE]]);
+        // Only service changes flag a direction; a stair closure doesn't.
+        assert_eq!(rel.flagged_directions, HashSet::from([Direction::South]));
+        // Urgent first on the board.
+        assert_eq!(
+            rel.board_alerts(),
+            [
+                &all[LINE_DELAY],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert!(!rel.here.contains(&&all[FUTURE_HERE]));
+    }
+
+    /// ALR-5: alerts for the other direction are left out. Ported from
+    /// `test_relevant_respects_direction`.
+    #[test]
+    fn relevant_respects_direction() {
+        let all = all();
+        let rel = relevant(&all, now(), &["6"], &["626"], Some(Direction::North));
+        assert!(!rel.here.contains(&&all[SKIP_HERE_DOWNTOWN]));
+        assert!(!rel.elsewhere.contains(&&all[SKIP_ELSEWHERE]));
+        assert!(rel.flagged_directions.is_empty());
+    }
+
+    /// ALR-5: alerts for other lines are left out, even at the station. Ported from
+    /// `test_relevant_respects_lines`.
+    #[test]
+    fn relevant_respects_lines() {
+        let all = all();
+        let rel = relevant(&all, now(), &["L"], &["626"], None);
+        assert!(rel.here.is_empty() && rel.line.is_empty() && rel.elsewhere.is_empty());
+    }
+
+    /// ALR-5: a service change at the station with no direction flags both. Ported
+    /// from `test_station_wide_service_change_flags_both_directions`.
+    #[test]
+    fn station_wide_service_change_flags_both_directions() {
+        let suspended = [make(
+            "Planned - Part Suspended",
+            "text",
+            &[scope(Some("7"), Some("701"), None)],
+        )];
+        let rel = relevant(&suspended, now(), &["7"], &["701"], None);
+        assert_eq!(
+            rel.flagged_directions,
+            HashSet::from([Direction::North, Direction::South])
+        );
+        // With one direction asked for, only that one.
+        let rel = relevant(&suspended, now(), &["7"], &["701"], Some(Direction::South));
+        assert_eq!(rel.flagged_directions, HashSet::from([Direction::South]));
+    }
+
+    /// ALR-5: an alert here that hasn't started yet is listed but flags nothing.
+    #[test]
+    fn upcoming_alert_here_flags_nothing() {
+        let soon = [make_at(
+            "Planned - Part Suspended",
+            &[scope(Some("7"), Some("701"), None)],
+            vec![period(now() + SignedDuration::from_mins(30), None)],
+        )];
+        let rel = relevant(&soon, now(), &["7"], &["701"], None);
+        assert_eq!(rel.here.len(), 1);
+        assert!(rel.flagged_directions.is_empty());
+    }
+
+    /// ALR-5: only the matching scopes count: the stop of another route's scope doesn't
+    /// make an alert "here", and a scope with no route matches every line.
+    #[test]
+    fn matching_scopes() {
+        let alerts = [
+            make(
+                "Delays",
+                "other route here",
+                &[scope(Some("Q"), Some("626"), None), route("6")],
+            ),
+            make(
+                "Station Notice",
+                "no route",
+                &[scope(None, Some("626"), None)],
+            ),
+            make(
+                "Delays",
+                "stop only elsewhere",
+                &[scope(None, Some("101"), None)],
+            ),
+            make("Delays", "nothing", &[scope(None, None, None)]),
+        ];
+        let rel = relevant(&alerts, now(), &["6"], &["626"], None);
+        assert_eq!(rel.here, [&alerts[1]]);
+        assert_eq!(rel.line, [&alerts[0]]);
+        assert_eq!(rel.elsewhere, Vec::<&Alert>::new());
+    }
+
+    /// ALR-5: without a station, alerts at stops are "elsewhere"; routes match in any
+    /// case.
+    #[test]
+    fn lines_without_station() {
+        let all = all();
+        let rel = relevant(&all, now(), &["6"], &[], None);
+        assert_eq!(rel.here, Vec::<&Alert>::new());
+        assert_eq!(rel.line, [&all[LINE_DELAY]]);
+        assert_eq!(
+            rel.elsewhere,
+            [
+                &all[SKIP_ELSEWHERE],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert_eq!(
+            relevant(&all, now(), &["a"], &[], None).line,
+            [&all[OTHER_LINE]]
+        );
+    }
+
+    /// ALR-5: groups are sorted urgent first, then active before upcoming, then by kind,
+    /// then by header.
+    #[test]
+    fn sort_order() {
+        let soon = vec![period(now() + SignedDuration::from_mins(5), None)];
+        let alerts = [
+            make("Planned - Reroute", "b", &[route("6")]),
+            make_at("Delays", &[route("6")], soon.clone()),
+            make("Planned - Reroute", "a", &[route("6")]),
+            make_at("Planned - Express to Local", &[route("6")], soon),
+            make("Delays", "z", &[route("6")]),
+            make("Planned - Express to Local", "c", &[route("6")]),
+        ];
+        let rel = relevant(&alerts, now(), &["6"], &[], None);
+        let order: Vec<(&str, &str, bool)> = rel
+            .line
+            .iter()
+            .map(|a| (a.kind.as_str(), a.header.as_str(), a.active(now())))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("Delays", "z", true),
+                ("Delays", "text", false),
+                ("Planned - Express to Local", "c", true),
+                ("Planned - Reroute", "a", true),
+                ("Planned - Reroute", "b", true),
+                ("Planned - Express to Local", "text", false),
+            ]
+        );
+    }
+
+    // --- board routes (ALR-6) ------------------------------------------------------
+
+    /// An arrival of `route`.
+    fn arrival(route: &str) -> Arrival {
+        Arrival {
+            route: route.to_owned(),
+            express: false,
+            direction: Direction::North,
+            headsign: "?",
+            platform: "635".to_owned(),
+            time: now(),
+        }
+    }
+
+    /// ALR-6: the lines asked for, or the station's routes plus those of the trains on
+    /// the board.
+    #[test]
+    fn board_routes_rule() {
+        let strings = |routes: &[&str]| routes.iter().map(|&r| r.to_owned()).collect::<Vec<_>>();
+        let station = strings(&["4", "5", "6"]);
+        let arrivals = [arrival("6"), arrival("Q"), arrival("4"), arrival("Q")];
+        assert_eq!(board_routes(&[], &station, &arrivals), ["4", "5", "6", "Q"]);
+        assert_eq!(
+            board_routes(&strings(&["6", "6"]), &station, &arrivals),
+            ["6"]
+        );
+        assert_eq!(board_routes(&[], &station, &[]), ["4", "5", "6"]);
+    }
+
+    // --- disruptions (ALR-7) -------------------------------------------------------
+
+    /// ALR-7: only urgent alerts under way. Ported from `test_disruptions`.
+    #[test]
+    fn disruptions_rule() {
+        let all = all();
+        assert_eq!(
+            disruptions(&all, now()),
+            [&all[OTHER_LINE], &all[LINE_DELAY]]
+        );
+        let soon = [make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now() + SignedDuration::from_mins(5), None)],
+        )];
+        assert_eq!(disruptions(&soon, now()), Vec::<&Alert>::new());
+    }
+
+    // --- caching (ALR-8) -----------------------------------------------------------
+
+    /// Delays on the 6, as fetched.
+    fn fetched() -> Vec<Alert> {
+        vec![make("Delays", "line delay", &[route("6")])]
+    }
+
+    /// ALR-8: a second call within the interval doesn't fetch again. Ported from
+    /// `test_source_caches`.
+    #[test]
+    fn cache_caches() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        let mut calls = 0;
+        let mut fetch = || {
+            calls += 1;
+            Ok(fetched())
+        };
+        assert_eq!(cache.get(start, &mut fetch), Some(&fetched()[..]));
+        let almost = start + REFRESH_EVERY.checked_sub(Duration::from_millis(1)).unwrap();
+        assert_eq!(cache.get(almost, &mut fetch), Some(&fetched()[..]));
+        assert_eq!(calls, 1);
+        assert_eq!(cache.error(), None);
+    }
+
+    /// ALR-8: after the interval, alerts are fetched again.
+    #[test]
+    fn cache_refetches_after_interval() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        cache.get(start, || Ok(Vec::new()));
+        assert_eq!(
+            cache.get(start + REFRESH_EVERY, || Ok(fetched())),
+            Some(&fetched()[..])
+        );
+    }
+
+    /// ALR-8: a failed fetch keeps the last good copy and says why. Ported from
+    /// `test_source_keeps_last_good_copy`.
+    #[test]
+    fn cache_keeps_last_good_copy() {
+        let start = Instant::now();
+        let mut cache = AlertCache::new();
+        cache.get(start, || Ok(fetched()));
+        let later = start + REFRESH_EVERY;
+        assert_eq!(
+            cache.get(later, || Err(FetchError::NoConnection)),
+            Some(&fetched()[..])
+        );
+        assert_eq!(cache.error(), Some(&FetchError::NoConnection));
+        // The failure didn't restart the interval: the next call tries again, and a
+        // success clears the error.
+        let mut calls = 0;
+        cache.get(later + Duration::from_secs(1), || {
+            calls += 1;
+            Ok(Vec::new())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(cache.error(), None);
+    }
+
+    /// ALR-8: when no fetch has ever succeeded, there are no alerts, only the reason.
+    /// Ported from `test_source_first_failure`.
+    #[test]
+    fn cache_first_failure() {
+        let mut cache = AlertCache::new();
+        assert_eq!(
+            cache.get(Instant::now(), || Err(FetchError::TimedOut)),
+            None
+        );
+        assert_eq!(cache.error(), Some(&FetchError::TimedOut));
+        assert_eq!(cache.error().unwrap().to_string(), "timed out");
+    }
+
+    /// ALR-1: the feed's address.
+    #[test]
+    fn url() {
+        assert_eq!(
+            URL,
+            "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json"
+        );
+    }
+}

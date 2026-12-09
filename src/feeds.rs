@@ -87,17 +87,19 @@ pub const FEEDS: [FeedSource; 8] = [
     },
 ];
 
-/// How long one feed may take, from connecting to the last byte (ARR-1).
+/// How long one feed, or the alerts feed, may take, from connecting to the last byte
+/// (ARR-1, ALR-1).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The largest feed accepted. Real feeds are well under 1 MB; the limit keeps a wrong
-/// response from filling memory.
+/// The largest response accepted. Real feeds, trip feeds and alerts alike, are under
+/// 1 MB; the limit keeps a wrong response from filling memory.
 const MAX_FEED_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Why a feed couldn't be loaded, in a few words a rider can act on (OUT-6).
 ///
 /// The [`Display`](std::fmt::Display) text is the reason shown on the board, as in
-/// "Couldn't load A C E (timed out)".
+/// "Couldn't load A C E (timed out)". The service alerts feed fails with the same
+/// reasons ([`alerts::fetch`](crate::alerts::fetch)).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FetchError {
     /// The feed didn't arrive within [`TIMEOUT`].
@@ -120,7 +122,8 @@ pub enum FetchError {
     /// system doesn't trust.
     #[error("secure connection failed")]
     Tls,
-    /// The response wasn't a GTFS-realtime feed.
+    /// The response wasn't what was expected: not a GTFS-realtime feed, or not alerts
+    /// JSON.
     #[error("bad data")]
     BadData,
     /// Anything else, which shouldn't happen.
@@ -202,10 +205,10 @@ pub fn fetch_all() -> FeedSet {
     FeedSet::from_responses(FEEDS.iter().zip(responses))
 }
 
-/// An HTTP client for the feeds: HTTPS through rustls with the aws-lc-rs crypto
-/// provider and the operating system's certificate verifier, and [`TIMEOUT`] per
-/// request.
-fn agent() -> ureq::Agent {
+/// An HTTP client for the MTA's feeds, trip feeds and alerts alike: HTTPS through
+/// rustls with the aws-lc-rs crypto provider and the operating system's certificate
+/// verifier, and [`TIMEOUT`] per request.
+pub(crate) fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -219,8 +222,8 @@ fn agent() -> ureq::Agent {
         .new_agent()
 }
 
-/// Downloads one feed's bytes.
-fn fetch_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
+/// Downloads one response's bytes, with failures as short reasons (OUT-6).
+pub(crate) fn fetch_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
     let mut response = agent.get(url).call().map_err(classify)?;
     response
         .body_mut()
