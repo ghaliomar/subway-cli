@@ -99,6 +99,22 @@ pub struct Favorite {
 /// the order they're listed and written in.
 pub type Favorites = BTreeMap<String, Favorite>;
 
+/// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
+pub const RESERVED_NAMES: [&str; 6] = ["show", "alerts", "search", "fav", "help", "completions"];
+
+/// Whether `name` is [reserved](RESERVED_NAMES), in any case (CFG-4).
+///
+/// ```
+/// use subway::config::is_reserved;
+///
+/// assert!(is_reserved("Alerts"));
+/// assert!(!is_reserved("home"));
+/// ```
+#[must_use]
+pub fn is_reserved(name: &str) -> bool {
+    RESERVED_NAMES.contains(&name.to_lowercase().as_str())
+}
+
 /// Reads the favorites in the config file at `path` (CFG-2, CFG-3).
 ///
 /// A missing file means no favorites yet.
@@ -474,6 +490,26 @@ mod tests {
             matches!(result, Err(ConfigError::Read { .. })),
             "{result:?}"
         );
+    }
+
+    /// CFG-4: every subcommand name is reserved, in any case, and nothing else is.
+    #[test]
+    fn reserved_names() {
+        for name in [
+            "show",
+            "alerts",
+            "search",
+            "fav",
+            "help",
+            "completions",
+            "FAV",
+            "Help",
+        ] {
+            assert!(is_reserved(name), "{name:?}");
+        }
+        for name in ["home", "work", "favs", "show me", "", "completion"] {
+            assert!(!is_reserved(name), "{name:?}");
+        }
     }
 
     /// Positions count lines and characters from 1.
