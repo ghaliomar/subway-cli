@@ -7,5 +7,6 @@
 pub mod config;
 pub mod direction;
 pub mod fuzzy;
+pub mod gtfs_rt;
 pub mod stations;
 pub mod time;
