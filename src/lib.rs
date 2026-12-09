@@ -11,5 +11,7 @@ pub mod feeds;
 pub mod fuzzy;
 pub mod gtfs_rt;
 pub mod headsigns;
+pub mod render;
 pub mod stations;
+pub mod term;
 pub mod time;
