@@ -15,6 +15,8 @@ use std::fmt::Write as _;
 use anstyle::Style;
 use unicode_width::UnicodeWidthStr;
 
+use super::ColorMode;
+
 /// How many terminal columns `text` takes up.
 ///
 /// Characters that Unicode calls "ambiguous" (`↑ ↓ • … ◆ ·`, among others) count as one
@@ -112,7 +114,7 @@ impl Span {
 /// color. Adjacent non-atomic spans in the same style are merged as they are pushed.
 ///
 /// ```
-/// use subway::render::{Style, Text};
+/// use subway::render::{ColorMode, Style, Text};
 ///
 /// let mut line = Text::from("  ");
 /// line.push("Woodlawn", Style::new().bold());
@@ -120,7 +122,10 @@ impl Span {
 /// line.push("now", Style::new().dimmed());
 /// assert_eq!(line.plain(), "  Woodlawn    now");
 /// assert_eq!(line.width(), 17);
-/// assert_eq!(line.render(true), "  \u{1b}[1mWoodlawn\u{1b}[0m    \u{1b}[2mnow\u{1b}[0m");
+/// assert_eq!(
+///     line.render(ColorMode::TrueColor),
+///     "  \u{1b}[1mWoodlawn\u{1b}[0m    \u{1b}[2mnow\u{1b}[0m"
+/// );
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Text {
@@ -312,23 +317,24 @@ impl Text {
         self.spans.iter().map(Span::text).collect()
     }
 
-    /// The text as it should be written to a stream: with ANSI escape codes for the
-    /// styles if `color` is true, otherwise [plain](Text::plain). Whether a stream
-    /// gets color is up to [`term`](crate::term).
+    /// The text as it should be written to a stream in color mode `mode`: with ANSI
+    /// escape codes for the styles, or [plain](Text::plain) if `mode` is
+    /// [`Off`](ColorMode::Off). Which mode a stream gets is up to
+    /// [`term`](crate::term).
     ///
     /// Each styled span sets its whole style and resets afterwards, so a line can be
     /// written anywhere without leaking its style into what follows.
     ///
     /// ```
-    /// use subway::render::{Style, Text};
+    /// use subway::render::{ColorMode, Style, Text};
     ///
     /// let text = Text::styled("⚠", Style::new().bold());
-    /// assert_eq!(text.render(true), "\u{1b}[1m⚠\u{1b}[0m");
-    /// assert_eq!(text.render(false), "⚠");
+    /// assert_eq!(text.render(ColorMode::TrueColor), "\u{1b}[1m⚠\u{1b}[0m");
+    /// assert_eq!(text.render(ColorMode::Off), "⚠");
     /// ```
     #[must_use]
-    pub fn render(&self, color: bool) -> String {
-        if !color {
+    pub fn render(&self, mode: ColorMode) -> String {
+        if mode == ColorMode::Off {
             return self.plain();
         }
         let mut out = String::new();
@@ -560,11 +566,11 @@ mod tests {
         text.push_span(Span::atomic(" 6 ", badge));
         text.push(" now", Style::new().dimmed().italic());
         assert_eq!(
-            text.render(true),
+            text.render(ColorMode::TrueColor),
             "Take \u{1b}[1m\u{1b}[38;2;255;255;255m\u{1b}[48;2;0;147;60m 6 \u{1b}[0m\
              \u{1b}[2m\u{1b}[3m now\u{1b}[0m"
         );
-        assert_eq!(text.render(false), "Take  6  now");
-        assert_eq!(Text::new().render(true), "");
+        assert_eq!(text.render(ColorMode::Off), "Take  6  now");
+        assert_eq!(Text::new().render(ColorMode::TrueColor), "");
     }
 }
