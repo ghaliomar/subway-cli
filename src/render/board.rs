@@ -1,0 +1,726 @@
+//! The departure board: a station's upcoming trains, by direction.
+//!
+//! ```text
+//! 14 St-Union Sq                                                  updated 11:23:55
+//! ↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+//!    4   Woodlawn                 now   7  15  25
+//!    L   8 Av                       2   6  10  18  23
+//!
+//! ↓ Downtown & Brooklyn · Brooklyn
+//!    L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
+//! ```
+//!
+//! # Directions and their labels
+//!
+//! The board has a section for each [railroad direction](crate::direction): ↑ for
+//! north, ↓ for south. Railroad north isn't always compass north (in Brooklyn it
+//! usually means towards Manhattan, whichever way the track runs), so a section isn't
+//! headed "Northbound". It's headed with what the platform signs say for that
+//! direction ([`Platform::label`](crate::stations::Platform::label)), such as
+//! "Manhattan" at Bedford Av. A complex has several platforms, so a heading lists each
+//! distinct label once: "Uptown & Queens · 8 Av · Uptown & The Bronx" at Union Sq. The
+//! arrow stays, so the heading and the train's direction always agree.
+//!
+//! Some platforms have no label for a direction: at a terminal, the onward side goes
+//! nowhere. A direction with no labels and no trains is left out, and one with trains
+//! but no labels falls back to "Northbound" or "Southbound".
+//!
+//! # Rows
+//!
+//! Each row is a route and destination, with the minutes until each train across. The
+//! badge and destination columns are as wide as the widest on the whole board, so the
+//! times line up in both sections. A time of a minute or less is dimmed: that train is
+//! probably leaving before you get there. When the times don't all fit, the row ends in
+//! a dim `…`.
+//!
+//! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
+//! side by side; otherwise one is above the other.
+
+use std::collections::HashSet;
+
+use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
+use crate::arrivals::Arrival;
+use crate::direction::Direction;
+use crate::stations::Complex;
+use crate::time::{Timestamp, clock};
+
+/// The narrowest terminal that shows the two directions side by side (BRD-6). Two
+/// columns of 58 fit a full row of times.
+pub const SIDE_BY_SIDE_WIDTH: usize = 120;
+
+/// The gap between the two side-by-side columns (BRD-6).
+const COLUMN_GAP: usize = 4;
+
+/// The widest a destination gets before it's cut with `…` (BRD-4). Most fit; the
+/// longest ("Brooklyn Bridge-City Hall") would push the times too far right.
+const HEADSIGN_MAX: usize = 24;
+
+/// Columns per time: up to three for the minutes or `now`, right-aligned, and a space
+/// (BRD-4).
+const TIME_CELL: usize = 4;
+
+/// Times of this many minutes or less are dimmed (BRD-4): you probably won't make that
+/// train.
+const SOON_MINUTES: i64 = 1;
+
+/// Columns of a row before its destination: two spaces of indent, then after the badge,
+/// two more (BRD-4).
+const ROW_INDENT: usize = 2;
+
+/// The gap between a row's badge and its destination (BRD-4).
+const BADGE_GAP: usize = 2;
+
+/// What a departure board shows: the station and its trains, and what the rider asked
+/// for. [`draw`](Board::draw) lays it out for a terminal width.
+///
+/// Every field is an input, including `now`, so drawing is a pure function: the same
+/// board always draws the same lines.
+///
+/// ```
+/// use subway::arrivals::Arrival;
+/// use subway::direction::Direction;
+/// use subway::render::Board;
+/// use subway::stations::complex_for_stop;
+/// use subway::time::Timestamp;
+///
+/// let now = Timestamp::from_second(1_794_673_435).unwrap(); // 11:23:55 in New York
+/// let train = |direction, headsign, minutes: i64| Arrival {
+///     route: "L".to_owned(),
+///     express: false,
+///     direction,
+///     headsign,
+///     platform: "L08".to_owned(),
+///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
+/// };
+/// let arrivals = [
+///     train(Direction::North, "8 Av", 0),
+///     train(Direction::South, "Canarsie-Rockaway Pkwy", 3),
+///     train(Direction::North, "8 Av", 4),
+/// ];
+/// let board = Board {
+///     station: complex_for_stop("L08").unwrap(),
+///     arrivals: &arrivals,
+///     now,
+///     lines: &[],
+///     direction: None,
+///     window_minutes: 30,
+/// };
+/// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
+/// assert_eq!(
+///     lines,
+///     [
+///         "Bedford Av                                  updated 11:23:55",
+///         "↑ Manhattan",
+///         "   L   8 Av                   now   4",
+///         "",
+///         "↓ Canarsie - Rockaway Parkway",
+///         "   L   Canarsie-Rockaway Pkwy   3",
+///     ]
+/// );
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Board<'a> {
+    /// The station.
+    pub station: &'a Complex,
+    /// The trains to show, soonest first, as [`upcoming`](crate::arrivals::upcoming)
+    /// gives them with the same lines and direction.
+    pub arrivals: &'a [Arrival],
+    /// The time the board is for: the minutes count from here, and the header says
+    /// "updated" at this time.
+    pub now: Timestamp,
+    /// The routes asked for with `-l`, in any case; empty for all. They're shown as
+    /// badges in the header, and only platforms serving them count for the labels.
+    pub lines: &'a [String],
+    /// The one direction asked for, or `None` for both.
+    pub direction: Option<Direction>,
+    /// How many minutes ahead the arrivals go, for "No trains in the next 30 min".
+    pub window_minutes: u32,
+}
+
+/// One direction's part of the board, before layout.
+struct Section<'a> {
+    /// The direction.
+    direction: Direction,
+    /// The platform labels for the heading, never empty.
+    labels: Vec<&'a str>,
+    /// The trains going that way, soonest first.
+    arrivals: Vec<&'a Arrival>,
+}
+
+/// The widths shared by every row on the board (BRD-4), so times line up across both
+/// directions.
+#[derive(Clone, Copy)]
+struct Columns {
+    /// The width of the widest badge.
+    badge: usize,
+    /// The width of the destination column.
+    headsign: usize,
+}
+
+impl Board<'_> {
+    /// The board laid out for a terminal `width` columns wide, as lines to print in
+    /// order (BRD-1 to BRD-6).
+    ///
+    /// No line is wider than `width`, down to about 40 columns: long headings wrap,
+    /// destinations are cut, and rows show fewer times.
+    #[must_use]
+    pub fn draw(&self, width: usize) -> Vec<Text> {
+        let sections = self.sections();
+        let mut lines = self.header(width);
+        let side_by_side = sections.len() == 2 && width >= SIDE_BY_SIDE_WIDTH;
+        let column_width = if side_by_side {
+            (width - COLUMN_GAP) / 2
+        } else {
+            width
+        };
+        let columns = Columns::new(&sections, column_width);
+        let drawn: Vec<Vec<Text>> = sections
+            .iter()
+            .map(|section| self.section(section, columns, column_width))
+            .collect();
+        match drawn.as_slice() {
+            [] => lines.push(Text::styled(
+                format!("No trains in the next {} min", self.window_minutes),
+                Style::new().dimmed(),
+            )),
+            [left, right] if side_by_side => {
+                lines.extend(beside(left, right, column_width + COLUMN_GAP));
+            }
+            _ => {
+                for (index, section) in drawn.into_iter().enumerate() {
+                    if index > 0 {
+                        lines.push(Text::new());
+                    }
+                    lines.extend(section);
+                }
+            }
+        }
+        lines
+    }
+
+    /// The `-l` routes, uppercased, sorted and without duplicates.
+    fn wanted(&self) -> Vec<String> {
+        let mut wanted: Vec<String> = self.lines.iter().map(|l| l.to_uppercase()).collect();
+        wanted.sort();
+        wanted.dedup();
+        wanted
+    }
+
+    /// The sections to show, north before south (BRD-2, BRD-3).
+    fn sections(&self) -> Vec<Section<'_>> {
+        let wanted = self.wanted();
+        let with_trains: HashSet<&str> =
+            self.arrivals.iter().map(|a| a.platform.as_str()).collect();
+        // With a line filter, only platforms serving those lines count, plus any where
+        // a train is arriving anyway: a reroute.
+        let platforms: Vec<_> = self
+            .station
+            .platforms
+            .iter()
+            .filter(|p| {
+                wanted.is_empty()
+                    || p.routes.iter().any(|r| wanted.contains(r))
+                    || with_trains.contains(p.stop_id.as_str())
+            })
+            .collect();
+        let directions = match self.direction {
+            Some(direction) => vec![direction],
+            None => vec![Direction::North, Direction::South],
+        };
+        directions
+            .into_iter()
+            .filter_map(|direction| {
+                let arrivals: Vec<&Arrival> = self
+                    .arrivals
+                    .iter()
+                    .filter(|a| a.direction == direction)
+                    .collect();
+                let mut labels: Vec<&str> = Vec::new();
+                for platform in &platforms {
+                    let label = platform.label(direction);
+                    if !label.is_empty() && !labels.contains(&label) {
+                        labels.push(label);
+                    }
+                }
+                if labels.is_empty() {
+                    if arrivals.is_empty() {
+                        // The onward side of a terminal.
+                        return None;
+                    }
+                    labels.push(match direction {
+                        Direction::North => "Northbound",
+                        Direction::South => "Southbound",
+                    });
+                }
+                Some(Section {
+                    direction,
+                    labels,
+                    arrivals,
+                })
+            })
+            .collect()
+    }
+
+    /// The station's name in bold, the `-l` routes' badges, and `updated HH:MM:SS`
+    /// (dim, New York time) on the right (BRD-1). A name too long for the line wraps
+    /// beside the time.
+    fn header(&self, width: usize) -> Vec<Text> {
+        let mut title = Text::styled(self.station.name.as_str(), Style::new().bold());
+        for (index, route) in self.wanted().iter().enumerate() {
+            title.push(if index == 0 { "  " } else { " " }, Style::new());
+            title.push_span(badge(route, false));
+        }
+        let updated = Text::styled(
+            format!("updated {}", clock(self.now)),
+            Style::new().dimmed(),
+        );
+        let title_width = width.saturating_sub(updated.width() + 1);
+        let mut lines = wrap(&title, title_width, None);
+        if let Some(first) = lines.first_mut() {
+            first.pad_to(width.saturating_sub(updated.width()).max(first.width() + 1));
+            first.append(updated);
+        }
+        lines
+    }
+
+    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5).
+    fn section(&self, section: &Section, columns: Columns, width: usize) -> Vec<Text> {
+        let bold = Style::new().bold();
+        let arrow = match section.direction {
+            Direction::North => "↑ ",
+            Direction::South => "↓ ",
+        };
+        let heading = Text::styled(section.labels.join(" · "), bold);
+        let mut lines = wrap_hanging(&Text::styled(arrow, bold), &heading, width, None);
+        if section.arrivals.is_empty() {
+            lines.push(Text::styled(
+                format!("  No trains in the next {} min", self.window_minutes),
+                Style::new().dimmed(),
+            ));
+            return lines;
+        }
+        lines.extend(
+            rows(&section.arrivals)
+                .into_iter()
+                .map(|trains| self.row(&trains, columns, width)),
+        );
+        lines
+    }
+
+    /// One row: the badge, the destination and the minutes until each train, cut to
+    /// `width` with a dim `…` if they don't all fit (BRD-4).
+    fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> Text {
+        let first = trains[0];
+        let mut line = Text::from(" ".repeat(ROW_INDENT));
+        let route = badge(&first.route, first.express);
+        let gap = columns.badge - route.width() + BADGE_GAP;
+        line.push_span(route);
+        line.push(" ".repeat(gap), Style::new());
+        line.append(Text::from(first.headsign).fit(columns.headsign).clone());
+        line.push(" ", Style::new());
+        let times_width = width.saturating_sub(line.width());
+        let fits = (times_width / TIME_CELL).max(1);
+        let shown = if trains.len() <= fits {
+            trains.len()
+        } else {
+            fits - 1
+        };
+        for train in &trains[..shown] {
+            let minutes = train.minutes(self.now);
+            let cell = if minutes == 0 {
+                "now".to_owned()
+            } else {
+                minutes.to_string()
+            };
+            let style = if minutes <= SOON_MINUTES {
+                Style::new().dimmed()
+            } else {
+                Style::new()
+            };
+            line.push(format!("{cell:>w$} ", w = TIME_CELL - 1), style);
+        }
+        if shown < trains.len() {
+            line.push(
+                format!("{:>w$}", "…", w = TIME_CELL - 1),
+                Style::new().dimmed(),
+            );
+        }
+        line.trim_end();
+        line
+    }
+}
+
+impl Columns {
+    /// The badge and destination widths for `sections`, in columns `width` wide.
+    ///
+    /// The destination column is as wide as the longest destination, up to
+    /// [`HEADSIGN_MAX`]. On a terminal too narrow for that and one time, it's narrower,
+    /// so rows still fit.
+    fn new(sections: &[Section], width: usize) -> Self {
+        let trains = || sections.iter().flat_map(|s| s.arrivals.iter());
+        let badge = trains()
+            .map(|a| badge(&a.route, a.express).width())
+            .max()
+            .unwrap_or(0);
+        let longest = trains()
+            .map(|a| display_width(a.headsign))
+            .max()
+            .unwrap_or(0);
+        let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + TIME_CELL - 1);
+        Columns {
+            badge,
+            headsign: longest.min(HEADSIGN_MAX).min(room),
+        }
+    }
+}
+
+/// The trains grouped into rows by route, express and destination, ordered by each
+/// row's soonest train (BRD-4). `arrivals` are soonest first.
+fn rows<'a>(arrivals: &[&'a Arrival]) -> Vec<Vec<&'a Arrival>> {
+    let mut rows: Vec<Vec<&Arrival>> = Vec::new();
+    for &arrival in arrivals {
+        let same = |row: &&mut Vec<&Arrival>| {
+            let first = row[0];
+            first.route == arrival.route
+                && first.express == arrival.express
+                && first.headsign == arrival.headsign
+        };
+        match rows.iter_mut().find(same) {
+            Some(row) => row.push(arrival),
+            None => rows.push(vec![arrival]),
+        }
+    }
+    rows
+}
+
+/// Two columns of lines side by side, the right one starting `offset` columns in
+/// (BRD-6). The shorter column is padded with blank lines.
+fn beside(left: &[Text], right: &[Text], offset: usize) -> Vec<Text> {
+    (0..left.len().max(right.len()))
+        .map(|index| {
+            let mut line = left.get(index).cloned().unwrap_or_default();
+            if let Some(right) = right.get(index) {
+                line.pad_to(offset);
+                line.append(right.clone());
+            }
+            line.trim_end();
+            line
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+    use crate::stations::complex_for_stop;
+
+    /// The Python tests' "now": 2026-11-14 08:00 in New York.
+    fn now() -> Timestamp {
+        "2026-11-14T08:00:00-05:00".parse().unwrap()
+    }
+
+    /// A train on `route` going `direction` to `headsign`, `minutes` and ten seconds
+    /// from now, at `platform`: the Python tests' `arrival()`.
+    fn train(
+        route: &str,
+        direction: Direction,
+        headsign: &'static str,
+        minutes: i64,
+        platform: &str,
+    ) -> Arrival {
+        Arrival {
+            route: route.to_owned(),
+            express: false,
+            direction,
+            headsign,
+            platform: platform.to_owned(),
+            time: now() + SignedDuration::from_secs(minutes * 60 + 10),
+        }
+    }
+
+    /// An L train at Bedford Av.
+    fn l_train(direction: Direction, headsign: &'static str, minutes: i64) -> Arrival {
+        train("L", direction, headsign, minutes, "L08")
+    }
+
+    /// A board for the station with stop `stop_id`, with no filters.
+    fn board<'a>(stop_id: &str, arrivals: &'a [Arrival]) -> Board<'a> {
+        Board {
+            station: complex_for_stop(stop_id).unwrap(),
+            arrivals,
+            now: now(),
+            lines: &[],
+            direction: None,
+            window_minutes: 30,
+        }
+    }
+
+    /// The board's plain text, a line at a time.
+    fn plain(board: &Board, width: usize) -> Vec<String> {
+        board.draw(width).iter().map(Text::plain).collect()
+    }
+
+    /// BRD-1, BRD-3, BRD-4: the station name, each direction under its platform label,
+    /// and the times across. From the Python `test_layout_and_labels`.
+    #[test]
+    fn layout_and_labels() {
+        let mut arrivals: Vec<Arrival> = [0, 4, 9]
+            .into_iter()
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        arrivals.push(l_train(Direction::South, "Canarsie", 3));
+        assert_eq!(
+            plain(&board("L08", &arrivals), 80),
+            [
+                "Bedford Av                                                      updated 08:00:00",
+                "↑ Manhattan",
+                "   L   8 Av     now   4   9",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "   L   Canarsie   3",
+            ]
+        );
+    }
+
+    /// BRD-1: the header is bold and the time dim, in New York time.
+    #[test]
+    fn header_styles() {
+        let lines = board("L08", &[]).draw(40);
+        let spans = lines[0].spans();
+        assert_eq!(spans[0].text(), "Bedford Av");
+        assert_eq!(spans[0].style(), Style::new().bold());
+        let last = spans.last().unwrap();
+        assert_eq!(last.text(), "updated 08:00:00");
+        assert_eq!(last.style(), Style::new().dimmed());
+        assert_eq!(lines[0].width(), 40);
+    }
+
+    /// BRD-1: with `-l`, the routes' badges follow the name, sorted and uppercased.
+    #[test]
+    fn header_badges() {
+        let lines = [
+            String::from("r"),
+            "N".to_owned(),
+            "q".to_owned(),
+            "N".to_owned(),
+        ];
+        let mut union_sq = board("635", &[]);
+        union_sq.lines = &lines;
+        let header = &union_sq.draw(60)[0];
+        assert_eq!(
+            header.plain(),
+            "14 St-Union Sq   N   Q   R                  updated 08:00:00"
+        );
+        let badges: Vec<_> = header
+            .spans()
+            .iter()
+            .filter(|s| s.is_atomic())
+            .cloned()
+            .collect();
+        assert_eq!(
+            badges,
+            [badge("N", false), badge("Q", false), badge("R", false)]
+        );
+    }
+
+    /// BRD-1: a name too long for the line wraps beside the time, keeping badges whole.
+    #[test]
+    fn long_header_wraps() {
+        let lines = ["E".to_owned(), "J".to_owned(), "Z".to_owned()];
+        let mut jamaica = board("G06", &[]);
+        jamaica.lines = &lines;
+        let drawn: Vec<String> = jamaica.draw(40).iter().take(3).map(Text::plain).collect();
+        assert_eq!(
+            drawn,
+            [
+                "Sutphin Blvd-Archer     updated 08:00:00",
+                "Av-JFK Airport   E   J ",
+                " Z ",
+            ]
+        );
+    }
+
+    /// BRD-4, BRD-5: a row with more trains than fit ends in `…`, and nothing goes past
+    /// the edge. From the Python `test_many_trains_are_cut_off_at_the_edge`.
+    #[test]
+    fn many_trains_are_cut_off_at_the_edge() {
+        let arrivals: Vec<Arrival> = (0..30)
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        let lines = board("L08", &arrivals).draw(50);
+        let row = lines[2].plain();
+        assert_eq!(row, "   L   8 Av now   1   2   3   4   5   6   7   …");
+        assert!(lines.iter().all(|line| line.width() <= 50));
+        // The `…` and the times of a minute or less are dim.
+        let dim = Style::new().dimmed();
+        let spans = lines[2].spans();
+        assert_eq!(spans.last().unwrap().text(), "  …");
+        assert_eq!(spans.last().unwrap().style(), dim);
+        assert_eq!(spans[3].text(), "now   1 ");
+        assert_eq!(spans[3].style(), dim);
+        assert_eq!(spans[4].style(), Style::new());
+    }
+
+    /// BRD-4: at least one time is shown however narrow the row: with a single train,
+    /// its time; with more, just the `…`.
+    #[test]
+    fn narrow_rows_show_one_cell() {
+        let arrivals = [
+            l_train(Direction::North, "8 Av", 5),
+            l_train(Direction::North, "8 Av", 9),
+            l_train(Direction::South, "Canarsie-Rockaway Pkwy", 7),
+        ];
+        let lines = plain(&board("L08", &arrivals), 36);
+        assert_eq!(lines[2], "   L   8 Av                     …");
+        assert_eq!(lines[5], "   L   Canarsie-Rockaway Pkwy   7");
+        // Narrower still, the destination is cut to make room.
+        let lines = plain(&board("L08", &arrivals), 30);
+        assert_eq!(lines[5], "   L   Canarsie-Rockaway …   7");
+    }
+
+    /// BRD-4: rows are grouped by route, express and destination, ordered by their
+    /// soonest train, and badge and destination widths are shared by both directions.
+    #[test]
+    fn rows_and_shared_columns() {
+        let mut express = train("6", Direction::South, "Brooklyn Bridge-City Hall", 2, "626");
+        express.express = true;
+        let arrivals = [
+            train("4", Direction::North, "Woodlawn", 1, "626"),
+            train("6", Direction::South, "Brooklyn Bridge-City Hall", 1, "626"),
+            express,
+            train("4", Direction::North, "Woodlawn", 5, "626"),
+            train("6", Direction::North, "Pelham Bay Park", 6, "626"),
+            train("6", Direction::South, "Brooklyn Bridge-City Hall", 8, "626"),
+        ];
+        let lines = plain(&board("626", &arrivals), 80);
+        assert_eq!(
+            lines[1..],
+            [
+                "↑ Uptown & The Bronx",
+                "   4    Woodlawn                   1   5",
+                "   6    Pelham Bay Park            6",
+                "",
+                "↓ Downtown & Brooklyn",
+                "   6    Brooklyn Bridge-City Ha…   1   8",
+                "   6◆   Brooklyn Bridge-City Ha…   2",
+            ]
+        );
+    }
+
+    /// BRD-6: at 120 columns and wider, the two directions sit side by side. From the
+    /// Python `test_side_by_side_when_wide`.
+    #[test]
+    fn side_by_side_when_wide() {
+        let arrivals = [
+            l_train(Direction::North, "8 Av", 2),
+            l_train(Direction::South, "Canarsie", 3),
+        ];
+        let lines = plain(&board("L08", &arrivals), 140);
+        assert_eq!(
+            lines[1..],
+            [
+                format!("↑ Manhattan{}↓ Canarsie - Rockaway Parkway", " ".repeat(61)),
+                format!("   L   8 Av       2{}   L   Canarsie   3", " ".repeat(53)),
+            ]
+        );
+        assert_eq!(plain(&board("L08", &arrivals), 119).len(), 6);
+        assert_eq!(plain(&board("L08", &arrivals), 120).len(), 3);
+    }
+
+    /// BRD-6: with one direction asked for, the board is one column at any width.
+    #[test]
+    fn one_direction() {
+        let arrivals = [l_train(Direction::North, "8 Av", 2)];
+        let mut bedford = board("L08", &arrivals);
+        bedford.direction = Some(Direction::North);
+        assert_eq!(
+            plain(&bedford, 160)[1..],
+            ["↑ Manhattan", "   L   8 Av   2"]
+        );
+    }
+
+    /// BRD-3, BRD-5: at a terminal, the onward direction has no label and no trains,
+    /// so only the departing side shows, even when it's empty. From the Python
+    /// `test_terminal_shows_only_departing_direction`.
+    #[test]
+    fn terminal_shows_only_departing_direction() {
+        let lines = plain(&board("L29", &[]), 80);
+        assert_eq!(
+            lines[1..],
+            ["↑ Manhattan", "  No trains in the next 30 min"]
+        );
+        let empty = board("L29", &[]).draw(80);
+        assert_eq!(empty[2].spans()[0].style(), Style::new().dimmed());
+    }
+
+    /// BRD-3: a direction with trains but no platform label is headed "Northbound" or
+    /// "Southbound".
+    #[test]
+    fn fallback_labels() {
+        let arrivals = [l_train(Direction::South, "8 Av", 4)];
+        let mut canarsie = board("L29", &arrivals);
+        canarsie.arrivals = &arrivals;
+        let lines = plain(&canarsie, 80);
+        assert_eq!(
+            lines[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min",
+                "",
+                "↓ Southbound",
+                "   L   8 Av   4",
+            ]
+        );
+    }
+
+    /// BRD-5: with no direction left at all, the board says there are no trains.
+    #[test]
+    fn no_sections() {
+        let mut canarsie = board("L29", &[]);
+        canarsie.direction = Some(Direction::South);
+        canarsie.window_minutes = 10;
+        assert_eq!(plain(&canarsie, 60)[1..], ["No trains in the next 10 min"]);
+    }
+
+    /// BRD-2, BRD-3: with `-l`, only the platforms serving those lines give labels, plus
+    /// a platform where one of those lines is arriving on a reroute.
+    #[test]
+    fn line_filter_picks_labels() {
+        let lines = ["l".to_owned()];
+        let mut union_sq = board("635", &[]);
+        union_sq.lines = &lines;
+        assert_eq!(
+            plain(&union_sq, 80)[1..],
+            [
+                "↑ 8 Av",
+                "  No trains in the next 30 min",
+                "",
+                "↓ Brooklyn",
+                "  No trains in the next 30 min",
+            ]
+        );
+        let rerouted = [train("L", Direction::North, "8 Av", 3, "R20")];
+        union_sq.arrivals = &rerouted;
+        assert_eq!(
+            plain(&union_sq, 80)[1..3],
+            ["↑ Uptown & Queens · 8 Av", "   L   8 Av   3"]
+        );
+    }
+
+    /// BRD-3: a heading too long for its column wraps under the labels, rather than
+    /// running past the edge.
+    #[test]
+    fn long_headings_wrap() {
+        let lines = plain(&board("635", &[]), 40);
+        assert_eq!(
+            lines[1..4],
+            [
+                "↑ Uptown & Queens · 8 Av · Uptown & The",
+                "  Bronx",
+                "  No trains in the next 30 min",
+            ]
+        );
+    }
+}
