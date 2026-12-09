@@ -357,6 +357,28 @@ fn fav_add_station_errors() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-17, OUT-5: `fav rm` removes a favorite named in any case; a name that isn't
+/// one exits 1, quoting the name as typed.
+#[test]
+fn fav_rm() {
+    let sandbox = Sandbox::new();
+    sandbox.run(&["fav", "add", "home", "bedford av"]).success();
+    sandbox.run(&["fav", "add", "work", "union sq"]).success();
+    sandbox
+        .run(&["fav", "rm", "WORK"])
+        .success()
+        .stdout("Removed work.\n")
+        .stderr("");
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(config.contains("[favorites.\"home\"]"), "{config}");
+    assert!(!config.contains("work"), "{config}");
+    sandbox
+        .run(&["fav", "rm", "Work"])
+        .code(1)
+        .stdout("")
+        .stderr("No favorite named Work.\n");
+}
+
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command
 /// that takes one. Ported from `test_bad_direction`.
 #[test]

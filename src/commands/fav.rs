@@ -5,7 +5,7 @@
 
 use super::target::resolve_station;
 use super::{CliError, Output};
-use crate::cli::{FavAddArgs, FavCommand};
+use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
 use crate::config::{self, Favorite};
 use crate::direction::Direction;
 use crate::render::{Style, Text};
@@ -19,9 +19,34 @@ use crate::stations::Complex;
 pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
     match command {
         FavCommand::Add(args) => add(args, output),
-        // TODO: the next commits implement these.
-        FavCommand::Rm(_) | FavCommand::List => Err(CliError::NotImplemented { command: "fav" }),
+        FavCommand::Rm(args) => remove(args, output),
+        // TODO: the next commit implements this.
+        FavCommand::List => Err(CliError::NotImplemented { command: "fav" }),
     }
+}
+
+/// Removes a favorite, named in any case (CLI-17), and says so.
+///
+/// # Errors
+///
+/// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
+/// config file can't be read or written, and [`CliError::Output`].
+pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
+    let key = args.name.to_lowercase();
+    let path = config::config_path()?;
+    let mut favorites = config::load_favorites(&path)?;
+    if favorites.remove(&key).is_none() {
+        return Err(CliError::NoFavorite {
+            name: args.name.clone(),
+        });
+    }
+    config::save_favorites(&path, &favorites)?;
+    let mut removed = Text::from("Removed ");
+    removed
+        .push(key, Style::new().bold())
+        .push(".", Style::new());
+    output.stdout.wrapped(&removed)?;
+    Ok(())
 }
 
 /// Saves a favorite (CLI-16), replacing any of the same name, and says so.

@@ -14,7 +14,7 @@ versions may change the command-line interface.
 - `subway search <words>` lists the stations that match, with their stop IDs,
   lines and boroughs. Words can be abbreviated or a little misspelled.
 - `subway fav add <name> <station> [-l lines] [-d direction]` saves a station
-  under a short name, optionally with some lines and one direction. Favorites
-  are kept in `~/.config/subway/config.toml` (or under `$XDG_CONFIG_HOME`),
+  under a short name, optionally with some lines and one direction, and
+  `subway fav rm <name>` removes one. Favorites are kept in `~/.config/subway/config.toml` (or under `$XDG_CONFIG_HOME`),
   the same file as the Python version's, and in
   `%APPDATA%\subway\config.toml` on Windows.

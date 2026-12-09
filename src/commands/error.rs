@@ -50,6 +50,11 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
+    /// There's no favorite to remove by this name (CLI-17).
+    NoFavorite {
+        /// The name as typed.
+        name: String,
+    },
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// Writing the output failed.
@@ -75,6 +80,7 @@ impl CliError {
             CliError::NoStation { .. }
             | CliError::NoSearchResults
             | CliError::ReservedName { .. }
+            | CliError::NoFavorite { .. }
             | CliError::Config(_)
             | CliError::Output(_)
             | CliError::NotImplemented { .. } => EXIT_FAILURE,
@@ -122,6 +128,11 @@ impl CliError {
             CliError::ReservedName { name } => vec![line(&[
                 (name, bold),
                 (" is a subway command; pick another name.", plain),
+            ])],
+            CliError::NoFavorite { name } => vec![line(&[
+                ("No favorite named ", plain),
+                (name, bold),
+                (".", plain),
             ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
