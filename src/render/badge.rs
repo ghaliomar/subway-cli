@@ -168,6 +168,7 @@ fn next_token(text: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::color::nearest_ansi256;
     use super::*;
 
     /// The badge's background color, as a hex string.
@@ -232,6 +233,39 @@ mod tests {
         assert_eq!(background(&span).as_deref(), Some("#808183"));
         assert_eq!(foreground(&span).as_deref(), Some("#FFFFFF"));
         assert!(!is_known_route("T"));
+    }
+
+    /// OUT-2a, BRD-9: on a terminal without 24-bit color, each badge color becomes the
+    /// 256-palette color Rich chose for it. The indices were generated once with Rich
+    /// 15.0.0: `Color.parse(hex).downgrade(ColorSystem.EIGHT_BIT).number`. As in the
+    /// Python version, the 1 2 3's red and the B D F M's orange both become 202.
+    #[test]
+    fn badge_colors_in_256_colors_match_rich() {
+        let rich = [
+            (RgbColor(0xEE, 0x35, 0x2E), 202),
+            (RgbColor(0x00, 0x93, 0x3C), 29),
+            (RgbColor(0xB9, 0x33, 0xAD), 133),
+            (RgbColor(0x00, 0x39, 0xA6), 25),
+            (RgbColor(0xFF, 0x63, 0x19), 202),
+            (RgbColor(0x6C, 0xBE, 0x45), 71),
+            (RgbColor(0x99, 0x66, 0x33), 95),
+            (RgbColor(0xA7, 0xA9, 0xAC), 248),
+            (RgbColor(0xFC, 0xCC, 0x0A), 220),
+            (RgbColor(0x80, 0x81, 0x83), 244),
+            (RgbColor(0xFF, 0xFF, 0xFF), 231),
+            (RgbColor(0x00, 0x00, 0x00), 16),
+        ];
+        for (color, index) in rich {
+            assert_eq!(nearest_ansi256(color).index(), index, "{color:?}");
+        }
+        // The table covers every color a badge can have, including unknown routes'.
+        let colors = ROUTE_COLORS
+            .iter()
+            .flat_map(|&(_, background, text)| [background, text])
+            .chain([GREY, WHITE]);
+        for color in colors {
+            assert!(rich.iter().any(|&(c, _)| c == color), "{color:?}");
+        }
     }
 
     /// The texts of `text`'s atomic spans: its badges.
