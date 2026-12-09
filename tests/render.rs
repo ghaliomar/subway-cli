@@ -15,12 +15,12 @@
 //! scenarios are what the CLI would draw for the command lines they're named after.
 
 use jiff::{SignedDuration, Timestamp};
-use subway::alerts::{Alert, board_routes, parse, relevant};
+use subway::alerts::{Alert, board_routes, disruptions, parse, relevant};
 use subway::arrivals::{Arrival, Filter, stale_minutes, upcoming};
 use subway::direction::Direction;
 use subway::feeds;
 use subway::gtfs_rt::FeedMessage;
-use subway::render::{Board, Text};
+use subway::render::{Board, Text, alert_list};
 use subway::stations::{Complex, complex_for_stop};
 
 /// The widths every scenario is drawn at: a narrow terminal, the usual 80 columns, and
@@ -251,5 +251,76 @@ fn warnings_snapshots() {
         }, {
             insta::assert_snapshot!(format!("board_warnings_{width}"), text);
         });
+    }
+}
+
+/// An alert list's title and groups, as `(heading, alerts)`.
+type AlertList<'a> = (String, Vec<(&'static str, Vec<&'a Alert>)>);
+
+/// The alert lists to snapshot, by name: what `subway alerts 86 st lex`, `subway
+/// alerts -l 7` and `subway alerts` print for the fixture's `alerts`.
+fn alert_lists(alerts: &[Alert]) -> Vec<(&'static str, AlertList<'_>)> {
+    let now = snapshot_now();
+    let lex = complex_for_stop("626").unwrap();
+    let routes: Vec<&str> = lex.routes.iter().map(String::as_str).collect();
+    let stop_ids: Vec<&str> = lex.stop_ids().collect();
+    let station = relevant(alerts, now, &routes, &stop_ids, None);
+    let seven = relevant(alerts, now, &["7"], &[], None);
+    vec![
+        (
+            "86_st_lex",
+            (
+                format!("Alerts · {}", lex.name),
+                vec![
+                    ("At this station", station.here),
+                    ("Line-wide", station.line),
+                    ("Elsewhere on these lines", station.elsewhere),
+                ],
+            ),
+        ),
+        (
+            "l_7",
+            (
+                "Alerts · 7".to_owned(),
+                vec![
+                    ("Line-wide", seven.line),
+                    ("Planned work and station changes", seven.elsewhere),
+                ],
+            ),
+        ),
+        (
+            "disruptions",
+            (
+                "Current disruptions".to_owned(),
+                vec![("", disruptions(alerts, now))],
+            ),
+        ),
+    ]
+}
+
+/// `list` drawn at `width`.
+fn draw_list((title, groups): &AlertList, width: usize) -> Vec<Text> {
+    let groups: Vec<(&str, &[&Alert])> = groups
+        .iter()
+        .map(|(heading, alerts)| (*heading, alerts.as_slice()))
+        .collect();
+    alert_list(title, &groups, snapshot_now(), width)
+}
+
+/// BRD-10, ALR-LINE: the fixture's alerts in the three forms of `subway alerts`, with
+/// color off, at each width.
+#[test]
+fn alert_list_snapshots() {
+    let alerts = snapshot_alerts();
+    for (name, list) in alert_lists(&alerts) {
+        for width in WIDTHS {
+            let text = plain(&draw_list(&list, width));
+            insta::with_settings!({
+                description => format!("subway alerts {} at {width} columns", name.replace('_', " ")),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(format!("alerts_{name}_{width}"), text);
+            });
+        }
     }
 }
