@@ -11,7 +11,9 @@
 //!
 //! The board is laid out for the terminal's width. Output that isn't going to a
 //! terminal, such as a pipe into another program, is laid out for `COLUMNS` columns
-//! if that environment variable is set, and otherwise for 80.
+//! if that environment variable is set; otherwise for the width of the terminal on
+//! another standard stream, so `subway | less` still fits the screen; and otherwise
+//! for 80.
 //!
 //! Each decision is a pure function of its inputs ([`color_mode`], [`width`]), so it's
 //! tested without a terminal or changes to the environment; [`Stream::color`] and
@@ -57,50 +59,75 @@ impl Stream {
     }
 
     /// How many columns to lay output on the stream out for, judging by the real
-    /// terminal and environment ([`width`]).
+    /// terminals and environment ([`width`]).
+    ///
+    /// The other streams asked are stderr, unless that's this stream, then stdin.
     #[must_use]
     pub fn width(self) -> usize {
-        width(
-            self.terminal_width(),
-            std::env::var_os("COLUMNS").as_deref(),
-        )
-    }
-
-    /// The terminal's width in columns, if the stream is a terminal that says.
-    fn terminal_width(self) -> Option<u16> {
-        let size = match self {
-            Stream::Stdout => terminal_size::terminal_size_of(std::io::stdout()),
-            Stream::Stderr => terminal_size::terminal_size_of(std::io::stderr()),
+        let (own, stderr) = match self {
+            Stream::Stdout => (
+                terminal_size::terminal_size_of(std::io::stdout()),
+                terminal_size::terminal_size_of(std::io::stderr()),
+            ),
+            Stream::Stderr => (terminal_size::terminal_size_of(std::io::stderr()), None),
         };
-        size.map(|(terminal_size::Width(columns), _)| columns)
+        let stdin = terminal_size::terminal_size_of(std::io::stdin());
+        width(
+            columns_of(own),
+            std::env::var_os("COLUMNS").as_deref(),
+            [columns_of(stderr), columns_of(stdin)],
+        )
     }
 }
 
-/// The width to use when neither the terminal nor `COLUMNS` gives one.
+/// The width in columns of a terminal size, if there is one.
+fn columns_of(size: Option<(terminal_size::Width, terminal_size::Height)>) -> Option<u16> {
+    size.map(|(terminal_size::Width(columns), _)| columns)
+}
+
+/// The width to use when neither a terminal nor `COLUMNS` gives one.
 pub const DEFAULT_WIDTH: usize = 80;
 
-/// How many columns to lay output out for (OUT-3): the terminal's width, else the
-/// `COLUMNS` environment variable, else [`DEFAULT_WIDTH`].
+/// How many columns to lay output out for (OUT-3), the first of:
 ///
-/// `terminal_width` is the stream's terminal width, if it's a terminal; `columns` is
-/// `COLUMNS`, if it's set. A width of 0, or a `COLUMNS` that isn't a whole number,
-/// is ignored.
+/// 1. the width of the stream's own terminal, `own`, if it's a terminal;
+/// 2. the `COLUMNS` environment variable, `columns`, if it's set to a positive whole
+///    number;
+/// 3. the width of the first of the `others` standard streams that's a terminal, so
+///    `subway | less` is laid out for the screen it ends up on;
+/// 4. [`DEFAULT_WIDTH`].
+///
+/// `own` and each of `others` are a stream's terminal width, or `None` if it isn't a
+/// terminal. A terminal width of 0 is ignored. `COLUMNS` comes before the other streams
+/// so tests and scripts get the width they ask for.
 ///
 /// ```
 /// use std::ffi::OsStr;
 /// use subway::term::width;
 ///
-/// assert_eq!(width(Some(120), Some(OsStr::new("100"))), 120);
-/// assert_eq!(width(None, Some(OsStr::new("100"))), 100);
-/// assert_eq!(width(None, None), 80);
+/// let columns = Some(OsStr::new("100"));
+/// assert_eq!(width(Some(120), columns, [Some(132)]), 120);
+/// assert_eq!(width(None, columns, [Some(132)]), 100);
+/// assert_eq!(width(None, None, [None, Some(132)]), 132);
+/// assert_eq!(width(None, None, [None, None]), 80);
 /// ```
 #[must_use]
-pub fn width(terminal_width: Option<u16>, columns: Option<&OsStr>) -> usize {
-    let columns = || columns?.to_str()?.parse::<usize>().ok();
-    terminal_width
-        .map(usize::from)
-        .filter(|&width| width > 0)
-        .or_else(|| columns().filter(|&width| width > 0))
+pub fn width(
+    own: Option<u16>,
+    columns: Option<&OsStr>,
+    others: impl IntoIterator<Item = Option<u16>>,
+) -> usize {
+    let terminal = |width: Option<u16>| width.map(usize::from).filter(|&width| width > 0);
+    let columns = || {
+        columns?
+            .to_str()?
+            .parse::<usize>()
+            .ok()
+            .filter(|&width| width > 0)
+    };
+    terminal(own)
+        .or_else(columns)
+        .or_else(|| others.into_iter().find_map(terminal))
         .unwrap_or(DEFAULT_WIDTH)
 }
 
@@ -286,26 +313,44 @@ mod tests {
         assert_eq!(color_mode(true, set("1"), None), ColorMode::Off);
     }
 
-    /// OUT-3: the terminal's width wins, then `COLUMNS`, then 80.
+    /// OUT-3: the stream's own terminal wins, then `COLUMNS`, then another stream's
+    /// terminal, then 80.
     #[test]
     fn width_decision() {
         let set = |value| Some(OsStr::new(value));
-        assert_eq!(width(Some(132), None), 132);
-        assert_eq!(width(Some(132), set("60")), 132);
-        assert_eq!(width(None, set("60")), 60);
-        assert_eq!(width(None, set("200")), 200);
-        assert_eq!(width(None, None), DEFAULT_WIDTH);
+        assert_eq!(width(Some(132), None, []), 132);
+        assert_eq!(width(Some(132), set("60"), []), 132);
+        assert_eq!(width(Some(132), set("60"), [Some(100), Some(90)]), 132);
+        assert_eq!(width(None, set("60"), []), 60);
+        assert_eq!(width(None, set("200"), []), 200);
+        assert_eq!(width(None, set("60"), [Some(100), Some(90)]), 60);
+        assert_eq!(width(None, None, []), DEFAULT_WIDTH);
+        assert_eq!(width(None, None, [None, None]), DEFAULT_WIDTH);
         assert_eq!(DEFAULT_WIDTH, 80);
+    }
+
+    /// OUT-3: piped output takes the width of a terminal on another stream, the first
+    /// one in the order given (stderr, then stdin).
+    #[test]
+    fn width_from_another_stream() {
+        assert_eq!(width(None, None, [Some(100), Some(90)]), 100);
+        assert_eq!(width(None, None, [None, Some(90)]), 90);
+        assert_eq!(width(None, None, [Some(100), None]), 100);
+        assert_eq!(width(None, None, [Some(90)]), 90);
+        // A COLUMNS that isn't a positive whole number doesn't hide them.
+        assert_eq!(width(None, Some(OsStr::new("0")), [None, Some(90)]), 90);
     }
 
     /// OUT-3: widths that make no sense are ignored.
     #[test]
     fn width_ignores_nonsense() {
         let set = |value| Some(OsStr::new(value));
-        assert_eq!(width(Some(0), set("60")), 60);
-        assert_eq!(width(Some(0), None), 80);
+        assert_eq!(width(Some(0), set("60"), []), 60);
+        assert_eq!(width(Some(0), None, []), 80);
+        assert_eq!(width(Some(0), None, [Some(0), Some(90)]), 90);
+        assert_eq!(width(None, None, [Some(0), Some(0)]), 80);
         for columns in ["", "0", "-5", "wide", "60.5", " 60", "60 ", "+"] {
-            assert_eq!(width(None, set(columns)), 80, "{columns:?}");
+            assert_eq!(width(None, set(columns), []), 80, "{columns:?}");
         }
     }
 
