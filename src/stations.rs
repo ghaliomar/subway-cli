@@ -25,7 +25,7 @@
 //! "Manhattan" and "Canarsie - Rockaway Pkwy" at Bedford Av, and that text is what
 //! riders recognize.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 /// The MTA "Subway Stations" dataset, one row per platform (STN-1).
@@ -145,6 +145,182 @@ pub fn complexes() -> &'static [Complex] {
 pub fn complex_for_stop(stop_id: &str) -> Option<&'static Complex> {
     let stop_id = stop_id.to_uppercase();
     complexes().iter().find(|c| c.has_stop(&stop_id))
+}
+
+/// The most results [`search`] returns (STN-7).
+pub const MAX_RESULTS: usize = 10;
+
+/// The lowest score [`search`] keeps (STN-7). Below this, matches are mostly noise:
+/// a single shared word such as "st", or a loose fuzzy match.
+pub const MIN_SCORE: f64 = 70.0;
+
+/// Bonus for a query that is exactly one of a complex's stop names, once normalized
+/// (STN-7). Without it, "14 st" would tie the stations named 14 St with 14 St-Union
+/// Sq, whose name contains the same words; with it, Union Sq drops out of the tie.
+const EXACT_NAME_BONUS: f64 = 5.0;
+
+/// A complex found by [`search`], with its score.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Match {
+    /// The complex that matched.
+    pub complex: &'static Complex,
+    /// How well it matched, from 0 to 105: the mean word score (see [`search`]) plus
+    /// a bonus for an exact name.
+    pub score: f64,
+}
+
+/// What [`search`] compares a query with, for one complex (STN-5). All of it is
+/// normalized.
+#[derive(Debug)]
+struct IndexEntry {
+    /// The complex this entry describes.
+    complex: &'static Complex,
+    /// The platforms' stop names, for the exact-name bonus.
+    names: BTreeSet<String>,
+    /// The words of those names.
+    name_words: BTreeSet<String>,
+    /// The name words plus context: the words of the line names, the routes and the
+    /// borough. Context lets "86 st lex" pick the 86 St on the Lexington Av line.
+    all_words: BTreeSet<String>,
+}
+
+/// The search index, built from [`complexes`] the first time it's needed.
+static INDEX: LazyLock<Vec<IndexEntry>> = LazyLock::new(|| {
+    complexes()
+        .iter()
+        .map(|complex| {
+            let names: BTreeSet<String> = complex
+                .platforms
+                .iter()
+                .map(|p| normalize(&p.name))
+                .collect();
+            let name_words: BTreeSet<String> = names
+                .iter()
+                .flat_map(|n| n.split(' ').map(String::from))
+                .collect();
+            let lines = complex.platforms.iter().map(|p| normalize(&p.line));
+            let routes = complex.routes.iter().map(|r| r.to_lowercase());
+            let context: Vec<String> = lines
+                .chain(routes)
+                .chain([normalize(&complex.borough)])
+                .collect();
+            let mut all_words = name_words.clone();
+            all_words.extend(
+                context
+                    .iter()
+                    .flat_map(|c| c.split_whitespace().map(String::from)),
+            );
+            IndexEntry {
+                complex,
+                names,
+                name_words,
+                all_words,
+            }
+        })
+        .collect()
+});
+
+/// Ranks station complexes against free text, best first (STN-7).
+///
+/// The query is [normalized](normalize) and split into words. Each word gets a score
+/// from 0 to 100 against a complex's words (see below), and the complex's score is
+/// the mean over the query's words, taken twice and averaged:
+///
+/// - against the words of its stop names, and
+/// - against those plus its context: line names, routes and borough.
+///
+/// So name words count double, and context words like "lex", "6" or "queens" help to
+/// tell same-named stations apart without outweighing the name. A query that equals
+/// one of the complex's stop names gets a bonus of 5.
+///
+/// A query word scores against a set of words (STN-6):
+///
+/// - 100 if it is one of them;
+/// - 0 if it's a number that isn't: "62" is no near miss for "86";
+/// - 95 if it has two or more characters and starts one of them ("lex" for
+///   "lexington");
+/// - otherwise its best [`ratio`](crate::fuzzy::ratio) against any of them, which
+///   forgives typos.
+///
+/// Results are sorted by score, ties in data order. At most [`MAX_RESULTS`] are kept,
+/// then any under [`MIN_SCORE`] are dropped. An empty query finds nothing.
+#[must_use]
+pub fn search(query: &str) -> Vec<Match> {
+    let query = normalize(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = query.split(' ').collect();
+    let mut matches: Vec<Match> = INDEX
+        .iter()
+        .map(|entry| {
+            let mut score = 0.5 * mean_word_score(&words, &entry.name_words)
+                + 0.5 * mean_word_score(&words, &entry.all_words);
+            if entry.names.contains(&query) {
+                score += EXACT_NAME_BONUS;
+            }
+            Match {
+                complex: entry.complex,
+                score,
+            }
+        })
+        .collect();
+    // A stable sort, so equal scores keep the data's order.
+    matches.sort_by(|a, b| b.score.total_cmp(&a.score));
+    matches.truncate(MAX_RESULTS);
+    matches.retain(|m| m.score >= MIN_SCORE);
+    matches
+}
+
+/// The mean of [`word_score`] over the query's words.
+fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a query has far fewer than 2^52 words"
+    )]
+    let count = words.len() as f64;
+    python_sum(words.iter().map(|w| word_score(w, candidates))) / count
+}
+
+/// Adds floats the way Python's `sum()` does since 3.12: with Neumaier's compensated
+/// summation.
+///
+/// Plain left-to-right addition can differ from it in the last bit, and search scores
+/// must equal the Python version's exactly: ties, and the one-point margin used to
+/// resolve a query, compare them.
+fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    for x in values {
+        let t = sum + x;
+        compensation += if sum.abs() >= x.abs() {
+            (sum - t) + x
+        } else {
+            (x - t) + sum
+        };
+        sum = t;
+    }
+    // Python adds the compensation only when it's nonzero and finite; scores are
+    // always finite, and adding a zero changes nothing.
+    sum + compensation
+}
+
+/// How well one normalized query word matches a set of words, from 0 to 100 (STN-6).
+/// The rules are listed under [`search`].
+fn word_score(word: &str, candidates: &BTreeSet<String>) -> f64 {
+    if candidates.contains(word) {
+        return 100.0;
+    }
+    if word.bytes().all(|b| b.is_ascii_digit()) {
+        return 0.0;
+    }
+    if word.len() >= 2 && candidates.iter().any(|c| c.starts_with(word)) {
+        return 95.0;
+    }
+    candidates
+        .iter()
+        .map(|c| crate::fuzzy::ratio(word, c))
+        .fold(0.0, f64::max)
 }
 
 /// Normalizes a station name or a query so that different spellings compare equal
@@ -469,6 +645,138 @@ mod tests {
         let ditmars = &complex_for_stop("R01").unwrap().platforms[0];
         assert_eq!(ditmars.label(Direction::North), "");
         assert_eq!(ditmars.label(Direction::South), "Manhattan");
+    }
+
+    /// Stop IDs and scores of a search's results.
+    fn search_results(query: &str) -> Vec<(&'static str, f64)> {
+        search(query)
+            .iter()
+            .map(|m| (m.complex.first_stop_id(), m.score))
+            .collect()
+    }
+
+    /// STN-5: the index holds names, name words, and name words plus context.
+    #[test]
+    fn index_entry() {
+        let entry = INDEX
+            .iter()
+            .find(|e| e.complex.first_stop_id() == "L08")
+            .unwrap();
+        assert_eq!(entry.names, BTreeSet::from(["bedford av".to_owned()]));
+        assert_eq!(
+            entry.name_words,
+            BTreeSet::from(["av", "bedford"].map(String::from))
+        );
+        assert_eq!(
+            entry.all_words,
+            BTreeSet::from(["av", "bedford", "brooklyn", "canarsie", "l"].map(String::from))
+        );
+    }
+
+    /// STN-6: exact, number, prefix and fuzzy word scores.
+    #[test]
+    fn word_scores() {
+        let words = BTreeSet::from(["86", "st", "lexington", "av"].map(String::from));
+        assert_eq!(word_score("lexington", &words), 100.0);
+        assert_eq!(word_score("86", &words), 100.0);
+        assert_eq!(word_score("62", &words), 0.0, "numbers never fuzzy-match");
+        assert_eq!(
+            word_score("8", &words),
+            0.0,
+            "numbers aren't prefixes either"
+        );
+        assert_eq!(word_score("lex", &words), 95.0);
+        assert_eq!(
+            word_score("a", &words),
+            66.666_666_666_666_67,
+            "too short for a prefix"
+        );
+        assert_eq!(
+            word_score("lexingtn", &words),
+            crate::fuzzy::ratio("lexingtn", "lexington")
+        );
+        assert_eq!(word_score("lex", &BTreeSet::new()), 0.0);
+    }
+
+    /// STN-7: scores are summed like Python's `sum()`. Python gives
+    /// `sum([0.1, 0.2, 0.3]) == 0.6`, where plain addition gives 0.6000000000000001.
+    #[test]
+    fn sum_matches_python() {
+        assert_eq!(python_sum([0.1, 0.2, 0.3]), 0.6);
+        assert_eq!(
+            python_sum([100.0, 95.0, 85.714_285_714_285_72]),
+            280.714_285_714_285_7
+        );
+        assert_eq!(python_sum([]), 0.0);
+    }
+
+    /// STN-7: a complex's word score is the mean over the query's words.
+    #[test]
+    fn mean_word_scores() {
+        let words = BTreeSet::from(["bedford", "av"].map(String::from));
+        assert_eq!(mean_word_score(&["bedford", "62"], &words), 50.0);
+        assert_eq!(mean_word_score(&["bed", "av"], &words), 97.5);
+    }
+
+    /// STN-7: results and scores for a few queries, as printed by Python.
+    #[test]
+    fn search_ranks_like_python() {
+        assert_eq!(
+            search_results("union sq"),
+            [
+                ("R20", 100.0),
+                ("R32", 75.0),
+                ("R16", 70.779_220_779_220_76)
+            ]
+        );
+        assert_eq!(
+            search_results("86 st lex"),
+            [
+                ("626", 82.5),
+                ("N10", 72.222_222_222_222_23),
+                ("A20", 70.370_370_370_370_38)
+            ]
+        );
+    }
+
+    /// STN-7: equal scores keep the data's order.
+    #[test]
+    fn search_ties_keep_data_order() {
+        assert_eq!(
+            search_results("bedford"),
+            [
+                ("L08", 100.0),
+                ("D03", 100.0),
+                ("G33", 100.0),
+                ("405", 100.0)
+            ]
+        );
+    }
+
+    /// STN-7: an exact stop name gets a bonus of 5.
+    #[test]
+    fn search_exact_name_bonus() {
+        let results = search_results("bedford av");
+        assert_eq!(results[0], ("L08", 105.0));
+        assert!(results[1].1 < 100.0);
+    }
+
+    /// STN-7: an empty query, even after normalization, finds nothing.
+    #[test]
+    fn search_empty_query() {
+        assert_eq!(search(""), []);
+        assert_eq!(search(" -/ "), []);
+    }
+
+    /// STN-7: at most 10 results, none under 70.
+    #[test]
+    fn search_limits() {
+        for query in ["st", "av", "86 st", "a", "queens"] {
+            let results = search(query);
+            assert!(results.len() <= MAX_RESULTS, "{query}");
+            assert!(results.iter().all(|m| m.score >= MIN_SCORE), "{query}");
+        }
+        assert_eq!(search("st").len(), MAX_RESULTS);
     }
 
     /// STN-4: the cases from the Python `test_normalize`.
