@@ -30,6 +30,7 @@ test-hooks = []
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+thiserror = "2.0.21"
 
 [lints.rust]
 # Every public item is documented (clippy covers private ones below).
