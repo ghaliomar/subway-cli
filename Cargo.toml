@@ -2,6 +2,9 @@
 name = "subway-cli"
 version = "0.1.0"
 edition = "2024"
+# Policy: recent stable. Raise it whenever a newer release has something we
+# want, with a CHANGELOG note; the MSRV job in CI keeps this value honest.
+rust-version = "1.100"
 description = "NYC Subway arrivals and service alerts in your terminal"
 license = "MIT"
 repository = "https://github.com/ghaliomar/subway-cli"
