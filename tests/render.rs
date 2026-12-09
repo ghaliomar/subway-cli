@@ -1,8 +1,8 @@
 //! Boards and alert lists drawn from real MTA data, captured as fixtures.
 //!
 //! The snapshots in `snapshots/` are drawn with color off at 60, 80, 120 and 160
-//! columns. They're the reference for the layout: review any change to them with
-//! `cargo insta review`.
+//! columns, and one board in color too. They're the reference for the layout: review
+//! any change to them with `cargo insta review`.
 //!
 //! `fixtures/python-render/` holds what the Python version of `subway` printed for the
 //! same scenarios at 80 and 120 columns, for comparison. The Rust layout is meant to
@@ -20,7 +20,7 @@ use subway::arrivals::{Arrival, Filter, stale_minutes, upcoming};
 use subway::direction::Direction;
 use subway::feeds;
 use subway::gtfs_rt::FeedMessage;
-use subway::render::{Board, Text, alert_list};
+use subway::render::{Board, ColorMode, Text, alert_list};
 use subway::stations::{Complex, complex_for_stop};
 
 /// The widths every scenario is drawn at: a narrow terminal, the usual 80 columns, and
@@ -322,5 +322,29 @@ fn alert_list_snapshots() {
                 insta::assert_snapshot!(format!("alerts_{name}_{width}"), text);
             });
         }
+    }
+}
+
+/// BRD-1 to BRD-9, ALR-LINE, OUT-2a: one board in color, in 24-bit and 256-color
+/// mode, to pin the styles: the bold name and headings, dim soon times and alert text,
+/// the yellow ⚠ of a flagged direction, and the badges' colors. The escape character is
+/// shown as `␛`.
+#[test]
+fn color_snapshots() {
+    let lines = Scenario::new("626", "86 st lex").with_alerts().draw(80);
+    for (mode, name) in [
+        (ColorMode::TrueColor, "truecolor"),
+        (ColorMode::Ansi256, "ansi256"),
+    ] {
+        let text: String = lines
+            .iter()
+            .map(|line| line.render(mode).replace('\u{1b}', "␛") + "\n")
+            .collect();
+        insta::with_settings!({
+            description => format!("subway 86 st lex at 80 columns, {mode:?}"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_86_st_lex_alerts_80_{name}"), text);
+        });
     }
 }

@@ -1,0 +1,24 @@
+---
+source: tests/render.rs
+description: "subway 86 st lex at 80 columns, Ansi256"
+---
+␛[1m86 St␛[0m                                                           ␛[2mupdated 11:23:55␛[0m
+␛[1m↑ Uptown & The Bronx␛[0m
+  ␛[1m␛[38;5;231m␛[48;5;29m 6 ␛[0m  Pelham Bay Park          ␛[2m  1 ␛[0m  7  14  23
+  ␛[1m␛[38;5;231m␛[48;5;29m 5 ␛[0m  Eastchester-Dyre Av        7  27
+  ␛[1m␛[38;5;231m␛[48;5;29m 4 ␛[0m  Woodlawn                   9  16  24
+
+␛[1m↓ Downtown & Brooklyn␛[0m␛[1m␛[33m ⚠␛[0m
+  ␛[1m␛[38;5;231m␛[48;5;29m 6 ␛[0m  Brooklyn Bridge-City Ha… ␛[2mnow ␛[0m  7  16  22
+  ␛[1m␛[38;5;231m␛[48;5;29m 4 ␛[0m  Crown Hts-Utica Av         3  13  18  26
+  ␛[1m␛[38;5;231m␛[48;5;29m 5 ␛[0m  Bowling Green             18
+
+␛[2m• Planned   In Manhattan, downtown ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 4 ␛[0m␛[2m local and ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 6 ␛[0m␛[2m skip 116 St, 110 St, 103␛[0m
+            ␛[2mSt, 96 St, 77 St, 68 St and 51 St · Nov 13 - 16, Nov 20 - 23, and…␛[0m
+␛[2m• Planned   In Manhattan, downtown ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 4 ␛[0m␛[2m ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 5 ␛[0m␛[2m ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 6 ␛[0m␛[2m skip 86 St · Nov 13 - 16, Nov 20␛[0m
+            ␛[2m- 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM␛[0m
+␛[2m• Reduced   ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 5 ␛[0m␛[2m runs every 20 minutes · Nov 14 - 15, Sat and Sun, days and␛[0m
+            ␛[2mevenings␛[0m
+␛[2m• Reduced   ␛[0m␛[1m␛[2m␛[38;5;231m␛[48;5;29m 6 ␛[0m␛[2m runs every 8 minutes · Nov 14 - 15, Nov 21 - 22, Nov 28 - 29,␛[0m
+            ␛[2mDec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings␛[0m
+␛[2m  + 2 more alerts on these lines · subway alerts 86 st lex␛[0m
