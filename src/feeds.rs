@@ -1,0 +1,394 @@
+//! Fetching the MTA's realtime trip feeds.
+//!
+//! The MTA splits realtime subway data into eight GTFS-realtime feeds by route group
+//! ([`FEEDS`]). Every refresh fetches all eight, in parallel, even when a station is
+//! only served by one or two (ARR-1): together they take a fraction of a second, and
+//! late-night and weekend reroutes send trains through stations their routes don't
+//! normally serve, so those trains would be missed otherwise.
+//!
+//! Each feed has its own 10 second timeout, and feeds fail independently: the board
+//! shows what loaded and notes what didn't, with a short reason such as `timed out` or
+//! `HTTP 503` ([`FetchError`], ARR-2, OUT-6).
+//!
+//! Parsing is separate from fetching ([`FeedSet::from_responses`]), so everything
+//! after the network can be tested on saved feeds.
+//!
+//! # HTTPS and certificates
+//!
+//! The feeds are fetched over HTTPS with rustls. Server certificates are checked by
+//! the operating system's own verifier, against its trust store, so no list of root
+//! certificates is bundled, and roots that users or companies install are honored.
+//!
+//! On Linux the trust store is the system's CA certificates package. Minimal
+//! containers often don't install it, and then every connection fails. That case is
+//! detected and gets its own reason, [`FetchError::MissingCertificates`], which tells
+//! the user to install the package (`ca-certificates` on most distributions).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use prost::Message as _;
+
+use crate::gtfs_rt::FeedMessage;
+
+/// One of the MTA's realtime trip feeds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FeedSource {
+    /// The feed's name in its URL, such as `gtfs-ace`.
+    pub name: &'static str,
+    /// The routes it carries, as riders name them, for messages about it: "A C E".
+    pub lines: &'static str,
+}
+
+impl FeedSource {
+    /// The feed's URL. No API key is needed.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("{BASE_URL}{}", self.name)
+    }
+}
+
+/// Where the feeds are: each feed's name follows (ARR-1).
+pub const BASE_URL: &str = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2F";
+
+/// The eight realtime trip feeds and the routes each carries (ARR-1).
+pub const FEEDS: [FeedSource; 8] = [
+    FeedSource {
+        name: "gtfs",
+        lines: "1 2 3 4 5 6 7 S",
+    },
+    FeedSource {
+        name: "gtfs-ace",
+        lines: "A C E",
+    },
+    FeedSource {
+        name: "gtfs-bdfm",
+        lines: "B D F M",
+    },
+    FeedSource {
+        name: "gtfs-g",
+        lines: "G",
+    },
+    FeedSource {
+        name: "gtfs-jz",
+        lines: "J Z",
+    },
+    FeedSource {
+        name: "gtfs-nqrw",
+        lines: "N Q R W",
+    },
+    FeedSource {
+        name: "gtfs-l",
+        lines: "L",
+    },
+    FeedSource {
+        name: "gtfs-si",
+        lines: "SIR",
+    },
+];
+
+/// How long one feed may take, from connecting to the last byte (ARR-1).
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The largest feed accepted. Real feeds are well under 1 MB; the limit keeps a wrong
+/// response from filling memory.
+const MAX_FEED_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Why a feed couldn't be loaded, in a few words a rider can act on (OUT-6).
+///
+/// The [`Display`](std::fmt::Display) text is the reason shown on the board, as in
+/// "Couldn't load A C E (timed out)".
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    /// The feed didn't arrive within [`TIMEOUT`].
+    #[error("timed out")]
+    TimedOut,
+    /// The server answered with an error status.
+    #[error("HTTP {0}")]
+    Http(u16),
+    /// The server couldn't be reached: no network, DNS failure, connection refused or
+    /// dropped.
+    #[error("no connection")]
+    NoConnection,
+    /// The system has no CA certificates to check the server against, as in a minimal
+    /// Linux container.
+    #[error(
+        "no CA certificates on this system; install its CA certificates package, such as ca-certificates"
+    )]
+    MissingCertificates,
+    /// The secure connection failed for another reason, such as a certificate the
+    /// system doesn't trust.
+    #[error("secure connection failed")]
+    Tls,
+    /// The response wasn't a GTFS-realtime feed.
+    #[error("bad data")]
+    BadData,
+    /// Anything else, which shouldn't happen.
+    #[error("request failed")]
+    Other,
+}
+
+/// A feed that loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Feed {
+    /// Which feed it is.
+    pub source: &'static FeedSource,
+    /// Its contents.
+    pub message: FeedMessage,
+}
+
+/// The result of fetching every feed: those that loaded and those that didn't, each in
+/// [`FEEDS`] order (ARR-2).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FeedSet {
+    /// The feeds that loaded.
+    pub feeds: Vec<Feed>,
+    /// The feeds that didn't, with the reason.
+    pub failures: Vec<(&'static FeedSource, FetchError)>,
+}
+
+impl FeedSet {
+    /// Builds the set from each feed's response body or fetch error, parsing the
+    /// bodies. A body that isn't a feed is a [`FetchError::BadData`] failure.
+    pub fn from_responses(
+        responses: impl IntoIterator<Item = (&'static FeedSource, Result<Vec<u8>, FetchError>)>,
+    ) -> Self {
+        let mut set = Self::default();
+        for (source, response) in responses {
+            match response.and_then(|bytes| parse(&bytes)) {
+                Ok(message) => set.feeds.push(Feed { source, message }),
+                Err(error) => set.failures.push((source, error)),
+            }
+        }
+        set
+    }
+
+    /// The contents of the feeds that loaded, for [`upcoming`](crate::arrivals::upcoming).
+    pub fn messages(&self) -> impl Iterator<Item = &FeedMessage> {
+        self.feeds.iter().map(|feed| &feed.message)
+    }
+
+    /// Whether no feed loaded at all, which the command line reports as an error rather
+    /// than an empty board (ARR-2).
+    #[must_use]
+    pub fn all_failed(&self) -> bool {
+        self.feeds.is_empty() && !self.failures.is_empty()
+    }
+}
+
+/// Decodes a GTFS-realtime feed.
+///
+/// # Errors
+///
+/// [`FetchError::BadData`] if the bytes aren't a feed.
+pub fn parse(bytes: &[u8]) -> Result<FeedMessage, FetchError> {
+    FeedMessage::decode(bytes).map_err(|_| FetchError::BadData)
+}
+
+/// Fetches all eight feeds in parallel (ARR-1).
+#[must_use]
+pub fn fetch_all() -> FeedSet {
+    let agent = agent();
+    let responses: Vec<Result<Vec<u8>, FetchError>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = FEEDS
+            .iter()
+            .map(|source| scope.spawn(|| fetch_bytes(&agent, &source.url())))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap_or(Err(FetchError::Other)))
+            .collect()
+    });
+    FeedSet::from_responses(FEEDS.iter().zip(responses))
+}
+
+/// An HTTP client for the feeds: HTTPS through rustls with the aws-lc-rs crypto
+/// provider and the operating system's certificate verifier, and [`TIMEOUT`] per
+/// request.
+fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(TIMEOUT))
+        .user_agent(concat!("subway-cli/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent()
+}
+
+/// Downloads one feed's bytes.
+fn fetch_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
+    let mut response = agent.get(url).call().map_err(classify)?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_FEED_BYTES)
+        .read_to_vec()
+        .map_err(classify)
+}
+
+/// The short reason for an HTTP client error (OUT-6).
+fn classify(error: ureq::Error) -> FetchError {
+    match error {
+        ureq::Error::Timeout(_) | ureq::Error::BodyStalled => FetchError::TimedOut,
+        ureq::Error::StatusCode(status) => FetchError::Http(status),
+        ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            FetchError::TimedOut
+        }
+        ureq::Error::Io(_)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::ConnectProxyFailed(_) => FetchError::NoConnection,
+        ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::Pem(_) => {
+            tls_failure(system_has_no_certificates())
+        }
+        ureq::Error::Protocol(_)
+        | ureq::Error::BodyExceedsLimit(_)
+        | ureq::Error::LargeResponseHeader(..) => FetchError::BadData,
+        _ => FetchError::Other,
+    }
+}
+
+/// The reason for a failed secure connection: missing certificates, if the system has
+/// none, otherwise a general TLS failure.
+fn tls_failure(no_certificates: bool) -> FetchError {
+    if no_certificates {
+        FetchError::MissingCertificates
+    } else {
+        FetchError::Tls
+    }
+}
+
+/// Whether the system's trust store is empty. On Linux and other Unix systems that
+/// aren't Apple's, the verifier reads the CA certificates package, through the same
+/// loader as here; it honors `SSL_CERT_FILE` and `SSL_CERT_DIR`.
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+fn system_has_no_certificates() -> bool {
+    rustls_native_certs::load_native_certs().certs.is_empty()
+}
+
+/// Whether the system's trust store is empty: never, on macOS and Windows, whose trust
+/// stores are part of the operating system.
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+fn system_has_no_certificates() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The source named `name`.
+    fn source(name: &str) -> &'static FeedSource {
+        FEEDS.iter().find(|source| source.name == name).unwrap()
+    }
+
+    /// ARR-1: eight feeds, with their URLs.
+    #[test]
+    fn feed_list() {
+        assert_eq!(FEEDS.len(), 8);
+        assert_eq!(
+            source("gtfs-ace").url(),
+            "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace"
+        );
+        assert_eq!(source("gtfs-si").lines, "SIR");
+    }
+
+    /// ARR-2: feeds that load and feeds that fail are kept apart, in order, and a body
+    /// that isn't a feed is bad data.
+    #[test]
+    fn partial_failure() {
+        let set = FeedSet::from_responses([
+            (
+                source("gtfs"),
+                Ok(include_bytes!("../tests/fixtures/gtfs.pb").to_vec()),
+            ),
+            (source("gtfs-ace"), Err(FetchError::TimedOut)),
+            (
+                source("gtfs-l"),
+                Ok(include_bytes!("../tests/fixtures/gtfs-l.pb").to_vec()),
+            ),
+            (source("gtfs-g"), Ok(b"<html>busy</html>".to_vec())),
+        ]);
+        let loaded: Vec<&str> = set.feeds.iter().map(|feed| feed.source.name).collect();
+        assert_eq!(loaded, ["gtfs", "gtfs-l"]);
+        assert_eq!(
+            set.failures,
+            [
+                (source("gtfs-ace"), FetchError::TimedOut),
+                (source("gtfs-g"), FetchError::BadData)
+            ]
+        );
+        assert_eq!(set.messages().count(), 2);
+        assert!(!set.all_failed());
+    }
+
+    /// ARR-2: only a set where every feed failed counts as all failed.
+    #[test]
+    fn all_failed() {
+        let failed = FeedSet::from_responses([(source("gtfs"), Err(FetchError::NoConnection))]);
+        assert!(failed.all_failed());
+        assert!(!FeedSet::default().all_failed());
+    }
+
+    /// OUT-6: the reasons shown on the board.
+    #[test]
+    fn reasons() {
+        assert_eq!(FetchError::TimedOut.to_string(), "timed out");
+        assert_eq!(FetchError::Http(503).to_string(), "HTTP 503");
+        assert_eq!(FetchError::NoConnection.to_string(), "no connection");
+        assert_eq!(FetchError::BadData.to_string(), "bad data");
+        assert!(
+            FetchError::MissingCertificates
+                .to_string()
+                .contains("ca-certificates")
+        );
+    }
+
+    /// OUT-6: client errors map to short reasons.
+    #[test]
+    fn classify_errors() {
+        use std::io::{Error, ErrorKind};
+        let cases = [
+            (
+                ureq::Error::Timeout(ureq::Timeout::Global),
+                FetchError::TimedOut,
+            ),
+            (ureq::Error::StatusCode(503), FetchError::Http(503)),
+            (ureq::Error::HostNotFound, FetchError::NoConnection),
+            (ureq::Error::ConnectionFailed, FetchError::NoConnection),
+            (
+                ureq::Error::Io(Error::from(ErrorKind::ConnectionReset)),
+                FetchError::NoConnection,
+            ),
+            (
+                ureq::Error::Io(Error::from(ErrorKind::TimedOut)),
+                FetchError::TimedOut,
+            ),
+            (ureq::Error::BodyExceedsLimit(1), FetchError::BadData),
+            (ureq::Error::TooManyRedirects, FetchError::Other),
+        ];
+        for (error, expected) in cases {
+            let shown = error.to_string();
+            assert_eq!(classify(error), expected, "{shown}");
+        }
+    }
+
+    /// OUT-6: a failed secure connection on a system without CA certificates says so;
+    /// otherwise it's a general TLS failure.
+    #[test]
+    fn tls_failures() {
+        assert_eq!(tls_failure(true), FetchError::MissingCertificates);
+        assert_eq!(tls_failure(false), FetchError::Tls);
+    }
+
+    /// The development and CI machines have CA certificates, so a TLS error there is
+    /// a general one.
+    #[test]
+    fn this_system_has_certificates() {
+        assert!(!system_has_no_certificates());
+    }
+}

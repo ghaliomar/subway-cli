@@ -51,11 +51,18 @@ test-hooks = []
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "aws_lc_rs"] }
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std", "serde"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+rustls-native-certs = "0.8.5"

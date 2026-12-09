@@ -1,0 +1,144 @@
+//! New York time, for every clock time the tool shows.
+//!
+//! The subway runs on New York time, so the board shows New York time wherever the
+//! user's computer is set (TIME-1): "updated 11:23:55", "from 9:05 PM", "from Sat
+//! 9:05 PM". Arithmetic, such as minutes until a train, uses absolute instants
+//! ([`Timestamp`]), so daylight-saving changes can't skew it; the time zone matters only
+//! when a time is shown or compared by calendar day.
+//!
+//! The time zone database is compiled into the binary rather than read from the
+//! system, so this works the same on Windows and in minimal containers, which often
+//! have no `/usr/share/zoneinfo`.
+
+use std::sync::LazyLock;
+
+pub use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+/// The IANA name of New York's time zone.
+const NEW_YORK_NAME: &str = "America/New_York";
+
+/// New York's time zone, from the bundled database.
+static NEW_YORK: LazyLock<TimeZone> = LazyLock::new(|| {
+    jiff::tz::db()
+        .get(NEW_YORK_NAME)
+        .expect("the bundled time zone database has America/New_York")
+});
+
+/// New York's time zone (TIME-1).
+#[must_use]
+pub fn new_york() -> &'static TimeZone {
+    &NEW_YORK
+}
+
+/// The New York clock time, as `HH:MM:SS` on a 24-hour clock: when the board was last
+/// updated.
+///
+/// ```
+/// use subway::time::{clock, Timestamp};
+///
+/// let now = Timestamp::from_second(1_794_673_435).unwrap(); // 2026-11-14 16:23:55 UTC
+/// assert_eq!(clock(now), "11:23:55");
+/// ```
+#[must_use]
+pub fn clock(time: Timestamp) -> String {
+    time.to_zoned_datetime(new_york().clone())
+        .strftime("%H:%M:%S")
+        .to_string()
+}
+
+/// The New York time of day, as `h:MM AM` on a 12-hour clock: when an alert starts
+/// later today.
+///
+/// ```
+/// use subway::time::{time_of_day, Timestamp};
+///
+/// let start = Timestamp::from_second(1_794_603_600).unwrap(); // 2026-11-13 21:00 UTC
+/// assert_eq!(time_of_day(start), "4:00 PM");
+/// ```
+#[must_use]
+pub fn time_of_day(time: Timestamp) -> String {
+    time.to_zoned_datetime(new_york().clone())
+        .strftime("%-I:%M %p")
+        .to_string()
+}
+
+/// The New York weekday and time of day, as `Sat 9:05 PM`: when an alert starts on
+/// another day.
+///
+/// ```
+/// use subway::time::{weekday_time, Timestamp};
+///
+/// let start = Timestamp::from_second(1_794_603_600).unwrap(); // 2026-11-13 21:00 UTC
+/// assert_eq!(weekday_time(start), "Fri 4:00 PM");
+/// ```
+#[must_use]
+pub fn weekday_time(time: Timestamp) -> String {
+    time.to_zoned_datetime(new_york().clone())
+        .strftime("%a %-I:%M %p")
+        .to_string()
+}
+
+/// Whether two instants fall on the same calendar day in New York.
+#[must_use]
+pub fn same_day(a: Timestamp, b: Timestamp) -> bool {
+    a.to_zoned_datetime(new_york().clone()).date() == b.to_zoned_datetime(new_york().clone()).date()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An instant from Unix seconds.
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap()
+    }
+
+    /// TIME-1: around the spring change (2026-03-08), clocks jump from 1:59:59 EST to
+    /// 3:00 EDT. Expected strings come from Python's `zoneinfo`.
+    #[test]
+    fn spring_forward() {
+        assert_eq!(clock(at(1_772_953_199)), "01:59:59");
+        assert_eq!(clock(at(1_772_953_200)), "03:00:00");
+        assert_eq!(time_of_day(at(1_772_953_200)), "3:00 AM");
+        assert_eq!(weekday_time(at(1_772_956_800)), "Sun 4:00 AM");
+    }
+
+    /// TIME-1: around the fall change (2026-11-01), 1:30 AM happens twice, first in
+    /// EDT, then an hour later in EST. Expected strings come from Python's `zoneinfo`.
+    #[test]
+    fn fall_back() {
+        let (first, second) = (at(1_793_511_000), at(1_793_514_600));
+        assert_eq!(second.as_second() - first.as_second(), 3600);
+        assert_eq!(clock(first), "01:30:00");
+        assert_eq!(clock(second), "01:30:00");
+        assert_eq!(time_of_day(second), "1:30 AM");
+        assert_eq!(clock(at(1_793_516_400)), "02:00:00");
+    }
+
+    /// TIME-1: 12-hour times have no leading zero, and midnight is 12 AM.
+    #[test]
+    fn twelve_hour_clock() {
+        assert_eq!(time_of_day(at(1_794_632_400)), "12:00 AM");
+        assert_eq!(weekday_time(at(1_794_632_400)), "Sat 12:00 AM");
+        assert_eq!(time_of_day(at(1_794_673_435)), "11:23 AM");
+        assert_eq!(weekday_time(at(1_794_603_600)), "Fri 4:00 PM");
+    }
+
+    /// TIME-1: calendar days are New York's: 11:59 PM on Friday in New York is already
+    /// Saturday in UTC, and still the same day as Friday afternoon.
+    #[test]
+    fn same_day_in_new_york() {
+        let friday_afternoon = at(1_794_603_600); // Fri 4:00 PM EST, 21:00 UTC
+        let friday_late = at(1_794_632_340); // Fri 11:59 PM EST, Sat 04:59 UTC
+        let saturday_midnight = at(1_794_632_400); // Sat 12:00 AM EST
+        assert!(same_day(friday_afternoon, friday_late));
+        assert!(!same_day(friday_late, saturday_midnight));
+    }
+
+    /// TIME-1: the zone comes from the bundled database, not the system's.
+    #[test]
+    fn bundled_zone() {
+        assert_eq!(new_york().iana_name(), Some("America/New_York"));
+    }
+}

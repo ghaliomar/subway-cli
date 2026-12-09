@@ -4,7 +4,12 @@
 //! stable API: anything here may change in any release. If you want to build on MTA
 //! data from Rust, depend on a GTFS-realtime crate directly instead.
 
+pub mod arrivals;
 pub mod config;
 pub mod direction;
+pub mod feeds;
 pub mod fuzzy;
+pub mod gtfs_rt;
+pub mod headsigns;
 pub mod stations;
+pub mod time;
