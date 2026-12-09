@@ -1,0 +1,15 @@
+14 St-Union Sq                                                  updated 11:29:15
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   L   8 Av                       1   4  12  17  24  27
+   4   Woodlawn                   1  10  20  26
+   6   Pelham Bay Park            3  11  19  27
+   5   Eastchester-Dyre Av       12
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now   4   8  13  17  22  26
+   6   Brooklyn Bridge-City Ha…   5  13  19  28
+   5   Bowling Green              6  28
+   4   Crown Hts-Utica Av        13  23  29
+⚠ Data is 5 min old; times may be off
+⚠ Couldn't load N Q R W (timed out)
+⚠ Couldn't load service alerts (no connection)
