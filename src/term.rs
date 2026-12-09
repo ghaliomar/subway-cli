@@ -1,12 +1,17 @@
-//! The terminal: whether output gets colors (OUT-2).
+//! The terminal: whether output gets colors (OUT-2), and how wide it is (OUT-3).
 //!
 //! Results go to stdout and errors and notes to stderr, and either can be redirected
 //! on its own, so each stream gets its own decision: `subway | less` should print a
 //! plain board but can still show errors in color.
 //!
-//! The decision is a pure function of its inputs ([`use_color`]), so it's tested
-//! without a terminal or changes to the environment; [`Stream::color`] feeds it the
-//! real ones.
+//! The board is laid out for the terminal's width. Output that isn't going to a
+//! terminal, such as a pipe into another program, is laid out for `COLUMNS` columns
+//! if that environment variable is set, and otherwise for 80.
+//!
+//! Each decision is a pure function of its inputs ([`use_color`], [`width`]), so it's
+//! tested without a terminal or changes to the environment; [`Stream::color`] and
+//! [`Stream::width`] feed them the real ones. Both are cheap enough to ask again
+//! before each redraw, so a resized terminal gets a board that fits.
 
 use std::ffi::OsStr;
 use std::io::IsTerminal as _;
@@ -38,6 +43,53 @@ impl Stream {
     pub fn color(self) -> bool {
         use_color(self.is_terminal(), std::env::var_os("NO_COLOR").as_deref())
     }
+
+    /// How many columns to lay output on the stream out for, judging by the real
+    /// terminal and environment ([`width`]).
+    #[must_use]
+    pub fn width(self) -> usize {
+        width(
+            self.terminal_width(),
+            std::env::var_os("COLUMNS").as_deref(),
+        )
+    }
+
+    /// The terminal's width in columns, if the stream is a terminal that says.
+    fn terminal_width(self) -> Option<u16> {
+        let size = match self {
+            Stream::Stdout => terminal_size::terminal_size_of(std::io::stdout()),
+            Stream::Stderr => terminal_size::terminal_size_of(std::io::stderr()),
+        };
+        size.map(|(terminal_size::Width(columns), _)| columns)
+    }
+}
+
+/// The width to use when neither the terminal nor `COLUMNS` gives one.
+pub const DEFAULT_WIDTH: usize = 80;
+
+/// How many columns to lay output out for (OUT-3): the terminal's width, else the
+/// `COLUMNS` environment variable, else [`DEFAULT_WIDTH`].
+///
+/// `terminal_width` is the stream's terminal width, if it's a terminal; `columns` is
+/// `COLUMNS`, if it's set. A width of 0, or a `COLUMNS` that isn't a whole number,
+/// is ignored.
+///
+/// ```
+/// use std::ffi::OsStr;
+/// use subway::term::width;
+///
+/// assert_eq!(width(Some(120), Some(OsStr::new("100"))), 120);
+/// assert_eq!(width(None, Some(OsStr::new("100"))), 100);
+/// assert_eq!(width(None, None), 80);
+/// ```
+#[must_use]
+pub fn width(terminal_width: Option<u16>, columns: Option<&OsStr>) -> usize {
+    let columns = || columns?.to_str()?.parse::<usize>().ok();
+    terminal_width
+        .map(usize::from)
+        .filter(|&width| width > 0)
+        .or_else(|| columns().filter(|&width| width > 0))
+        .unwrap_or(DEFAULT_WIDTH)
 }
 
 /// Whether to use colors on a stream (OUT-2): only if it's a terminal and the
@@ -105,6 +157,36 @@ mod tests {
         assert!(!use_color(false, None));
         assert!(!use_color(false, set("")));
         assert!(!use_color(false, set("1")));
+    }
+
+    /// OUT-3: the terminal's width wins, then `COLUMNS`, then 80.
+    #[test]
+    fn width_decision() {
+        let set = |value| Some(OsStr::new(value));
+        assert_eq!(width(Some(132), None), 132);
+        assert_eq!(width(Some(132), set("60")), 132);
+        assert_eq!(width(None, set("60")), 60);
+        assert_eq!(width(None, set("200")), 200);
+        assert_eq!(width(None, None), DEFAULT_WIDTH);
+        assert_eq!(DEFAULT_WIDTH, 80);
+    }
+
+    /// OUT-3: widths that make no sense are ignored.
+    #[test]
+    fn width_ignores_nonsense() {
+        let set = |value| Some(OsStr::new(value));
+        assert_eq!(width(Some(0), set("60")), 60);
+        assert_eq!(width(Some(0), None), 80);
+        for columns in ["", "0", "-5", "wide", "60.5", " 60", "60 ", "+"] {
+            assert_eq!(width(None, set(columns)), 80, "{columns:?}");
+        }
+    }
+
+    /// The real stream gives some usable width, whatever it's connected to.
+    #[test]
+    fn stream_width() {
+        assert!(Stream::Stdout.width() > 0);
+        assert!(Stream::Stderr.width() > 0);
     }
 
     /// OUT-2: with color off, styled text reaches the stream plain; with it on, the
