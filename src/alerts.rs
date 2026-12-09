@@ -26,6 +26,23 @@
 //! An alert has active periods. It shows while one of them is under way, and also a
 //! little before one starts, if the MTA asks for that lead time; planned weekend work,
 //! say, can be announced on Friday afternoon ([`Alert::visible`]).
+//!
+//! # Groups
+//!
+//! For a station, [`relevant`] sorts the alerts on the lines a rider is looking at into
+//! three groups ([`Relevant`]):
+//!
+//! - **here:** the alert names one of the station's stops;
+//! - **line:** it covers a whole route, with no particular stop;
+//! - **elsewhere:** it names other stops on those routes, such as planned work further
+//!   down the line.
+//!
+//! When an alert here changes service and is under way, the board marks the affected
+//! direction's heading with ⚠ ([`Relevant::flagged_directions`]), so a rider sees at a
+//! glance that something is off for their train. A stair closure doesn't flag anything;
+//! skipped stops do.
+
+use std::collections::HashSet;
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -321,6 +338,127 @@ pub fn parse(json: &[u8]) -> Result<Vec<Alert>, FetchError> {
         alerts.push(alert.into_alert(entity.id.unwrap_or_default()));
     }
     Ok(alerts)
+}
+
+/// Alerts sorted by how they relate to the station and lines on screen (ALR-5).
+///
+/// Each group is in display order: urgent first, then those under way before those
+/// starting soon, then by kind and header.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Relevant<'a> {
+    /// Alerts that name one of the station's stops.
+    pub here: Vec<&'a Alert>,
+    /// Alerts that cover a whole route the rider is looking at.
+    pub line: Vec<&'a Alert>,
+    /// Alerts about other stops on those routes.
+    pub elsewhere: Vec<&'a Alert>,
+    /// The directions with a service change at the station now, which the board marks
+    /// with ⚠.
+    pub flagged_directions: HashSet<Direction>,
+}
+
+impl<'a> Relevant<'a> {
+    /// The alerts for the board under the trains: those [here](Relevant::here) and
+    /// [line-wide](Relevant::line), urgent ones first, otherwise in that order.
+    #[must_use]
+    pub fn board_alerts(&self) -> Vec<&'a Alert> {
+        let both = || self.here.iter().chain(&self.line).copied();
+        both()
+            .filter(|a| a.urgent())
+            .chain(both().filter(|a| !a.urgent()))
+            .collect()
+    }
+}
+
+/// Sorts alerts for display (ALR-5): urgent first, then those under way before those
+/// starting soon, then by kind, then by header. The sort is stable.
+fn sort(alerts: &mut [&Alert], now: Timestamp) {
+    alerts.sort_by(|a, b| {
+        (!a.urgent(), !a.active(now), &a.kind, &a.header).cmp(&(
+            !b.urgent(),
+            !b.active(now),
+            &b.kind,
+            &b.header,
+        ))
+    });
+}
+
+/// Sorts the alerts visible at `now` into groups for a station or for lines (ALR-5).
+///
+/// - `routes`: the routes the rider is looking at, as riders name them, in any case.
+/// - `stop_ids`: the station's platforms, such as all of a complex's; empty when
+///   looking at lines rather than a station.
+/// - `direction`: only this direction, or `None` for both.
+///
+/// A scope matches when its route is unset or one of `routes`, and its direction is
+/// unset or the one asked for. An alert goes to the first group that fits: **here** if
+/// a matching scope names one of `stop_ids`; **line** if a matching scope names a route
+/// and no stop; **elsewhere** if a matching scope names a route. Alerts that fit none
+/// are left out.
+///
+/// An alert here that [affects service](Alert::affects_service) and is
+/// [active](Alert::active) flags the directions of its matching scopes at the station,
+/// or every direction asked for when a scope has none.
+#[must_use]
+pub fn relevant<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    routes: &[&str],
+    stop_ids: &[&str],
+    direction: Option<Direction>,
+) -> Relevant<'a> {
+    let requested: &[Direction] = match direction {
+        Some(Direction::North) => &[Direction::North],
+        Some(Direction::South) => &[Direction::South],
+        None => &[Direction::North, Direction::South],
+    };
+    let matches = |scope: &Scope| {
+        scope
+            .route
+            .as_deref()
+            .is_none_or(|route| routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
+            && scope.direction.is_none_or(|d| requested.contains(&d))
+    };
+    let mut result = Relevant::default();
+    for alert in alerts {
+        if !alert.visible(now) {
+            continue;
+        }
+        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| matches(s)).collect();
+        let here: Vec<&Scope> = scopes
+            .iter()
+            .copied()
+            .filter(|s| {
+                s.stop_id
+                    .as_deref()
+                    .is_some_and(|id| stop_ids.contains(&id))
+            })
+            .collect();
+        if !here.is_empty() {
+            result.here.push(alert);
+            if alert.affects_service() && alert.active(now) {
+                for scope in here {
+                    match scope.direction {
+                        Some(d) => {
+                            result.flagged_directions.insert(d);
+                        }
+                        None => result.flagged_directions.extend(requested),
+                    }
+                }
+            }
+        } else if scopes
+            .iter()
+            .any(|s| s.stop_id.is_none() && s.route.is_some())
+        {
+            result.line.push(alert);
+        } else if scopes.iter().any(|s| s.route.is_some()) {
+            result.elsewhere.push(alert);
+        }
+    }
+    for group in [&mut result.here, &mut result.line, &mut result.elsewhere] {
+        sort(group, now);
+    }
+    result
 }
 
 /// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
@@ -938,6 +1076,207 @@ mod tests {
             ..starts(&[now + 100 * HOUR])
         };
         assert!(huge_lead.visible(now));
+    }
+
+    // --- relevance (ALR-5) ---------------------------------------------------------
+
+    /// Index of skipped stops downtown at 86 St, in [`all`].
+    const SKIP_HERE_DOWNTOWN: usize = 0;
+    /// Index of a stair closure at 86 St, in [`all`].
+    const STAIRS_HERE: usize = 1;
+    /// Index of delays on the whole 6, in [`all`].
+    const LINE_DELAY: usize = 2;
+    /// Index of skipped stops at another 6 station, in [`all`].
+    const SKIP_ELSEWHERE: usize = 3;
+    /// Index of delays on the A, in [`all`].
+    const OTHER_LINE: usize = 4;
+    /// Index of a reroute at 86 St in five hours, in [`all`].
+    const FUTURE_HERE: usize = 5;
+
+    /// The Python tests' alerts for relevance.
+    fn all() -> Vec<Alert> {
+        let south = Some(Direction::South);
+        vec![
+            make(
+                "Planned - Stops Skipped",
+                "skip here",
+                &[scope(Some("6"), Some("626"), south)],
+            ),
+            make(
+                "Station Notice",
+                "stairs",
+                &[scope(Some("6"), Some("626"), None)],
+            ),
+            make("Delays", "line delay", &[route("6")]),
+            make(
+                "Planned - Stops Skipped",
+                "elsewhere",
+                &[scope(Some("6"), Some("621"), south)],
+            ),
+            make("Delays", "A delay", &[route("A")]),
+            make_at(
+                "Planned - Reroute",
+                &[scope(Some("6"), Some("626"), None)],
+                vec![period(now() + 5 * HOUR, None)],
+            ),
+        ]
+    }
+
+    /// ALR-5: the three groups, flags only for service changes, and urgent alerts first
+    /// on the board. Ported from `test_relevant_groups`.
+    #[test]
+    fn relevant_groups() {
+        let all = all();
+        let rel = relevant(&all, now(), &["4", "5", "6"], &["626"], None);
+        assert_eq!(rel.here, [&all[SKIP_HERE_DOWNTOWN], &all[STAIRS_HERE]]);
+        assert_eq!(rel.line, [&all[LINE_DELAY]]);
+        assert_eq!(rel.elsewhere, [&all[SKIP_ELSEWHERE]]);
+        // Only service changes flag a direction; a stair closure doesn't.
+        assert_eq!(rel.flagged_directions, HashSet::from([Direction::South]));
+        // Urgent first on the board.
+        assert_eq!(
+            rel.board_alerts(),
+            [
+                &all[LINE_DELAY],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert!(!rel.here.contains(&&all[FUTURE_HERE]));
+    }
+
+    /// ALR-5: alerts for the other direction are left out. Ported from
+    /// `test_relevant_respects_direction`.
+    #[test]
+    fn relevant_respects_direction() {
+        let all = all();
+        let rel = relevant(&all, now(), &["6"], &["626"], Some(Direction::North));
+        assert!(!rel.here.contains(&&all[SKIP_HERE_DOWNTOWN]));
+        assert!(!rel.elsewhere.contains(&&all[SKIP_ELSEWHERE]));
+        assert!(rel.flagged_directions.is_empty());
+    }
+
+    /// ALR-5: alerts for other lines are left out, even at the station. Ported from
+    /// `test_relevant_respects_lines`.
+    #[test]
+    fn relevant_respects_lines() {
+        let all = all();
+        let rel = relevant(&all, now(), &["L"], &["626"], None);
+        assert!(rel.here.is_empty() && rel.line.is_empty() && rel.elsewhere.is_empty());
+    }
+
+    /// ALR-5: a service change at the station with no direction flags both. Ported
+    /// from `test_station_wide_service_change_flags_both_directions`.
+    #[test]
+    fn station_wide_service_change_flags_both_directions() {
+        let suspended = [make(
+            "Planned - Part Suspended",
+            "text",
+            &[scope(Some("7"), Some("701"), None)],
+        )];
+        let rel = relevant(&suspended, now(), &["7"], &["701"], None);
+        assert_eq!(
+            rel.flagged_directions,
+            HashSet::from([Direction::North, Direction::South])
+        );
+        // With one direction asked for, only that one.
+        let rel = relevant(&suspended, now(), &["7"], &["701"], Some(Direction::South));
+        assert_eq!(rel.flagged_directions, HashSet::from([Direction::South]));
+    }
+
+    /// ALR-5: an alert here that hasn't started yet is listed but flags nothing.
+    #[test]
+    fn upcoming_alert_here_flags_nothing() {
+        let soon = [make_at(
+            "Planned - Part Suspended",
+            &[scope(Some("7"), Some("701"), None)],
+            vec![period(now() + SignedDuration::from_mins(30), None)],
+        )];
+        let rel = relevant(&soon, now(), &["7"], &["701"], None);
+        assert_eq!(rel.here.len(), 1);
+        assert!(rel.flagged_directions.is_empty());
+    }
+
+    /// ALR-5: only the matching scopes count: the stop of another route's scope doesn't
+    /// make an alert "here", and a scope with no route matches every line.
+    #[test]
+    fn matching_scopes() {
+        let alerts = [
+            make(
+                "Delays",
+                "other route here",
+                &[scope(Some("Q"), Some("626"), None), route("6")],
+            ),
+            make(
+                "Station Notice",
+                "no route",
+                &[scope(None, Some("626"), None)],
+            ),
+            make(
+                "Delays",
+                "stop only elsewhere",
+                &[scope(None, Some("101"), None)],
+            ),
+            make("Delays", "nothing", &[scope(None, None, None)]),
+        ];
+        let rel = relevant(&alerts, now(), &["6"], &["626"], None);
+        assert_eq!(rel.here, [&alerts[1]]);
+        assert_eq!(rel.line, [&alerts[0]]);
+        assert_eq!(rel.elsewhere, Vec::<&Alert>::new());
+    }
+
+    /// ALR-5: without a station, alerts at stops are "elsewhere"; routes match in any
+    /// case.
+    #[test]
+    fn lines_without_station() {
+        let all = all();
+        let rel = relevant(&all, now(), &["6"], &[], None);
+        assert_eq!(rel.here, Vec::<&Alert>::new());
+        assert_eq!(rel.line, [&all[LINE_DELAY]]);
+        assert_eq!(
+            rel.elsewhere,
+            [
+                &all[SKIP_ELSEWHERE],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert_eq!(
+            relevant(&all, now(), &["a"], &[], None).line,
+            [&all[OTHER_LINE]]
+        );
+    }
+
+    /// ALR-5: groups are sorted urgent first, then active before upcoming, then by kind,
+    /// then by header.
+    #[test]
+    fn sort_order() {
+        let soon = vec![period(now() + SignedDuration::from_mins(5), None)];
+        let alerts = [
+            make("Planned - Reroute", "b", &[route("6")]),
+            make_at("Delays", &[route("6")], soon.clone()),
+            make("Planned - Reroute", "a", &[route("6")]),
+            make_at("Planned - Express to Local", &[route("6")], soon),
+            make("Delays", "z", &[route("6")]),
+            make("Planned - Express to Local", "c", &[route("6")]),
+        ];
+        let rel = relevant(&alerts, now(), &["6"], &[], None);
+        let order: Vec<(&str, &str, bool)> = rel
+            .line
+            .iter()
+            .map(|a| (a.kind.as_str(), a.header.as_str(), a.active(now())))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("Delays", "z", true),
+                ("Delays", "text", false),
+                ("Planned - Express to Local", "c", true),
+                ("Planned - Reroute", "a", true),
+                ("Planned - Reroute", "b", true),
+                ("Planned - Express to Local", "text", false),
+            ]
+        );
     }
 
     /// ALR-1: the feed's address.
