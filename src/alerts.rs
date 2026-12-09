@@ -50,7 +50,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{Arrival, route_name};
 use crate::direction::Direction;
-use crate::feeds::FetchError;
+use crate::feeds::{self, FetchError};
 
 /// The JSON flavor of the MTA's subway alerts feed (ALR-1). No API key is needed.
 pub const URL: &str =
@@ -502,6 +502,16 @@ pub fn disruptions<'a>(
         .collect();
     sort(&mut found, now);
     found
+}
+
+/// Downloads and parses the alerts feed (ALR-1), with the trip feeds' 10 second
+/// timeout ([`feeds::TIMEOUT`]).
+///
+/// # Errors
+///
+/// The reason the feed couldn't be loaded (OUT-6).
+pub fn fetch() -> Result<Vec<Alert>, FetchError> {
+    parse(&feeds::fetch_bytes(&feeds::agent(), URL)?)
 }
 
 /// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies

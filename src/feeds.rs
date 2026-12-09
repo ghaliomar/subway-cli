@@ -98,7 +98,8 @@ const MAX_FEED_BYTES: u64 = 20 * 1024 * 1024;
 /// Why a feed couldn't be loaded, in a few words a rider can act on (OUT-6).
 ///
 /// The [`Display`](std::fmt::Display) text is the reason shown on the board, as in
-/// "Couldn't load A C E (timed out)".
+/// "Couldn't load A C E (timed out)". The service alerts feed fails with the same
+/// reasons ([`alerts::fetch`](crate::alerts::fetch)).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FetchError {
     /// The feed didn't arrive within [`TIMEOUT`].
