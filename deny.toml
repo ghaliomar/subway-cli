@@ -1,0 +1,36 @@
+# cargo-deny: checks dependencies for security advisories, license
+# compatibility with MIT, duplicate versions, and where they come from.
+# Run locally with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Yanked crates fail too: a yanked version was
+# usually pulled for a reason.
+yanked = "deny"
+
+[licenses]
+# Licenses compatible with distributing an MIT-licensed binary. Extend this
+# deliberately, with a note, when a new dependency needs another license.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# Listing a license no current dependency uses is fine.
+unused-allowed-license = "allow"
+
+[bans]
+# Two versions of one crate bloat the binary; worth knowing, not worth failing.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
