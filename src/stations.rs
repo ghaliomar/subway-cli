@@ -1,0 +1,983 @@
+//! Subway stations: the bundled station list, and finding a station from what a user
+//! types.
+//!
+//! # Platforms and complexes
+//!
+//! The MTA publishes its stations as one row per **platform**: a GTFS stop ID such as
+//! `635` or `L08`, the routes that normally stop there, and the text on the platform's
+//! signs for each direction. Realtime arrivals are reported per platform, by stop ID.
+//!
+//! Riders don't think in platforms. 14 St-Union Sq is one place, but in the data it is
+//! three platforms on three different lines: `635` (4 5 6), `L03` (L) and `R20`
+//! (N Q R W). Platforms that riders can walk between without leaving the system share a
+//! *Complex ID*, and a [`Complex`] groups them. "Station" in anything a user reads means
+//! a complex.
+//!
+//! The data is the MTA's "Subway Stations" dataset, compiled into the binary from
+//! `data/stations.csv`.
+//!
+//! # Finding a station
+//!
+//! Users type station names loosely: "14th street union sq", "bedfrod av", "86 st
+//! lex". The MTA's names are abbreviated and punctuated ("14 St-Union Sq", "Bedford
+//! Av"), and one name often belongs to several stations: there are six 86 Sts, on
+//! different lines. So finding a station takes three steps:
+//!
+//! - [`normalize`] reduces queries and names to the same lowercase, abbreviated words,
+//!   so that "14th Street" and "14 St" compare equal.
+//! - [`search`] scores every complex by how well the query's words match the words of
+//!   its name, and of its line names, routes and borough. It accepts prefixes ("lex")
+//!   and tolerates typos.
+//! - [`resolve`] decides what the user meant. A stop ID names its complex directly.
+//!   Otherwise the best search results are either one clear match, or several
+//!   near-equal ones for the user to choose between ([`Resolution`]).
+//!
+//! Scoring reproduces the Python version of this tool exactly, so a query finds the
+//! same stations in both.
+//!
+//! # Directions
+//!
+//! Every subway track has a **railroad direction**, north or south ([`Direction`]).
+//! It is a convention, not a compass bearing. In Brooklyn, railroad north usually means
+//! towards Manhattan, even where the line runs east and west; in Queens it more often
+//! means away from Manhattan. Each platform carries the sign text for both directions
+//! ([`Platform::label`]), such as "Manhattan" and "Canarsie - Rockaway Parkway" at
+//! Bedford Av, and that text is what riders recognize.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
+
+/// The MTA "Subway Stations" dataset, one row per platform (STN-1).
+const STATIONS_CSV: &str = include_str!("../data/stations.csv");
+
+/// All complexes, built from [`STATIONS_CSV`] the first time they're needed.
+static COMPLEXES: LazyLock<Vec<Complex>> = LazyLock::new(|| load_complexes(STATIONS_CSV));
+
+/// A railroad direction: the MTA's north or south for a track.
+///
+/// This often differs from compass direction (see the [module docs](self)), so show
+/// riders the platform's [label](Platform::label) rather than "north" or "south".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    /// Railroad north: the `N` in realtime stop IDs such as `635N`. Uptown, in Manhattan.
+    North,
+    /// Railroad south: the `S` in realtime stop IDs such as `635S`. Downtown, in Manhattan.
+    South,
+}
+
+/// One platform: a row of the station list, identified by its GTFS stop ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Platform {
+    /// GTFS stop ID, such as `635` or `L08`. Realtime feeds report arrivals by this ID.
+    pub stop_id: String,
+    /// The platform's own stop name, such as "14 St-Union Sq".
+    pub name: String,
+    /// The MTA's name for the line the platform is on, such as "Lexington Av".
+    pub line: String,
+    /// Routes that normally stop here in the daytime, such as `["4", "5", "6"]`.
+    pub routes: Vec<String>,
+    /// Sign text for trains going railroad north. May be empty.
+    pub north_label: String,
+    /// Sign text for trains going railroad south. May be empty.
+    pub south_label: String,
+}
+
+impl Platform {
+    /// The sign text for trains leaving this platform in `direction` (STN-9).
+    ///
+    /// Empty when the platform has no such sign, which is usually the onward direction
+    /// at the end of a line.
+    #[must_use]
+    pub fn label(&self, direction: Direction) -> &str {
+        match direction {
+            Direction::North => &self.north_label,
+            Direction::South => &self.south_label,
+        }
+    }
+}
+
+/// A station complex: the platforms that share an MTA Complex ID (STN-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Complex {
+    /// The MTA's Complex ID. Not shown to users, who see a platform's stop ID instead.
+    pub id: String,
+    /// The most common stop name among the platforms; ties go to the first platform.
+    pub name: String,
+    /// Borough name, such as "Manhattan", taken from the first platform.
+    pub borough: String,
+    /// The platforms, in the data file's order. Never empty.
+    pub platforms: Vec<Platform>,
+    /// Every route that stops at any platform, without duplicates, in first-seen order.
+    pub routes: Vec<String>,
+}
+
+impl Complex {
+    /// The stop ID that stands for the whole complex in user-facing text: the first
+    /// platform's. Typing it resolves back to this complex.
+    #[must_use]
+    pub fn first_stop_id(&self) -> &str {
+        &self.platforms[0].stop_id
+    }
+
+    /// The GTFS stop IDs of all platforms in the complex.
+    pub fn stop_ids(&self) -> impl Iterator<Item = &str> {
+        self.platforms.iter().map(|p| p.stop_id.as_str())
+    }
+
+    /// Whether one of the complex's platforms has this exact stop ID.
+    #[must_use]
+    pub fn has_stop(&self, stop_id: &str) -> bool {
+        self.stop_ids().any(|id| id == stop_id)
+    }
+
+    /// A one-line description that tells same-named stations apart (STN-3): the name,
+    /// routes, lines and borough.
+    ///
+    /// For example: `14 St-Union Sq [N Q R W L 4 5 6] — Broadway - Brighton, Canarsie,
+    /// Lexington Av, Manhattan`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut lines: Vec<&str> = Vec::new();
+        for p in &self.platforms {
+            if !lines.contains(&p.line.as_str()) {
+                lines.push(&p.line);
+            }
+        }
+        format!(
+            "{} [{}] — {}, {}",
+            self.name,
+            self.routes.join(" "),
+            lines.join(", "),
+            self.borough
+        )
+    }
+}
+
+/// Every station complex, in the order they first appear in the data.
+#[must_use]
+pub fn complexes() -> &'static [Complex] {
+    &COMPLEXES
+}
+
+/// The complex with a platform whose stop ID is `stop_id`, ignoring case.
+#[must_use]
+pub fn complex_for_stop(stop_id: &str) -> Option<&'static Complex> {
+    let stop_id = stop_id.to_uppercase();
+    complexes().iter().find(|c| c.has_stop(&stop_id))
+}
+
+/// The most results [`search`] returns (STN-7).
+pub const MAX_RESULTS: usize = 10;
+
+/// The lowest score [`search`] keeps (STN-7). Below this, matches are mostly noise:
+/// a single shared word such as "st", or a loose fuzzy match.
+pub const MIN_SCORE: f64 = 70.0;
+
+/// Bonus for a query that is exactly one of a complex's stop names, once normalized
+/// (STN-7). Without it, "14 st" would tie the stations named 14 St with 14 St-Union
+/// Sq, whose name contains the same words; with it, Union Sq drops out of the tie.
+const EXACT_NAME_BONUS: f64 = 5.0;
+
+/// A complex found by [`search`], with its score.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Match {
+    /// The complex that matched.
+    pub complex: &'static Complex,
+    /// How well it matched, from 0 to 105: the mean word score (see [`search`]) plus
+    /// a bonus for an exact name.
+    pub score: f64,
+}
+
+/// What [`search`] compares a query with, for one complex (STN-5). All of it is
+/// normalized.
+#[derive(Debug)]
+struct IndexEntry {
+    /// The complex this entry describes.
+    complex: &'static Complex,
+    /// The platforms' stop names, for the exact-name bonus.
+    names: BTreeSet<String>,
+    /// The words of those names.
+    name_words: BTreeSet<String>,
+    /// The name words plus context: the words of the line names, the routes and the
+    /// borough. Context lets "86 st lex" pick the 86 St on the Lexington Av line.
+    all_words: BTreeSet<String>,
+}
+
+/// The search index, built from [`complexes`] the first time it's needed.
+static INDEX: LazyLock<Vec<IndexEntry>> = LazyLock::new(|| {
+    complexes()
+        .iter()
+        .map(|complex| {
+            let names: BTreeSet<String> = complex
+                .platforms
+                .iter()
+                .map(|p| normalize(&p.name))
+                .collect();
+            let name_words: BTreeSet<String> = names
+                .iter()
+                .flat_map(|n| n.split(' ').map(String::from))
+                .collect();
+            let lines = complex.platforms.iter().map(|p| normalize(&p.line));
+            let routes = complex.routes.iter().map(|r| r.to_lowercase());
+            let context: Vec<String> = lines
+                .chain(routes)
+                .chain([normalize(&complex.borough)])
+                .collect();
+            let mut all_words = name_words.clone();
+            all_words.extend(
+                context
+                    .iter()
+                    .flat_map(|c| c.split_whitespace().map(String::from)),
+            );
+            IndexEntry {
+                complex,
+                names,
+                name_words,
+                all_words,
+            }
+        })
+        .collect()
+});
+
+/// Ranks station complexes against free text, best first (STN-7).
+///
+/// The query is [normalized](normalize) and split into words. Each word gets a score
+/// from 0 to 100 against a complex's words (see below), and the complex's score is
+/// the mean over the query's words, taken twice and averaged:
+///
+/// - against the words of its stop names, and
+/// - against those plus its context: line names, routes and borough.
+///
+/// So name words count double, and context words like "lex", "6" or "queens" help to
+/// tell same-named stations apart without outweighing the name. A query that equals
+/// one of the complex's stop names gets a bonus of 5.
+///
+/// A query word scores against a set of words (STN-6):
+///
+/// - 100 if it is one of them;
+/// - 0 if it's a number that isn't: "62" is no near miss for "86";
+/// - 95 if it has two or more characters and starts one of them ("lex" for
+///   "lexington");
+/// - otherwise its best [`ratio`](crate::fuzzy::ratio) against any of them, which
+///   forgives typos.
+///
+/// Results are sorted by score, ties in data order. At most [`MAX_RESULTS`] are kept,
+/// then any under [`MIN_SCORE`] are dropped. An empty query finds nothing.
+#[must_use]
+pub fn search(query: &str) -> Vec<Match> {
+    let query = normalize(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = query.split(' ').collect();
+    let mut matches: Vec<Match> = INDEX
+        .iter()
+        .map(|entry| {
+            let mut score = 0.5 * mean_word_score(&words, &entry.name_words)
+                + 0.5 * mean_word_score(&words, &entry.all_words);
+            if entry.names.contains(&query) {
+                score += EXACT_NAME_BONUS;
+            }
+            Match {
+                complex: entry.complex,
+                score,
+            }
+        })
+        .collect();
+    // A stable sort, so equal scores keep the data's order.
+    matches.sort_by(|a, b| b.score.total_cmp(&a.score));
+    matches.truncate(MAX_RESULTS);
+    matches.retain(|m| m.score >= MIN_SCORE);
+    matches
+}
+
+/// How far under the best score a result can be and still count as a tie in
+/// [`resolve`] (STN-8). Scores this close mean the query doesn't really prefer one
+/// station, so the user is asked to choose rather than shown the wrong board.
+const TIE_MARGIN: f64 = 1.0;
+
+/// What a query names: one complex, several, or none (STN-8).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolution {
+    /// Nothing matched.
+    NotFound,
+    /// The query names this complex.
+    Found(&'static Complex),
+    /// The query fits several complexes about equally well, such as "86 st", which
+    /// is a station on six different lines. Best match first.
+    Ambiguous(Vec<&'static Complex>),
+}
+
+/// Finds the complex a user means: by stop ID ("635", "l08") or by name ("union sq",
+/// "86 st lex") (STN-8).
+///
+/// A query that is a platform's stop ID, ignoring case and surrounding spaces, names
+/// that platform's complex. Otherwise the query is [searched](search) for, and every
+/// result within one point of the best score is a candidate.
+#[must_use]
+pub fn resolve(query: &str) -> Resolution {
+    if let Some(complex) = complex_for_stop(query.trim()) {
+        return Resolution::Found(complex);
+    }
+    let results = search(query);
+    let Some(best) = results.first().map(|m| m.score) else {
+        return Resolution::NotFound;
+    };
+    let mut candidates: Vec<&'static Complex> = results
+        .iter()
+        .filter(|m| m.score >= best - TIE_MARGIN)
+        .map(|m| m.complex)
+        .collect();
+    if candidates.len() == 1 {
+        Resolution::Found(candidates.remove(0))
+    } else {
+        Resolution::Ambiguous(candidates)
+    }
+}
+
+/// The mean of [`word_score`] over the query's words.
+fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a query has far fewer than 2^52 words"
+    )]
+    let count = words.len() as f64;
+    python_sum(words.iter().map(|w| word_score(w, candidates))) / count
+}
+
+/// Adds floats the way Python's `sum()` does since 3.12: with Neumaier's compensated
+/// summation.
+///
+/// Plain left-to-right addition can differ from it in the last bit, and search scores
+/// must equal the Python version's exactly: ties, and the one-point margin used to
+/// resolve a query, compare them.
+fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    for x in values {
+        let t = sum + x;
+        compensation += if sum.abs() >= x.abs() {
+            (sum - t) + x
+        } else {
+            (x - t) + sum
+        };
+        sum = t;
+    }
+    // Python adds the compensation only when it's nonzero and finite; scores are
+    // always finite, and adding a zero changes nothing.
+    sum + compensation
+}
+
+/// How well one normalized query word matches a set of words, from 0 to 100 (STN-6).
+/// The rules are listed under [`search`].
+fn word_score(word: &str, candidates: &BTreeSet<String>) -> f64 {
+    if candidates.contains(word) {
+        return 100.0;
+    }
+    if word.bytes().all(|b| b.is_ascii_digit()) {
+        return 0.0;
+    }
+    if word.len() >= 2 && candidates.iter().any(|c| c.starts_with(word)) {
+        return 95.0;
+    }
+    candidates
+        .iter()
+        .map(|c| crate::fuzzy::ratio(word, c))
+        .fold(0.0, f64::max)
+}
+
+/// Normalizes a station name or a query so that different spellings compare equal
+/// (STN-4).
+///
+/// People type "14th Street", "14 st" or "W 4th St & Washington Square"; the data says
+/// "14 St" and "W 4 St-Wash Sq". Normalizing both sides lets search compare words:
+///
+/// 1. Lowercase, and `&` becomes "and".
+/// 2. Anything other than `a`–`z` and `0`–`9` separates words.
+/// 3. Ordinal suffixes are dropped: "14th" becomes "14".
+/// 4. Common words are abbreviated as the MTA does ("street" becomes "st", "avenue"
+///    becomes "av"), and ordinal words become numbers ("second" becomes "2").
+/// 5. Words are joined with single spaces.
+///
+/// ```
+/// use subway::stations::normalize;
+///
+/// assert_eq!(normalize("14th Street"), "14 st");
+/// assert_eq!(normalize("Bedford-Nostrand Avs"), "bedford nostrand avs");
+/// assert_eq!(normalize("Second Avenue"), "2 av");
+/// assert_eq!(normalize("Jay St-MetroTech"), "jay st metrotech");
+/// ```
+#[must_use]
+pub fn normalize(text: &str) -> String {
+    let text = text.to_lowercase().replace('&', " and ");
+    let text: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    text.split_whitespace()
+        .map(|word| abbreviate(strip_ordinal_suffix(word)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "14th" becomes "14": a word of digits followed by `st`, `nd`, `rd` or `th` loses the
+/// suffix. Other words are returned unchanged.
+fn strip_ordinal_suffix(word: &str) -> &str {
+    for suffix in ["st", "nd", "rd", "th"] {
+        if let Some(number) = word.strip_suffix(suffix)
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return number;
+        }
+    }
+    word
+}
+
+/// The MTA's abbreviation of a normalized word, or the word itself (STN-4).
+///
+/// Station names use the abbreviations ("Bedford Av", "Union Sq"), so full words in a
+/// query are shortened to match. Ordinal words become numbers because line names say
+/// "Second Av" where station names say "2 Av".
+fn abbreviate(word: &str) -> &str {
+    match word {
+        "street" => "st",
+        "streets" => "sts",
+        "avenue" | "ave" => "av",
+        "avenues" => "avs",
+        "square" => "sq",
+        "boulevard" => "blvd",
+        "parkway" => "pkwy",
+        "place" => "pl",
+        "road" => "rd",
+        "heights" => "hts",
+        "center" => "ctr",
+        "junction" => "jct",
+        "terminal" => "term",
+        "plaza" => "plz",
+        "north" => "n",
+        "south" => "s",
+        "east" => "e",
+        "west" => "w",
+        "first" => "1",
+        "second" => "2",
+        "third" => "3",
+        "fourth" => "4",
+        "fifth" => "5",
+        "sixth" => "6",
+        "seventh" => "7",
+        "eighth" => "8",
+        "ninth" => "9",
+        "tenth" => "10",
+        other => other,
+    }
+}
+
+/// The full borough name for a code in the data (STN-2). Unknown codes are returned as
+/// they are, so a new code in a data refresh still shows up as something.
+fn borough_name(code: &str) -> &str {
+    match code {
+        "M" => "Manhattan",
+        "Bk" => "Brooklyn",
+        "Q" => "Queens",
+        "Bx" => "Bronx",
+        "SI" => "Staten Island",
+        other => other,
+    }
+}
+
+/// Builds the complexes from the station list's CSV text (STN-1, STN-2).
+///
+/// # Panics
+///
+/// If the CSV lacks a column the code needs, or a row has fewer fields than the header.
+/// The data is compiled in and loaded by the tests, so this can't happen in a release.
+fn load_complexes(csv: &str) -> Vec<Complex> {
+    let mut records = parse_csv(csv).into_iter();
+    let header = records.next().expect("stations.csv has a header row");
+    let column = |name: &str| {
+        header
+            .iter()
+            .position(|h| h == name)
+            .unwrap_or_else(|| panic!("stations.csv has no {name:?} column"))
+    };
+    let (complex_id, stop_id, line, stop_name, borough, routes, north, south) = (
+        column("Complex ID"),
+        column("GTFS Stop ID"),
+        column("Line"),
+        column("Stop Name"),
+        column("Borough"),
+        column("Daytime Routes"),
+        column("North Direction Label"),
+        column("South Direction Label"),
+    );
+
+    // Group platforms by Complex ID, keeping the order in which IDs first appear.
+    // Each group keeps its first row's borough code.
+    let mut groups: Vec<(String, String, Vec<Platform>)> = Vec::new();
+    let mut group_of: HashMap<String, usize> = HashMap::new();
+    for row in records {
+        let platform = Platform {
+            stop_id: row[stop_id].clone(),
+            name: row[stop_name].clone(),
+            line: row[line].clone(),
+            routes: row[routes].split_whitespace().map(String::from).collect(),
+            north_label: row[north].trim().to_owned(),
+            south_label: row[south].trim().to_owned(),
+        };
+        let index = *group_of.entry(row[complex_id].clone()).or_insert_with(|| {
+            groups.push((row[complex_id].clone(), row[borough].clone(), Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].2.push(platform);
+    }
+
+    groups
+        .into_iter()
+        .map(|(id, borough_code, platforms)| Complex {
+            name: most_common_name(&platforms).to_owned(),
+            borough: borough_name(&borough_code).to_owned(),
+            routes: distinct_routes(&platforms),
+            id,
+            platforms,
+        })
+        .collect()
+}
+
+/// The stop name used by the most platforms; ties go to the earliest platform.
+///
+/// The platforms of a complex sometimes have different names ("Court St" and "Borough
+/// Hall"); the majority name is the one riders most likely know.
+fn most_common_name(platforms: &[Platform]) -> &str {
+    let mut best = (&platforms[0].name, 0);
+    for p in platforms {
+        let count = platforms.iter().filter(|q| q.name == p.name).count();
+        // Strictly greater, so an earlier name keeps a tie.
+        if count > best.1 {
+            best = (&p.name, count);
+        }
+    }
+    best.0
+}
+
+/// All routes of the platforms, without duplicates, in first-seen order.
+fn distinct_routes(platforms: &[Platform]) -> Vec<String> {
+    let mut routes: Vec<String> = Vec::new();
+    for route in platforms.iter().flat_map(|p| &p.routes) {
+        if !routes.contains(route) {
+            routes.push(route.clone());
+        }
+    }
+    routes
+}
+
+/// Splits CSV text into records of fields.
+///
+/// Handles what the MTA's file can contain: an optional UTF-8 byte order mark, `\r\n`
+/// or `\n` line endings, and double-quoted fields with `""` escapes. Blank lines are
+/// skipped. A quoted field can't span lines; the MTA data has none, and the Python
+/// version couldn't read them either.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(parse_csv_line)
+        .collect()
+}
+
+/// Splits one CSV line into fields. See [`parse_csv`].
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, in_quotes) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            ('"', _) => in_quotes = !in_quotes,
+            (',', false) => fields.push(std::mem::take(&mut field)),
+            _ => field.push(c),
+        }
+    }
+    fields.push(field);
+    fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// STN-1, STN-2: every row is loaded, and grouped into complexes.
+    #[test]
+    fn loads_every_platform() {
+        let platforms: usize = complexes().iter().map(|c| c.platforms.len()).sum();
+        assert_eq!(platforms, 496);
+        assert_eq!(complexes().len(), 445);
+    }
+
+    /// STN-2: platforms sharing a Complex ID form one complex, and its routes are
+    /// every platform's routes. Ported from `test_complex_groups_platforms`, which
+    /// reached the complex through `resolve("union square")`; that lookup is tested
+    /// with resolve's other cases.
+    #[test]
+    fn complex_groups_platforms() {
+        let union_sq = complex_for_stop("635").unwrap();
+        let mut stops: Vec<&str> = union_sq.stop_ids().collect();
+        stops.sort_unstable();
+        assert_eq!(stops, ["635", "L03", "R20"]);
+        let mut routes = union_sq.routes.clone();
+        routes.sort();
+        assert_eq!(routes, ["4", "5", "6", "L", "N", "Q", "R", "W"]);
+    }
+
+    /// STN-2: routes keep first-seen order and have no duplicates.
+    #[test]
+    fn routes_in_first_seen_order() {
+        let union_sq = complex_for_stop("635").unwrap();
+        assert_eq!(union_sq.routes, ["N", "Q", "R", "W", "L", "4", "5", "6"]);
+    }
+
+    /// STN-2: the most common stop name wins, even when it isn't the first row's.
+    #[test]
+    fn name_is_most_common() {
+        let c = complexes().iter().find(|c| c.id == "620").unwrap();
+        assert_eq!(c.platforms[0].name, "Court St");
+        assert_eq!(c.name, "Borough Hall");
+    }
+
+    /// STN-2: a tie between stop names goes to the first row.
+    #[test]
+    fn name_tie_goes_to_first_row() {
+        let c = complexes().iter().find(|c| c.id == "613").unwrap();
+        let names: Vec<&str> = c.platforms.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Lexington Av/59 St", "59 St"]);
+        assert_eq!(c.name, "Lexington Av/59 St");
+    }
+
+    /// STN-2: borough codes become names; unknown codes are kept as they are.
+    #[test]
+    fn borough_names() {
+        assert_eq!(borough_name("Bk"), "Brooklyn");
+        assert_eq!(borough_name("SI"), "Staten Island");
+        assert_eq!(borough_name("Nj"), "Nj");
+        assert_eq!(complex_for_stop("L08").unwrap().borough, "Brooklyn");
+    }
+
+    /// STN-3: the description lists routes, distinct lines and the borough. Expected
+    /// strings come from the Python version.
+    #[test]
+    fn describe() {
+        assert_eq!(
+            complex_for_stop("635").unwrap().describe(),
+            "14 St-Union Sq [N Q R W L 4 5 6] — Broadway - Brighton, Canarsie, Lexington Av, Manhattan"
+        );
+        assert_eq!(
+            complex_for_stop("A32").unwrap().describe(),
+            "W 4 St-Wash Sq [A C E B D F M] — 8th Av - Fulton St, 6th Av - Culver, Manhattan"
+        );
+    }
+
+    /// Stop IDs are matched without regard to case.
+    #[test]
+    fn complex_for_stop_ignores_case() {
+        assert_eq!(complex_for_stop("l08").unwrap().first_stop_id(), "L08");
+        assert!(complex_for_stop("XYZ").is_none());
+    }
+
+    /// STN-9: each platform has a sign label per direction. Ported from
+    /// `test_direction_labels`.
+    #[test]
+    fn direction_labels() {
+        let bedford = &complex_for_stop("L08").unwrap().platforms[0];
+        assert_eq!(bedford.label(Direction::North), "Manhattan");
+        assert!(bedford.label(Direction::South).starts_with("Canarsie"));
+    }
+
+    /// STN-9: a label can be empty, as at the end of a line.
+    #[test]
+    fn terminal_label_is_empty() {
+        let ditmars = &complex_for_stop("R01").unwrap().platforms[0];
+        assert_eq!(ditmars.label(Direction::North), "");
+        assert_eq!(ditmars.label(Direction::South), "Manhattan");
+    }
+
+    /// Stop IDs and scores of a search's results.
+    fn search_results(query: &str) -> Vec<(&'static str, f64)> {
+        search(query)
+            .iter()
+            .map(|m| (m.complex.first_stop_id(), m.score))
+            .collect()
+    }
+
+    /// STN-5: the index holds names, name words, and name words plus context.
+    #[test]
+    fn index_entry() {
+        let entry = INDEX
+            .iter()
+            .find(|e| e.complex.first_stop_id() == "L08")
+            .unwrap();
+        assert_eq!(entry.names, BTreeSet::from(["bedford av".to_owned()]));
+        assert_eq!(
+            entry.name_words,
+            BTreeSet::from(["av", "bedford"].map(String::from))
+        );
+        assert_eq!(
+            entry.all_words,
+            BTreeSet::from(["av", "bedford", "brooklyn", "canarsie", "l"].map(String::from))
+        );
+    }
+
+    /// STN-6: exact, number, prefix and fuzzy word scores.
+    #[test]
+    fn word_scores() {
+        let words = BTreeSet::from(["86", "st", "lexington", "av"].map(String::from));
+        assert_eq!(word_score("lexington", &words), 100.0);
+        assert_eq!(word_score("86", &words), 100.0);
+        assert_eq!(word_score("62", &words), 0.0, "numbers never fuzzy-match");
+        assert_eq!(
+            word_score("8", &words),
+            0.0,
+            "numbers aren't prefixes either"
+        );
+        assert_eq!(word_score("lex", &words), 95.0);
+        assert_eq!(
+            word_score("a", &words),
+            66.666_666_666_666_67,
+            "too short for a prefix"
+        );
+        assert_eq!(
+            word_score("lexingtn", &words),
+            crate::fuzzy::ratio("lexingtn", "lexington")
+        );
+        assert_eq!(word_score("lex", &BTreeSet::new()), 0.0);
+    }
+
+    /// STN-7: scores are summed like Python's `sum()`. Python gives
+    /// `sum([0.1, 0.2, 0.3]) == 0.6`, where plain addition gives 0.6000000000000001.
+    #[test]
+    fn sum_matches_python() {
+        assert_eq!(python_sum([0.1, 0.2, 0.3]), 0.6);
+        assert_eq!(
+            python_sum([100.0, 95.0, 85.714_285_714_285_72]),
+            280.714_285_714_285_7
+        );
+        assert_eq!(python_sum([]), 0.0);
+    }
+
+    /// STN-7: a complex's word score is the mean over the query's words.
+    #[test]
+    fn mean_word_scores() {
+        let words = BTreeSet::from(["bedford", "av"].map(String::from));
+        assert_eq!(mean_word_score(&["bedford", "62"], &words), 50.0);
+        assert_eq!(mean_word_score(&["bed", "av"], &words), 97.5);
+    }
+
+    /// STN-7: results and scores for a few queries, as printed by Python.
+    #[test]
+    fn search_ranks_like_python() {
+        assert_eq!(
+            search_results("union sq"),
+            [
+                ("R20", 100.0),
+                ("R32", 75.0),
+                ("R16", 70.779_220_779_220_76)
+            ]
+        );
+        assert_eq!(
+            search_results("86 st lex"),
+            [
+                ("626", 82.5),
+                ("N10", 72.222_222_222_222_23),
+                ("A20", 70.370_370_370_370_38)
+            ]
+        );
+    }
+
+    /// STN-7: equal scores keep the data's order.
+    #[test]
+    fn search_ties_keep_data_order() {
+        assert_eq!(
+            search_results("bedford"),
+            [
+                ("L08", 100.0),
+                ("D03", 100.0),
+                ("G33", 100.0),
+                ("405", 100.0)
+            ]
+        );
+    }
+
+    /// STN-7: an exact stop name gets a bonus of 5.
+    #[test]
+    fn search_exact_name_bonus() {
+        let results = search_results("bedford av");
+        assert_eq!(results[0], ("L08", 105.0));
+        assert!(results[1].1 < 100.0);
+    }
+
+    /// STN-7: an empty query, even after normalization, finds nothing.
+    #[test]
+    fn search_empty_query() {
+        assert_eq!(search(""), []);
+        assert_eq!(search(" -/ "), []);
+    }
+
+    /// STN-7: at most 10 results, none under 70.
+    #[test]
+    fn search_limits() {
+        for query in ["st", "av", "86 st", "a", "queens"] {
+            let results = search(query);
+            assert!(results.len() <= MAX_RESULTS, "{query}");
+            assert!(results.iter().all(|m| m.score >= MIN_SCORE), "{query}");
+        }
+        assert_eq!(search("st").len(), MAX_RESULTS);
+    }
+
+    /// The complex a query resolves to, failing the test unless there's exactly one.
+    fn only(query: &str) -> &'static Complex {
+        match resolve(query) {
+            Resolution::Found(complex) => complex,
+            other => panic!("{query:?} resolved to {other:?}"),
+        }
+    }
+
+    /// The number of complexes an ambiguous query fits.
+    fn ambiguous_count(query: &str) -> usize {
+        match resolve(query) {
+            Resolution::Ambiguous(complexes) => complexes.len(),
+            other => panic!("{query:?} resolved to {other:?}"),
+        }
+    }
+
+    /// STN-8: names (with typos, ordinals, abbreviations and line or route hints) and
+    /// stop IDs that name exactly one complex. Ported from `test_resolves_to_one`;
+    /// "union square" comes from `test_complex_groups_platforms`.
+    #[test]
+    fn resolves_to_one() {
+        for (query, stop_id) in [
+            ("union square", "635"),
+            ("14th street union sq", "635"),
+            ("bedford av", "L08"),
+            ("bedfrod av", "L08"),
+            ("L08", "L08"),
+            ("l08", "L08"),
+            ("86 st lex", "626"),
+            ("86 st 6", "626"),
+            ("86 st second av", "Q04"),
+            ("times square", "127"),
+            ("smith 9", "F22"),
+        ] {
+            assert!(only(query).has_stop(stop_id), "{query:?}");
+        }
+    }
+
+    /// STN-8: a stop ID is trimmed before it's looked up.
+    #[test]
+    fn stop_id_is_trimmed() {
+        assert_eq!(only("  r20 ").first_stop_id(), "R20");
+    }
+
+    /// STN-8: names shared by several stations are ambiguous. Ported from
+    /// `test_ambiguous`.
+    #[test]
+    fn ambiguous() {
+        assert_eq!(ambiguous_count("86 st"), 6);
+        assert_eq!(ambiguous_count("7 av"), 3);
+        assert_eq!(ambiguous_count("bedford"), 4);
+    }
+
+    /// STN-8: ambiguous candidates are within one point of the best score, best first.
+    #[test]
+    fn ambiguous_within_one_point() {
+        // "14 st": two complexes have a platform named 14 St and score 105 (one is
+        // called 8 Av after its other platform); 14 St-Union Sq scores only 100.
+        let Resolution::Ambiguous(complexes) = resolve("14 st") else {
+            panic!("14 st should be ambiguous");
+        };
+        let names: Vec<&str> = complexes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["8 Av", "14 St"]);
+    }
+
+    /// STN-8: no search results means no match. Ported from `test_no_match`.
+    #[test]
+    fn no_match() {
+        assert_eq!(resolve("xyzzy"), Resolution::NotFound);
+        assert_eq!(resolve(""), Resolution::NotFound);
+    }
+
+    /// STN-4: the cases from the Python `test_normalize`.
+    #[test]
+    fn normalize_python_cases() {
+        for (raw, expected) in [
+            ("14th Street", "14 st"),
+            ("Union Square", "union sq"),
+            ("Bedford-Nostrand Avs", "bedford nostrand avs"),
+            ("Second Avenue", "2 av"),
+            ("Jay St-MetroTech", "jay st metrotech"),
+        ] {
+            assert_eq!(normalize(raw), expected, "{raw:?}");
+        }
+    }
+
+    /// STN-4: `&` becomes "and", and punctuation runs collapse to one space.
+    #[test]
+    fn normalize_ampersand_and_punctuation() {
+        assert_eq!(
+            normalize("Court St & Borough Hall"),
+            "court st and borough hall"
+        );
+        assert_eq!(normalize("  Times Sq--42 St!! "), "times sq 42 st");
+        assert_eq!(normalize("Lexington Av/59 St"), "lexington av 59 st");
+        assert_eq!(normalize("&"), "and");
+        assert_eq!(normalize(" -/ "), "");
+    }
+
+    /// STN-4: only a whole word of digits plus a suffix loses the suffix.
+    #[test]
+    fn normalize_ordinals() {
+        assert_eq!(normalize("1st 2nd 3rd 4th 21st 111th"), "1 2 3 4 21 111");
+        assert_eq!(normalize("st 1stst a1st 1 1th"), "st 1stst a1st 1 1");
+        assert_eq!(normalize("First Fifth Tenth"), "1 5 10");
+    }
+
+    /// STN-4: letters outside a-z separate words, like any punctuation.
+    #[test]
+    fn normalize_non_ascii() {
+        assert_eq!(normalize("Café Ñ 14"), "caf 14");
+    }
+
+    /// STN-1: a byte order mark, CRLF endings and blank lines don't change the result,
+    /// and labels are trimmed.
+    #[test]
+    fn csv_format_tolerance() {
+        let csv = "\u{feff}Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                   North Direction Label,South Direction Label\r\n\
+                   \r\n\
+                   1,X01,Test Line,A St,Q,A B, Up ,\r\n";
+        let complexes = load_complexes(csv);
+        assert_eq!(complexes.len(), 1);
+        let p = &complexes[0].platforms[0];
+        assert_eq!(p.stop_id, "X01");
+        assert_eq!(p.routes, ["A", "B"]);
+        assert_eq!(p.north_label, "Up");
+        assert_eq!(p.south_label, "");
+    }
+
+    /// Quoted fields may contain commas and escaped quotes.
+    #[test]
+    fn csv_quoted_fields() {
+        assert_eq!(
+            parse_csv_line(r#"a,"b, c","say ""hi""",,"#),
+            ["a", "b, c", r#"say "hi""#, "", ""]
+        );
+    }
+}

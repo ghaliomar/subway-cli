@@ -13,7 +13,7 @@ keywords = ["nyc", "subway", "mta", "transit", "cli"]
 categories = ["command-line-utilities"]
 # An explicit allowlist, so nothing else in the working directory (local notes,
 # scratch files) can end up in the published crate.
-include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = ["/src/**", "/data/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [lib]
 name = "subway"
