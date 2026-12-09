@@ -6,6 +6,7 @@
 
 pub mod alerts;
 pub mod arrivals;
+pub mod commands;
 pub mod config;
 pub mod direction;
 pub mod feeds;
