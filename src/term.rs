@@ -1,14 +1,19 @@
-//! The terminal: whether output gets colors (OUT-2), and how wide it is (OUT-3).
+//! The terminal: whether output gets colors (OUT-2), how many (OUT-2a), and how wide
+//! it is (OUT-3).
 //!
 //! Results go to stdout and errors and notes to stderr, and either can be redirected
 //! on its own, so each stream gets its own decision: `subway | less` should print a
 //! plain board but can still show errors in color.
 //!
+//! A terminal that says it shows 24-bit color, through the `COLORTERM` environment
+//! variable, gets the badges' exact colors; any other gets the nearest colors of the
+//! standard 256-color palette.
+//!
 //! The board is laid out for the terminal's width. Output that isn't going to a
 //! terminal, such as a pipe into another program, is laid out for `COLUMNS` columns
 //! if that environment variable is set, and otherwise for 80.
 //!
-//! Each decision is a pure function of its inputs ([`use_color`], [`width`]), so it's
+//! Each decision is a pure function of its inputs ([`color_mode`], [`width`]), so it's
 //! tested without a terminal or changes to the environment; [`Stream::color`] and
 //! [`Stream::width`] feed them the real ones. Both are cheap enough to ask again
 //! before each redraw, so a resized terminal gets a board that fits.
@@ -40,15 +45,15 @@ impl Stream {
     }
 
     /// How to write colors to the stream, judging by the real terminal and
-    /// environment ([`use_color`]): pass it to [`Text::render`](crate::render::Text::render)
+    /// environment ([`color_mode`]): pass it to [`Text::render`](crate::render::Text::render)
     /// and to [`stdout`] or [`stderr`].
     #[must_use]
     pub fn color(self) -> ColorMode {
-        if use_color(self.is_terminal(), std::env::var_os("NO_COLOR").as_deref()) {
-            ColorMode::TrueColor
-        } else {
-            ColorMode::Off
-        }
+        color_mode(
+            self.is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("COLORTERM").as_deref(),
+        )
     }
 
     /// How many columns to lay output on the stream out for, judging by the real
@@ -119,6 +124,69 @@ pub fn use_color(is_terminal: bool, no_color: Option<&OsStr>) -> bool {
     is_terminal && no_color.is_none_or(OsStr::is_empty)
 }
 
+/// How many colors a stream that gets colors can show (OUT-2a): 24-bit color if the
+/// `COLORTERM` environment variable is `truecolor` or `24bit`, otherwise the standard
+/// 256-color palette.
+///
+/// `colorterm` is the variable's value, if it's set. As in Rich, which the Python
+/// version used, surrounding whitespace and case don't matter. Terminals that show
+/// 24-bit color set `COLORTERM` to say so; older macOS Terminal.app versions, which
+/// don't set it, show 24-bit colors wrongly. Whether the stream gets colors at all is
+/// up to [`use_color`].
+///
+/// ```
+/// use std::ffi::OsStr;
+/// use subway::render::ColorMode;
+/// use subway::term::color_depth;
+///
+/// assert_eq!(color_depth(Some(OsStr::new("truecolor"))), ColorMode::TrueColor);
+/// assert_eq!(color_depth(Some(OsStr::new("24bit"))), ColorMode::TrueColor);
+/// assert_eq!(color_depth(None), ColorMode::Ansi256);
+/// ```
+#[must_use]
+pub fn color_depth(colorterm: Option<&OsStr>) -> ColorMode {
+    let value = colorterm.and_then(OsStr::to_str).map(str::trim);
+    match value {
+        Some(value)
+            if value.eq_ignore_ascii_case("truecolor") || value.eq_ignore_ascii_case("24bit") =>
+        {
+            ColorMode::TrueColor
+        }
+        _ => ColorMode::Ansi256,
+    }
+}
+
+/// How to write colors to a stream (OUT-2, OUT-2a): [`Off`](ColorMode::Off) unless
+/// [`use_color`] says the stream gets colors, and then as many as [`color_depth`]
+/// says.
+///
+/// `is_terminal` is whether the stream is a terminal; `no_color` and `colorterm` are
+/// the values of the `NO_COLOR` and `COLORTERM` environment variables, if they're set.
+///
+/// ```
+/// use std::ffi::OsStr;
+/// use subway::render::ColorMode;
+/// use subway::term::color_mode;
+///
+/// let truecolor = Some(OsStr::new("truecolor"));
+/// assert_eq!(color_mode(true, None, truecolor), ColorMode::TrueColor);
+/// assert_eq!(color_mode(true, None, None), ColorMode::Ansi256);
+/// assert_eq!(color_mode(false, None, truecolor), ColorMode::Off);
+/// assert_eq!(color_mode(true, Some(OsStr::new("1")), truecolor), ColorMode::Off);
+/// ```
+#[must_use]
+pub fn color_mode(
+    is_terminal: bool,
+    no_color: Option<&OsStr>,
+    colorterm: Option<&OsStr>,
+) -> ColorMode {
+    if use_color(is_terminal, no_color) {
+        color_depth(colorterm)
+    } else {
+        ColorMode::Off
+    }
+}
+
 /// Standard output, for writing text [rendered](crate::render::Text::render) in color
 /// mode `mode`, normally [`Stream::Stdout.color()`](Stream::color).
 ///
@@ -148,7 +216,7 @@ pub fn stderr(mode: ColorMode) -> AutoStream<std::io::Stderr> {
     AutoStream::new(std::io::stderr(), choice(mode))
 }
 
-/// The `anstream` setting for a color decision already made: [`use_color`] has
+/// The `anstream` setting for a color decision already made: [`color_mode`] has
 /// already looked at the terminal, so `anstream` shouldn't look again, but it still
 /// adapts to Windows consoles.
 fn choice(mode: ColorMode) -> ColorChoice {
@@ -174,6 +242,48 @@ mod tests {
         assert!(!use_color(false, None));
         assert!(!use_color(false, set("")));
         assert!(!use_color(false, set("1")));
+    }
+
+    /// OUT-2a: 24-bit color only when `COLORTERM` says the terminal shows it, as Rich
+    /// read it; otherwise the 256-color palette.
+    #[test]
+    fn color_depth_decision() {
+        let set = |value| Some(OsStr::new(value));
+        for value in ["truecolor", "24bit", "TrueColor", "24BIT", " truecolor\n"] {
+            assert_eq!(color_depth(set(value)), ColorMode::TrueColor, "{value:?}");
+        }
+        for value in [
+            "",
+            "1",
+            "yes",
+            "256",
+            "8bit",
+            "true color",
+            "truecolour",
+            "rxvt-xpm",
+        ] {
+            assert_eq!(color_depth(set(value)), ColorMode::Ansi256, "{value:?}");
+        }
+        assert_eq!(color_depth(None), ColorMode::Ansi256);
+    }
+
+    /// OUT-2, OUT-2a: `COLORTERM` sets the depth, but never turns colors on for a
+    /// stream that OUT-2 keeps plain.
+    #[test]
+    fn color_mode_decision() {
+        let set = |value| Some(OsStr::new(value));
+        let truecolor = set("truecolor");
+        assert_eq!(color_mode(true, None, truecolor), ColorMode::TrueColor);
+        assert_eq!(
+            color_mode(true, set(""), set("24bit")),
+            ColorMode::TrueColor
+        );
+        assert_eq!(color_mode(true, None, None), ColorMode::Ansi256);
+        assert_eq!(color_mode(true, None, set("")), ColorMode::Ansi256);
+        assert_eq!(color_mode(false, None, truecolor), ColorMode::Off);
+        assert_eq!(color_mode(false, None, None), ColorMode::Off);
+        assert_eq!(color_mode(true, set("1"), truecolor), ColorMode::Off);
+        assert_eq!(color_mode(true, set("1"), None), ColorMode::Off);
     }
 
     /// OUT-3: the terminal's width wins, then `COLUMNS`, then 80.
