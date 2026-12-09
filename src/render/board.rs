@@ -38,6 +38,7 @@
 
 use std::collections::HashSet;
 
+use super::alerts::yellow;
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::arrivals::Arrival;
 use crate::direction::Direction;
@@ -104,6 +105,8 @@ const BADGE_GAP: usize = 2;
 ///     lines: &[],
 ///     direction: None,
 ///     window_minutes: 30,
+///     stale_minutes: None,
+///     failures: &[],
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -135,6 +138,13 @@ pub struct Board<'a> {
     pub direction: Option<Direction>,
     /// How many minutes ahead the arrivals go, for "No trains in the next 30 min".
     pub window_minutes: u32,
+    /// How old the data is, in whole minutes, if it's old enough to warn about
+    /// ([`stale_minutes`](crate::arrivals::stale_minutes)).
+    pub stale_minutes: Option<i64>,
+    /// The sources that couldn't be loaded, each as what it is and why, such as
+    /// `1 2 3 4 5 6 7 S (timed out)` or `service alerts (no connection)`. Each gets a
+    /// warning: "Couldn't load …".
+    pub failures: &'a [String],
 }
 
 /// One direction's part of the board, before layout.
@@ -159,7 +169,7 @@ struct Columns {
 
 impl Board<'_> {
     /// The board laid out for a terminal `width` columns wide, as lines to print in
-    /// order (BRD-1 to BRD-6).
+    /// order (BRD-1 to BRD-7).
     ///
     /// No line is wider than `width`, down to about 40 columns: long headings wrap,
     /// destinations are cut, and rows show fewer times.
@@ -195,7 +205,27 @@ impl Board<'_> {
                 }
             }
         }
+        lines.extend(self.warnings(width));
         lines
+    }
+
+    /// Warnings in yellow under the trains (BRD-7): that the data is old, then each
+    /// source that couldn't be loaded. A warning too long for the line wraps under its
+    /// text.
+    fn warnings(&self, width: usize) -> Vec<Text> {
+        let stale = self
+            .stale_minutes
+            .map(|minutes| format!("Data is {minutes} min old; times may be off"));
+        let failed = self
+            .failures
+            .iter()
+            .map(|failure| format!("Couldn't load {failure}"));
+        let mark = Text::styled("⚠ ", yellow());
+        stale
+            .into_iter()
+            .chain(failed)
+            .flat_map(|warning| wrap_hanging(&mark, &Text::styled(warning, yellow()), width, None))
+            .collect()
     }
 
     /// The `-l` routes, uppercased, sorted and without duplicates.
@@ -454,6 +484,8 @@ mod tests {
             lines: &[],
             direction: None,
             window_minutes: 30,
+            stale_minutes: None,
+            failures: &[],
         }
     }
 
@@ -720,6 +752,52 @@ mod tests {
                 "↑ Uptown & Queens · 8 Av · Uptown & The",
                 "  Bronx",
                 "  No trains in the next 30 min",
+            ]
+        );
+    }
+
+    /// BRD-7: old data and each source that failed get a yellow warning under the
+    /// trains, in that order, wrapping under their text when they're too long.
+    #[test]
+    fn warnings() {
+        let failures = [
+            "1 2 3 4 5 6 7 S (timed out)".to_owned(),
+            "service alerts (no connection)".to_owned(),
+        ];
+        let arrivals = [l_train(Direction::North, "8 Av", 2)];
+        let mut bedford = board("L08", &arrivals);
+        bedford.direction = Some(Direction::North);
+        bedford.stale_minutes = Some(5);
+        bedford.failures = &failures;
+        let lines = bedford.draw(40);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av   2",
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't load 1 2 3 4 5 6 7 S (timed",
+                "  out)",
+                "⚠ Couldn't load service alerts (no",
+                "  connection)",
+            ]
+        );
+        for line in &lines[3..] {
+            assert!(
+                line.spans()
+                    .iter()
+                    .all(|s| s.text().trim().is_empty() || s.style() == yellow())
+            );
+        }
+        // With no trains at all, the warnings follow the "No trains" line.
+        let mut canarsie = board("L29", &[]);
+        canarsie.direction = Some(Direction::South);
+        canarsie.stale_minutes = Some(3);
+        assert_eq!(
+            plain(&canarsie, 80)[1..],
+            [
+                "No trains in the next 30 min",
+                "⚠ Data is 3 min old; times may be off",
             ]
         );
     }
