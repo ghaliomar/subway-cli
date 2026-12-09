@@ -7,6 +7,7 @@
 
 pub mod alerts;
 mod error;
+pub mod fav;
 mod output;
 pub mod search;
 pub mod show;
@@ -28,7 +29,6 @@ pub fn run(cli: &Cli, output: &mut Output) -> Result<(), CliError> {
         Command::Show(args) => show::run(args, output),
         Command::Alerts(args) => alerts::run(args, output),
         Command::Search(args) => search::run(args, output),
-        // TODO: the next commits implement this.
-        Command::Fav(_) => Err(CliError::NotImplemented { command: "fav" }),
+        Command::Fav(command) => fav::run(command, output),
     }
 }

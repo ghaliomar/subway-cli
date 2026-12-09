@@ -250,6 +250,113 @@ fn search_without_results() {
         .stderr("No matching stations.\n");
 }
 
+/// The words of `text`, ignoring how it's spaced and wrapped.
+fn words(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+/// CLI-16, CFG-5: `fav add` saves the station's first stop ID, name, lines and
+/// direction, and says what it saved and where.
+#[test]
+fn fav_add() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    sandbox
+        .run(&["fav", "add", "home", "bedford", "av", "-d", "up"])
+        .success()
+        .stdout(format!(
+            "Saved home → Bedford Av ↑ Manhattan  {}\n",
+            path.display()
+        ))
+        .stderr("");
+    sandbox
+        .run(&["fav", "add", "Work", "union sq", "-l", "4,5,6"])
+        .success()
+        .stdout(format!(
+            "Saved work → 14 St-Union Sq (4 5 6)  {}\n",
+            path.display()
+        ))
+        .stderr("");
+    let config = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        config.replace("\r\n", "\n"),
+        "# subway favorites — edit freely, or use `subway fav add/rm`.
+
+[favorites.\"home\"]
+station = \"L08\"
+name = \"Bedford Av\"
+direction = \"N\"
+
+[favorites.\"work\"]
+station = \"R20\"
+name = \"14 St-Union Sq\"
+lines = [\"4\", \"5\", \"6\"]
+"
+    );
+}
+
+/// CLI-16: lines that don't normally stop at the station are saved anyway, after a
+/// note; a direction with no signs for those lines is named instead.
+#[test]
+fn fav_add_lines_elsewhere() {
+    let sandbox = Sandbox::new();
+    let assert = sandbox
+        .run(&["fav", "add", "odd", "union", "sq", "-l", "7", "-d", "down"])
+        .success();
+    let output = assert.get_output();
+    assert_eq!(
+        words(&text(&output.stderr)),
+        words("Note: 7 doesn't normally stop at 14 St-Union Sq (N Q R W L 4 5 6). Saving anyway.")
+    );
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "Saved odd → 14 St-Union Sq (7) ↓ Southbound  {}\n",
+            sandbox.config_path().display()
+        )
+    );
+}
+
+/// CLI-16: the direction is labeled with the signs of the saved lines' platforms.
+/// The `fav add` part of `test_favorite_with_direction`.
+#[test]
+fn fav_add_with_direction() {
+    subway(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
+        .success()
+        .stdout(contains("Saved work → 14 St-Union Sq (L) ↓ Brooklyn  "));
+}
+
+/// CLI-16, CFG-4, OUT-5: a command's name can't be a favorite's, in any case, and
+/// nothing is saved. Ported from `test_reserved_favorite_name`.
+#[test]
+fn fav_add_reserved_name() {
+    let sandbox = Sandbox::new();
+    for name in ["search", "Show", "alerts", "fav", "help", "completions"] {
+        sandbox
+            .run(&["fav", "add", name, "union sq"])
+            .code(1)
+            .stdout("")
+            .stderr(format!("{name} is a subway command; pick another name.\n"));
+    }
+    assert!(!sandbox.config_path().exists());
+}
+
+/// CLI-16, CLI-9, CLI-10: the station must name exactly one station, and nothing is
+/// saved otherwise.
+#[test]
+fn fav_add_station_errors() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", "x", "86", "st"])
+        .code(2)
+        .stderr(contains("86 st matches several stations:"));
+    sandbox
+        .run(&["fav", "add", "x", "xyzzy"])
+        .code(1)
+        .stderr(contains("No station matches xyzzy."));
+    assert!(!sandbox.config_path().exists());
+}
+
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command
 /// that takes one. Ported from `test_bad_direction`.
 #[test]

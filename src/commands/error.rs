@@ -44,6 +44,12 @@ pub enum CliError {
     },
     /// `subway search` found nothing (CLI-15).
     NoSearchResults,
+    /// A favorite can't have this name, because `subway <name>` runs a command (CLI-16,
+    /// CFG-4).
+    ReservedName {
+        /// The name as typed.
+        name: String,
+    },
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// Writing the output failed.
@@ -68,6 +74,7 @@ impl CliError {
             CliError::AmbiguousStation { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults
+            | CliError::ReservedName { .. }
             | CliError::Config(_)
             | CliError::Output(_)
             | CliError::NotImplemented { .. } => EXIT_FAILURE,
@@ -112,6 +119,10 @@ impl CliError {
                 lines
             }
             CliError::NoSearchResults => vec![Text::from("No matching stations.")],
+            CliError::ReservedName { name } => vec![line(&[
+                (name, bold),
+                (" is a subway command; pick another name.", plain),
+            ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
