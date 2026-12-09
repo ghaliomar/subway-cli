@@ -1,13 +1,33 @@
-[package]
-name = "subway-cli"
-version = "0.1.0"
+# The subway-cli package, plus maintenance tools in xtask/ that are never published.
+[workspace]
+
+[workspace.package]
 edition = "2024"
 # Policy: recent stable. Raise it whenever a newer release has something we
 # want, with a CHANGELOG note; the MSRV job in CI keeps this value honest.
 rust-version = "1.100"
-description = "NYC Subway arrivals and service alerts in your terminal"
 license = "MIT"
 repository = "https://github.com/ghaliomar/subway-cli"
+
+[workspace.lints.rust]
+# Every public item is documented (clippy covers private ones below).
+missing_docs = "warn"
+# Nothing here needs unsafe code.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Private items are documented too: the code is meant to be read.
+missing_docs_in_private_items = "warn"
+
+[package]
+name = "subway-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "NYC Subway arrivals and service alerts in your terminal"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["nyc", "subway", "mta", "transit", "cli"]
 categories = ["command-line-utilities"]
@@ -33,16 +53,8 @@ clap = { version = "4.6.10", features = ["derive"] }
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std", "serde"] }
 
-[lints.rust]
-# Every public item is documented (clippy covers private ones below).
-missing_docs = "warn"
-# Nothing here needs unsafe code.
-unsafe_code = "forbid"
-
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Private items are documented too: the code is meant to be read.
-missing_docs_in_private_items = "warn"
+[lints]
+workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
