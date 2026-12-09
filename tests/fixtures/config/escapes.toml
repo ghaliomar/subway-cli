@@ -1,0 +1,17 @@
+# subway favorites — edit freely, or use `subway fav add/rm`.
+
+[favorites."controls"]
+station = "x\ty"
+name = "line1\nline2\r\b\f\u0000\u0001\u001f\u007f"
+
+[favorites."quote\"key\\"]
+station = "st\"ation\\"
+name = "back\\slash"
+lines = ["A\"", "B\\"]
+direction = "N"
+
+[favorites."unicode \u2014 \u00fc"]
+station = "\u00d8"
+name = "Caf\u00e9 \u2014 \u6771\u4eac \u00f1"
+lines = ["\u00c9"]
+direction = "S"

@@ -1,0 +1,6 @@
+# subway favorites — edit freely, or use `subway fav add/rm`.
+
+[favorites."\ud83d\ude87"]
+station = "L08"
+name = "Train \ud83d\ude87"
+lines = ["L"]
