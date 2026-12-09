@@ -1,0 +1,16 @@
+# subway favorites — edit freely, or use `subway fav add/rm`.
+
+[favorites."home"]
+station = "L08"
+name = "Bedford Av"
+lines = ["L"]
+direction = "N"
+
+[favorites."odd \"name\""]
+station = "R20"
+name = "Quote \"test\""
+lines = ["N", "Q"]
+
+[favorites."work"]
+station = "635"
+name = "14 St-Union Sq"

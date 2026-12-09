@@ -1,0 +1,38 @@
+# subway favorites — edit freely, or use `subway fav add/rm`.
+
+[favorites.""]
+station = "G22"
+direction = "N"
+
+[favorites."1"]
+station = "635"
+
+[favorites."[weird]"]
+station = "86 st lex"
+lines = ["4", "5", "6"]
+direction = "S"
+
+[favorites."a.b"]
+station = "A32"
+name = "W 4 St-Wash Sq"
+
+[favorites."caf\u00e9"]
+station = "R16"
+name = "Times Sq-42 St"
+lines = ["N"]
+
+[favorites."gym"]
+station = "court sq"
+lines = ["G", "7"]
+
+[favorites."home"]
+station = "L08"
+name = "Bedford Av"
+lines = ["L"]
+direction = "N"
+
+[favorites."work commute"]
+station = "R20"
+name = "14 St-Union Sq"
+lines = ["N", "Q", "R", "W"]
+direction = "S"

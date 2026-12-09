@@ -37,33 +37,20 @@
 //!
 //! # Directions
 //!
-//! Every subway track has a **railroad direction**, north or south ([`Direction`]).
-//! It is a convention, not a compass bearing. In Brooklyn, railroad north usually means
-//! towards Manhattan, even where the line runs east and west; in Queens it more often
-//! means away from Manhattan. Each platform carries the sign text for both directions
+//! Each platform carries the sign text for both [railroad directions](crate::direction)
 //! ([`Platform::label`]), such as "Manhattan" and "Canarsie - Rockaway Parkway" at
-//! Bedford Av, and that text is what riders recognize.
+//! Bedford Av. That text is what riders recognize, so it's what the board shows.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
+
+use crate::direction::Direction;
 
 /// The MTA "Subway Stations" dataset, one row per platform (STN-1).
 const STATIONS_CSV: &str = include_str!("../data/stations.csv");
 
 /// All complexes, built from [`STATIONS_CSV`] the first time they're needed.
 static COMPLEXES: LazyLock<Vec<Complex>> = LazyLock::new(|| load_complexes(STATIONS_CSV));
-
-/// A railroad direction: the MTA's north or south for a track.
-///
-/// This often differs from compass direction (see the [module docs](self)), so show
-/// riders the platform's [label](Platform::label) rather than "north" or "south".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Direction {
-    /// Railroad north: the `N` in realtime stop IDs such as `635N`. Uptown, in Manhattan.
-    North,
-    /// Railroad south: the `S` in realtime stop IDs such as `635S`. Downtown, in Manhattan.
-    South,
-}
 
 /// One platform: a row of the station list, identified by its GTFS stop ID.
 #[derive(Debug, Clone, PartialEq, Eq)]

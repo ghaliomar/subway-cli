@@ -1,0 +1,2 @@
+# Fixtures are compared byte for byte, so checkouts must not convert line endings.
+/tests/fixtures/** -text
