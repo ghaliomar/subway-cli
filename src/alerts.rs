@@ -41,6 +41,8 @@
 //! direction's heading with ⚠ ([`Relevant::flagged_directions`]), so a rider sees at a
 //! glance that something is off for their train. A stair closure doesn't flag anything;
 //! skipped stops do.
+//!
+//! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 
 use std::collections::HashSet;
 
@@ -486,6 +488,20 @@ pub fn board_routes<'a>(
         }
     }
     routes
+}
+
+/// Everything urgent that's under way at `now`, system-wide, in display order (ALR-7).
+#[must_use]
+pub fn disruptions<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+) -> Vec<&'a Alert> {
+    let mut found: Vec<&Alert> = alerts
+        .into_iter()
+        .filter(|a| a.urgent() && a.active(now))
+        .collect();
+    sort(&mut found, now);
+    found
 }
 
 /// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
@@ -1333,6 +1349,24 @@ mod tests {
             ["6"]
         );
         assert_eq!(board_routes(&[], &station, &[]), ["4", "5", "6"]);
+    }
+
+    // --- disruptions (ALR-7) -------------------------------------------------------
+
+    /// ALR-7: only urgent alerts under way. Ported from `test_disruptions`.
+    #[test]
+    fn disruptions_rule() {
+        let all = all();
+        assert_eq!(
+            disruptions(&all, now()),
+            [&all[OTHER_LINE], &all[LINE_DELAY]]
+        );
+        let soon = [make_at(
+            "Delays",
+            &[route("6")],
+            vec![period(now() + SignedDuration::from_mins(5), None)],
+        )];
+        assert_eq!(disruptions(&soon, now()), Vec::<&Alert>::new());
     }
 
     /// ALR-1: the feed's address.
