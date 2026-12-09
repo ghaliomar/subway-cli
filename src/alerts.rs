@@ -9,6 +9,17 @@
 //!
 //! Each [`Alert`] applies to one or more [scopes](Scope): a route, a stop, a direction,
 //! or a combination, such as "the 6 at 86 St, downtown".
+//!
+//! # Kinds
+//!
+//! The type sorts alerts into three classes ([`Alert::urgent`],
+//! [`Alert::affects_service`]):
+//!
+//! - **Urgent:** something is wrong right now: delays, suspensions, missing data.
+//! - **Planned and informational:** planned work, reduced or extra service, station
+//!   notices, boarding changes. Worth knowing, not alarming.
+//! - **Not about service:** station notices, boarding changes and extra service don't
+//!   change which trains a rider can catch.
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -63,7 +74,81 @@ pub struct Alert {
     pub scopes: Vec<Scope>,
 }
 
+/// The longest kind label ([`Alert::label`]), in characters: the width of the label
+/// column in alert lists.
+pub const LABEL_WIDTH: usize = 9;
+
+/// Kinds that are informational rather than "something is wrong", even though they
+/// aren't planned work (ALR-3).
+const INFO_KINDS: [&str; 4] = [
+    "Station Notice",
+    "Boarding Change",
+    "Extra Service",
+    "Reduced Service",
+];
+
+/// Kinds that don't change which trains a rider can catch (ALR-3), so they never flag
+/// a direction with ⚠.
+const NON_SERVICE_KINDS: [&str; 3] = ["Station Notice", "Boarding Change", "Extra Service"];
+
+/// Short labels for kinds whose names don't fit the label column (ALR-3).
+const SHORT_LABELS: [(&str, &str); 9] = [
+    ("Delays", "Delays"),
+    ("Expect Delays", "Delays"),
+    ("Information Outage", "No data"),
+    ("Station Notice", "Notice"),
+    ("Boarding Change", "Boarding"),
+    ("Reduced Service", "Reduced"),
+    ("Extra Service", "Extra"),
+    ("Suspended", "Suspended"),
+    ("Part Suspended", "Suspended"),
+];
+
 impl Alert {
+    /// Whether something is wrong right now, as opposed to planned work or information
+    /// (ALR-3). Urgent alerts come first in every list.
+    #[must_use]
+    pub fn urgent(&self) -> bool {
+        !self.kind.starts_with("Planned") && !INFO_KINDS.contains(&self.kind.as_str())
+    }
+
+    /// Whether the alert can change which trains a rider can catch (ALR-3). Station
+    /// notices, boarding changes and extra service don't.
+    #[must_use]
+    pub fn affects_service(&self) -> bool {
+        !NON_SERVICE_KINDS.contains(&self.kind.as_str())
+    }
+
+    /// A short label for the kind, at most [`LABEL_WIDTH`] characters (ALR-3): "Planned"
+    /// for all planned work, "Delays", "No data", and so on.
+    ///
+    /// ```
+    /// # use subway::alerts::Alert;
+    /// # let alert = |kind: &str| Alert {
+    /// #     id: String::new(), kind: kind.to_owned(), header: String::new(),
+    /// #     description: String::new(), when: String::new(), periods: Vec::new(),
+    /// #     lead: jiff::SignedDuration::ZERO, scopes: Vec::new(),
+    /// # };
+    /// assert_eq!(alert("Planned - Stops Skipped").label(), "Planned");
+    /// assert_eq!(alert("Information Outage").label(), "No data");
+    /// assert_eq!(alert("Slow Speeds").label(), "Slow Spee");
+    /// ```
+    #[must_use]
+    pub fn label(&self) -> &str {
+        let label = if self.kind.starts_with("Planned") {
+            "Planned"
+        } else {
+            SHORT_LABELS
+                .iter()
+                .find(|(kind, _)| *kind == self.kind)
+                .map_or(self.kind.as_str(), |&(_, label)| label)
+        };
+        match label.char_indices().nth(LABEL_WIDTH) {
+            Some((end, _)) => &label[..end],
+            None => label,
+        }
+    }
+
     /// The routes the alert names, without duplicates, in feed order.
     #[must_use]
     pub fn routes(&self) -> Vec<&str> {
@@ -386,6 +471,11 @@ mod raw {
 mod tests {
     use super::*;
 
+    /// "Now" in these tests: 2026-11-14 12:00 New York time.
+    fn now() -> Timestamp {
+        "2026-11-14T17:00:00Z".parse().unwrap()
+    }
+
     /// One hour.
     const HOUR: SignedDuration = SignedDuration::from_hours(1);
 
@@ -398,9 +488,29 @@ mod tests {
         }
     }
 
+    /// A route-wide scope.
+    fn route(route: &str) -> Scope {
+        scope(Some(route), None, None)
+    }
+
     /// A period from `start` to `end`.
     fn period(start: Timestamp, end: Option<Timestamp>) -> Period {
         Period { start, end }
+    }
+
+    /// An alert of `kind` with `header`, under way from an hour ago to an hour from now,
+    /// with an hour's lead: the Python tests' `make`.
+    fn make(kind: &str, header: &str, scopes: &[Scope]) -> Alert {
+        Alert {
+            id: format!("{kind}:{header}"),
+            kind: kind.to_owned(),
+            header: header.to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: vec![period(now() - HOUR, Some(now() + HOUR))],
+            lead: HOUR,
+            scopes: scopes.to_vec(),
+        }
     }
 
     /// The only alert in a one-entity feed.
@@ -418,7 +528,7 @@ mod tests {
 
     // --- parsing (ALR-2) -----------------------------------------------------------
 
-    /// ALR-2, ARR-3: every field, with English preferred over `en-html`, text
+    /// ALR-2, ALR-3, ARR-3: every field, with English preferred over `en-html`, text
     /// cleaned, feed route IDs mapped and direction IDs read. Ported from
     /// `test_parse_fields`.
     #[test]
@@ -444,6 +554,7 @@ mod tests {
         }));
         assert_eq!(alert.id, "x");
         assert_eq!(alert.kind, "Planned - Stops Skipped");
+        assert_eq!(alert.label(), "Planned");
         assert_eq!(alert.header, "Downtown [6] skip 86 St");
         assert_eq!(alert.description, "Take the bus.\nThen walk.");
         assert_eq!(alert.when, "Weekends");
@@ -628,6 +739,73 @@ mod tests {
             br#"{"entity": [{"alert": {"active_period": 3}}]}"#,
         ] {
             assert_eq!(parse(bad), Err(FetchError::BadData), "{bad:?}");
+        }
+    }
+
+    // --- classification (ALR-3) ----------------------------------------------------
+
+    /// ALR-3: urgency and labels. Ported from `test_kinds`.
+    #[test]
+    fn kinds() {
+        let cases = [
+            ("Delays", true, "Delays"),
+            ("Information Outage", true, "No data"),
+            ("Planned - Part Suspended", false, "Planned"),
+            ("Station Notice", false, "Notice"),
+            ("Reduced Service", false, "Reduced"),
+        ];
+        for (kind, urgent, label) in cases {
+            let alert = make(kind, "text", &[route("6")]);
+            assert_eq!((alert.urgent(), alert.label()), (urgent, label), "{kind}");
+        }
+    }
+
+    /// ALR-3: which kinds are urgent and which affect service.
+    #[test]
+    fn urgency_and_service() {
+        let cases = [
+            ("Delays", true, true),
+            ("Suspended", true, true),
+            ("Alert", true, true),
+            ("Planned - Reroute", false, true),
+            ("Planned", false, true),
+            ("Reduced Service", false, true),
+            ("Station Notice", false, false),
+            ("Boarding Change", false, false),
+            ("Extra Service", false, false),
+        ];
+        for (kind, urgent, affects_service) in cases {
+            let alert = make(kind, "text", &[]);
+            assert_eq!(
+                (alert.urgent(), alert.affects_service()),
+                (urgent, affects_service),
+                "{kind}"
+            );
+        }
+    }
+
+    /// ALR-3: every short label, and other kinds cut to 9 characters.
+    #[test]
+    fn labels() {
+        let cases = [
+            ("Delays", "Delays"),
+            ("Expect Delays", "Delays"),
+            ("Information Outage", "No data"),
+            ("Station Notice", "Notice"),
+            ("Boarding Change", "Boarding"),
+            ("Reduced Service", "Reduced"),
+            ("Extra Service", "Extra"),
+            ("Suspended", "Suspended"),
+            ("Part Suspended", "Suspended"),
+            ("Planned - Trains Rerouted", "Planned"),
+            ("Slow Speeds", "Slow Spee"),
+            ("Weekender", "Weekender"),
+            ("Ünterbrüche", "Ünterbrüc"),
+            ("", ""),
+        ];
+        for (kind, label) in cases {
+            assert_eq!(make(kind, "text", &[]).label(), label, "{kind:?}");
+            assert!(label.chars().count() <= LABEL_WIDTH);
         }
     }
 
