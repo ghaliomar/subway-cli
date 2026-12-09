@@ -1,0 +1,642 @@
+//! Service alerts: delays, planned work and station notices from the MTA.
+//!
+//! # The feed
+//!
+//! The MTA publishes subway alerts as GTFS-realtime with its own extensions, which
+//! carry the alert's type ("Delays", "Planned - Stops Skipped") and a human-readable
+//! "when" for planned work. Those extensions aren't in the standard protobuf
+//! definitions, so the JSON flavor of the feed is read instead ([`URL`], [`parse`]).
+//!
+//! Each [`Alert`] applies to one or more [scopes](Scope): a route, a stop, a direction,
+//! or a combination, such as "the 6 at 86 St, downtown".
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::arrivals::route_name;
+use crate::direction::Direction;
+use crate::feeds::FetchError;
+
+/// The JSON flavor of the MTA's subway alerts feed (ALR-1). No API key is needed.
+pub const URL: &str =
+    "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json";
+
+/// One thing an alert applies to: a route, a stop, a direction, or a combination
+/// (ALR-2). `None` means "any".
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Scope {
+    /// The route, as riders name it ([`route_name`]): `6`, not `6X`.
+    pub route: Option<String>,
+    /// The stop ID of a platform, such as `626`.
+    pub stop_id: Option<String>,
+    /// The railroad direction.
+    pub direction: Option<Direction>,
+}
+
+/// A time span when an alert applies (ALR-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    /// When it starts: [`Timestamp::MIN`] if the feed gives no start.
+    pub start: Timestamp,
+    /// When it ends, or `None` if it's open-ended.
+    pub end: Option<Timestamp>,
+}
+
+/// A service alert (ALR-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    /// The feed's ID for the alert.
+    pub id: String,
+    /// The MTA's alert type, such as "Delays" or "Planned - Stops Skipped".
+    pub kind: String,
+    /// The one-line summary.
+    pub header: String,
+    /// The details, as paragraphs separated by `\n`; often empty.
+    pub description: String,
+    /// When it applies, in words, such as "Weekends, 9:45 PM Fri to 5 AM Mon"; mostly
+    /// for planned work, and often empty.
+    pub when: String,
+    /// When it applies. No periods means always.
+    pub periods: Vec<Period>,
+    /// How long before a period starts the MTA suggests showing the alert.
+    pub lead: SignedDuration,
+    /// What it applies to, without duplicates, in feed order.
+    pub scopes: Vec<Scope>,
+}
+
+impl Alert {
+    /// The routes the alert names, without duplicates, in feed order.
+    #[must_use]
+    pub fn routes(&self) -> Vec<&str> {
+        let mut routes: Vec<&str> = Vec::new();
+        for route in self.scopes.iter().filter_map(|s| s.route.as_deref()) {
+            if !routes.contains(&route) {
+                routes.push(route);
+            }
+        }
+        routes
+    }
+}
+
+/// Removes icon placeholders such as `[shuttle bus icon]` and collapses runs of
+/// whitespace, line breaks included, into single spaces (ALR-2).
+///
+/// The MTA's text marks routes as `[6]`, which is kept, and pictures as `[… icon]`,
+/// which can't be shown in a terminal.
+///
+/// ```
+/// use subway::alerts::clean;
+///
+/// assert_eq!(clean("[shuttle bus icon] Free  shuttle\nbuses"), "Free shuttle buses");
+/// assert_eq!(clean("Take the [4][5][6]"), "Take the [4][5][6]");
+/// ```
+#[must_use]
+pub fn clean(text: &str) -> String {
+    collapse(&strip_icons(text))
+}
+
+/// Like [`clean`], but keeps each non-empty line as a paragraph, separated by `\n`
+/// (ALR-2). For descriptions.
+///
+/// ```
+/// use subway::alerts::clean_paragraphs;
+///
+/// assert_eq!(
+///     clean_paragraphs("Take the [shuttle bus icon] bus.\n\n  Then walk."),
+///     "Take the bus.\nThen walk."
+/// );
+/// ```
+#[must_use]
+pub fn clean_paragraphs(text: &str) -> String {
+    strip_icons(text)
+        .split(is_line_break)
+        .map(collapse)
+        .filter(|paragraph| !paragraph.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Joins the words of `text` with single spaces.
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
+/// used to find paragraphs.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Removes every `[…]` whose text ends with the word "icon", in any case.
+///
+/// The text inside the brackets runs to the first `]`, and "icon" must be a whole word:
+/// `[accessibility icon]` and `[ICON]` go, `[lexicon]` stays.
+fn strip_icons(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']').map(|offset| open + offset) else {
+            break;
+        };
+        kept.push_str(&rest[..open]);
+        // Starting at a later `[` before `close` would give the same answer: the
+        // placeholder's end, and the character before "icon", are the same.
+        if !is_icon(&rest[open + 1..close]) {
+            kept.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// Whether the text inside brackets ends with the whole word "icon".
+fn is_icon(inside: &str) -> bool {
+    let Some(start) = inside.len().checked_sub(4) else {
+        return false;
+    };
+    inside.is_char_boundary(start)
+        && inside[start..].eq_ignore_ascii_case("icon")
+        && inside[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+}
+
+/// Parses the alerts feed's JSON (ALR-2).
+///
+/// Parsing is forgiving: missing fields take defaults (kind "Alert", no periods, empty
+/// text), and entities without an alert are skipped.
+///
+/// # Errors
+///
+/// [`FetchError::BadData`] if the bytes aren't JSON in the feed's shape.
+pub fn parse(json: &[u8]) -> Result<Vec<Alert>, FetchError> {
+    let feed: raw::Feed = serde_json::from_slice(json).map_err(|_| FetchError::BadData)?;
+    let mut alerts = Vec::new();
+    for entity in feed.entity.unwrap_or_default() {
+        // An empty alert object counts as none, as in the Python version.
+        let Some(alert) = entity.alert.filter(|alert| !alert.is_empty()) else {
+            continue;
+        };
+        let alert: raw::Alert = serde_json::from_value(serde_json::Value::Object(alert))
+            .map_err(|_| FetchError::BadData)?;
+        alerts.push(alert.into_alert(entity.id.unwrap_or_default()));
+    }
+    Ok(alerts)
+}
+
+/// The feed's JSON, as far as it's read. Every field is optional; [`parse`] supplies
+/// the defaults.
+mod raw {
+    use serde::Deserialize;
+
+    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name};
+    use crate::direction::Direction;
+
+    /// The whole feed.
+    #[derive(Deserialize)]
+    pub(super) struct Feed {
+        /// The alerts, and possibly other entities.
+        pub(super) entity: Option<Vec<Entity>>,
+    }
+
+    /// One entity of the feed.
+    #[derive(Deserialize)]
+    pub(super) struct Entity {
+        /// Its ID.
+        pub(super) id: Option<String>,
+        /// The alert, if it is one. Kept as JSON at first, to skip empty ones.
+        pub(super) alert: Option<serde_json::Map<String, serde_json::Value>>,
+    }
+
+    /// An alert.
+    #[derive(Deserialize)]
+    pub(super) struct Alert {
+        /// When it applies.
+        active_period: Option<Vec<RawPeriod>>,
+        /// What it applies to.
+        informed_entity: Option<Vec<EntitySelector>>,
+        /// The summary.
+        header_text: Option<Translated>,
+        /// The details.
+        description_text: Option<Translated>,
+        /// The MTA's extension.
+        #[serde(rename = "transit_realtime.mercury_alert")]
+        mercury: Option<Mercury>,
+    }
+
+    /// The MTA's extension to an alert.
+    #[derive(Deserialize)]
+    struct Mercury {
+        /// The kind, such as "Delays".
+        alert_type: Option<String>,
+        /// The lead time, in seconds.
+        display_before_active: Option<Int>,
+        /// When it applies, in words.
+        human_readable_active_period: Option<Translated>,
+    }
+
+    /// An active period, in Unix seconds.
+    #[derive(Deserialize)]
+    struct RawPeriod {
+        /// The start.
+        start: Option<Int>,
+        /// The end.
+        end: Option<Int>,
+    }
+
+    /// One of the things an alert applies to.
+    #[derive(Deserialize)]
+    struct EntitySelector {
+        /// The feed's route ID, such as `6X`.
+        #[serde(rename = "route_id")]
+        route: Option<String>,
+        /// The stop ID.
+        #[serde(rename = "stop_id")]
+        stop: Option<String>,
+        /// 0 for north, 1 for south.
+        #[serde(rename = "direction_id")]
+        direction: Option<Int>,
+    }
+
+    /// Text in one or more languages.
+    #[derive(Deserialize)]
+    struct Translated {
+        /// The translations.
+        translation: Option<Vec<Translation>>,
+    }
+
+    /// Text in one language.
+    #[derive(Deserialize)]
+    struct Translation {
+        /// The text.
+        text: Option<String>,
+        /// Its language, such as `en` or `en-html`.
+        language: Option<String>,
+    }
+
+    /// An integer, written as a JSON number or a string of digits. Anything else, or a
+    /// fraction, counts as missing.
+    struct Int(Option<i64>);
+
+    impl<'de> Deserialize<'de> for Int {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Ok(Int(match serde_json::Value::deserialize(deserializer)? {
+                serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|_| i64::MAX)),
+                serde_json::Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            }))
+        }
+    }
+
+    /// The value of an optional [`Int`], with 0 counting as missing, as in the Python
+    /// version.
+    fn nonzero(value: Option<&Int>) -> Option<i64> {
+        value.and_then(|int| int.0).filter(|&n| n != 0)
+    }
+
+    /// An instant from Unix seconds, clamped to the range [`Timestamp`] supports.
+    fn timestamp(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap_or(if seconds < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        })
+    }
+
+    /// The English text, or the first translation's if there's no English (ALR-2).
+    fn english(translated: Option<&Translated>) -> &str {
+        let translations = translated
+            .and_then(|t| t.translation.as_deref())
+            .unwrap_or_default();
+        translations
+            .iter()
+            .find(|t| t.language.as_deref() == Some("en"))
+            .or(translations.first())
+            .and_then(|t| t.text.as_deref())
+            .unwrap_or_default()
+    }
+
+    impl Alert {
+        /// The alert, with defaults for whatever is missing (ALR-2).
+        pub(super) fn into_alert(self, id: String) -> super::Alert {
+            let mercury = self.mercury.as_ref();
+            let periods = self
+                .active_period
+                .unwrap_or_default()
+                .iter()
+                .map(|p| Period {
+                    start: nonzero(p.start.as_ref()).map_or(Timestamp::MIN, timestamp),
+                    end: nonzero(p.end.as_ref()).map(timestamp),
+                })
+                .collect();
+            let mut scopes: Vec<Scope> = Vec::new();
+            for selector in self.informed_entity.unwrap_or_default() {
+                let scope = Scope {
+                    route: selector
+                        .route
+                        .filter(|id| !id.is_empty())
+                        .map(|id| route_name(&id).0.to_owned()),
+                    stop_id: selector.stop,
+                    direction: match selector.direction.and_then(|int| int.0) {
+                        Some(0) => Some(Direction::North),
+                        Some(1) => Some(Direction::South),
+                        _ => None,
+                    },
+                };
+                if !scopes.contains(&scope) {
+                    scopes.push(scope);
+                }
+            }
+            super::Alert {
+                id,
+                kind: mercury
+                    .and_then(|m| m.alert_type.clone())
+                    .unwrap_or_else(|| "Alert".to_owned()),
+                header: clean(english(self.header_text.as_ref())),
+                description: clean_paragraphs(english(self.description_text.as_ref())),
+                when: clean(english(
+                    mercury.and_then(|m| m.human_readable_active_period.as_ref()),
+                )),
+                periods,
+                lead: super::SignedDuration::from_secs(
+                    mercury
+                        .and_then(|m| m.display_before_active.as_ref())
+                        .and_then(|int| int.0)
+                        .unwrap_or(0),
+                ),
+                scopes,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One hour.
+    const HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+    /// A scope.
+    fn scope(route: Option<&str>, stop_id: Option<&str>, direction: Option<Direction>) -> Scope {
+        Scope {
+            route: route.map(str::to_owned),
+            stop_id: stop_id.map(str::to_owned),
+            direction,
+        }
+    }
+
+    /// A period from `start` to `end`.
+    fn period(start: Timestamp, end: Option<Timestamp>) -> Period {
+        Period { start, end }
+    }
+
+    /// The only alert in a one-entity feed.
+    fn parse_one(alert: &serde_json::Value) -> Alert {
+        let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": alert }] });
+        let mut alerts = parse(feed.to_string().as_bytes()).unwrap();
+        assert_eq!(alerts.len(), 1);
+        alerts.pop().unwrap()
+    }
+
+    /// The instant `seconds` after the Unix epoch.
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(seconds).unwrap()
+    }
+
+    // --- parsing (ALR-2) -----------------------------------------------------------
+
+    /// ALR-2, ARR-3: every field, with English preferred over `en-html`, text
+    /// cleaned, feed route IDs mapped and direction IDs read. Ported from
+    /// `test_parse_fields`.
+    #[test]
+    fn parse_fields() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [{"start": 1_794_600_000, "end": 1_794_700_000}, {"start": 1_794_800_000}],
+            "informed_entity": [
+                {"route_id": "6X", "stop_id": "626", "direction_id": 1},
+                {"route_id": "GS", "direction_id": 0},
+            ],
+            "header_text": {"translation": [
+                {"text": "<p>html</p>", "language": "en-html"},
+                {"text": "Downtown [6]  skip\n86 St", "language": "en"},
+            ]},
+            "description_text": {"translation": [
+                {"text": "Take the [shuttle bus icon] bus.\n\nThen walk.", "language": "en"},
+            ]},
+            "transit_realtime.mercury_alert": {
+                "alert_type": "Planned - Stops Skipped",
+                "display_before_active": 3600,
+                "human_readable_active_period": {"translation": [{"text": "Weekends", "language": "en"}]},
+            },
+        }));
+        assert_eq!(alert.id, "x");
+        assert_eq!(alert.kind, "Planned - Stops Skipped");
+        assert_eq!(alert.header, "Downtown [6] skip 86 St");
+        assert_eq!(alert.description, "Take the bus.\nThen walk.");
+        assert_eq!(alert.when, "Weekends");
+        assert_eq!(alert.lead, HOUR);
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("6"), Some("626"), Some(Direction::South)),
+                scope(Some("S"), None, Some(Direction::North)),
+            ]
+        );
+        assert_eq!(
+            alert.periods,
+            [
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(at(1_794_800_000), None), // open-ended
+            ]
+        );
+    }
+
+    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses.
+    /// Ported from `test_clean`.
+    #[test]
+    fn clean_python_cases() {
+        let cases = [
+            (
+                "[shuttle bus icon] Free shuttle buses",
+                "Free shuttle buses",
+            ),
+            (
+                "Use 62 St [accessibility icon] and  transfer",
+                "Use 62 St and transfer",
+            ),
+            ("[4][5][6] keep route tokens", "[4][5][6] keep route tokens"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(clean(raw), expected, "{raw:?}");
+        }
+    }
+
+    /// ALR-2: "icon" in any case, as a whole word at the end of the brackets; brackets
+    /// that don't close are kept.
+    #[test]
+    fn icon_placeholders() {
+        let cases = [
+            ("a [ICON] b", "a b"),
+            ("a [Elevator Icon] b", "a b"),
+            ("a [icon] b", "a b"),
+            ("a [lexicon] b", "a [lexicon] b"),
+            ("a [icons] b", "a [icons] b"),
+            ("a [bus icon b", "a [bus icon b"),
+            ("a [[bus icon] b", "a b"),
+            ("a [x] [bus\nicon] b", "a [x] b"),
+            ("[é icon][É]", "[É]"),
+            ("a [_icon] b", "a [_icon] b"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(clean(raw), expected, "{raw:?}");
+        }
+    }
+
+    /// ALR-2: descriptions keep their non-empty lines as paragraphs, whatever the line
+    /// breaks.
+    #[test]
+    fn paragraphs() {
+        assert_eq!(
+            clean_paragraphs("One  two\r\n\r\n [bus icon] \nthree\u{2028}four"),
+            "One two\nthree\nfour"
+        );
+        assert_eq!(clean_paragraphs(" \n "), "");
+    }
+
+    /// ALR-2: missing fields take their defaults.
+    #[test]
+    fn parse_defaults() {
+        let alert = parse_one(&serde_json::json!({ "informed_entity": [{}] }));
+        assert_eq!(alert.kind, "Alert");
+        assert_eq!(alert.header, "");
+        assert_eq!(alert.description, "");
+        assert_eq!(alert.when, "");
+        assert_eq!(alert.periods, []);
+        assert_eq!(alert.lead, SignedDuration::ZERO);
+        assert_eq!(alert.scopes, [scope(None, None, None)]);
+
+        let alert = parse_one(&serde_json::json!({
+            "header_text": null,
+            "transit_realtime.mercury_alert": { "alert_type": null, "display_before_active": null },
+        }));
+        assert_eq!(
+            (alert.kind.as_str(), alert.lead),
+            ("Alert", SignedDuration::ZERO)
+        );
+    }
+
+    /// ALR-2: entities without an alert, or with an empty one, are skipped; a missing ID
+    /// is empty.
+    #[test]
+    fn parse_skips_entities_without_alerts() {
+        let feed = br#"{"entity": [
+            {"id": "trip", "trip_update": {}},
+            {"id": "empty", "alert": {}},
+            {"id": "null", "alert": null},
+            {"alert": {"header_text": {"translation": [{"text": "kept"}]}}}
+        ]}"#;
+        let alerts = parse(feed).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            (alerts[0].id.as_str(), alerts[0].header.as_str()),
+            ("", "kept")
+        );
+        assert_eq!(parse(b"{}").unwrap(), []);
+        assert_eq!(parse(br#"{"entity": null}"#).unwrap(), []);
+    }
+
+    /// ALR-2: without an English translation, the first one is used.
+    #[test]
+    fn parse_first_translation() {
+        let alert = parse_one(&serde_json::json!({
+            "header_text": {"translation": [
+                {"text": "<b>Retrasos</b>", "language": "es-html"},
+                {"text": "Retrasos", "language": "es"},
+            ]},
+        }));
+        assert_eq!(alert.header, "<b>Retrasos</b>");
+    }
+
+    /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
+    /// is open-ended; times may be written as strings.
+    #[test]
+    fn parse_periods() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [
+                {"end": 1_794_700_000},
+                {"start": 0, "end": 0},
+                {"start": "1794600000", "end": "1794700000"},
+                {"start": 1.5},
+            ],
+        }));
+        assert_eq!(
+            alert.periods,
+            [
+                period(Timestamp::MIN, Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
+            ]
+        );
+    }
+
+    /// ALR-2, ARR-3: direction IDs 0 and 1 are north and south, anything else none;
+    /// route IDs are mapped, and duplicate scopes dropped, in feed order.
+    #[test]
+    fn parse_scopes() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "SI", "direction_id": 1},
+                {"route_id": "6X", "stop_id": "626"},
+                {"route_id": "6", "stop_id": "626"},
+                {"route_id": "", "stop_id": "L08", "direction_id": 2},
+                {"route_id": "SS", "direction_id": 1},
+            ],
+        }));
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("SIR"), None, Some(Direction::South)),
+                scope(Some("6"), Some("626"), None),
+                scope(None, Some("L08"), None),
+            ]
+        );
+        assert_eq!(alert.routes(), ["SIR", "6"]);
+    }
+
+    /// ALR-2, OUT-6: anything that isn't the feed's JSON is bad data.
+    #[test]
+    fn parse_bad_data() {
+        for bad in [
+            &b"<html>busy</html>"[..],
+            b"",
+            b"[]",
+            br#"{"entity": {}}"#,
+            br#"{"entity": [{"alert": {"active_period": 3}}]}"#,
+        ] {
+            assert_eq!(parse(bad), Err(FetchError::BadData), "{bad:?}");
+        }
+    }
+
+    /// ALR-1: the feed's address.
+    #[test]
+    fn url() {
+        assert_eq!(
+            URL,
+            "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json"
+        );
+    }
+}
