@@ -5,6 +5,9 @@
 //! but they belong to the badge. A word too long for a line on its own is split
 //! between characters, but still never inside a badge; a badge wider than the whole
 //! line gets a line to itself and sticks out.
+//!
+//! On the board, an alert's text hangs from its label: [`hang`] puts the label before
+//! the first line and indents the others under it, and [`wrap_hanging`] does both.
 
 use super::styled::prefix_within;
 use super::{Span, Style, Text};
@@ -234,10 +237,68 @@ impl Lines {
     }
 }
 
+/// Puts `prefix` before the first line and indents the others to match: a hanging
+/// indent, as in ALR-LINE's `⚠ Delays    ` before an alert. Trailing whitespace is
+/// trimmed from each line.
+///
+/// ```
+/// use subway::render::{hang, wrap, Text};
+///
+/// let body = Text::from("Uptown trains are delayed");
+/// let lines = hang(&Text::from("⚠ Delays  "), wrap(&body, 14, None));
+/// let lines: Vec<String> = lines.iter().map(|line| line.plain()).collect();
+/// assert_eq!(lines, ["⚠ Delays  Uptown trains", "          are delayed"]);
+/// ```
+#[must_use]
+pub fn hang(prefix: &Text, lines: Vec<Text>) -> Vec<Text> {
+    let indent = " ".repeat(prefix.width());
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let mut out = if index == 0 {
+                prefix.clone()
+            } else {
+                Text::from(indent.as_str())
+            };
+            out.append(line).trim_end();
+            out
+        })
+        .collect()
+}
+
+/// [Wraps](wrap) `text` to the width left after `prefix`, and [hangs](hang) it from
+/// `prefix`: the shape of an alert line on the board (ALR-LINE).
+///
+/// The text is wrapped to at least 1 column, so with a prefix as wide as `width` or
+/// wider, lines stick out.
+///
+/// ```
+/// use subway::render::{route_text, wrap_hanging, Style, Text};
+///
+/// let prefix = Text::from("• Planned   ");
+/// let body = route_text("In Manhattan, downtown [4][5][6] skip 86 St", Style::new());
+/// let lines = wrap_hanging(&prefix, &body, 32, Some(2));
+/// let lines: Vec<String> = lines.iter().map(|line| line.plain()).collect();
+/// assert_eq!(lines, ["• Planned   In Manhattan,", "            downtown  4   5 …"]);
+/// ```
+#[must_use]
+pub fn wrap_hanging(
+    prefix: &Text,
+    text: &Text,
+    width: usize,
+    max_lines: Option<usize>,
+) -> Vec<Text> {
+    hang(
+        prefix,
+        wrap(text, width.saturating_sub(prefix.width()), max_lines),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{badge, route_text};
+    use crate::render::{badge, display_width, route_text};
 
     /// The plain text of each line.
     fn plain(lines: &[Text]) -> Vec<String> {
@@ -438,5 +499,57 @@ mod tests {
         // A line that is all badge, at a width the badge just fills.
         let text = route_text("[SIR] [SIR] [SIR]", Style::new());
         assert_eq!(plain(&wrap(&text, 5, Some(1))), ["…"]);
+    }
+
+    /// ALR-LINE: the hanging indent lines continuation lines up under the text, and
+    /// matches the prefix's display width, not its length in bytes.
+    #[test]
+    fn hanging_indent() {
+        let prefix = Text::styled("⚠ Delays    ", Style::new().bold());
+        let body = route_text("Uptown [4][5][6] trains are delayed", Style::new());
+        let lines = wrap_hanging(&prefix, &body, 30, None);
+        assert_eq!(
+            plain(&lines),
+            [
+                "⚠ Delays    Uptown  4   5   6 ",
+                "            trains are delayed"
+            ]
+        );
+        assert_eq!(
+            lines[0].spans()[0],
+            Span::new("⚠ Delays    ", Style::new().bold())
+        );
+        for line in &lines {
+            assert!(display_width(&line.plain()) <= 30);
+        }
+        // An empty body leaves just the prefix, trimmed.
+        assert_eq!(
+            plain(&wrap_hanging(&prefix, &Text::new(), 30, None)),
+            ["⚠ Delays"]
+        );
+    }
+
+    /// ALR-LINE: a long alert at 60 columns wraps under its label and is capped at two
+    /// lines ending in `…`. From the Python
+    /// `test_alert_line_wraps_with_hanging_indent_and_cap`.
+    #[test]
+    fn alert_line_wraps_with_hanging_indent_and_cap() {
+        let header = HEADERS[2];
+        let prefix = Text::from("• Planned   ");
+        let body = route_text(header, Style::new().dimmed());
+        let lines = plain(&wrap_hanging(&prefix, &body, 60, Some(2)));
+        assert_eq!(
+            lines,
+            [
+                "• Planned   In Manhattan, downtown  4  local and  6  skip",
+                "            116 St, 110 St, 103 St, 96 St, 77 St, 68 St and…",
+            ]
+        );
+        assert!(
+            lines[0].starts_with("• Planned   In Manhattan"),
+            "{lines:?}"
+        );
+        assert!(lines[1].starts_with(&" ".repeat(12)) && lines[1].ends_with('…'));
+        assert!(lines.iter().all(|line| display_width(line) <= 60));
     }
 }

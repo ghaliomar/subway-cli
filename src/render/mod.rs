@@ -15,4 +15,4 @@ mod wrap;
 pub use anstyle::Style;
 pub use badge::{badge, is_known_route, route_text};
 pub use styled::{Span, Text, display_width};
-pub use wrap::wrap;
+pub use wrap::{hang, wrap, wrap_hanging};
