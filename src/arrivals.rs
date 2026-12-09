@@ -5,6 +5,28 @@
 //! Feeds identify routes by IDs that aren't always what riders call them: the 42 St
 //! shuttle is `GS`, and the 6 express is `6X`. [`route_name`] maps them to the names
 //! on signs and maps (ARR-3).
+//!
+//! # Arrivals at a station
+//!
+//! Each trip update lists the stops still ahead of one train. [`upcoming`] looks for
+//! each train's first stop at one of the station's platforms and takes its predicted
+//! time there (ARR-4). A few rules make the list match what a rider on the platform
+//! sees:
+//!
+//! - Only the first matching stop counts, so a train is listed once even if its route
+//!   comes back through the station.
+//! - A train whose last stop is the station is left out: it ends there, and nobody can
+//!   board it.
+//! - A prediction up to 30 seconds in the past is a train in the station now
+//!   ([`GRACE`]); anything older has left.
+//! - Every feed is searched, not just those of the station's usual routes, so trains
+//!   rerouted through the station show up too.
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::direction::Direction;
+use crate::gtfs_rt::{FeedMessage, TripUpdate};
+use crate::headsigns;
 
 /// Feed route IDs that riders know by another name (ARR-3): the three shuttles are all
 /// "S", and the Staten Island Railway is "SIR".
@@ -39,9 +61,393 @@ pub fn route_name(route_id: &str) -> (&str, bool) {
     }
 }
 
+/// How far in the past a prediction can be and still count (ARR-4): a train predicted
+/// to arrive a few seconds ago is usually still in the station.
+pub const GRACE: SignedDuration = SignedDuration::from_secs(30);
+
+/// A train due at the station.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    /// The route, as riders name it ([`route_name`]).
+    pub route: String,
+    /// Whether the train runs as its route's express, such as the 6 express.
+    pub express: bool,
+    /// The railroad direction it's going in.
+    pub direction: Direction,
+    /// Where it's going ([`headsigns::headsign`]).
+    pub headsign: &'static str,
+    /// The platform's stop ID, without the direction letter: `635`, not `635N`.
+    pub platform: String,
+    /// The predicted arrival (or departure) time.
+    pub time: Timestamp,
+}
+
+impl Arrival {
+    /// Whole minutes until the train arrives, rounded down and never below 0 (ARR-6).
+    /// The board shows 0 as "now".
+    #[must_use]
+    pub fn minutes(&self, now: Timestamp) -> i64 {
+        (self.time.duration_since(now).as_secs() / 60).max(0)
+    }
+}
+
+/// Which trains to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Only these routes, as riders name them, in any case; empty for all. "6" also
+    /// matches the 6 express.
+    pub lines: Vec<String>,
+    /// Only this direction; `None` for both.
+    pub direction: Option<Direction>,
+}
+
+/// The trains due at any of `platforms` from `now` until `window` from now, soonest
+/// first (ARR-4).
+///
+/// `platforms` are stop IDs without direction letters, usually all of a station
+/// complex's. Trains with equal times keep the order of `feeds` and of the trips in
+/// them.
+#[must_use]
+pub fn upcoming<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedMessage>,
+    platforms: &[&str],
+    now: Timestamp,
+    window: SignedDuration,
+    filter: &Filter,
+) -> Vec<Arrival> {
+    let lines: Vec<String> = filter
+        .lines
+        .iter()
+        .map(|line| line.to_uppercase())
+        .collect();
+    let mut arrivals: Vec<Arrival> = feeds
+        .into_iter()
+        .flat_map(|feed| &feed.entity)
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .filter_map(|trip| {
+            let (route, express) = route_name(trip.trip.route_id.as_deref().unwrap_or(""));
+            if !lines.is_empty() && !lines.iter().any(|line| line == route) {
+                return None;
+            }
+            let (platform, direction, time) = first_stop_at(trip, platforms)?;
+            let until = time.duration_since(now);
+            if until < -GRACE || until > window {
+                return None;
+            }
+            let trip_id = trip.trip.trip_id.as_deref().unwrap_or("");
+            let last_stop = trip
+                .stop_time_update
+                .last()
+                .and_then(|u| u.stop_id.as_deref());
+            Some(Arrival {
+                route: route.to_owned(),
+                express,
+                direction,
+                headsign: headsigns::headsign(trip_id, last_stop),
+                platform: platform.to_owned(),
+                time,
+            })
+        })
+        .collect();
+    // A stable sort: trains due at the same second keep the feeds' order.
+    arrivals.sort_by_key(|arrival| arrival.time);
+    if let Some(direction) = filter.direction {
+        arrivals.retain(|arrival| arrival.direction == direction);
+    }
+    arrivals
+}
+
+/// Where and when a trip first stops at one of `platforms`, if it does and boarding is
+/// possible there (ARR-4).
+///
+/// `None` if the trip never stops at the platforms, if that stop is its last (it ends
+/// there), if the stop has no predicted time, or if the stop ID's last letter isn't a
+/// direction. Later stops at the platforms never count.
+fn first_stop_at<'t>(
+    trip: &'t TripUpdate,
+    platforms: &[&str],
+) -> Option<(&'t str, Direction, Timestamp)> {
+    let updates = &trip.stop_time_update;
+    let (index, update, platform, letter) =
+        updates.iter().enumerate().find_map(|(index, update)| {
+            // "635N": platform 635, northbound.
+            let mut chars = update.stop_id.as_deref()?.chars();
+            let letter = chars.next_back()?;
+            let platform = chars.as_str();
+            platforms
+                .contains(&platform)
+                .then_some((index, update, platform, letter))
+        })?;
+    if index + 1 == updates.len() {
+        return None;
+    }
+    let direction = match letter {
+        'N' => Direction::North,
+        'S' => Direction::South,
+        _ => return None,
+    };
+    let seconds = update
+        .arrival
+        .and_then(|event| event.time)
+        .or_else(|| update.departure.and_then(|event| event.time))?;
+    Some((platform, direction, Timestamp::from_second(seconds).ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gtfs_rt::{FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor};
+
+    /// "Now" in these tests: 2026-11-14 11:23:55 New York time.
+    const NOW: i64 = 1_794_673_435;
+
+    /// A thirty-minute window.
+    const WINDOW: SignedDuration = SignedDuration::from_mins(30);
+
+    /// An instant `offset` seconds after [`NOW`].
+    fn at(offset: i64) -> Timestamp {
+        Timestamp::from_second(NOW + offset).unwrap()
+    }
+
+    /// A stop time update at `stop_id`, arriving `offset` seconds after [`NOW`].
+    fn stop(stop_id: &str, offset: i64) -> StopTimeUpdate {
+        StopTimeUpdate {
+            stop_id: Some(stop_id.to_owned()),
+            arrival: Some(StopTimeEvent {
+                time: Some(NOW + offset),
+            }),
+            departure: None,
+        }
+    }
+
+    /// A trip update.
+    fn trip(trip_id: &str, route_id: &str, stops: Vec<StopTimeUpdate>) -> TripUpdate {
+        TripUpdate {
+            trip: TripDescriptor {
+                trip_id: Some(trip_id.to_owned()),
+                route_id: Some(route_id.to_owned()),
+            },
+            stop_time_update: stops,
+        }
+    }
+
+    /// A feed generated at [`NOW`], holding these trips.
+    fn feed(trips: Vec<TripUpdate>) -> FeedMessage {
+        FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some(NOW.unsigned_abs()),
+            },
+            entity: trips
+                .into_iter()
+                .enumerate()
+                .map(|(i, trip)| FeedEntity {
+                    id: i.to_string(),
+                    trip_update: Some(trip),
+                })
+                .collect(),
+        }
+    }
+
+    /// Arrivals at Union Sq's 4 5 6 platform (`635`) in [`WINDOW`].
+    fn at_635(feed: &FeedMessage, filter: &Filter) -> Vec<Arrival> {
+        upcoming([feed], &["635"], at(0), WINDOW, filter)
+    }
+
+    /// ARR-4: a trip's first stop at the station gives one arrival, with its route,
+    /// direction, platform, time and headsign.
+    #[test]
+    fn one_arrival() {
+        let feed = feed(vec![trip(
+            "063100_6..S01R",
+            "6",
+            vec![stop("631S", 60), stop("635S", 300), stop("640S", 900)],
+        )]);
+        let arrivals = at_635(&feed, &Filter::default());
+        assert_eq!(
+            arrivals,
+            [Arrival {
+                route: "6".to_owned(),
+                express: false,
+                direction: Direction::South,
+                headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
+                platform: "635".to_owned(),
+                time: at(300),
+            }]
+        );
+    }
+
+    /// ARR-4: a train that ends at the station isn't listed.
+    #[test]
+    fn terminating_trains_are_left_out() {
+        let feed = feed(vec![trip(
+            "1_6..S",
+            "6",
+            vec![stop("631S", 60), stop("635S", 300)],
+        )]);
+        assert_eq!(at_635(&feed, &Filter::default()), []);
+    }
+
+    /// ARR-4: only the first stop at the station counts, even if it's out of the
+    /// window and a later one isn't.
+    #[test]
+    fn only_the_first_matching_stop_counts() {
+        let feed = feed(vec![trip(
+            "1_6..S",
+            "6",
+            vec![stop("635S", -120), stop("635N", 300), stop("640S", 900)],
+        )]);
+        assert_eq!(at_635(&feed, &Filter::default()), []);
+    }
+
+    /// ARR-4: the window runs from 30 seconds ago to `window` from now, inclusive.
+    #[test]
+    fn window_edges() {
+        let times = |offset| {
+            let feed = feed(vec![trip(
+                "1_6..S",
+                "6",
+                vec![stop("635S", offset), stop("640S", offset + 60)],
+            )]);
+            at_635(&feed, &Filter::default()).len()
+        };
+        assert_eq!(times(-30), 1, "30 seconds ago is still in the station");
+        assert_eq!(times(-31), 0);
+        assert_eq!(times(1800), 1, "the end of the window is included");
+        assert_eq!(times(1801), 0);
+    }
+
+    /// ARR-4: without an arrival time, the departure time counts; with neither, the
+    /// trip is skipped.
+    #[test]
+    fn departure_time_fallback() {
+        let mut departing = stop("635S", 0);
+        departing.departure = Some(StopTimeEvent {
+            time: Some(NOW + 240),
+        });
+        departing.arrival = None;
+        let mut timeless = departing.clone();
+        timeless.departure = None;
+        let mut empty_arrival = departing.clone();
+        empty_arrival.arrival = Some(StopTimeEvent { time: None });
+
+        for (update, expected) in [
+            (departing, Some(at(240))),
+            (empty_arrival, Some(at(240))),
+            (timeless, None),
+        ] {
+            let feed = feed(vec![trip("1_6..S", "6", vec![update, stop("640S", 900)])]);
+            let times: Vec<Timestamp> = at_635(&feed, &Filter::default())
+                .iter()
+                .map(|a| a.time)
+                .collect();
+            assert_eq!(times, expected.into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    /// ARR-4: a stop ID whose last letter isn't N or S matches the platform but gives
+    /// no arrival, as the Python version's direction filter dropped it.
+    #[test]
+    fn unknown_direction_letter() {
+        let feed = feed(vec![trip(
+            "1_6..S",
+            "6",
+            vec![stop("635X", 60), stop("640S", 900)],
+        )]);
+        assert_eq!(at_635(&feed, &Filter::default()), []);
+    }
+
+    /// ARR-4: arrivals are sorted by time; equal times keep the feeds' order.
+    #[test]
+    fn sorted_by_time_then_feed_order() {
+        let first = feed(vec![
+            trip("a_6..S", "6", vec![stop("635S", 300), stop("640S", 900)]),
+            trip("b_4..S", "4", vec![stop("635S", 120), stop("640S", 900)]),
+        ]);
+        let second = feed(vec![trip(
+            "c_5..S",
+            "5",
+            vec![stop("635S", 300), stop("640S", 900)],
+        )]);
+        let routes: Vec<String> = upcoming(
+            [&first, &second],
+            &["635"],
+            at(0),
+            WINDOW,
+            &Filter::default(),
+        )
+        .into_iter()
+        .map(|a| a.route)
+        .collect();
+        assert_eq!(routes, ["4", "6", "5"]);
+    }
+
+    /// ARR-4, ARR-3: the line filter uses rider route names in any case, so "6" also
+    /// matches the 6 express.
+    #[test]
+    fn line_filter() {
+        let mixed = feed(vec![
+            trip("a_6X..S", "6X", vec![stop("635S", 60), stop("640S", 900)]),
+            trip("b_4..S", "4", vec![stop("635S", 120), stop("640S", 900)]),
+        ]);
+        let filter = Filter {
+            lines: vec!["6".to_owned()],
+            direction: None,
+        };
+        let arrivals = at_635(&mixed, &filter);
+        assert_eq!(arrivals.len(), 1);
+        assert_eq!(
+            (arrivals[0].route.as_str(), arrivals[0].express),
+            ("6", true)
+        );
+
+        let gs = feed(vec![trip(
+            "a_GS.S",
+            "GS",
+            vec![stop("902S", 60), stop("901S", 300)],
+        )]);
+        let filter = Filter {
+            lines: vec!["s".to_owned()],
+            direction: None,
+        };
+        assert_eq!(upcoming([&gs], &["902"], at(0), WINDOW, &filter).len(), 1);
+    }
+
+    /// ARR-4: the direction filter applies after sorting.
+    #[test]
+    fn direction_filter() {
+        let feed = feed(vec![
+            trip("a_6..S", "6", vec![stop("635S", 60), stop("640S", 900)]),
+            trip("b_6..N", "6", vec![stop("635N", 120), stop("631N", 900)]),
+        ]);
+        let filter = Filter {
+            lines: Vec::new(),
+            direction: Some(Direction::North),
+        };
+        let arrivals = at_635(&feed, &filter);
+        assert_eq!(arrivals.len(), 1);
+        assert_eq!(arrivals[0].direction, Direction::North);
+    }
+
+    /// ARR-6: minutes round down and never go below 0.
+    #[test]
+    fn minutes() {
+        let arrival = |offset| Arrival {
+            route: "6".to_owned(),
+            express: false,
+            direction: Direction::South,
+            headsign: "?",
+            platform: "635".to_owned(),
+            time: at(offset),
+        };
+        assert_eq!(arrival(-25).minutes(at(0)), 0);
+        assert_eq!(arrival(0).minutes(at(0)), 0);
+        assert_eq!(arrival(59).minutes(at(0)), 0);
+        assert_eq!(arrival(60).minutes(at(0)), 1);
+        assert_eq!(arrival(299).minutes(at(0)), 4);
+        let half_second_later = at(0).checked_add(SignedDuration::from_millis(500)).unwrap();
+        assert_eq!(arrival(60).minutes(half_second_later), 0);
+    }
 
     /// ARR-3: the cases from the Python `test_display_route`.
     #[test]
