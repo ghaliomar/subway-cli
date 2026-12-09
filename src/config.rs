@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::direction::{self, Direction};
@@ -55,6 +56,15 @@ pub enum ConfigError {
     /// The file exists but couldn't be read, for example for lack of permission.
     #[error("couldn't read {path}: {source}")]
     Read {
+        /// The config file.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+
+    /// The file or its directory couldn't be written.
+    #[error("couldn't write {path}: {source}")]
+    Write {
         /// The config file.
         path: PathBuf,
         /// What went wrong.
@@ -188,6 +198,103 @@ fn parse_favorites(text: &str) -> Result<Favorites, toml::de::Error> {
         favorites.insert(key.to_lowercase(), favorite);
     }
     Ok(favorites)
+}
+
+/// The comment at the top of a written config file (CFG-5).
+const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add/rm`.";
+
+/// Writes `favorites` to the config file at `path`, creating its directory if needed
+/// (CFG-5).
+///
+/// The whole file is rewritten, so comments added by hand are lost, as in the Python
+/// version. The file is written in place rather than replaced, so a config file that
+/// is a symbolic link, as in many dotfile setups, stays one.
+///
+/// # Errors
+///
+/// [`ConfigError::Write`] if the directory or the file can't be written.
+pub fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
+    let write_error = |source| ConfigError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(write_error)?;
+    }
+    std::fs::write(path, favorites_to_toml(favorites)).map_err(write_error)
+}
+
+/// The text of a config file holding `favorites` (CFG-5).
+///
+/// The layout is the Python version's, byte for byte: a header comment and a blank
+/// line, then a table per favorite, sorted by name, with fields in the order station,
+/// name, lines, direction, leaving out empty ones, and a blank line after each.
+///
+/// ```
+/// use subway::config::{favorites_to_toml, Favorite, Favorites};
+///
+/// let work = Favorite { station: "635".into(), ..Favorite::default() };
+/// let favorites = Favorites::from([("work".to_owned(), work)]);
+/// assert_eq!(
+///     favorites_to_toml(&favorites),
+///     "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+///      [favorites.\"work\"]\nstation = \"635\"\n",
+/// );
+/// ```
+#[must_use]
+pub fn favorites_to_toml(favorites: &Favorites) -> String {
+    let mut lines = vec![HEADER.to_owned(), String::new()];
+    for (key, favorite) in favorites {
+        lines.push(format!("[favorites.{}]", toml_string(key)));
+        lines.push(format!("station = {}", toml_string(&favorite.station)));
+        if !favorite.name.is_empty() {
+            lines.push(format!("name = {}", toml_string(&favorite.name)));
+        }
+        if !favorite.lines.is_empty() {
+            let items: Vec<String> = favorite.lines.iter().map(|l| toml_string(l)).collect();
+            lines.push(format!("lines = [{}]", items.join(", ")));
+        }
+        if let Some(direction) = favorite.direction {
+            lines.push(format!("direction = {}", toml_string(direction.letter())));
+        }
+        lines.push(String::new());
+    }
+    lines.join("\n")
+}
+
+/// `text` as a TOML basic string, in double quotes.
+///
+/// Escapes are those of the Python version, which used JSON's: `\"`, `\\`, `\b`, `\f`,
+/// `\n`, `\r`, `\t`, and `\uXXXX` with lowercase hex for other control characters and
+/// for everything outside ASCII, so the file stays plain ASCII. JSON writes characters
+/// beyond `U+FFFF`, such as emoji, as two surrogate escapes, which TOML forbids; they
+/// are written as TOML's `\UXXXXXXXX` instead.
+fn toml_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(c),
+            c => {
+                let code = u32::from(c);
+                if code <= 0xFFFF {
+                    write!(out, "\\u{code:04x}")
+                } else {
+                    write!(out, "\\U{code:08x}")
+                }
+                .expect("writing to a String can't fail");
+            }
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A TOML value as text, if it's a string or an integer.
@@ -510,6 +617,148 @@ mod tests {
         for name in ["home", "work", "favs", "show me", "", "completion"] {
             assert!(!is_reserved(name), "{name:?}");
         }
+    }
+
+    /// The test favorites of the Python `test_round_trip`.
+    fn python_round_trip_favorites() -> Favorites {
+        Favorites::from([
+            (
+                "home".to_owned(),
+                Favorite {
+                    station: "L08".to_owned(),
+                    name: "Bedford Av".to_owned(),
+                    lines: vec!["L".to_owned()],
+                    direction: Some(Direction::North),
+                },
+            ),
+            (
+                "work".to_owned(),
+                Favorite {
+                    name: "14 St-Union Sq".to_owned(),
+                    ..at("635")
+                },
+            ),
+            (
+                "odd \"name\"".to_owned(),
+                Favorite {
+                    name: "Quote \"test\"".to_owned(),
+                    lines: vec!["N".to_owned(), "Q".to_owned()],
+                    ..at("R20")
+                },
+            ),
+        ])
+    }
+
+    /// CFG-2, CFG-5: favorites written and read back are the same, quotes included.
+    /// Ported from `test_round_trip`.
+    #[test]
+    fn round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let favorites = python_round_trip_favorites();
+        save_favorites(&path, &favorites).unwrap();
+        assert_eq!(load_favorites(&path).unwrap(), favorites);
+    }
+
+    /// CFG-5: the exact layout, as the Python version writes it.
+    #[test]
+    fn written_text() {
+        assert_eq!(
+            favorites_to_toml(&python_round_trip_favorites()),
+            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
+             \n\
+             [favorites.\"home\"]\n\
+             station = \"L08\"\n\
+             name = \"Bedford Av\"\n\
+             lines = [\"L\"]\n\
+             direction = \"N\"\n\
+             \n\
+             [favorites.\"odd \\\"name\\\"\"]\n\
+             station = \"R20\"\n\
+             name = \"Quote \\\"test\\\"\"\n\
+             lines = [\"N\", \"Q\"]\n\
+             \n\
+             [favorites.\"work\"]\n\
+             station = \"635\"\n\
+             name = \"14 St-Union Sq\"\n"
+        );
+    }
+
+    /// CFG-5: with no favorites, the file is just the header.
+    #[test]
+    fn written_text_without_favorites() {
+        assert_eq!(
+            favorites_to_toml(&Favorites::new()),
+            "# subway favorites — edit freely, or use `subway fav add/rm`.\n"
+        );
+    }
+
+    /// CFG-5: strings are escaped like the Python version's JSON escapes, except that
+    /// characters beyond U+FFFF use TOML's 8-digit escape.
+    #[test]
+    fn string_escapes() {
+        assert_eq!(toml_string("plain ~"), r#""plain ~""#);
+        assert_eq!(toml_string(r#"a "b" \c"#), r#""a \"b\" \\c""#);
+        assert_eq!(toml_string("\u{8}\u{c}\n\r\t"), r#""\b\f\n\r\t""#);
+        assert_eq!(
+            toml_string("\u{0}\u{1}\u{1f}\u{7f}"),
+            r#""\u0000\u0001\u001f\u007f""#
+        );
+        assert_eq!(toml_string("Café — 東"), r#""Caf\u00e9 \u2014 \u6771""#);
+        assert_eq!(toml_string("🚇"), r#""\U0001f687""#);
+    }
+
+    /// CFG-2, CFG-5: any string survives writing and reading back.
+    #[test]
+    fn escapes_round_trip() {
+        let awkward = "q\"b\\ \u{0}\u{1}\u{7f}\u{8}\u{c}\n\r\t é — 東 🚇 \u{10ffff}";
+        let favorites = Favorites::from([(
+            awkward.to_lowercase(),
+            Favorite {
+                name: awkward.to_owned(),
+                lines: vec![awkward.to_uppercase()],
+                ..at(awkward)
+            },
+        )]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save_favorites(&path, &favorites).unwrap();
+        assert_eq!(load_favorites(&path).unwrap(), favorites);
+    }
+
+    /// CFG-5: missing directories are created.
+    #[test]
+    fn creates_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a").join("subway").join("config.toml");
+        let favorites = Favorites::from([("home".to_owned(), at("L08"))]);
+        save_favorites(&path, &favorites).unwrap();
+        assert_eq!(load_favorites(&path).unwrap(), favorites);
+    }
+
+    /// CFG-5: rewriting replaces the whole file, hand-written comments included.
+    #[test]
+    fn rewrite_replaces_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# mine\n[favorites.old]\nstation = \"A32\"\n").unwrap();
+        let favorites = Favorites::from([("new".to_owned(), at("L08"))]);
+        save_favorites(&path, &favorites).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            favorites_to_toml(&favorites)
+        );
+    }
+
+    /// A file that can't be written is an error naming it.
+    #[test]
+    fn unwritable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = save_favorites(dir.path(), &Favorites::new());
+        let Err(ConfigError::Write { path, .. }) = result else {
+            panic!("expected a write error, got {result:?}");
+        };
+        assert_eq!(path, dir.path());
     }
 
     /// Positions count lines and characters from 1.

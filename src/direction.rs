@@ -20,6 +20,24 @@ pub enum Direction {
     South,
 }
 
+impl Direction {
+    /// The MTA's letter for the direction: `N` or `S`, as in realtime stop IDs and the
+    /// config file.
+    ///
+    /// ```
+    /// use subway::direction::Direction;
+    ///
+    /// assert_eq!(Direction::North.letter(), "N");
+    /// ```
+    #[must_use]
+    pub fn letter(self) -> &'static str {
+        match self {
+            Direction::North => "N",
+            Direction::South => "S",
+        }
+    }
+}
+
 /// A word that isn't one of the direction words [`parse`] accepts.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown direction {0:?}")]
