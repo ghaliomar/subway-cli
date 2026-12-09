@@ -15,7 +15,8 @@ use std::process::ExitCode;
 
 use super::{Output, Sink};
 use crate::config::ConfigError;
-use crate::render::Text;
+use crate::render::{Style, Text};
+use crate::stations::Complex;
 
 /// The exit code for a command that couldn't do what was asked: something wasn't
 /// found, the network failed, or the config file is broken (OUT-5).
@@ -29,6 +30,18 @@ pub const EXIT_USAGE: u8 = 2;
 /// Why a command failed.
 #[derive(Debug)]
 pub enum CliError {
+    /// No station matches what was typed (CLI-9).
+    NoStation {
+        /// What was typed, or a favorite's saved station.
+        query: String,
+    },
+    /// Several stations match what was typed about equally well (CLI-10).
+    AmbiguousStation {
+        /// What was typed, or a favorite's saved station.
+        query: String,
+        /// The stations that match, best first.
+        stations: Vec<&'static Complex>,
+    },
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// Writing the output failed.
@@ -50,9 +63,11 @@ impl CliError {
             // A reader that stops early, as `subway search st | head` does, isn't a
             // failure.
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
-            CliError::Config(_) | CliError::Output(_) | CliError::NotImplemented { .. } => {
-                EXIT_FAILURE
-            }
+            CliError::AmbiguousStation { .. } => EXIT_USAGE,
+            CliError::NoStation { .. }
+            | CliError::Config(_)
+            | CliError::Output(_)
+            | CliError::NotImplemented { .. } => EXIT_FAILURE,
         }
     }
 
@@ -60,7 +75,39 @@ impl CliError {
     /// nothing to say.
     #[must_use]
     pub fn message(&self) -> Vec<Text> {
+        let bold = Style::new().bold();
+        let plain = Style::new();
         match self {
+            CliError::NoStation { query } => vec![line(&[
+                ("No station matches ", plain),
+                (query, bold),
+                (". Try a stop ID, or `subway search <words>`.", plain),
+            ])],
+            CliError::AmbiguousStation { query, stations } => {
+                let mut lines = vec![line(&[
+                    (query, bold),
+                    (" matches several stations:", plain),
+                ])];
+                for station in stations {
+                    let stop_id = format!("{:>4}", station.first_stop_id());
+                    let description = station.describe();
+                    lines.push(line(&[
+                        ("  ", plain),
+                        (&stop_id, bold),
+                        ("  ", plain),
+                        (&description, plain),
+                    ]));
+                }
+                lines.push(line(&[
+                    (
+                        "Add a line, route or borough to narrow it down (e.g. ",
+                        plain,
+                    ),
+                    ("86 st lex", bold),
+                    ("), or use the stop ID on the left.", plain),
+                ]));
+                lines
+            }
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
@@ -69,6 +116,15 @@ impl CliError {
             ))],
         }
     }
+}
+
+/// A line of text from pieces in their styles.
+fn line(parts: &[(&str, Style)]) -> Text {
+    let mut text = Text::new();
+    for &(part, style) in parts {
+        text.push(part, style);
+    }
+    text
 }
 
 impl From<ConfigError> for CliError {
@@ -136,6 +192,52 @@ mod tests {
         let mut buffer = Vec::new();
         let _ = report(error, &mut Sink::new(&mut buffer, ColorMode::Off, 80));
         String::from_utf8(buffer).unwrap()
+    }
+
+    /// CLI-9, OUT-5: no match exits 1, suggesting a stop ID or a search.
+    #[test]
+    fn no_station() {
+        let error = CliError::NoStation {
+            query: "xyzzy".to_owned(),
+        };
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n"
+        );
+    }
+
+    /// CLI-10, OUT-5: an ambiguous name lists the stations with their stop IDs, and
+    /// exits 2. Long lines wrap to the width.
+    #[test]
+    fn ambiguous_station() {
+        let stations = ["626", "Q04"].map(|id| crate::stations::complex_for_stop(id).unwrap());
+        let error = CliError::AmbiguousStation {
+            query: "86 st".to_owned(),
+            stations: stations.to_vec(),
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        assert_eq!(
+            reported(&error),
+            "86 st matches several stations:\n\
+             \x20  626  86 St [4 5 6] — Lexington Av, Manhattan\n\
+             \x20  Q04  86 St [Q] — Second Av, Manhattan\n\
+             Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop\n\
+             ID on the left.\n"
+        );
+    }
+
+    /// CLI-9, CLI-10: the query and stop IDs are bold, where the stream has colors.
+    #[test]
+    fn station_errors_in_color() {
+        let error = CliError::NoStation {
+            query: "xyzzy".to_owned(),
+        };
+        let lines = error.message();
+        assert_eq!(
+            lines[0].render(ColorMode::TrueColor),
+            "No station matches \x1b[1mxyzzy\x1b[0m. Try a stop ID, or `subway search <words>`."
+        );
     }
 
     /// OUT-5, CFG-3: a broken config file says where it's broken, and exits 1.

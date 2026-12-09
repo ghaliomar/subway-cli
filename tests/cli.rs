@@ -40,7 +40,6 @@ impl Sandbox {
     }
 
     /// Where the config file goes in this sandbox.
-    #[allow(dead_code, reason = "used by the favorites tests")]
     fn config_path(&self) -> PathBuf {
         self.dir.path().join("subway").join("config.toml")
     }
@@ -119,6 +118,98 @@ fn show_is_the_default_command() {
         assert_eq!(text(&routed.stdout), text(&explicit.stdout));
         assert_eq!(text(&routed.stderr), text(&explicit.stderr));
     }
+}
+
+/// What `show` says once it has resolved its station: it can't do more yet.
+// TODO(M6 part 2): check the board instead.
+const SHOW_NOT_DONE: &str = "`subway show` isn't implemented yet.\n";
+
+/// CLI-4, CLI-8: station words need no quotes. The resolution part of
+/// `test_station_without_quotes`: the station is found, so `show` gets as far as it
+/// can.
+#[test]
+fn station_without_quotes() {
+    for args in [
+        &["union", "sq"][..],
+        &["union sq"],
+        &["show", "union", "sq"],
+    ] {
+        subway(args).code(1).stdout("").stderr(SHOW_NOT_DONE);
+    }
+}
+
+/// CLI-5, CLI-6, CLI-8: lines and a direction are accepted after the station. The
+/// argument part of `test_direction_and_line_filters`.
+#[test]
+fn direction_and_line_filters() {
+    subway(&["union sq", "-l", "L", "-d", "down"])
+        .code(1)
+        .stderr(SHOW_NOT_DONE);
+    subway(&[
+        "-l",
+        "4,5",
+        "-l",
+        "6",
+        "-d",
+        "UP",
+        "union",
+        "sq",
+        "--no-alerts",
+    ])
+    .code(1)
+    .stderr(SHOW_NOT_DONE);
+}
+
+/// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to
+/// use instead, and exits 2. Ported from `test_ambiguous_station`.
+#[test]
+fn ambiguous_station() {
+    let expected = "\
+86 st matches several stations:
+   R44  86 St [R] — 4th Av, Brooklyn
+   N10  86 St [N] — Sea Beach, Brooklyn
+   A20  86 St [B C] — 8th Av - Fulton St, Manhattan
+   121  86 St [1] — Broadway - 7Av, Manhattan
+   626  86 St [4 5 6] — Lexington Av, Manhattan
+   Q04  86 St [Q] — Second Av, Manhattan
+Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop
+ID on the left.
+";
+    for args in [&["86", "st"][..], &["alerts", "86", "st"]] {
+        subway(args).code(2).stdout("").stderr(expected);
+    }
+}
+
+/// CLI-9, OUT-5: a name that fits no station exits 1. Ported from
+/// `test_unknown_station`.
+#[test]
+fn unknown_station() {
+    let expected = "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n";
+    for args in [&["xyzzy"][..], &["alerts", "xyzzy"]] {
+        subway(args).code(1).stdout("").stderr(expected);
+    }
+}
+
+/// CLI-8: a stop ID names its station exactly, in any case.
+#[test]
+fn stop_id() {
+    subway(&["626"]).code(1).stderr(SHOW_NOT_DONE);
+    subway(&["l08"]).code(1).stderr(SHOW_NOT_DONE);
+}
+
+/// CFG-3, OUT-5: a broken config file says where, and exits 1, before anything else.
+#[test]
+fn malformed_config() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[favorites.home\nstation = \"L08\"\n").unwrap();
+    let expected = format!("{} isn't valid TOML at line 1", path.display());
+    sandbox
+        .run(&["union", "sq"])
+        .code(1)
+        .stdout("")
+        .stderr(contains(expected));
 }
 
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command

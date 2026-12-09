@@ -5,8 +5,11 @@
 //! to stderr. A command that fails returns a [`CliError`], which knows its message and
 //! exit code; the binary [reports](report) it.
 
+pub mod alerts;
 mod error;
 mod output;
+pub mod show;
+pub mod target;
 
 pub use error::{CliError, EXIT_FAILURE, EXIT_USAGE, report, report_usage};
 pub use output::{Output, Sink};
@@ -18,13 +21,12 @@ use crate::cli::{Cli, Command};
 /// # Errors
 ///
 /// Whatever stopped the command, to [`report`].
-pub fn run(cli: &Cli, _output: &mut Output) -> Result<(), CliError> {
-    // TODO(M6 part 2): `show` and `alerts`. The other commands come next.
-    let command = match &cli.command {
-        Command::Show(_) => "show",
-        Command::Alerts(_) => "alerts",
-        Command::Search(_) => "search",
-        Command::Fav(_) => "fav",
-    };
-    Err(CliError::NotImplemented { command })
+pub fn run(cli: &Cli, output: &mut Output) -> Result<(), CliError> {
+    match &cli.command {
+        Command::Show(args) => show::run(args, output),
+        Command::Alerts(args) => alerts::run(args, output),
+        // TODO: the next commits implement these.
+        Command::Search(_) => Err(CliError::NotImplemented { command: "search" }),
+        Command::Fav(_) => Err(CliError::NotImplemented { command: "fav" }),
+    }
 }
