@@ -319,8 +319,9 @@ impl Text {
 
     /// The text as it should be written to a stream in color mode `mode`: with ANSI
     /// escape codes for the styles, or [plain](Text::plain) if `mode` is
-    /// [`Off`](ColorMode::Off). Which mode a stream gets is up to
-    /// [`term`](crate::term).
+    /// [`Off`](ColorMode::Off). In [`Ansi256`](ColorMode::Ansi256), 24-bit colors are
+    /// written as the nearest colors of the 256-color palette (OUT-2a). Which mode a
+    /// stream gets is up to [`term`](crate::term).
     ///
     /// Each styled span sets its whole style and resets afterwards, so a line can be
     /// written anywhere without leaking its style into what follows.
@@ -342,13 +343,14 @@ impl Text {
             if span.style.is_plain() {
                 out.push_str(&span.text);
             } else {
+                let style = mode.adapt(span.style);
                 // Writing to a String can't fail.
                 let _ = write!(
                     out,
                     "{}{}{}",
-                    span.style.render(),
+                    style.render(),
                     span.text,
-                    span.style.render_reset()
+                    style.render_reset()
                 );
             }
         }
@@ -572,5 +574,23 @@ mod tests {
         );
         assert_eq!(text.render(ColorMode::Off), "Take  6  now");
         assert_eq!(Text::new().render(ColorMode::TrueColor), "");
+    }
+
+    /// OUT-2a: in 256-color mode, the same codes, with each 24-bit color replaced by
+    /// its nearest 256-palette color.
+    #[test]
+    fn renders_256_colors() {
+        let badge = Style::new()
+            .bold()
+            .fg_color(Some(anstyle::RgbColor(255, 255, 255).into()))
+            .bg_color(Some(anstyle::RgbColor(0x00, 0x93, 0x3C).into()));
+        let mut text = Text::from("Take ");
+        text.push_span(Span::atomic(" 6 ", badge));
+        text.push(" now", Style::new().dimmed().italic());
+        assert_eq!(
+            text.render(ColorMode::Ansi256),
+            "Take \u{1b}[1m\u{1b}[38;5;231m\u{1b}[48;5;29m 6 \u{1b}[0m\
+             \u{1b}[2m\u{1b}[3m now\u{1b}[0m"
+        );
     }
 }

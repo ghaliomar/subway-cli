@@ -154,7 +154,7 @@ pub fn stderr(mode: ColorMode) -> AutoStream<std::io::Stderr> {
 fn choice(mode: ColorMode) -> ColorChoice {
     match mode {
         ColorMode::Off => ColorChoice::Never,
-        ColorMode::TrueColor => ColorChoice::Always,
+        ColorMode::Ansi256 | ColorMode::TrueColor => ColorChoice::Always,
     }
 }
 
