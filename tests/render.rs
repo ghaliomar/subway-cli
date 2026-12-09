@@ -14,6 +14,8 @@
 //! The clock is frozen at the newest feed header, as for the arrivals tests, and the
 //! scenarios are what the CLI would draw for the command lines they're named after.
 
+use std::sync::LazyLock;
+
 use jiff::{SignedDuration, Timestamp};
 use subway::alerts::{Alert, board_routes, disruptions, parse, relevant};
 use subway::arrivals::{Arrival, Filter, stale_minutes, upcoming};
@@ -30,8 +32,8 @@ const WIDTHS: [usize; 4] = [60, 80, 120, 160];
 /// The default window, 30 minutes.
 const WINDOW: u32 = 30;
 
-/// The fixture feeds by file name, in sorted order.
-fn feeds() -> Vec<(&'static str, FeedMessage)> {
+/// The fixture feeds by file name, in sorted order, parsed once.
+static FEEDS: LazyLock<Vec<(&str, FeedMessage)>> = LazyLock::new(|| {
     [
         ("gtfs-l.pb", &include_bytes!("fixtures/gtfs-l.pb")[..]),
         ("gtfs-nqrw.pb", &include_bytes!("fixtures/gtfs-nqrw.pb")[..]),
@@ -40,21 +42,29 @@ fn feeds() -> Vec<(&'static str, FeedMessage)> {
     .into_iter()
     .map(|(name, bytes)| (name, feeds::parse(bytes).unwrap()))
     .collect()
+});
+
+/// The fixture's service alerts, parsed once.
+static ALERTS: LazyLock<Vec<Alert>> =
+    LazyLock::new(|| parse(include_bytes!("fixtures/alerts.json")).unwrap());
+
+/// The fixture feeds, except those named in `except`.
+fn feeds(except: &[&str]) -> Vec<FeedMessage> {
+    FEEDS
+        .iter()
+        .filter(|(name, _)| !except.contains(name))
+        .map(|(_, feed)| feed.clone())
+        .collect()
 }
 
 /// "Now" for the fixtures: the newest feed header timestamp.
 fn snapshot_now() -> Timestamp {
-    let newest = feeds()
+    let newest = FEEDS
         .iter()
         .filter_map(|(_, feed)| feed.header.timestamp)
         .max()
         .unwrap();
     Timestamp::from_second(i64::try_from(newest).unwrap()).unwrap()
-}
-
-/// The fixture's service alerts.
-fn snapshot_alerts() -> Vec<Alert> {
-    parse(include_bytes!("fixtures/alerts.json")).unwrap()
 }
 
 /// What the CLI would show for a station: `subway <args> [-l <lines>] [-d <direction
@@ -138,18 +148,24 @@ impl Scenario {
         upcoming(feeds, &platforms, now, window, &filter)
     }
 
-    /// The board at `width`, from all the fixture feeds at the fixtures' "now".
-    fn draw(&self, width: usize) -> Vec<Text> {
-        let feeds: Vec<FeedMessage> = feeds().into_iter().map(|(_, feed)| feed).collect();
+    /// The board at each of `widths`, from all the fixture feeds and alerts at the
+    /// fixtures' "now".
+    fn draw_at(&self, widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
+        let feeds = feeds(&[]);
         let now = snapshot_now();
         let arrivals = self.arrivals(&feeds, now);
-        let alerts = snapshot_alerts();
         let station = self.station();
         let routes = board_routes(&self.lines, &station.routes, &arrivals);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
-        let relevant = relevant(&alerts, now, &routes, &stop_ids, self.parsed_direction());
+        let relevant = relevant(
+            ALERTS.iter(),
+            now,
+            &routes,
+            &stop_ids,
+            self.parsed_direction(),
+        );
         let hint = self.hint();
-        Board {
+        let board = Board {
             station,
             arrivals: &arrivals,
             now,
@@ -160,8 +176,13 @@ impl Scenario {
             failures: &[],
             alerts: self.alerts.then_some(&relevant),
             hint: &hint,
-        }
-        .draw(width)
+        };
+        widths.into_iter().map(|width| board.draw(width)).collect()
+    }
+
+    /// The board at `width`.
+    fn draw(&self, width: usize) -> Vec<Text> {
+        self.draw_at([width]).remove(0)
     }
 }
 
@@ -215,11 +236,7 @@ fn board_snapshots() {
 /// old, and both failures are listed under the trains.
 #[test]
 fn warnings_snapshots() {
-    let feeds: Vec<FeedMessage> = feeds()
-        .into_iter()
-        .filter(|(name, _)| *name != "gtfs-nqrw.pb")
-        .map(|(_, feed)| feed)
-        .collect();
+    let feeds = feeds(&["gtfs-nqrw.pb"]);
     let now = snapshot_now() + SignedDuration::from_secs(5 * 60 + 20);
     let scenario = Scenario::new("635", "union sq");
     let arrivals = scenario.arrivals(&feeds, now);
@@ -311,8 +328,7 @@ fn draw_list((title, groups): &AlertList, width: usize) -> Vec<Text> {
 /// color off, at each width.
 #[test]
 fn alert_list_snapshots() {
-    let alerts = snapshot_alerts();
-    for (name, list) in alert_lists(&alerts) {
+    for (name, list) in alert_lists(&ALERTS) {
         for width in WIDTHS {
             let text = plain(&draw_list(&list, width));
             insta::with_settings!({
