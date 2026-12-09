@@ -1,5 +1,6 @@
 # The subway-cli package, plus maintenance tools in xtask/ that are never published.
 [workspace]
+members = ["xtask"]
 
 [workspace.package]
 edition = "2024"
