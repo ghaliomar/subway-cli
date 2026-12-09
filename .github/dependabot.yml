@@ -1,0 +1,22 @@
+# Weekly update pull requests for Rust dependencies and GitHub Actions.
+# The cooldown waits a week after a release before proposing it: most
+# compromised or broken releases are caught and pulled within days.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # Compatible updates arrive as one pull request; major ones separately.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
