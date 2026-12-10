@@ -556,7 +556,7 @@ mod tests {
     /// The HTTP client, talking to a local server ([`serve`](http::serve)).
     mod http {
         use std::io::{BufRead as _, BufReader, Write as _};
-        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Instant;
 
@@ -761,10 +761,16 @@ mod tests {
         #[test]
         fn not_tls() {
             let address = serve(|mut stream| {
-                // Read the client's greeting, and answer in plain HTTP.
+                // Read some of the client's greeting, and answer in plain HTTP.
+                let _ = stream.set_read_timeout(Some(TEST_TIMEOUT));
                 let mut greeting = [0; 1024];
                 let _ = std::io::Read::read(&mut stream, &mut greeting);
                 let _ = stream.write_all(head("400 Bad Request", "").as_bytes());
+                // Then wait for the client to hang up. Closing with part of its
+                // greeting unread would reset the connection, and on Windows the
+                // client sees the reset before the answer.
+                let _ = stream.shutdown(Shutdown::Write);
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
             });
             let url = format!("https://{address}/feed");
             let result = fetch_bytes(&test_agent(TEST_TIMEOUT), &url, MAX_FEED_BYTES);
