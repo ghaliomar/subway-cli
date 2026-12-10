@@ -823,17 +823,59 @@ mod raw {
         language: Option<String>,
     }
 
-    /// An integer, written as a JSON number or a string of digits. Anything else, or a
-    /// fraction, counts as missing.
+    /// An integer, as Python's `int()` read it: a JSON integer, a float with nothing
+    /// after the point (`1000000000.0`) or a string of digits, with an optional sign
+    /// and surrounding whitespace. Values beyond the range of `i64` are clamped to it.
+    /// An empty string counts as missing (`None`), as it did in the Python version.
+    ///
+    /// Anything else (a fraction, a boolean, a string that isn't a number, an array)
+    /// fails, which makes the whole feed bad data (ALR-2), rather than counting as
+    /// missing: a garbled end time read as "open-ended" would keep an alert that has
+    /// ended on the board forever.
     struct Int(Option<i64>);
 
     impl<'de> Deserialize<'de> for Int {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            Ok(Int(match serde_json::Value::deserialize(deserializer)? {
-                serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|_| i64::MAX)),
-                serde_json::Value::String(s) => s.trim().parse().ok(),
+            use serde::de::Error as _;
+            use serde_json::Value;
+
+            let value = Value::deserialize(deserializer)?;
+            let int = match &value {
+                Value::Number(n) => n.as_i64().or_else(|| match n.as_u64() {
+                    Some(_) => Some(i64::MAX),
+                    None => n.as_f64().and_then(whole_number),
+                }),
+                Value::String(s) if s.is_empty() => return Ok(Int(None)),
+                Value::String(s) => digits(s),
                 _ => None,
-            }))
+            };
+            int.map(|n| Int(Some(n)))
+                .ok_or_else(|| D::Error::custom(format!("not an integer: {value}")))
+        }
+    }
+
+    /// `float` as an integer, clamped to the range of `i64`, if it has nothing after
+    /// the point.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a float without a fraction converts exactly, or saturates when out of range"
+    )]
+    fn whole_number(float: f64) -> Option<i64> {
+        (float.fract() == 0.0).then_some(float as i64)
+    }
+
+    /// The integer `text` writes in decimal digits, with an optional sign and
+    /// surrounding whitespace, clamped to the range of `i64`; `None` if it isn't one.
+    fn digits(text: &str) -> Option<i64> {
+        use std::num::IntErrorKind;
+
+        match text.trim().parse::<i64>() {
+            Ok(n) => Some(n),
+            Err(error) => match error.kind() {
+                IntErrorKind::PosOverflow => Some(i64::MAX),
+                IntErrorKind::NegOverflow => Some(i64::MIN),
+                _ => None,
+            },
         }
     }
 
@@ -1269,15 +1311,19 @@ mod tests {
     }
 
     /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
-    /// is open-ended; times may be written as strings.
+    /// is open-ended; times may be written as strings of digits, or as floats with
+    /// nothing after the point, as Python's `int()` read them. An empty string is
+    /// missing.
     #[test]
     fn parse_periods() {
         let alert = parse_one(&serde_json::json!({
             "active_period": [
                 {"end": 1_794_700_000},
                 {"start": 0, "end": 0},
-                {"start": "1794600000", "end": "1794700000"},
-                {"start": 1.5},
+                {"start": "1794600000", "end": " +1794700000\n"},
+                {"start": 1_794_600_000.0, "end": 1.7947e9},
+                {"start": "", "end": null},
+                {"start": -0.0},
             ],
         }));
         assert_eq!(
@@ -1286,9 +1332,81 @@ mod tests {
                 period(Timestamp::MIN, Some(at(1_794_700_000))),
                 period(Timestamp::MIN, None),
                 period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
                 period(Timestamp::MIN, None),
             ]
         );
+    }
+
+    /// ALR-2: times beyond what a timestamp can hold are clamped: a start long ago is
+    /// the beginning of time, and an end far off never comes, however they're written,
+    /// even beyond the range of a 64-bit integer.
+    #[test]
+    fn parse_out_of_range_times() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [
+                {"start": -99_999_999_999_999_999_i64, "end": 99_999_999_999_999_999_i64},
+                {"start": "-99999999999999999999", "end": "99999999999999999999"},
+                {"start": -1e300, "end": 1e300},
+                {"end": u64::MAX},
+            ],
+        }));
+        let forever = period(Timestamp::MIN, Some(Timestamp::MAX));
+        assert_eq!(alert.periods, [forever; 4]);
+        assert!(alert.active(now()));
+    }
+
+    /// ALR-2: the lead time and direction ID are read like times.
+    #[test]
+    fn parse_other_integers() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "6", "direction_id": 1.0},
+                {"route_id": "L", "direction_id": "0"},
+            ],
+            "transit_realtime.mercury_alert": { "display_before_active": 3600.0 },
+        }));
+        assert_eq!(alert.lead, HOUR);
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("6"), None, Some(Direction::South)),
+                scope(Some("L"), None, Some(Direction::North)),
+            ]
+        );
+        let alert = parse_one(&serde_json::json!({
+            "transit_realtime.mercury_alert": { "display_before_active": "3600" },
+        }));
+        assert_eq!(alert.lead, HOUR);
+    }
+
+    /// ALR-2: a time, lead time or direction ID that isn't an integer, such as a
+    /// fraction, a boolean or a word, makes the feed bad data rather than counting as
+    /// missing, which would make an end time open-ended.
+    #[test]
+    fn parse_bad_integers() {
+        for bad in [
+            serde_json::json!({"active_period": [{"start": 1.5}]}),
+            serde_json::json!({"active_period": [{"end": 1_794_700_000.5}]}),
+            serde_json::json!({"active_period": [{"end": true}]}),
+            serde_json::json!({"active_period": [{"end": false}]}),
+            serde_json::json!({"active_period": [{"end": "soon"}]}),
+            serde_json::json!({"active_period": [{"end": "1794700000.0"}]}),
+            serde_json::json!({"active_period": [{"end": " "}]}),
+            serde_json::json!({"active_period": [{"end": [1]}]}),
+            serde_json::json!({"active_period": [{"start": {}}]}),
+            serde_json::json!({"informed_entity": [{"direction_id": "north"}]}),
+            serde_json::json!({"informed_entity": [{"direction_id": 0.5}]}),
+            serde_json::json!({"transit_realtime.mercury_alert": {"display_before_active": "1h"}}),
+        ] {
+            let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": bad }] });
+            assert_eq!(
+                parse(feed.to_string().as_bytes()),
+                Err(FetchError::BadData),
+                "{bad}"
+            );
+        }
     }
 
     /// ALR-2, ARR-3: direction IDs 0 and 1 are north and south, anything else none;
