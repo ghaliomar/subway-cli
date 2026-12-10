@@ -91,6 +91,13 @@ impl Sandbox {
     fn config_path(&self) -> PathBuf {
         self.dir.path().join("subway").join("config.toml")
     }
+
+    /// Writes `contents` to this sandbox's config file.
+    fn write_config(&self, contents: &str) {
+        let path = self.config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+    }
 }
 
 /// Runs `subway` with `args` in a fresh sandbox.
@@ -359,19 +366,197 @@ fn stop_id() {
         .stdout(predicate::str::starts_with("Bedford Av "));
 }
 
-/// CFG-3, OUT-5: a broken config file says where, and exits 1, before anything else.
+/// A config file that isn't valid TOML, as a hand edit might leave it: its first
+/// table's header isn't closed.
+const MALFORMED: &str = "[favorites.home\nstation = \"L08\"\n";
+
+/// What's wrong with [`MALFORMED`] in `sandbox`, as `subway fav` reports it.
+fn malformed_error(sandbox: &Sandbox) -> String {
+    format!(
+        "{} isn't valid TOML at line 1, column 16: unclosed table, expected `]`",
+        sandbox.config_path().display()
+    )
+}
+
+/// The note that [`MALFORMED`] in `sandbox` is skipped.
+fn malformed_note(sandbox: &Sandbox) -> String {
+    format!("Note: {}. Skipping favorites.\n", malformed_error(sandbox))
+}
+
+/// CLI-9, CFG-3, OUT-5: with favorites skipped, a query that matches no station may
+/// have been meant as a favorite, so after the note about the config file, the error
+/// points back to it before suggesting a stop ID or a search. It still exits 1.
+#[test]
+fn unknown_station_with_malformed_config() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    let expected = format!(
+        "{}No station matches home. If it's a favorite, see the note above; otherwise try \
+         a\nstop ID, or `subway search <words>`.\n",
+        malformed_note(&sandbox)
+    );
+    for args in [&["home"][..], &["alerts", "home"]] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(expected.clone());
+    }
+}
+
+/// CFG-3, OUT-1, OUT-5: a broken config file doesn't stop a board or a station's
+/// alerts. They're shown on stdout as without a config file, exiting 0, after a note
+/// on stderr that says where the file is broken and that favorites are skipped.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn malformed_config() {
+    let clean = Sandbox::new();
     let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    for args in [
+        &["union", "sq"][..],
+        &["show", "union", "sq", "-l", "L", "--no-alerts"],
+        &["alerts", "union", "sq"],
+    ] {
+        let expected = text(&clean.run(args).success().stderr("").get_output().stdout);
+        assert!(!expected.is_empty(), "{args:?}");
+        sandbox
+            .run(args)
+            .success()
+            .stdout(expected)
+            .stderr(malformed_note(&sandbox));
+    }
+}
+
+/// CFG-3, OUT-5: `subway fav` still stops at a broken config file, exiting 1, rather
+/// than overwrite a file it couldn't read, or list favorites it can't see. The file
+/// is left as it was.
+#[test]
+fn fav_with_malformed_config() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    let expected = format!("{}\n", malformed_error(&sandbox));
+    for args in [
+        &["fav", "add", "work", "union", "sq"][..],
+        &["fav", "rm", "home"],
+        &["fav", "list"],
+    ] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(expected.clone());
+    }
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert_eq!(config, MALFORMED);
+}
+
+/// CFG-3: commands that don't look up a station don't read the config file, so a
+/// broken one goes unmentioned: `subway` alone shows the help, `subway alerts` without
+/// a station shows alerts for lines or everywhere, and `subway search` searches.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn malformed_config_unused() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    sandbox.run(&[]).code(2).stderr("");
+    for args in [
+        &["alerts"][..],
+        &["alerts", "-l", "L"],
+        &["search", "bedford"],
+    ] {
+        sandbox.run(args).success().stderr("");
+    }
+}
+
+/// CFG-3: a config file that can't be read doesn't stop a board or a station's alerts
+/// either, while `fav` stops at it. Here it's a directory, which no platform can read
+/// as a file. The reason comes from the system, so only the rest of the note is
+/// checked.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn unreadable_config() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.config_path()).unwrap();
+    let error = format!("couldn't read {}: ", sandbox.config_path().display());
+    for (args, title) in [
+        (&["bedford av"][..], "Bedford Av "),
+        (&["alerts", "bedford av"], "Alerts · Bedford Av\n"),
+    ] {
+        let assert = sandbox
+            .run(args)
+            .success()
+            .stdout(predicate::str::starts_with(title));
+        let stderr = text(&assert.get_output().stderr);
+        assert!(
+            stderr.starts_with(&format!("Note: {error}"))
+                && stderr.ends_with(". Skipping favorites.\n")
+                && stderr.lines().count() == 1,
+            "{args:?}: {stderr}"
+        );
+    }
+    for args in [&["fav", "add", "home", "bedford av"][..], &["fav", "list"]] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::starts_with(error.clone()));
+    }
+}
+
+/// CFG-3: a config file without permission to read it is skipped with the system's
+/// reason. Not checked when running as root, who can read it anyway.
+#[cfg(all(unix, feature = "test-hooks"))]
+#[test]
+fn config_without_permission() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[favorites.home]\nstation = \"L08\"\n");
     let path = sandbox.config_path();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "[favorites.home\nstation = \"L08\"\n").unwrap();
-    let expected = format!("{} isn't valid TOML at line 1", path.display());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let error = format!(
+        "couldn't read {}: Permission denied (os error 13)",
+        path.display()
+    );
+    for args in [&["union", "sq"][..], &["alerts", "union", "sq"]] {
+        sandbox
+            .run(args)
+            .success()
+            .stdout(predicate::str::is_empty().not())
+            .stderr(format!("Note: {error}. Skipping favorites.\n"));
+    }
     sandbox
-        .run(&["union", "sq"])
+        .run(&["fav", "rm", "home"])
         .code(1)
         .stdout("")
-        .stderr(contains(expected));
+        .stderr(format!("{error}\n"));
+}
+
+/// CFG-1, CFG-3: with nowhere to look for a config file, a board is shown without
+/// favorites, after a note, and `fav` stops. Only on Windows, where that's `APPDATA`
+/// being unset: elsewhere the home directory is also looked up in the system's user
+/// database, which would find the real one.
+#[cfg(all(windows, feature = "test-hooks"))]
+#[test]
+fn no_config_directory() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.env_remove("APPDATA");
+        Command::from_std(command).assert()
+    };
+    run(&["bedford av"])
+        .success()
+        .stdout(predicate::str::starts_with("Bedford Av "))
+        .stderr("Note: can't find a config directory: set APPDATA. Skipping favorites.\n");
+    run(&["fav", "list"])
+        .code(1)
+        .stdout("")
+        .stderr("can't find a config directory: set APPDATA\n");
 }
 
 /// CLI-15: search lists matching stations with their stop IDs.
@@ -1172,6 +1357,23 @@ fn watch_survives_an_outage() {
     let (output, stderr) = watching.kill();
     assert_eq!(stderr, "");
     assert_eq!(output, format!("{board}\n{board}{warning}"));
+}
+
+/// BRD-11, CFG-3: in watch mode, the note about a broken config file comes once, not
+/// with every board, and the boards are as without a config file. The process is
+/// killed once two boards are read, which works the same everywhere.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn watch_with_malformed_config() {
+    let sandbox = Sandbox::new();
+    let once = Sandbox::new().run(&["bedford av"]).success();
+    let board = text(&once.get_output().stdout);
+    sandbox.write_config(MALFORMED);
+    let mut watching = Watching::start(&sandbox, &["bedford av", "--watch", "--interval", "10"]);
+    watching.wait_for(2 * board.len() + 1, "\n");
+    let (output, stderr) = watching.kill();
+    assert_eq!(output, format!("{board}\n{board}"));
+    assert_eq!(stderr, malformed_note(&sandbox));
 }
 
 /// CLI-7: `completions` prints a script for each shell it knows.

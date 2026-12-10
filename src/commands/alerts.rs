@@ -11,7 +11,7 @@
 //!   work and station changes elsewhere on them.
 //! - With neither, the disruptions under way across the system now.
 
-use super::target::{load_favorites, resolve_target};
+use super::target::find_target;
 use super::{CliError, Output, source};
 use crate::alerts::{Alert, disruptions, relevant};
 use crate::cli::AlertsArgs;
@@ -22,12 +22,13 @@ use crate::render::alert_list;
 ///
 /// # Errors
 ///
-/// For a station: [`CliError::Config`] if the favorites can't be read, and the
-/// station errors of [`resolve_target`]. Then [`CliError::AlertsUnavailable`] if the
-/// alerts can't be loaded (CLI-14), and [`CliError::Output`].
+/// For a station, the station errors of [`find_target`]; a config file that can't be
+/// read isn't an error, but a note on stderr (CFG-3). Then
+/// [`CliError::AlertsUnavailable`] if the alerts can't be loaded (CLI-14), and
+/// [`CliError::Output`].
 pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     let target = match args.query() {
-        Some(query) => Some(resolve_target(&query, &args.filters, &load_favorites()?)?),
+        Some(query) => Some(find_target(&query, &args.filters, &mut output.stderr)?),
         None => None,
     };
     let alerts = source::service_alerts().map_err(CliError::AlertsUnavailable)?;

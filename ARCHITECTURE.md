@@ -307,8 +307,12 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
 station is skipped, an unknown direction means both, and only a file that isn't TOML
-at all is an error, which says where the problem is. Writing produces the same layout
-the Python version wrote, byte for byte.
+at all is an error, which says where the problem is. Only `subway fav` stops at that
+error (or at a file it can't read), since it would otherwise overwrite the file.
+Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
+without favorites (`commands::target::find_target`), so a broken file never keeps
+anyone from a board. Writing produces the same layout the Python version wrote, byte
+for byte.
 
 ### Colors: the 256-color fallback and the badge table
 

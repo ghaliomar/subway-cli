@@ -71,7 +71,9 @@ const FILES: &[(&str, &str)] = &[
          [favorites.<name>] table per favorite: station (a stop ID or a station name), \
          name (for people to read), lines (a list) and direction (N or S, or any word \
          -d accepts; leave it out for both). subway fav add and subway fav rm rewrite \
-         the file, dropping any comments.",
+         the file, dropping any comments. If the file can't be read or isn't valid \
+         TOML, showing a station's trains or alerts goes on without favorites, after a \
+         note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
@@ -84,8 +86,8 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     ("0", "Success, including stopping --watch with Ctrl-C."),
     (
         "1",
-        "No station matched, the MTA's feeds couldn't be reached, the config file \
-         couldn't be read or written, or a favorite's name is taken by a command.",
+        "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
+         read or write the config file, or a favorite's name is taken by a command.",
     ),
     (
         "2",

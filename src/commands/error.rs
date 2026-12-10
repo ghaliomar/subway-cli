@@ -38,6 +38,10 @@ pub enum CliError {
         /// The favorite whose saved station `query` is, if it's one: its station may
         /// have been renamed or removed since it was saved, or mistyped in the file.
         favorite: Option<String>,
+        /// Whether favorites were skipped because the config file couldn't be read
+        /// (CFG-3), so `query` may have been meant as one: the note about the file
+        /// then comes just before this error.
+        favorites_skipped: bool,
     },
     /// Several stations match what was typed about equally well (CLI-10).
     AmbiguousStation {
@@ -62,7 +66,9 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
-    /// The config file couldn't be found, read, written or parsed (CFG-3).
+    /// The config file couldn't be found, read, written or parsed (CFG-3). Only
+    /// `subway fav` fails with it: `show` and `alerts` go on without favorites, after
+    /// a note with the same message.
     Config(ConfigError),
     /// None of the MTA's trip feeds could be loaded, so there's no board to show
     /// (ARR-2). Each feed that failed comes with why, so the message can say what
@@ -108,12 +114,22 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
-            CliError::NoStation { query, favorite } => {
+            CliError::NoStation {
+                query,
+                favorite,
+                favorites_skipped,
+            } => {
                 let mut message = line(&[("No station matches ", plain), (query, bold)]);
                 if let Some(favorite) = favorite {
                     message.push(format!(" (favorite `{favorite}`)"), plain);
                 }
-                message.push(". Try a stop ID, or `subway search <words>`.", plain);
+                let suggestion = if *favorites_skipped {
+                    ". If it's a favorite, see the note above; otherwise try a stop ID, or \
+                     `subway search <words>`."
+                } else {
+                    ". Try a stop ID, or `subway search <words>`."
+                };
+                message.push(suggestion, plain);
                 vec![message]
             }
             CliError::AmbiguousStation { query, stations } => {
@@ -299,6 +315,7 @@ mod tests {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
             favorite: None,
+            favorites_skipped: false,
         };
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
@@ -313,12 +330,30 @@ mod tests {
         let error = CliError::NoStation {
             query: "Z99".to_owned(),
             favorite: Some("gone".to_owned()),
+            favorites_skipped: false,
         };
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
             reported(&error),
             "No station matches Z99 (favorite `gone`). Try a stop ID, or `subway search\n\
              <words>`.\n"
+        );
+    }
+
+    /// CLI-9, CFG-3, OUT-5: with favorites skipped, no match points to the note about
+    /// the config file in case a favorite was meant, then to a stop ID or a search.
+    #[test]
+    fn no_station_without_favorites() {
+        let error = CliError::NoStation {
+            query: "home".to_owned(),
+            favorite: None,
+            favorites_skipped: true,
+        };
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "No station matches home. If it's a favorite, see the note above; otherwise try a\n\
+             stop ID, or `subway search <words>`.\n"
         );
     }
 
@@ -348,6 +383,7 @@ mod tests {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
             favorite: None,
+            favorites_skipped: false,
         };
         let lines = error.message();
         assert_eq!(
