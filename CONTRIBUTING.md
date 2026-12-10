@@ -1,0 +1,247 @@
+# Contributing
+
+Thanks for your interest in `subway`. This page covers setting up, running the
+checks, working with the tests and their fixtures, and how commits and pull requests
+are put together. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the code is
+organized and why.
+
+To report a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).
+
+## Setup
+
+You need:
+
+- **Rust**, at least the version in `rust-version` in [Cargo.toml](Cargo.toml)
+  (currently 1.100). With [rustup](https://rustup.rs/), the latest stable is fine.
+- **A C compiler.** The TLS library (aws-lc-rs) builds some C code. That means Xcode's
+  command-line tools on macOS (`xcode-select --install`), `gcc` or `clang` on Linux
+  (`build-essential` on Debian and Ubuntu, `gcc musl-dev` on Alpine), and the MSVC
+  Build Tools on Windows. Nothing else: no CMake, NASM or `protoc`.
+
+Then:
+
+```sh
+git clone https://github.com/ghaliomar/subway-cli
+cd subway-cli
+cargo run -- union sq
+```
+
+For the checks below you also need two cargo tools:
+
+```sh
+cargo install --locked cargo-deny cargo-insta
+```
+
+## Checks
+
+CI runs these on every pull request, and all of them must pass before anything is
+merged. Run them before you push:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+cargo deny --all-features --workspace check
+```
+
+CI runs the tests on Linux, macOS and Windows, and once more with the minimum Rust
+version (`cargo +1.100 test --workspace --all-features --locked`, with the version
+read from `rust-version`). A final job, `CI passed`, succeeds only if every other job
+did; it's the check branch protection requires.
+
+A few things the checks enforce that are worth knowing up front:
+
+- **Everything is documented**, private items included (`missing_docs` and Clippy's
+  `missing_docs_in_private_items`). Doc comments explain why, not what. Write module
+  docs for a Rust developer who doesn't know the subway, and link items with rustdoc
+  links (`` [`Complex`] ``) so `cargo doc` catches broken ones.
+- **Clippy's `pedantic` lints** are on, and **unsafe code is forbidden**.
+- **`cargo deny`** checks dependencies for security advisories, licenses compatible
+  with MIT, and duplicate versions. A new dependency needs a good reason; say why in
+  its commit.
+
+CI runs on pull requests from outside contributors only after the maintainer
+approves the run, so expect a short wait before the first one.
+
+### Rule IDs in comments
+
+Some doc comments and tests cite rule IDs such as `ARR-4` or `STN-6`. They point to
+the maintainer's checklist of the tool's behavior, which isn't published. Every
+citation also says the rule in words, so you never need the checklist to follow the
+code. You don't need to add IDs to your own changes.
+
+## Tests
+
+Tests never touch the network. The core modules take their data and the current time
+as arguments, so most tests just call them with saved data.
+
+| Kind | Where |
+|---|---|
+| Unit tests | `#[cfg(test)] mod tests` at the bottom of each module |
+| Doc tests | `///` examples on small functions; they're documentation too |
+| Integration tests | `tests/*.rs`, running saved feeds through arrivals, alerts and rendering |
+| Snapshot tests | `tests/render.rs`, with [`insta`](https://insta.rs/) |
+| Command-line tests | `tests/cli.rs`, running the real `subway` binary |
+
+### Fixtures
+
+`tests/fixtures/` holds saved copies of the MTA's real feeds: three trip feeds
+(`gtfs.pb`, `gtfs-l.pb`, `gtfs-nqrw.pb`) and the alerts feed (`alerts.json`). Tests
+freeze the clock at the newest feed's timestamp, so every train in them is still to
+come. Fixtures are compared byte for byte, and `.gitattributes` keeps Git from
+changing their line endings.
+
+The maintainer refreshes these files. A refresh changes many snapshots and the parity
+fixtures below, so it's a deliberate change of its own.
+
+### Snapshots
+
+`tests/render.rs` draws the fixture boards and alert lists at several widths and
+compares them with the snapshots in `tests/snapshots/`. When a change alters the
+output on purpose, the test fails and `insta` saves the new output next to the old.
+Review it with:
+
+```sh
+cargo insta review
+```
+
+Accept what's right, and commit the updated snapshots in the same commit as the change
+that caused them.
+
+### Test hooks for the command-line tests
+
+`tests/cli.rs` runs the real binary, which would normally fetch live data. Built with
+the `test-hooks` Cargo feature, the binary reads two environment variables:
+
+- `SUBWAY_FIXTURES=<dir>`: read the trip feeds from `<dir>/<feed>.pb` and the alerts
+  from `<dir>/alerts.json` instead of the network. A feed without a file is left out.
+  To make a source fail, a test changes its file: a file that doesn't parse fails as
+  `bad data`, and a missing `alerts.json` fails as `no connection`.
+- `SUBWAY_NOW=<unix seconds>`: freeze the clock.
+
+`--all-features`, as in the commands above, turns the feature on. Without it, the tests
+that need it are skipped, and the rest still pass offline. The feature is for tests
+only: an optimized build with it fails to compile, so it can't reach a release. You
+can use it by hand too:
+
+```sh
+SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 \
+  cargo run --features test-hooks -- union sq
+```
+
+The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
+`APPDATA` on Windows) at a temporary directory, so they never touch your favorites.
+
+### Parity fixtures
+
+`subway` is a rewrite of an earlier Python implementation, and several tests check
+that it still behaves the same. Their expected results were recorded from the Python
+implementation, on the same saved feeds:
+
+- `tests/fixtures/stations-parity.tsv`: search and resolve results for about 1,200
+  queries (`tests/stations_parity.rs`)
+- `tests/fixtures/arrivals-parity.tsv`: arrivals at several stations
+  (`tests/arrivals_parity.rs`)
+- `tests/fixtures/alerts-parity.tsv`: how each alert is parsed, classified and grouped
+  (`tests/alerts_parity.rs`)
+- `tests/fixtures/config/`: config files as the Python implementation wrote them
+  (`tests/config_parity.rs`)
+- `tests/fixtures/python-render/` and `tests/fixtures/python-cli/`: boards, alert lists
+  and command output (`tests/render.rs`, `tests/cli_parity.rs`)
+
+The maintainer refreshes them; don't edit them by hand. If a parity test fails, your
+change alters behavior the two implementations shared. If that's what you meant, say
+so in the pull request, and the maintainer will decide how to update the fixture or
+the test.
+
+## Bundled data
+
+The binary carries three tables in `data/`:
+
+- `stations.csv`: the MTA's "Subway Stations" dataset, one row per platform. It's
+  updated by hand when the MTA changes it.
+- `headsigns.tsv` and `stops.tsv`: where each trip shape is going, and every stop's
+  name, built from the MTA's static GTFS schedule.
+
+To regenerate the last two from the MTA's current schedule:
+
+```sh
+cargo xtask refresh-data
+```
+
+It downloads the MTA's regular subway GTFS, rewrites both files, and prints a summary
+of what changed. `--from <zip>` reads a GTFS zip you already have instead. The files
+are sorted, so the diff is readable: review it, run the tests (snapshots and parity
+results may change where headsigns did), and commit it like any other change. Don't
+edit these files by hand.
+
+`cargo xtask --help` lists the maintenance commands.
+
+## Minimum Rust version
+
+The minimum supported Rust version is a **recent stable** release, set in
+`rust-version` in `Cargo.toml`. It's raised whenever a newer release has something
+worth using, with a note in CHANGELOG.md. The MSRV job in CI tests with exactly that
+version, so the number stays honest. You can use anything the current minimum supports.
+If your change needs a newer release, raise `rust-version` in the same pull request,
+with a CHANGELOG note, and say why.
+
+## Commits
+
+Small, focused commits make the history easy to review, bisect and revert.
+
+- **One logical change per commit**: something you can describe in one sentence
+  without "and". If the summary needs "and", split the commit. "Add station name
+  normalization" is good; "Implement stations module" is too big.
+- **Every commit builds and passes all the checks above.** Don't commit broken work
+  to fix in the next commit. This keeps `git bisect` useful and lets any commit be
+  reverted on its own.
+- **Tests and docs go with the code**: tests in the same commit as the code they
+  test, docs for an item in the same commit as the item.
+- **Keep kinds of change apart:**
+  - refactoring (no change in behavior) separate from changes in behavior;
+  - formatting-only changes and renames in their own commits;
+  - a new dependency with the first code that uses it, or on its own if the change is
+    large, such as a lockfile refresh;
+  - snapshot updates in the commit that caused them, never as a catch-all "update
+    snapshots".
+- **Messages:**
+  - a summary line in the imperative mood ("Add", "Fix", not "Added"), at most about
+    60 characters, with no trailing period;
+  - a blank line, then a body that explains **why**, and anything that isn't obvious.
+    The diff shows what changed.
+- **Before committing,** run `cargo fmt`, Clippy and the tests, and read the staged
+  diff (`git diff --cached`) to check that nothing unrelated slipped in.
+- **Fix mistakes in the commit that made them, before you push.** If you find a
+  mistake in an earlier commit on your branch, commit the fix with
+  `git commit --fixup <commit>`, then fold it in with
+  `git rebase --autosquash origin/main` before pushing (Git 2.44 or later does this
+  without an interactive rebase). Check that each rewritten commit still passes the
+  checks.
+- **Once a pull request is open, don't rewrite its history.** Changes after review
+  starts go in new commits, so reviewers can see what changed since they last looked.
+
+## Pull requests
+
+- Work on a branch. Pull requests are the only way into `main`, which is protected.
+- A pull request is one coherent step. It can, and usually should, contain several
+  small commits.
+- Update the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for anything a user
+  would notice. It follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+  and becomes the release notes.
+- Pull requests are merged with a **merge commit or a rebase, never squashed**, so the
+  small commits survive in `main`'s history. (Squash merging is turned off.)
+- The `CI passed` check must be green before a merge.
+
+## Releases
+
+Releases are automated. Pushing a version tag such as `v0.1.0` on a commit that's on
+`main` starts the release workflow, which runs CI again and then builds and publishes
+the release. Merging to `main` never publishes anything by itself. The release
+workflow is still being set up; this section will describe it in full once it lands.
+
+Versions follow [Semantic Versioning](https://semver.org/). Until 1.0, minor versions
+may change the command line. The command line, the config file format and the exit
+codes are the public interface; the Rust library inside the crate isn't, and can change
+in any release.
