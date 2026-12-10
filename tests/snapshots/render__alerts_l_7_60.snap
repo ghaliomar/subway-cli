@@ -1,0 +1,47 @@
+---
+source: tests/render.rs
+description: subway alerts l 7 at 60 columns
+---
+Alerts · 7
+
+Line-wide
+⚠ Delays     7  trains are running with delays in both
+            directions after we moved a train that had its
+            brakes activated at Court Sq.
+
+Planned work and station changes
+• Planned   In Queens, no  7  at Flushing-Main St
+            Nov 14 - 15, Sat 3:45 AM to Sun 10:00 PM
+             7  runs between 34 St-Hudson Yards and
+            Mets-Willets Point, the last stop.
+            Free T321 shuttle buses run between Mets-Willets
+            Point and Flushing-Main St.
+            Transfer between the  7  and at Mets-Willets
+            Point.
+            Note:  7  service operates every 8 minutes, days
+            and evenings.
+            What's happening?
+            We're replacing tracks
+            This service change affects one or more ADA
+            accessible stations and these travel
+            alternatives may not be fully accessible. Please
+            contact 511 to plan your trip.
+
+• Planned   In Queens, Flushing-bound  7  skips 52 St and 69
+            St All trains at Woodside-61 St board from the
+            Manhattan-bound platform
+            Through Spring 2027
+            Use nearby 46 St-Bliss St, Woodside-61 St or 74
+            St-Broadway stations.
+            Additional travel alternatives:
+            For service to these stations, take the  7  to
+            Woodside-61 St or 74 St-Broadway and transfer to
+            a Manhattan-bound  7 .
+            For service from these stations, take the  7  to
+            Woodside-61 St or 46 St-Bliss St and transfer to
+            a Flushing-bound  7 .
+            Note: There will be temporary platforms on the
+            Flushing-bound side at 33 St-Rawson St, 40
+            St-Lowery St and 46 St-Bliss St
+            What's happening?
+            We're making structural improvements

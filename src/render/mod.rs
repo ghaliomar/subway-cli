@@ -9,13 +9,17 @@
 //! Routes are drawn as [badges](badge) in their official colors, and alert text is
 //! [wrapped](wrap()) to the terminal's width without ever splitting a badge.
 
+mod alerts;
 mod badge;
+mod board;
 mod color;
 mod styled;
 mod wrap;
 
+pub use alerts::{BOARD_ALERT_LINES, alert_details, alert_line, alert_list};
 pub use anstyle::Style;
 pub use badge::{badge, is_known_route, route_text};
+pub use board::{Board, SIDE_BY_SIDE_WIDTH};
 pub use color::ColorMode;
 pub use styled::{Span, Text, display_width};
 pub use wrap::{hang, wrap, wrap_hanging};

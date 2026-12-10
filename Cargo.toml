@@ -68,6 +68,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 workspace = true
 
 [dev-dependencies]
+insta = "1.49.0"
 tempfile = "3.27.0"
 
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
