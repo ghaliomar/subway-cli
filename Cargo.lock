@@ -1525,6 +1525,7 @@ dependencies = [
  "jiff",
  "roff",
  "rustls",
+ "serde_json",
  "subway-cli",
  "tempfile",
  "ureq",

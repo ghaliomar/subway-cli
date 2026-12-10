@@ -7,6 +7,7 @@
 
 mod completions;
 mod http;
+mod live_check;
 mod man;
 mod refresh_data;
 
@@ -33,6 +34,19 @@ enum Command {
         /// Read this GTFS zip instead of downloading the current one.
         #[arg(long, value_name = "ZIP")]
         from: Option<PathBuf>,
+    },
+
+    /// Check the MTA's live feeds and current data against what subway expects.
+    ///
+    /// Fetches the eight trip feeds and the alerts feed, and checks that they parse,
+    /// that busy stations have trains due, and that the alert fields subway reads are
+    /// there. Then compares the bundled data/ tables with the MTA's current files,
+    /// writing nothing. Exits non-zero if anything failed or is out of date. A weekly
+    /// workflow runs it.
+    LiveCheck {
+        /// Also write the report, in Markdown, to this file.
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
     },
 
     /// Write shell completion scripts for subway into a directory.
@@ -66,6 +80,7 @@ fn main() -> anyhow::Result<()> {
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
         Command::RefreshData { from } => refresh_data::run(from.as_deref()),
+        Command::LiveCheck { report } => live_check::run(report.as_deref()),
         Command::Completions { out_dir } => completions::run(&out_dir).map(drop),
         Command::Man { out_dir } => man::run(&out_dir).map(drop),
     }

@@ -176,6 +176,17 @@ are sorted, so the diff is readable: review it, run the tests (snapshots and par
 results may change where headsigns did), and commit it like any other change. Don't
 edit these files by hand.
 
+To find out whether the MTA has changed anything `subway` relies on:
+
+```sh
+cargo xtask live-check
+```
+
+It fetches the MTA's live feeds and checks that they parse, that busy stations have
+trains due and that the alert fields `subway` reads are there. Then it compares all
+three tables in `data/` with the MTA's current files, without changing anything, and
+says what differs. It exits with an error if any check fails or finds a difference.
+
 `cargo xtask --help` lists the maintenance commands.
 
 ## Minimum Rust version
