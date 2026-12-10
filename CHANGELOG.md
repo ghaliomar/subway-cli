@@ -11,6 +11,13 @@ versions may change the command-line interface.
 
 - `subway --version` and `subway --help`. The rest of the tool is being ported
   from an earlier Python version.
+- `subway <station>`, short for `subway show <station>`, shows the next trains
+  at a station in each direction, headed with what the platform signs say, and
+  the service alerts that affect them. `-l` and `-d` narrow it to some lines
+  and one direction, `--window` sets how many minutes ahead to look, and
+  `--no-alerts` leaves the alerts out. A favorite's name works in place of a
+  station. If some of the MTA's feeds can't be loaded, the board says which and
+  shows the rest.
 - `subway search <words>` lists the stations that match, with their stop IDs,
   lines and boroughs. Words can be abbreviated or a little misspelled.
 - `subway fav add <name> <station> [-l lines] [-d direction]` saves a station

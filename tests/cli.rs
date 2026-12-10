@@ -3,8 +3,14 @@
 //!
 //! Every run gets its own empty config directory, so tests never see or change the
 //! real favorites, and runs without colors at 80 columns, so output is predictable.
+//!
+//! Commands that show trains or alerts need the binary built with the `test-hooks`
+//! feature, as `cargo test --all-features` does: the runs read the saved feeds and
+//! alerts in `tests/fixtures/` instead of the network, with the clock frozen at the
+//! newest feed's timestamp (`SUBWAY_FIXTURES`, `SUBWAY_NOW`). Without the feature,
+//! those tests are left out, since they would need the network.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 use assert_cmd::assert::Assert;
@@ -12,31 +18,73 @@ use predicates::prelude::*;
 use predicates::str::contains;
 use tempfile::TempDir;
 
+/// The saved feeds and alerts.
+fn fixtures() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+}
+
+/// "Now" for the saved feeds, in Unix seconds: the newest feed's timestamp, as in the
+/// Python version's tests, so their trains are still to come.
+fn snapshot_now() -> u64 {
+    ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"]
+        .iter()
+        .map(|name| {
+            let bytes = std::fs::read(fixtures().join(name)).unwrap();
+            subway::feeds::parse(&bytes)
+                .unwrap()
+                .header
+                .timestamp
+                .unwrap()
+        })
+        .max()
+        .unwrap()
+}
+
 /// A config directory of its own, and a way to run `subway` with it.
 struct Sandbox {
     /// Stands for both `XDG_CONFIG_HOME` and Windows's `APPDATA`.
     dir: TempDir,
+    /// Where the feeds and alerts come from.
+    fixtures: PathBuf,
 }
 
 impl Sandbox {
-    /// A sandbox with no config file yet.
+    /// A sandbox with no config file yet, and the saved feeds and alerts.
     fn new() -> Self {
         Sandbox {
             dir: tempfile::tempdir().unwrap(),
+            fixtures: fixtures().to_owned(),
         }
     }
 
-    /// Runs `subway` with `args`, using this sandbox's config directory, without
-    /// colors, at 80 columns.
+    /// The same, with feeds and alerts from `dir` instead.
+    #[cfg(feature = "test-hooks")]
+    fn with_fixtures(dir: &Path) -> Self {
+        Sandbox {
+            fixtures: dir.to_owned(),
+            ..Sandbox::new()
+        }
+    }
+
+    /// Runs `subway` with `args`, using this sandbox's config directory, feeds and
+    /// alerts, without colors, at 80 columns.
     fn run(&self, args: &[&str]) -> Assert {
-        Command::new(env!("CARGO_BIN_EXE_subway"))
+        self.command(args).assert()
+    }
+
+    /// The command [`run`](Sandbox::run) runs.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_subway"));
+        command
             .args(args)
             .env("XDG_CONFIG_HOME", self.dir.path())
             .env("APPDATA", self.dir.path())
+            .env("SUBWAY_FIXTURES", &self.fixtures)
+            .env("SUBWAY_NOW", snapshot_now().to_string())
             .env("NO_COLOR", "1")
             .env("COLUMNS", "80")
-            .env_remove("COLORTERM")
-            .assert()
+            .env_remove("COLORTERM");
+        command
     }
 
     /// Where the config file goes in this sandbox.
@@ -99,35 +147,41 @@ fn version() {
     }
 }
 
-/// CLI-2: anything that isn't a command or a top-level flag goes to `show`, options
-/// included.
+/// Checks that `routed` and `explicit` give the same exit code and output.
+fn same_runs(sandbox: &Sandbox, routed: &[&str], explicit: &[&str]) {
+    let routed = sandbox.run(routed).get_output().clone();
+    let explicit = sandbox.run(explicit).get_output().clone();
+    assert_eq!(routed.status, explicit.status, "{routed:?}");
+    assert_eq!(text(&routed.stdout), text(&explicit.stdout));
+    assert_eq!(text(&routed.stderr), text(&explicit.stderr));
+}
+
+/// CLI-2: anything that isn't a command or a top-level flag goes to `show`, as the
+/// station errors show.
 #[test]
 fn show_is_the_default_command() {
     let sandbox = Sandbox::new();
-    for (routed, explicit) in [
-        (&["union", "sq"][..], &["show", "union", "sq"][..]),
-        (
-            &["-l", "L", "bedford", "av"],
-            &["show", "-l", "L", "bedford", "av"],
-        ),
-        (&["xyzzy"], &["show", "xyzzy"]),
-        (&["86", "st"], &["show", "86", "st"]),
-    ] {
-        let routed = sandbox.run(routed).get_output().clone();
-        let explicit = sandbox.run(explicit).get_output().clone();
-        assert_eq!(routed.status, explicit.status, "{routed:?}");
-        assert_eq!(text(&routed.stdout), text(&explicit.stdout));
-        assert_eq!(text(&routed.stderr), text(&explicit.stderr));
-    }
+    same_runs(&sandbox, &["xyzzy"], &["show", "xyzzy"]);
+    same_runs(&sandbox, &["86", "st"], &["show", "86", "st"]);
 }
 
-/// What `show` says once it has resolved its station: it can't do more yet.
-// TODO(M6 part 2): check the board instead.
-const SHOW_NOT_DONE: &str = "`subway show` isn't implemented yet.\n";
+/// CLI-2: anything that isn't a command or a top-level flag goes to `show`, options
+/// included, as the boards show.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn show_is_the_default_command_for_boards() {
+    let sandbox = Sandbox::new();
+    same_runs(&sandbox, &["union", "sq"], &["show", "union", "sq"]);
+    same_runs(
+        &sandbox,
+        &["-l", "L", "bedford", "av"],
+        &["show", "-l", "L", "bedford", "av"],
+    );
+}
 
-/// CLI-4, CLI-8: station words need no quotes. The resolution part of
-/// `test_station_without_quotes`: the station is found, so `show` gets as far as it
-/// can.
+/// CLI-4, CLI-8, CLI-11, BRD-3: station words need no quotes, and the board has both
+/// directions. Ported from `test_station_without_quotes`.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn station_without_quotes() {
     for args in [
@@ -135,17 +189,33 @@ fn station_without_quotes() {
         &["union sq"],
         &["show", "union", "sq"],
     ] {
-        subway(args).code(1).stdout("").stderr(SHOW_NOT_DONE);
+        let assert = subway(args).success().stderr("");
+        let board = text(&assert.get_output().stdout);
+        assert!(board.starts_with("14 St-Union Sq "), "{board}");
+        assert!(board.contains('↑') && board.contains('↓'), "{board}");
     }
 }
 
-/// CLI-5, CLI-6, CLI-8: lines and a direction are accepted after the station. The
-/// argument part of `test_direction_and_line_filters`.
+/// CLI-5, CLI-6, BRD-1, BRD-2, BRD-3: lines and a direction after the station narrow
+/// the board to those lines' platforms in that direction. Ported from
+/// `test_direction_and_line_filters`.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn direction_and_line_filters() {
-    subway(&["union sq", "-l", "L", "-d", "down"])
-        .code(1)
-        .stderr(SHOW_NOT_DONE);
+    let assert = subway(&["union sq", "-l", "L", "-d", "down"])
+        .success()
+        .stderr("");
+    let board = text(&assert.get_output().stdout);
+    assert!(board.contains("↓ Brooklyn\n"), "{board}");
+    assert!(!board.contains('↑'), "{board}");
+
+    let expected = "\
+14 St-Union Sq   4   5   6                                      updated 11:23:55
+↑ Uptown & The Bronx
+   4   Woodlawn            now   7  15  25
+   6   Pelham Bay Park     now   9  17  25
+   5   Eastchester-Dyre Av  18
+";
     subway(&[
         "-l",
         "4,5",
@@ -157,8 +227,21 @@ fn direction_and_line_filters() {
         "sq",
         "--no-alerts",
     ])
-    .code(1)
-    .stderr(SHOW_NOT_DONE);
+    .success()
+    .stdout(expected)
+    .stderr("");
+}
+
+/// CLI-11, BRD-5: the window bounds the trains shown, and a section without any says
+/// so.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn window() {
+    let assert = subway(&["bedford av", "--window", "1", "--no-alerts"])
+        .success()
+        .stderr("");
+    let board = text(&assert.get_output().stdout);
+    assert!(board.contains("  No trains in the next 1 min\n"), "{board}");
 }
 
 /// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to
@@ -192,10 +275,15 @@ fn unknown_station() {
 }
 
 /// CLI-8: a stop ID names its station exactly, in any case.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn stop_id() {
-    subway(&["626"]).code(1).stderr(SHOW_NOT_DONE);
-    subway(&["l08"]).code(1).stderr(SHOW_NOT_DONE);
+    subway(&["626"])
+        .success()
+        .stdout(predicate::str::starts_with("86 St "));
+    subway(&["l08"])
+        .success()
+        .stdout(predicate::str::starts_with("Bedford Av "));
 }
 
 /// CFG-3, OUT-5: a broken config file says where, and exits 1, before anything else.
@@ -440,8 +528,9 @@ gym   bedford av  all    ↑ Northbound
     sandbox.run(&["fav", "list"]).success().stdout(expected);
 }
 
-/// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite. Ported
-/// from `test_favorites_flow`, except for the boards, which `show` can't draw yet.
+/// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
+/// lines apply unless `-l` gives others. Ported from `test_favorites_flow`.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn favorites_flow() {
     let sandbox = Sandbox::new();
@@ -449,13 +538,16 @@ fn favorites_flow() {
     sandbox
         .run(&["fav", "add", "home", "union", "sq", "-l", "L"])
         .success();
-    // TODO(M6 part 2): check that the board leaves out the 4 train (Woodlawn), and
-    // shows it with `-l 4`.
-    sandbox.run(&["home"]).code(1).stderr(SHOW_NOT_DONE);
+    // The 4 goes to Woodlawn: not one of the favorite's lines.
+    sandbox.run(&["home"]).success().stdout(
+        predicate::str::starts_with("14 St-Union Sq")
+            .and(contains("Canarsie-Rockaway Pkwy"))
+            .and(contains("Woodlawn").not()),
+    );
     sandbox
         .run(&["home", "-l", "4"])
-        .code(1)
-        .stderr(SHOW_NOT_DONE);
+        .success()
+        .stdout(contains("Woodlawn").and(contains("Canarsie").not()));
     sandbox
         .run(&["fav", "list"])
         .success()
@@ -464,8 +556,10 @@ fn favorites_flow() {
     sandbox.run(&["fav", "rm", "home"]).code(1);
 }
 
-/// CLI-8, CLI-16, CLI-18: a favorite's direction is saved, labeled and listed. Ported
-/// from `test_favorite_with_direction`, except for the boards.
+/// CLI-8, CLI-16, CLI-18, BRD-3: a favorite's direction is saved, labeled, used and
+/// listed, and `-d` overrides it, `-d both` included. Ported from
+/// `test_favorite_with_direction`.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn favorite_with_direction() {
     let sandbox = Sandbox::new();
@@ -473,18 +567,202 @@ fn favorite_with_direction() {
         .run(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
         .success()
         .stdout(contains("↓ Brooklyn"));
-    // TODO(M6 part 2): check that each board shows the right directions.
-    for args in [
-        &["work"][..],
-        &["work", "-d", "up"],
-        &["work", "-d", "both"],
-    ] {
-        sandbox.run(args).code(1).stderr(SHOW_NOT_DONE);
-    }
+    sandbox
+        .run(&["work"])
+        .success()
+        .stdout(contains("↓ Brooklyn").and(contains("↑").not()));
+    sandbox
+        .run(&["work", "-d", "up"])
+        .success()
+        .stdout(contains("↑ 8 Av").and(contains("↓").not()));
+    sandbox
+        .run(&["work", "-d", "both"])
+        .success()
+        .stdout(contains("↑ 8 Av").and(contains("↓ Brooklyn")));
     sandbox
         .run(&["fav", "list"])
         .success()
         .stdout(contains("↓ Brooklyn"));
+}
+
+/// A directory of feeds and alerts for one test: copies of the saved trip feeds, and
+/// whatever alerts the test writes.
+#[cfg(feature = "test-hooks")]
+struct Fixtures {
+    /// The directory.
+    dir: TempDir,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Fixtures {
+    /// The saved trip feeds, and no `alerts.json`, so the alerts fail as if the MTA
+    /// couldn't be reached.
+    fn feeds() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+            std::fs::copy(fixtures().join(name), dir.path().join(name)).unwrap();
+        }
+        Fixtures { dir }
+    }
+
+    /// The saved trip feeds, and `alerts` as the alerts feed.
+    fn with_alerts(alerts: &[String]) -> Self {
+        let fixtures = Self::feeds();
+        fixtures.write(
+            "alerts.json",
+            &format!("{{\"entity\": [{}]}}", alerts.join(", ")),
+        );
+        fixtures
+    }
+
+    /// Writes `contents` to the file `name`, replacing it.
+    fn write(&self, name: &str, contents: &str) {
+        std::fs::write(self.dir.path().join(name), contents).unwrap();
+    }
+
+    /// A sandbox that reads its feeds and alerts from here.
+    fn sandbox(&self) -> Sandbox {
+        Sandbox::with_fixtures(self.dir.path())
+    }
+}
+
+/// An alert in the feed's JSON: of `kind`, with `header` and `description`, under way
+/// since an hour before the saved feeds, for `route` in `direction_id` (0 is north, 1
+/// south), if given.
+#[cfg(feature = "test-hooks")]
+fn alert(
+    kind: &str,
+    header: &str,
+    description: &str,
+    route: &str,
+    direction_id: Option<u8>,
+) -> String {
+    let start = snapshot_now() - 3600;
+    let direction = direction_id.map_or_else(String::new, |id| format!(", \"direction_id\": {id}"));
+    format!(
+        r#"{{"id": "{route}{kind}", "alert": {{
+            "active_period": [{{"start": {start}}}],
+            "informed_entity": [{{"route_id": "{route}"{direction}}}],
+            "header_text": {{"translation": [{{"text": "{header}", "language": "en"}}]}},
+            "description_text": {{"translation": [{{"text": "{description}", "language": "en"}}]}},
+            "transit_realtime.mercury_alert": {{"alert_type": "{kind}"}}
+        }}}}"#
+    )
+}
+
+/// One alert, so assertions don't depend on what the MTA was saying the day the
+/// feeds were saved: the Python tests' `l_delay`.
+#[cfg(feature = "test-hooks")]
+fn l_delay() -> Fixtures {
+    Fixtures::with_alerts(&[alert(
+        "Delays",
+        "[L] trains are delayed while we fix a signal",
+        "Allow extra time.",
+        "L",
+        None,
+    )])
+}
+
+/// BRD-8, ALR-LINE, ALR-5: the board lists the alerts on its lines, without their
+/// descriptions, which only `subway alerts` shows. Ported from
+/// `test_board_shows_alerts`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_shows_alerts() {
+    let assert = l_delay().sandbox().run(&["union sq"]).success().stderr("");
+    let board = text(&assert.get_output().stdout);
+    assert!(
+        board.contains("\n\n⚠ Delays     L  trains are delayed while we fix a signal\n"),
+        "{board}"
+    );
+    assert!(!board.contains("Allow extra time"), "{board}");
+}
+
+/// CLI-11, BRD-8: `--no-alerts` leaves the alerts out, and `--alerts` puts them
+/// back. Ported from `test_no_alerts_flag`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn no_alerts_flag() {
+    let fixtures = l_delay();
+    let sandbox = fixtures.sandbox();
+    sandbox
+        .run(&["union sq", "--no-alerts"])
+        .success()
+        .stdout(contains("fix a signal").not());
+    sandbox
+        .run(&["union sq", "--no-alerts", "--alerts"])
+        .success()
+        .stdout(contains("fix a signal"));
+}
+
+/// ALR-6, BRD-8: with `-l`, only alerts on those lines show. Ported from
+/// `test_alert_filtered_by_lines`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_filtered_by_lines() {
+    l_delay()
+        .sandbox()
+        .run(&["union sq", "-l", "4"])
+        .success()
+        .stdout(contains("fix a signal").not());
+}
+
+/// ALR-8, BRD-7: when the alerts can't be loaded, the board still shows the trains,
+/// and says why the alerts are missing. Ported from `test_alerts_down_still_shows_board`;
+/// the alerts fail through a missing `alerts.json`, and the reason is OUT-6's.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_down_still_shows_board() {
+    let assert = Fixtures::feeds()
+        .sandbox()
+        .run(&["union sq"])
+        .success()
+        .stderr("");
+    let board = text(&assert.get_output().stdout);
+    assert!(board.starts_with("14 St-Union Sq "), "{board}");
+    assert!(board.contains("   L   Canarsie-Rockaway Pkwy "), "{board}");
+    assert!(
+        board.ends_with("\n⚠ Couldn't load service alerts (no connection)\n"),
+        "{board}"
+    );
+}
+
+/// ARR-2, BRD-7, OUT-6: a feed that fails is named under the trains, with why; the
+/// others still show.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn feed_failure() {
+    let fixtures = l_delay();
+    fixtures.write("gtfs-l.pb", "<html>busy</html>");
+    let assert = fixtures
+        .sandbox()
+        .run(&["union sq", "--no-alerts"])
+        .success()
+        .stderr("");
+    let board = text(&assert.get_output().stdout);
+    assert!(board.contains("Woodlawn"), "{board}");
+    assert!(!board.contains("Canarsie"), "{board}");
+    assert!(
+        board.ends_with("\n⚠ Couldn't load L (bad data)\n"),
+        "{board}"
+    );
+}
+
+/// ARR-2, OUT-5: when no feed loads, there's no board: a message on stderr, and exit
+/// 1.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn every_feed_fails() {
+    let fixtures = l_delay();
+    for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    fixtures
+        .sandbox()
+        .run(&["union sq"])
+        .code(1)
+        .stdout("")
+        .stderr("Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n");
 }
 
 /// CLI-7: `completions` prints a script for each shell it knows.

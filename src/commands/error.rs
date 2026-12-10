@@ -57,6 +57,9 @@ pub enum CliError {
     },
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
+    /// None of the MTA's trip feeds could be loaded, so there's no board to show
+    /// (ARR-2). Usually the network is down.
+    FeedsUnavailable,
     /// Writing the output failed.
     Output(io::Error),
     /// The command isn't written yet. Its arguments are checked, and its station
@@ -82,6 +85,7 @@ impl CliError {
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::Config(_)
+            | CliError::FeedsUnavailable
             | CliError::Output(_)
             | CliError::NotImplemented { .. } => EXIT_FAILURE,
         }
@@ -135,6 +139,9 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
+            CliError::FeedsUnavailable => vec![Text::from(
+                "Couldn't reach the MTA's realtime feeds. Check your connection and try again.",
+            )],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
             CliError::NotImplemented { command } => vec![Text::from(format!(
@@ -290,6 +297,17 @@ mod tests {
         assert_eq!(
             reported(&error),
             format!("{} isn't valid TOML: expected `=`\n", path.display())
+        );
+    }
+
+    /// ARR-2, OUT-5: no trip feed loaded exits 1, suggesting the connection.
+    #[test]
+    fn feeds_unavailable() {
+        let error = CliError::FeedsUnavailable;
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n"
         );
     }
 
