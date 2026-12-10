@@ -274,6 +274,21 @@ fn unknown_station() {
     }
 }
 
+/// CLI-9, OUT-5: a favorite whose saved station matches nothing says which favorite
+/// it is, and exits 1.
+#[test]
+fn favorite_station_gone() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[favorites.gone]\nstation = \"Z99\"\n").unwrap();
+    let expected = "No station matches Z99 (favorite `gone`). Try a stop ID, or `subway search\n\
+                    <words>`.\n";
+    for args in [&["Gone"][..], &["alerts", "gone"]] {
+        sandbox.run(args).code(1).stdout("").stderr(expected);
+    }
+}
+
 /// CLI-8: a stop ID names its station exactly, in any case.
 #[cfg(feature = "test-hooks")]
 #[test]

@@ -35,6 +35,9 @@ pub enum CliError {
     NoStation {
         /// What was typed, or a favorite's saved station.
         query: String,
+        /// The favorite whose saved station `query` is, if it's one: its station may
+        /// have been renamed or removed since it was saved, or mistyped in the file.
+        favorite: Option<String>,
     },
     /// Several stations match what was typed about equally well (CLI-10).
     AmbiguousStation {
@@ -105,11 +108,14 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
-            CliError::NoStation { query } => vec![line(&[
-                ("No station matches ", plain),
-                (query, bold),
-                (". Try a stop ID, or `subway search <words>`.", plain),
-            ])],
+            CliError::NoStation { query, favorite } => {
+                let mut message = line(&[("No station matches ", plain), (query, bold)]);
+                if let Some(favorite) = favorite {
+                    message.push(format!(" (favorite `{favorite}`)"), plain);
+                }
+                message.push(". Try a stop ID, or `subway search <words>`.", plain);
+                vec![message]
+            }
             CliError::AmbiguousStation { query, stations } => {
                 let mut lines = vec![line(&[
                     (query, bold),
@@ -279,11 +285,27 @@ mod tests {
     fn no_station() {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
+            favorite: None,
         };
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
             reported(&error),
             "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n"
+        );
+    }
+
+    /// CLI-9, OUT-5: a favorite whose saved station matches nothing is named.
+    #[test]
+    fn no_station_for_favorite() {
+        let error = CliError::NoStation {
+            query: "Z99".to_owned(),
+            favorite: Some("gone".to_owned()),
+        };
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "No station matches Z99 (favorite `gone`). Try a stop ID, or `subway search\n\
+             <words>`.\n"
         );
     }
 
@@ -312,6 +334,7 @@ mod tests {
     fn station_errors_in_color() {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
+            favorite: None,
         };
         let lines = error.message();
         assert_eq!(
