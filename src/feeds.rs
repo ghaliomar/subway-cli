@@ -192,10 +192,19 @@ pub fn parse(bytes: &[u8]) -> Result<FeedMessage, FetchError> {
 #[must_use]
 pub fn fetch_all() -> FeedSet {
     let agent = agent();
+    fetch_all_with(|source| fetch_bytes(&agent, &source.url()))
+}
+
+/// Fetches every feed with `fetch`, each in its own thread, and parses them. A thread
+/// that panics is a [`FetchError::Other`] failure for its feed.
+fn fetch_all_with(
+    fetch: impl Fn(&'static FeedSource) -> Result<Vec<u8>, FetchError> + Sync,
+) -> FeedSet {
+    let fetch = &fetch;
     let responses: Vec<Result<Vec<u8>, FetchError>> = std::thread::scope(|scope| {
         let threads: Vec<_> = FEEDS
             .iter()
-            .map(|source| scope.spawn(|| fetch_bytes(&agent, &source.url())))
+            .map(|source| scope.spawn(move || fetch(source)))
             .collect();
         threads
             .into_iter()
@@ -339,6 +348,47 @@ mod tests {
         let failed = FeedSet::from_responses([(source("gtfs"), Err(FetchError::NoConnection))]);
         assert!(failed.all_failed());
         assert!(!FeedSet::default().all_failed());
+    }
+
+    /// ARR-1, ARR-2: every feed is fetched, all at once, and each result lands with
+    /// its feed, in order. A fetch that panics fails only its own feed.
+    #[test]
+    fn fetch_all_feeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = AtomicUsize::new(0);
+        let most_at_once = AtomicUsize::new(0);
+        let set = fetch_all_with(|source| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most_at_once.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            running.fetch_sub(1, Ordering::SeqCst);
+            match source.name {
+                "gtfs" => Ok(include_bytes!("../tests/fixtures/gtfs.pb").to_vec()),
+                "gtfs-l" => Ok(include_bytes!("../tests/fixtures/gtfs-l.pb").to_vec()),
+                "gtfs-g" => panic!("deliberate panic in a test fetch"),
+                "gtfs-si" => Err(FetchError::Http(503)),
+                _ => Err(FetchError::TimedOut),
+            }
+        });
+        assert_eq!(most_at_once.into_inner(), FEEDS.len());
+        let loaded: Vec<&str> = set.feeds.iter().map(|feed| feed.source.name).collect();
+        assert_eq!(loaded, ["gtfs", "gtfs-l"]);
+        let failed: Vec<(&str, &FetchError)> = set
+            .failures
+            .iter()
+            .map(|(source, error)| (source.name, error))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("gtfs-ace", &FetchError::TimedOut),
+                ("gtfs-bdfm", &FetchError::TimedOut),
+                ("gtfs-g", &FetchError::Other),
+                ("gtfs-jz", &FetchError::TimedOut),
+                ("gtfs-nqrw", &FetchError::TimedOut),
+                ("gtfs-si", &FetchError::Http(503)),
+            ]
+        );
     }
 
     /// OUT-6: the reasons shown on the board.
