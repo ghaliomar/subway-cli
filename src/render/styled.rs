@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 
 use anstyle::Style;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::ColorMode;
 use crate::alerts::is_bidi_control;
@@ -65,16 +65,43 @@ pub fn display_width(text: &str) -> usize {
 
 /// The longest start of `text`, ending at a character boundary, that fits in `width`
 /// columns.
+///
+/// It takes time in proportion to the length of the prefix: the characters' widths are
+/// added up as they come, rather than each longer prefix being measured again, which
+/// took quadratic time on a long run of zero-width characters.
 pub(crate) fn prefix_within(text: &str, width: usize) -> &str {
-    let mut end = 0;
+    let mut used = 0;
+    let mut end = text.len();
     for (index, c) in text.char_indices() {
-        let next = index + c.len_utf8();
-        if display_width(&text[..next]) > width {
+        used += c.width().unwrap_or(0);
+        if used > width {
+            end = index;
             break;
         }
-        end = next;
     }
-    &text[..end]
+    let prefix = &text[..end];
+    if display_width(prefix) <= width {
+        return prefix;
+    }
+    // A few sequences, such as an emoji followed by U+FE0F, are wider than their
+    // characters added up. In that rare case, look for the longest start that fits by
+    // bisection, which keeps the time within a logarithmic factor.
+    let ends: Vec<usize> = prefix
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([prefix.len()])
+        .collect();
+    // The first `fits` characters fit, and the first `too_wide` don't.
+    let (mut fits, mut too_wide) = (0, ends.len() - 1);
+    while too_wide - fits > 1 {
+        let middle = fits.midpoint(too_wide);
+        if display_width(&prefix[..ends[middle]]) <= width {
+            fits = middle;
+        } else {
+            too_wide = middle;
+        }
+    }
+    &prefix[..ends[fits]]
 }
 
 /// A run of text in one style.
@@ -464,6 +491,42 @@ mod tests {
         assert_eq!(prefix_within("東京", 3), "東");
         assert_eq!(prefix_within("東京", 1), "");
         assert_eq!(prefix_within("e\u{301}x", 1), "e\u{301}");
+    }
+
+    /// A sequence wider than its characters added up, such as an emoji with U+FE0F,
+    /// is never let past the width.
+    #[test]
+    fn prefixes_of_emoji_sequences_fit() {
+        let text = "a❤\u{fe0f}b❤\u{fe0f}";
+        assert_eq!(display_width("❤\u{fe0f}"), 2);
+        assert_eq!(prefix_within(text, 2), "a❤");
+        assert_eq!(prefix_within(text, 3), "a❤\u{fe0f}");
+        assert_eq!(prefix_within(text, 4), "a❤\u{fe0f}b");
+        assert_eq!(prefix_within(text, 5), "a❤\u{fe0f}b❤");
+        assert_eq!(prefix_within(text, 6), text);
+        for width in 0..8 {
+            assert!(display_width(prefix_within(text, width)) <= width);
+            let mut cell = Text::from(text);
+            cell.fit(width);
+            assert_eq!(cell.width(), width);
+        }
+    }
+
+    /// BRD-4: finding the part of a long run of zero-width characters that fits takes
+    /// linear time. Measuring each longer prefix again, as an earlier version did,
+    /// took minutes for these 200,000 characters.
+    #[test]
+    fn zero_width_runs_take_linear_time() {
+        let text = "\u{200b}".repeat(200_000) + "abcdef";
+        let start = std::time::Instant::now();
+        assert_eq!(prefix_within(&text, 3), &text[..text.len() - 3]);
+        let mut cut = Text::from(text.as_str());
+        cut.truncate(4);
+        assert_eq!(cut.width(), 4);
+        let lines = super::super::wrap(&Text::from(text.as_str()), 2, None);
+        assert_eq!(lines.len(), 3);
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs() < 5, "took {elapsed:?}");
     }
 
     /// BRD-4: padding counts columns, not bytes or characters.
