@@ -104,12 +104,18 @@ fn text(stream: &[u8]) -> String {
 }
 
 /// CLI-3: no arguments prints the help to stdout, exiting 2 as the Python version did.
+/// So does `subway fav` without a subcommand, with `fav`'s help.
 #[test]
 fn help_without_arguments() {
     subway(&[])
         .code(2)
         .stdout(contains("Usage: subway <STATION>..."))
         .stdout(contains("Commands:"))
+        .stderr("");
+    subway(&["fav"])
+        .code(2)
+        .stdout(contains("Usage: subway fav <COMMAND>"))
+        .stdout(contains("add").and(contains("rm")).and(contains("list")))
         .stderr("");
 }
 
@@ -1205,4 +1211,7 @@ fn usage_errors() {
     subway(&["union", "sq", "--window", "91"])
         .code(2)
         .stderr(contains("from 1 to 90").and(contains("--window")));
+    subway(&["union", "sq", "--interval", "5"])
+        .code(2)
+        .stderr(contains("10 or more").and(contains("--interval")));
 }
