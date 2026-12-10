@@ -322,6 +322,16 @@ pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// ending with a dim `…`, as the earlier Python version's live display did.
 /// [`finish`](Screen::finish) then draws the last frame in full.
 ///
+/// Every line of a frame ends with a newline, so the cursor ends up on the row below
+/// it: a frame fits only in one row less than the terminal has. A frame as tall as the
+/// terminal would scroll its first line, the station's name, off the top, where the
+/// cursor can't move back to, and each redraw would leave a copy of it in the
+/// scrollback. So a frame of `height` rows or more is cut to `height - 1`, the `…`
+/// included, keeping the bottom row free for the cursor. Leaving out the last newline
+/// would gain that row, but then anything that ends watching without
+/// [`finish`](Screen::finish), such as `kill -9`, would leave the shell's prompt on
+/// the board's last line.
+///
 /// Output that isn't a terminal, such as a file or a pipe, can't be redrawn: each frame
 /// is written in full, after a blank line, and no control codes are written.
 ///
@@ -426,8 +436,9 @@ impl<W: Write> Screen<W> {
     }
 
     /// `lines` rendered for a terminal `width` columns wide and, if known, `height`
-    /// rows high: cut to fit, ending with a dim `…`, if they'd take more rows. Keeps how
-    /// many rows they take, and if they were cut, the whole frame.
+    /// rows high: cut to fit in `height - 1` rows, ending with a dim `…`, if they'd take
+    /// more, leaving the bottom row for the cursor. Keeps how many rows they take, and
+    /// if they were cut, the whole frame.
     fn fit(
         &mut self,
         lines: &[Text],
@@ -437,13 +448,15 @@ impl<W: Write> Screen<W> {
     ) -> String {
         let rows: Vec<usize> = lines.iter().map(|line| rows(line, width)).collect();
         let total: usize = rows.iter().sum();
-        let Some(height) = height.filter(|&height| total > height) else {
+        // The cursor takes the row after the frame.
+        let Some(height) = height.filter(|&height| total >= height) else {
             self.rows = total;
             self.cut = None;
             return rendered(lines.iter(), mode);
         };
-        // Whole lines, with a row left for the `…`.
-        let mut room = height.saturating_sub(1);
+        // Whole lines, with a row left for the `…` and one for the cursor. A terminal
+        // of one or two rows gets just the `…`.
+        let mut room = height.saturating_sub(2);
         let shown = rows
             .iter()
             .take_while(|&&r| {
@@ -482,8 +495,14 @@ fn rendered<'a>(lines: impl Iterator<Item = &'a Text>, mode: ColorMode) -> Strin
     lines.map(|line| line.render(mode) + "\n").collect()
 }
 
+/// A model terminal for the tests, to check what [`Screen`] leaves on the screen.
+#[cfg(test)]
+#[path = "../tests/support/terminal.rs"]
+mod terminal;
+
 #[cfg(test)]
 mod tests {
+    use super::terminal::Terminal;
     use super::*;
 
     /// OUT-2: color only on a terminal, and never with `NO_COLOR` set to something.
@@ -693,23 +712,66 @@ mod tests {
         assert_eq!(rows(&Text::new(), 10), 1);
     }
 
-    /// BRD-11: a frame taller than the terminal is cut to fit, ending with `…`, so it
-    /// can be moved back over; when watching ends, it's drawn again in full.
+    /// BRD-11: a frame too tall for the terminal is cut to one row less than it has,
+    /// ending with `…`, so it can be moved back over and the cursor keeps the bottom
+    /// row; when watching ends, it's drawn again in full.
     #[test]
     fn frames_cut_to_fit() {
         let five = board(5);
         assert_eq!(
             written(true, &[(&five, 80, Some(3)), (&five, 80, Some(4))]),
-            "\x1b[?25lline 1\nline 2\n…\n\
-             \x1b[3A\r\x1b[Jline 1\nline 2\nline 3\n…\n\
+            "\x1b[?25lline 1\n…\n\
+             \x1b[2A\r\x1b[Jline 1\nline 2\n…\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
+             \x1b[?25h"
+        );
+        // A frame exactly as tall as the terminal doesn't fit: the cursor needs a row.
+        assert_eq!(
+            written(true, &[(&five, 80, Some(5))]),
+            "\x1b[?25lline 1\nline 2\nline 3\n…\n\
              \x1b[4A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
              \x1b[?25h"
         );
-        // A frame that fits isn't drawn again.
+        // A frame with a row to spare isn't cut, or drawn again.
         assert_eq!(
-            written(true, &[(&five, 80, Some(5))]),
+            written(true, &[(&five, 80, Some(6))]),
             "\x1b[?25lline 1\nline 2\nline 3\nline 4\nline 5\n\x1b[?25h"
         );
+        // Lines that wrap count as the rows they take.
+        let x = "x".repeat(15);
+        let wide = [Text::from(x.as_str()), Text::from("y"), Text::from("z")];
+        assert_eq!(
+            written(true, &[(&wide, 10, Some(4))]),
+            format!("\x1b[?25l{x}\n…\n\x1b[3A\r\x1b[J{x}\ny\nz\n\x1b[?25h")
+        );
+    }
+
+    /// BRD-11: on a terminal 8 rows high, a frame of 7 lines, 8 lines or 11 keeps its
+    /// first line on the screen, redraw after redraw, and nothing ever scrolls into
+    /// the scrollback.
+    #[test]
+    fn first_line_stays_on_screen() {
+        let height = 8;
+        for count in [height - 1, height, height + 3] {
+            let lines = board(count);
+            let mut terminal = Terminal::new(80, height);
+            let mut screen = Screen::new(Vec::new(), true);
+            for _ in 0..3 {
+                screen
+                    .frame(&lines, ColorMode::TrueColor, 80, Some(height))
+                    .unwrap();
+                terminal.write(&String::from_utf8(std::mem::take(&mut screen.out)).unwrap());
+                assert_eq!(terminal.row(0), "line 1", "{count} lines");
+                assert_eq!(terminal.scrollback, [""; 0], "{count} lines");
+            }
+            let last = if count < height {
+                format!("line {count}")
+            } else {
+                "…".to_owned()
+            };
+            assert_eq!(terminal.row(height - 2), last, "{count} lines");
+            assert_eq!(terminal.row(height - 1), "", "{count} lines");
+        }
     }
 
     /// BRD-11: when the output isn't a terminal, frames follow each other after a
@@ -750,7 +812,7 @@ mod tests {
             Text::from("y"),
         ];
         screen
-            .frame(&lines, ColorMode::TrueColor, 80, Some(2))
+            .frame(&lines, ColorMode::TrueColor, 80, Some(3))
             .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
