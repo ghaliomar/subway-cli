@@ -2,12 +2,16 @@
 //! 24-bit color (OUT-2a).
 //!
 //! [`term`](crate::term) decides the mode for each stream, and
-//! [`Text::render`](super::Text::render) writes the text accordingly. The badges' colors
-//! are 24-bit; on a terminal that doesn't say it shows 24-bit color, each becomes the
+//! [`Text::render`](super::Text::render) writes the text accordingly. Colors are
+//! 24-bit; on a terminal that doesn't say it shows 24-bit color, each becomes the
 //! nearest color of the standard 256-color palette, chosen exactly as Rich (which the
-//! Python version used) chose it.
+//! Python version used) chose it. Badges are the exception: their backgrounds come
+//! from a fixed table of palette colors, so that every line's color stays distinct
+//! (BRD-9).
 
 use anstyle::{Ansi256Color, Color, RgbColor, Style};
+
+use super::badge::badge_ansi256;
 
 /// How to write colors to a stream: the decision [`Text::render`](super::Text::render)
 /// and the [`term`](crate::term) streams need.
@@ -21,17 +25,18 @@ use anstyle::{Ansi256Color, Color, RgbColor, Style};
 /// assert_eq!(text.render(ColorMode::TrueColor), "\u{1b}[1m⚠\u{1b}[0m");
 /// assert_eq!(text.render(ColorMode::Off), "⚠");
 ///
-/// // The 6's green, #00933C, is 256-palette color 29.
+/// // The 6's green, #00933C, is 256-palette color 28.
 /// let six = Text::from(badge("6", false));
 /// assert!(six.render(ColorMode::TrueColor).contains("\u{1b}[48;2;0;147;60m"));
-/// assert!(six.render(ColorMode::Ansi256).contains("\u{1b}[48;5;29m"));
+/// assert!(six.render(ColorMode::Ansi256).contains("\u{1b}[48;5;28m"));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
     /// No colors or other styling: plain text, for a file, a pipe, or `NO_COLOR`.
     Off,
     /// Styles with each 24-bit color replaced by the nearest of the standard 256
-    /// terminal colors, for terminals that don't say they show 24-bit color.
+    /// terminal colors, for terminals that don't say they show 24-bit color. Badges
+    /// get palette colors of their own, which keep different lines' colors distinct.
     Ansi256,
     /// Styles with colors written as they are, in 24-bit color.
     TrueColor,
@@ -40,8 +45,12 @@ pub enum ColorMode {
 impl ColorMode {
     /// `style` as it's written in this mode: in [`Ansi256`](ColorMode::Ansi256), its
     /// 24-bit colors are replaced by their [nearest](nearest_ansi256) 256-palette
-    /// colors; otherwise it's unchanged. Colors that are already from a palette are
-    /// left alone.
+    /// colors (OUT-2a), except that a background in one of the badges' official
+    /// colors gets the badges' own palette color (BRD-9). Otherwise it's unchanged.
+    /// Colors that are already from a palette are left alone.
+    ///
+    /// Only badges have those backgrounds; the same colors as text are mapped as
+    /// any other color is.
     pub(super) fn adapt(self, style: Style) -> Style {
         if self != ColorMode::Ansi256 {
             return style;
@@ -50,9 +59,14 @@ impl ColorMode {
             Some(Color::Rgb(rgb)) => Some(Color::Ansi256(nearest_ansi256(rgb))),
             other => other,
         };
+        let background = match style.get_bg_color() {
+            Some(Color::Rgb(rgb)) => badge_ansi256(rgb).map(Color::Ansi256),
+            _ => None,
+        }
+        .or_else(|| downgrade(style.get_bg_color()));
         style
             .fg_color(downgrade(style.get_fg_color()))
-            .bg_color(downgrade(style.get_bg_color()))
+            .bg_color(background)
             .underline_color(downgrade(style.get_underline_color()))
     }
 }
@@ -171,14 +185,14 @@ mod tests {
         let style = Style::new()
             .bold()
             .fg_color(Some(RgbColor(0xFF, 0xFF, 0xFF).into()))
-            .bg_color(Some(RgbColor(0x00, 0x93, 0x3C).into()))
+            .bg_color(Some(RgbColor(0x00, 0x00, 0xFF).into()))
             .underline_color(Some(RgbColor(0xFF, 0x00, 0x00).into()));
         assert_eq!(
             ColorMode::Ansi256.adapt(style),
             Style::new()
                 .bold()
                 .fg_color(Some(Ansi256Color(231).into()))
-                .bg_color(Some(Ansi256Color(29).into()))
+                .bg_color(Some(Ansi256Color(21).into()))
                 .underline_color(Some(Ansi256Color(196).into()))
         );
         assert_eq!(ColorMode::TrueColor.adapt(style), style);
@@ -189,5 +203,25 @@ mod tests {
             .bg_color(Some(Ansi256Color(17).into()));
         assert_eq!(ColorMode::Ansi256.adapt(palette), palette);
         assert_eq!(ColorMode::Ansi256.adapt(Style::new()), Style::new());
+    }
+
+    /// BRD-9, OUT-2a: a badge's official color is mapped by the badges' table as a
+    /// background, and as Rich mapped it anywhere else. The 4 5 6's green is 28 on a
+    /// badge, 29 as text.
+    #[test]
+    fn badge_backgrounds_use_their_own_table() {
+        let green = RgbColor(0x00, 0x93, 0x3C);
+        let style = Style::new()
+            .fg_color(Some(green.into()))
+            .bg_color(Some(green.into()))
+            .underline_color(Some(green.into()));
+        assert_eq!(
+            ColorMode::Ansi256.adapt(style),
+            Style::new()
+                .fg_color(Some(Ansi256Color(29).into()))
+                .bg_color(Some(Ansi256Color(28).into()))
+                .underline_color(Some(Ansi256Color(29).into()))
+        );
+        assert_eq!(ColorMode::TrueColor.adapt(style), style);
     }
 }
