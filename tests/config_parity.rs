@@ -6,9 +6,8 @@
 //! version reads each as the same favorites, and writes exactly the same text for them.
 //!
 //! The other direction, the Python version reading files the Rust version wrote, is
-//! checked by the script that generated the fixtures; it's kept outside this repository,
-//! with the private notes for the port. It runs [`write_rust_configs`] to get the Rust
-//! version's files.
+//! checked when the maintainer refreshes the fixtures from the earlier Python
+//! implementation: [`write_rust_configs`] writes the Rust version's files for that.
 //!
 //! One known difference: the Python version wrote characters beyond U+FFFF, such as
 //! emoji, as JSON surrogate pairs, which TOML forbids, so it couldn't read those files

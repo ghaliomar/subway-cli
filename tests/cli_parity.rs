@@ -18,8 +18,8 @@
 //! Its destinations came from the bundled tables in `data/`, since its own date from
 //! 2021. Those runs here need the `test-hooks` feature, for the same saved data and
 //! clock, and their layout must match too: line for line, ignoring only the trailing
-//! spaces Rich left on some lines. The script that recorded them is kept outside this
-//! repository, with the private notes for the port.
+//! spaces Rich left on some lines. The fixtures were recorded from the earlier Python
+//! implementation, and the maintainer refreshes them; don't edit them by hand.
 
 use std::path::{Path, PathBuf};
 

@@ -15,8 +15,8 @@
 //!   alone;
 //! - the system-wide `disruptions()`.
 //!
-//! The script that wrote the fixture is kept outside this repository, with the private
-//! notes for the port.
+//! The fixture was recorded from the earlier Python implementation, and the maintainer
+//! refreshes it; don't edit it by hand.
 
 use std::collections::BTreeSet;
 
