@@ -386,7 +386,7 @@ mod tests {
         }
     }
 
-    /// CFG-2: a missing file means no favorites. Ported from `test_missing_file`.
+    /// CFG-2: a missing file means no favorites.
     #[test]
     fn missing_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -397,7 +397,7 @@ mod tests {
     }
 
     /// CFG-2: names are lowercased, lines uppercased, and missing keys take their
-    /// defaults. Ported from `test_hand_edited_file`.
+    /// defaults.
     #[test]
     fn hand_edited_file() {
         let favorites =
@@ -410,7 +410,7 @@ mod tests {
     }
 
     /// CFG-2, CLI-6: directions use the command line's words, and an unknown one means
-    /// both rather than losing the favorite. Ported from `test_hand_edited_direction`.
+    /// both rather than losing the favorite.
     #[test]
     fn hand_edited_direction() {
         let favorites = load_ok(
@@ -619,7 +619,8 @@ mod tests {
         }
     }
 
-    /// The test favorites of the Python `test_round_trip`.
+    /// Favorites for the round-trip and layout tests: the ones the earlier Python
+    /// implementation was tested with, so its layout can be compared.
     fn python_round_trip_favorites() -> Favorites {
         Favorites::from([
             (
@@ -650,7 +651,6 @@ mod tests {
     }
 
     /// CFG-2, CFG-5: favorites written and read back are the same, quotes included.
-    /// Ported from `test_round_trip`.
     #[test]
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();

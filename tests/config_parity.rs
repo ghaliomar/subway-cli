@@ -48,7 +48,7 @@ fn favorites<const N: usize>(entries: [(&str, Favorite); N]) -> Favorites {
 fn cases() -> Vec<(&'static str, Favorites)> {
     use Direction::{North, South};
     vec![
-        // The favorites of the Python tests' test_round_trip.
+        // The favorites of the round-trip test in `src/config.rs`.
         (
             "basic",
             favorites([
