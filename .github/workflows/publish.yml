@@ -155,9 +155,14 @@ jobs:
           fi
           echo "published=$published" >> "$GITHUB_OUTPUT"
 
+      # --no-verify: verifying would build the packaged crate here, running every
+      # dependency's build script while CARGO_REGISTRY_TOKEN is in the
+      # environment. This run's CI already built the packaged crate on its own
+      # (the Package job in custom-ci, `cargo publish --dry-run`), from this
+      # same commit, before anything was built for the release.
       - name: Publish to crates.io
         if: steps.crates-io.outputs.published == 'false'
         working-directory: subway-cli
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked --package subway-cli
+        run: cargo publish --locked --no-verify --package subway-cli
