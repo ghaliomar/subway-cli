@@ -81,6 +81,8 @@ struct Watching {
     chunks: Receiver<Vec<u8>>,
     /// Everything read so far.
     output: Vec<u8>,
+    /// The pseudo-terminal's controlling end, to resize it.
+    master: File,
     /// The empty config directory the process uses.
     _config: TempDir,
     /// The feeds and alerts the process reads.
@@ -104,13 +106,7 @@ impl Watching {
             .custom_flags(rustix::fs::OFlags::NOCTTY.bits().cast_signed())
             .open(name.to_str().unwrap())
             .unwrap();
-        let size = Winsize {
-            ws_row: ROWS,
-            ws_col: COLUMNS,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        tcsetwinsize(&terminal, size).unwrap();
+        tcsetwinsize(&terminal, winsize(COLUMNS, ROWS)).unwrap();
 
         let config = tempfile::tempdir().unwrap();
         let fixtures = feeds_with_an_l_alert();
@@ -129,12 +125,13 @@ impl Watching {
             .unwrap();
         // The child has the only copy of the terminal's end now, so reading the other
         // end stops when it exits.
-        let mut master = File::from(master);
+        let master = File::from(master);
+        let mut reader = master.try_clone().unwrap();
         let (sender, chunks) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
             // Linux reports the terminal closing as an error, macOS as the end.
-            while let Ok(read @ 1..) = master.read(&mut buffer) {
+            while let Ok(read @ 1..) = reader.read(&mut buffer) {
                 if sender.send(buffer[..read].to_vec()).is_err() {
                     break;
                 }
@@ -144,6 +141,7 @@ impl Watching {
             child,
             chunks,
             output: Vec::new(),
+            master,
             _config: config,
             _fixtures: fixtures,
         }
@@ -163,6 +161,11 @@ impl Watching {
             });
             self.output.extend(chunk);
         }
+    }
+
+    /// Resizes the terminal to `columns` by `rows`.
+    fn resize(&self, columns: u16, rows: u16) {
+        tcsetwinsize(&self.master, winsize(columns, rows)).unwrap();
     }
 
     /// Sends the process `signal`, such as `-INT`.
@@ -211,6 +214,16 @@ impl Watching {
             String::from_utf8(self.output).unwrap(),
             stderr,
         )
+    }
+}
+
+/// A terminal size of `columns` by `rows`.
+fn winsize(columns: u16, rows: u16) -> Winsize {
+    Winsize {
+        ws_row: rows,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
     }
 }
 
@@ -320,5 +333,39 @@ fn suspend_and_continue() {
     assert!(
         output.ends_with("we fix a signal\r\n\x1b[?25h"),
         "{output:?}"
+    );
+}
+
+/// BRD-11: after the terminal is resized, the next board is laid out for the new size
+/// and drawn on a cleared screen from the top, since the terminal may have rewrapped
+/// the old one; it isn't cut once it fits.
+#[test]
+fn resized_terminal() {
+    let mut watching = Watching::start(&["bedford av", "--watch", "--interval", "10"]);
+    watching.wait_until(first_frame_drawn);
+    let first = watching.output.len();
+    watching.resize(60, 12);
+    // The next board comes after the interval.
+    watching.wait_until(|output| output.ends_with("we fix a signal\r\n"));
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    let second = &output[first..];
+    assert!(second.starts_with("\x1b[H\x1b[2J"), "{second:?}");
+    let lines = plain_lines(second);
+    assert!(
+        lines.iter().any(|line| display_width(line) > 40),
+        "{second:?}"
+    );
+    for line in &lines {
+        assert!(display_width(line) <= 60, "{line:?}");
+    }
+    let mut screen = Terminal::new(60, 12);
+    screen.write(second);
+    assert!(screen.row(0).starts_with("Bedford Av"), "{second:?}");
+    assert_eq!(screen.scrollback, [""; 0]);
+    // The board wasn't cut, so Ctrl-C has nothing to draw again.
+    assert!(
+        second.ends_with("we fix a signal\r\n\x1b[?25h"),
+        "{second:?}"
     );
 }

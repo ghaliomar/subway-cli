@@ -336,6 +336,11 @@ const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 /// [`finish`](Screen::finish), such as `kill -9`, would leave the shell's prompt on
 /// the board's last line.
 ///
+/// A terminal that's resized may rewrap the lines already on it, as many do, so the
+/// rows the last frame took are no longer known: if the size has changed since the
+/// last frame, the next one clears the screen and starts at the top instead of moving
+/// up, which would leave pieces of the old frame above the new one.
+///
 /// When the program is suspended (Ctrl-Z), [`suspend`](Screen::suspend) shows the
 /// cursor for the shell, and when it continues, [`resume`](Screen::resume) draws the
 /// frame again on a cleared screen.
@@ -374,6 +379,8 @@ pub struct Screen<W> {
     /// The frame on the screen as drawn, to draw it again after the program is
     /// suspended.
     shown: String,
+    /// The terminal size the frame on the screen was drawn for, `(width, height)`.
+    size: (usize, Option<usize>),
     /// Whether watching has ended.
     finished: bool,
 }
@@ -388,6 +395,7 @@ impl<W: Write> Screen<W> {
             rows: 0,
             cut: None,
             shown: String::new(),
+            size: (0, None),
             finished: false,
         }
     }
@@ -411,11 +419,14 @@ impl<W: Write> Screen<W> {
         }
         let mut out = String::new();
         if self.in_place {
-            out.push_str(&if self.started {
+            out.push_str(&if !self.started {
+                HIDE_CURSOR.to_owned()
+            } else if self.size == (width, height) {
                 self.back()
             } else {
-                HIDE_CURSOR.to_owned()
+                CLEAR_SCREEN.to_owned()
             });
+            self.size = (width, height);
             self.shown = self.fit(lines, mode, width, height);
             out.push_str(&self.shown);
         } else {
@@ -736,7 +747,7 @@ mod tests {
                 &[
                     (&three, 80, Some(24)),
                     (&one, 80, Some(24)),
-                    (&three, 80, None)
+                    (&three, 80, Some(24))
                 ]
             ),
             "\x1b[?25lline 1\nline 2\nline 3\n\
@@ -769,10 +780,16 @@ mod tests {
     fn frames_cut_to_fit() {
         let five = board(5);
         assert_eq!(
-            written(true, &[(&five, 80, Some(3)), (&five, 80, Some(4))]),
-            "\x1b[?25lline 1\n…\n\
-             \x1b[2A\r\x1b[Jline 1\nline 2\n…\n\
+            written(true, &[(&five, 80, Some(4)), (&five, 80, Some(4))]),
+            "\x1b[?25lline 1\nline 2\n…\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\n…\n\
              \x1b[3A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
+             \x1b[?25h"
+        );
+        assert_eq!(
+            written(true, &[(&five, 80, Some(3))]),
+            "\x1b[?25lline 1\n…\n\
+             \x1b[2A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
              \x1b[?25h"
         );
         // A frame exactly as tall as the terminal doesn't fit: the cursor needs a row.
@@ -848,6 +865,34 @@ mod tests {
         screen.finish().unwrap();
         screen.finish().unwrap();
         assert_eq!(out, b"\x1b[?25lline 1\n\x1b[?25h");
+    }
+
+    /// BRD-11: after the terminal is resized, the next frame clears the screen and
+    /// starts at the top, rather than moving up the rows the last frame took at the
+    /// old size; the one after that moves up again.
+    #[test]
+    fn frames_after_a_resize() {
+        let (two, three) = (board(2), board(3));
+        assert_eq!(
+            written(
+                true,
+                &[
+                    (&two, 80, Some(24)),
+                    (&three, 60, Some(24)),
+                    (&two, 60, Some(24)),
+                    (&two, 60, Some(30)),
+                    (&two, 60, None),
+                    (&two, 60, None),
+                ]
+            ),
+            "\x1b[?25lline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\nline 3\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\n\
+             \x1b[2A\r\x1b[Jline 1\nline 2\n\
+             \x1b[?25h"
+        );
     }
 
     /// BRD-11: while the program is suspended, the cursor is shown; when it continues,
