@@ -578,8 +578,8 @@ mod tests {
     }
 
     /// OUT-2a: in 256-color mode, the same codes, with each 24-bit color replaced by
-    /// its nearest 256-palette color. (Badges' colors have a table of their own,
-    /// BRD-9, so this isn't one of them.)
+    /// its nearest 256-palette color. (Badge backgrounds in official line colors have
+    /// a palette table of their own, BRD-9, so this color isn't one of them.)
     #[test]
     fn renders_256_colors() {
         let style = Style::new()
