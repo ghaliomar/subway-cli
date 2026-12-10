@@ -258,3 +258,18 @@ fn watch_on_a_terminal() {
     assert!(last.starts_with("\x1b[7A\r\x1b[J"), "{last:?}");
     assert!(last.contains("we fix a signal"), "{last:?}");
 }
+
+/// BRD-11: being asked to stop, or the terminal closing, ends watching as Ctrl-C
+/// does: the board drawn in full, the cursor shown, exit code 0.
+#[test]
+fn termination_signals_restore_the_terminal() {
+    for signal in ["-TERM", "-HUP"] {
+        let mut watching = Watching::start(&["bedford av", "--watch", "--interval", "10"]);
+        watching.wait_until(first_frame_drawn);
+        let (code, output, stderr) = watching.signal(signal);
+        assert_eq!(code, Some(0), "{signal}: {stderr}");
+        assert_eq!(stderr, "", "{signal}");
+        let end = "we fix a signal\r\n\x1b[?25h";
+        assert!(output.ends_with(end), "{signal}: {output:?}");
+    }
+}

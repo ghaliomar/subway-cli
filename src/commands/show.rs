@@ -15,7 +15,10 @@
 //! that fails, the last ones that loaded are still shown (ALR-8).
 //!
 //! Ctrl-C ends watching with exit code 0, leaving the last board on the screen and
-//! the cursor visible. On a terminal, it's caught on a thread of its own, which
+//! the cursor visible. So do `SIGTERM`, what `kill` and `timeout` send, and `SIGHUP`
+//! on Unix, which would otherwise end the process at once and leave the cursor hidden
+//! in a terminal that may still be in use. On a terminal, the signal is caught on a
+//! thread of its own, which
 //! waits for a board being drawn to be finished, so the last board is never left half
 //! drawn; it doesn't wait for feeds being fetched, which can take up to their 10
 //! second timeout.
