@@ -249,13 +249,7 @@ impl Alert {
     /// The routes the alert names, without duplicates, in feed order.
     #[must_use]
     pub fn routes(&self) -> Vec<&str> {
-        let mut routes: Vec<&str> = Vec::new();
-        for route in self.scopes.iter().filter_map(|s| s.route.as_deref()) {
-            if !routes.contains(&route) {
-                routes.push(route);
-            }
-        }
-        routes
+        unique(self.scopes.iter().filter_map(|s| s.route.as_deref()))
     }
 
     /// Whether the alert applies at `now` (ALR-4): it has no periods, or `now` is within
@@ -592,13 +586,16 @@ pub fn board_routes<'a>(
     } else {
         lines.iter().map(String::as_str).collect()
     };
-    let mut routes: Vec<&str> = Vec::new();
-    for route in all {
-        if !routes.contains(&route) {
-            routes.push(route);
-        }
-    }
-    routes
+    unique(all)
+}
+
+/// The items of `items` without duplicates, in their first places, in linear time.
+fn unique<T: Eq + std::hash::Hash + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.clone()))
+        .collect()
 }
 
 /// Everything urgent that's under way at `now`, system-wide, in display order (ALR-7).
@@ -714,7 +711,7 @@ mod raw {
 
     use super::{
         MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_WHEN_CHARS, Period, Scope,
-        Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls,
+        Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls, unique,
     };
     use crate::direction::Direction;
 
@@ -782,6 +779,26 @@ mod raw {
         /// 0 for north, 1 for south.
         #[serde(rename = "direction_id")]
         direction: Option<Int>,
+    }
+
+    impl EntitySelector {
+        /// The scope it describes (ALR-2).
+        fn into_scope(self) -> Scope {
+            Scope {
+                // A route ID that isn't a route name counts as none (ARR-3).
+                route: self
+                    .route
+                    .as_deref()
+                    .and_then(feed_route)
+                    .map(|(name, _)| name.to_owned()),
+                stop_id: self.stop,
+                direction: match self.direction.and_then(|int| int.0) {
+                    Some(0) => Some(Direction::North),
+                    Some(1) => Some(Direction::South),
+                    _ => None,
+                },
+            }
+        }
     }
 
     /// Text in one or more languages.
@@ -862,26 +879,8 @@ mod raw {
                     end: nonzero(p.end.as_ref()).map(timestamp),
                 })
                 .collect();
-            let mut scopes: Vec<Scope> = Vec::new();
-            for selector in self.informed_entity.unwrap_or_default() {
-                let scope = Scope {
-                    // A route ID that isn't a route name counts as none (ARR-3).
-                    route: selector
-                        .route
-                        .as_deref()
-                        .and_then(feed_route)
-                        .map(|(name, _)| name.to_owned()),
-                    stop_id: selector.stop,
-                    direction: match selector.direction.and_then(|int| int.0) {
-                        Some(0) => Some(Direction::North),
-                        Some(1) => Some(Direction::South),
-                        _ => None,
-                    },
-                };
-                if !scopes.contains(&scope) {
-                    scopes.push(scope);
-                }
-            }
+            let selectors = self.informed_entity.unwrap_or_default();
+            let scopes = unique(selectors.into_iter().map(EntitySelector::into_scope));
             super::Alert {
                 id,
                 kind: mercury.and_then(|m| m.alert_type.as_deref()).map_or_else(
@@ -1743,6 +1742,19 @@ mod tests {
             ["6"]
         );
         assert_eq!(board_routes(&[], &station, &[]), ["4", "5", "6"]);
+    }
+
+    /// ALR-6: duplicates are removed in linear time, so a hostile feed with a great
+    /// many trains at the station can't stall the board.
+    #[test]
+    fn board_routes_in_linear_time() {
+        let arrivals: Vec<Arrival> = (0..100_000).map(|i| arrival(&i.to_string())).collect();
+        let start = Instant::now();
+        let routes = board_routes(&[], &[], &arrivals);
+        assert_eq!(routes.len(), 100_000);
+        assert_eq!(routes[99_999], "99999");
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     }
 
     // --- disruptions (ALR-7) -------------------------------------------------------
