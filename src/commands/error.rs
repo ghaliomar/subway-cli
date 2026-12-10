@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use super::{Output, Sink};
 use crate::config::ConfigError;
-use crate::feeds::FetchError;
+use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Style, Text};
 use crate::stations::Complex;
 
@@ -35,6 +35,9 @@ pub enum CliError {
     NoStation {
         /// What was typed, or a favorite's saved station.
         query: String,
+        /// The favorite whose saved station `query` is, if it's one: its station may
+        /// have been renamed or removed since it was saved, or mistyped in the file.
+        favorite: Option<String>,
     },
     /// Several stations match what was typed about equally well (CLI-10).
     AmbiguousStation {
@@ -45,6 +48,9 @@ pub enum CliError {
     },
     /// `subway search` found nothing (CLI-15).
     NoSearchResults,
+    /// A favorite's name can't be empty or only whitespace (CLI-16): `subway ''` would
+    /// show it.
+    EmptyName,
     /// A favorite can't have this name, because `subway <name>` runs a command (CLI-16,
     /// CFG-4).
     ReservedName {
@@ -59,8 +65,10 @@ pub enum CliError {
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// None of the MTA's trip feeds could be loaded, so there's no board to show
-    /// (ARR-2). Usually the network is down.
-    FeedsUnavailable,
+    /// (ARR-2). Each feed that failed comes with why, so the message can say what
+    /// went wrong: usually the network is down, but it may be a missing CA
+    /// certificates package, a server error or a garbled response (OUT-6).
+    FeedsUnavailable(Vec<(&'static FeedSource, FetchError)>),
     /// The service alerts couldn't be loaded, so `subway alerts` has nothing to show
     /// (CLI-14).
     AlertsUnavailable(FetchError),
@@ -82,10 +90,11 @@ impl CliError {
             CliError::AmbiguousStation { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults
+            | CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::Config(_)
-            | CliError::FeedsUnavailable
+            | CliError::FeedsUnavailable(_)
             | CliError::AlertsUnavailable(_)
             | CliError::Output(_)
             | CliError::Interrupt(_) => EXIT_FAILURE,
@@ -99,11 +108,14 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
-            CliError::NoStation { query } => vec![line(&[
-                ("No station matches ", plain),
-                (query, bold),
-                (". Try a stop ID, or `subway search <words>`.", plain),
-            ])],
+            CliError::NoStation { query, favorite } => {
+                let mut message = line(&[("No station matches ", plain), (query, bold)]);
+                if let Some(favorite) = favorite {
+                    message.push(format!(" (favorite `{favorite}`)"), plain);
+                }
+                message.push(". Try a stop ID, or `subway search <words>`.", plain);
+                vec![message]
+            }
             CliError::AmbiguousStation { query, stations } => {
                 let mut lines = vec![line(&[
                     (query, bold),
@@ -130,6 +142,11 @@ impl CliError {
                 lines
             }
             CliError::NoSearchResults => vec![Text::from("No matching stations.")],
+            CliError::EmptyName => vec![line(&[
+                ("A favorite needs a name, such as ", plain),
+                ("home", bold),
+                (".", plain),
+            ])],
             CliError::ReservedName { name } => vec![line(&[
                 (name, bold),
                 (" is a subway command; pick another name.", plain),
@@ -140,9 +157,7 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
-            CliError::FeedsUnavailable => vec![Text::from(
-                "Couldn't reach the MTA's realtime feeds. Check your connection and try again.",
-            )],
+            CliError::FeedsUnavailable(failures) => vec![feeds_unavailable(failures)],
             CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
                 "Couldn't load service alerts ({reason}). Try again in a moment."
             ))],
@@ -153,6 +168,39 @@ impl CliError {
             ))],
         }
     }
+}
+
+/// The message for feeds that all failed (ARR-2, OUT-6): why, then a suggestion to
+/// check the connection if that's what the reasons point to.
+///
+/// If every feed failed for the same reason, that reason is given; otherwise each
+/// distinct reason, once, in feed order. Checking the connection helps only when the
+/// feeds couldn't be reached or timed out, so the suggestion is left out when any
+/// other reason is among them: a server error or a missing CA certificates package
+/// has nothing to do with the connection.
+fn feeds_unavailable(failures: &[(&FeedSource, FetchError)]) -> Text {
+    let mut reasons: Vec<&FetchError> = Vec::new();
+    for (_, reason) in failures {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    let mut message = "Couldn't load the MTA's realtime feeds".to_owned();
+    if !reasons.is_empty() {
+        let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+        message.push_str(" (");
+        message.push_str(&reasons.join(", "));
+        message.push(')');
+    }
+    message.push('.');
+    let connection = !reasons.is_empty()
+        && reasons
+            .iter()
+            .all(|reason| matches!(reason, FetchError::NoConnection | FetchError::TimedOut));
+    if connection {
+        message.push_str(" Check your connection and try again.");
+    }
+    Text::from(message)
 }
 
 /// A line of text from pieces in their styles.
@@ -203,25 +251,39 @@ pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
 /// Errors go to stderr, help and the version to stdout, each in its stream's color
 /// mode (OUT-1, OUT-2). Help asked for by giving no arguments goes to stdout too,
 /// though it exits with [`EXIT_USAGE`] (CLI-3), as in the Python version.
+///
+/// If the help or version can't be written to stdout, that's reported like any other
+/// output error ([`CliError::Output`]): a message on stderr and exit code 1, so
+/// `subway --help > file` on a full disk doesn't look like it worked. A reader that
+/// went away (`subway --help | head -1`) isn't a failure, and says nothing (OUT-5).
 pub fn report_usage(error: &clap::Error, output: &mut Output) -> ExitCode {
     let help = error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
-    let sink = if error.use_stderr() && !help {
+    let to_stderr = error.use_stderr() && !help;
+    let sink = if to_stderr {
         &mut output.stderr
     } else {
         &mut output.stdout
     };
     // The text is already styled; the sink strips the styles if its stream gets no
-    // colors. Nothing more can be done if the stream is broken.
-    let _ = write!(sink, "{}", error.render().ansi());
-    let code = u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE);
-    ExitCode::from(code)
+    // colors.
+    let written = write!(sink, "{}", error.render().ansi()).and_then(|()| sink.flush());
+    let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE));
+    match written {
+        // Nothing more can be done if stderr is broken.
+        Err(error) if !to_stderr && error.kind() != io::ErrorKind::BrokenPipe => {
+            report(&CliError::Output(error), &mut output.stderr)
+        }
+        _ => code,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::path::PathBuf;
 
     use super::*;
+    use crate::feeds::FEEDS;
     use crate::render::ColorMode;
 
     /// Reports `error` to a buffer, returning what was written.
@@ -236,11 +298,27 @@ mod tests {
     fn no_station() {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
+            favorite: None,
         };
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
             reported(&error),
             "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n"
+        );
+    }
+
+    /// CLI-9, OUT-5: a favorite whose saved station matches nothing is named.
+    #[test]
+    fn no_station_for_favorite() {
+        let error = CliError::NoStation {
+            query: "Z99".to_owned(),
+            favorite: Some("gone".to_owned()),
+        };
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "No station matches Z99 (favorite `gone`). Try a stop ID, or `subway search\n\
+             <words>`.\n"
         );
     }
 
@@ -269,6 +347,7 @@ mod tests {
     fn station_errors_in_color() {
         let error = CliError::NoStation {
             query: "xyzzy".to_owned(),
+            favorite: None,
         };
         let lines = error.message();
         assert_eq!(
@@ -304,14 +383,95 @@ mod tests {
         );
     }
 
-    /// ARR-2, OUT-5: no trip feed loaded exits 1, suggesting the connection.
+    /// Every feed failing, with `reasons` given to the feeds in feed order.
+    fn all_failed(reasons: &[FetchError]) -> CliError {
+        CliError::FeedsUnavailable(FEEDS.iter().zip(reasons.iter().cloned()).collect())
+    }
+
+    /// ARR-2, OUT-5, OUT-6: no trip feed loaded exits 1, saying why. If the feeds
+    /// couldn't be reached or timed out, it suggests checking the connection.
     #[test]
     fn feeds_unavailable() {
-        let error = CliError::FeedsUnavailable;
+        let error = all_failed(&vec![FetchError::NoConnection; 8]);
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
             reported(&error),
-            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n"
+            "Couldn't load the MTA's realtime feeds (no connection). Check your connection\n\
+             and try again.\n"
+        );
+        let error = all_failed(&vec![FetchError::TimedOut; 8]);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (timed out). Check your connection and \
+             try again."
+        );
+        let error = all_failed(&[
+            FetchError::TimedOut,
+            FetchError::NoConnection,
+            FetchError::TimedOut,
+        ]);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (timed out, no connection). Check your \
+             connection and try again."
+        );
+    }
+
+    /// ARR-2, OUT-5, OUT-6: feeds that all failed for another reason say so, without
+    /// blaming the connection.
+    #[test]
+    fn feeds_unavailable_not_the_connection() {
+        for (reason, expected) in [
+            (
+                FetchError::MissingCertificates,
+                "Couldn't load the MTA's realtime feeds (no CA certificates on this system; \
+                 install its CA certificates package, such as ca-certificates).",
+            ),
+            (
+                FetchError::Tls,
+                "Couldn't load the MTA's realtime feeds (secure connection failed).",
+            ),
+            (
+                FetchError::Http(503),
+                "Couldn't load the MTA's realtime feeds (HTTP 503).",
+            ),
+            (
+                FetchError::Http(429),
+                "Couldn't load the MTA's realtime feeds (HTTP 429).",
+            ),
+            (
+                FetchError::BadData,
+                "Couldn't load the MTA's realtime feeds (bad data).",
+            ),
+        ] {
+            let error = all_failed(&vec![reason; 8]);
+            assert_eq!(error.exit_code(), EXIT_FAILURE);
+            assert_eq!(error.message()[0].plain(), expected);
+        }
+    }
+
+    /// ARR-2, OUT-6: feeds that failed for different reasons list each reason once,
+    /// in feed order, and the connection is suggested only if every reason points to
+    /// it.
+    #[test]
+    fn feeds_unavailable_mixed_reasons() {
+        let error = all_failed(&[
+            FetchError::Http(503),
+            FetchError::TimedOut,
+            FetchError::Http(503),
+            FetchError::Http(429),
+            FetchError::TimedOut,
+        ]);
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (HTTP 503, timed out, HTTP 429)."
+        );
+        // Some feed always fails when all do, but with none, the message still reads
+        // well.
+        assert_eq!(
+            CliError::FeedsUnavailable(Vec::new()).message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds."
         );
     }
 
@@ -336,6 +496,67 @@ mod tests {
             "{}",
             reported(&error)
         );
+    }
+
+    /// A stream that fails every write with an error of this kind.
+    struct Failing(io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "no space left"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Reports the usage "error" for `args` with stdout failing with `kind`, returning
+    /// the exit code and what was written to stderr.
+    fn usage_reported(args: &[&str], kind: io::ErrorKind) -> (ExitCode, String) {
+        let args = args.iter().map(std::ffi::OsString::from);
+        let error = crate::cli::parse(args, 80).unwrap_err();
+        let mut stderr = Vec::new();
+        let mut output = Output {
+            stdout: Sink::new(Failing(kind), ColorMode::Off, 80),
+            stderr: Sink::new(&mut stderr, ColorMode::Off, 80),
+        };
+        let code = report_usage(&error, &mut output);
+        drop(output);
+        (code, String::from_utf8(stderr).unwrap())
+    }
+
+    /// OUT-5, CLI-7: help or a version that can't be written, on a full disk say, is a
+    /// failure with a message, except when the reader has gone away, which says
+    /// nothing; `--help` and `--version` then still exit 0, and help for no arguments
+    /// 2 (CLI-3).
+    #[test]
+    fn usage_output_errors() {
+        for args in [
+            &["subway", "--help"][..],
+            &["subway", "--version"],
+            &["subway"],
+        ] {
+            assert_eq!(
+                usage_reported(args, io::ErrorKind::StorageFull),
+                (
+                    ExitCode::from(EXIT_FAILURE),
+                    "Couldn't write output: no space left\n".to_owned()
+                ),
+                "{args:?}"
+            );
+        }
+        for (args, code) in [
+            (&["subway", "--help"][..], 0),
+            (&["subway", "--version"], 0),
+            (&["subway"], EXIT_USAGE),
+        ] {
+            assert_eq!(
+                usage_reported(args, io::ErrorKind::BrokenPipe),
+                (ExitCode::from(code), String::new()),
+                "{args:?}"
+            );
+        }
     }
 
     /// OUT-5: output that can't be written is a failure, except when the reader has

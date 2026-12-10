@@ -5,15 +5,18 @@
 //! any change to them with `cargo insta review`.
 //!
 //! `fixtures/python-render/` holds what the Python version of `subway` printed for the
-//! same scenarios at 80 and 120 columns, for comparison. The Rust layout is meant to
+//! same scenarios at 80 and 120 columns, and `snapshots_match_python_render` compares
+//! the 80- and 120-column snapshots with it, line by line. The Rust layout is meant to
 //! be faithful to it, not identical; when these tests were added, the only difference
 //! was the trailing spaces that Rich, which drew the Python version's output, left on
-//! some lines. Those files were recorded from the earlier Python implementation, and the
-//! maintainer refreshes them; don't edit them by hand.
+//! some lines, and the comparison ignores them. Those files were recorded from the
+//! earlier Python implementation, and the maintainer refreshes them; don't edit them by
+//! hand.
 //!
 //! The clock is frozen at the newest feed header, as for the arrivals tests, and the
 //! scenarios are what the CLI would draw for the command lines they're named after.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use jiff::{SignedDuration, Timestamp};
@@ -370,6 +373,65 @@ fn color_snapshots() {
         }, {
             insta::assert_snapshot!(format!("board_86_st_lex_alerts_80_{name}"), text);
         });
+    }
+}
+
+/// The text an `insta` snapshot file holds, without its header.
+fn snapshot_contents(file: &str) -> &str {
+    let header = file
+        .strip_prefix("---\n")
+        .expect("a snapshot starts with ---");
+    let end = header
+        .find("\n---\n")
+        .expect("a snapshot's header ends with ---");
+    &header[end + "\n---\n".len()..]
+}
+
+/// The lines of `text` with trailing spaces trimmed, and without trailing blank lines.
+fn trimmed_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
+}
+
+/// SCOPE-2: every 80- and 120-column snapshot without colors matches what the Python
+/// version printed for the same scenario, in `fixtures/python-render/`, line by line.
+/// Trailing spaces don't count: Rich, which drew the Python version's output, left
+/// them on some lines. A change that makes the layout differ fails here; if it's
+/// meant to, say so in the pull request (see CONTRIBUTING.md).
+#[test]
+fn snapshots_match_python_render() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut names: Vec<String> = std::fs::read_dir(tests.join("snapshots"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with("_80.snap") || name.ends_with("_120.snap"))
+        .collect();
+    names.sort();
+    // Seven boards, one with warnings and three alert lists, at two widths.
+    assert_eq!(names.len(), 22, "{names:?}");
+    for name in names {
+        let scenario = name
+            .strip_prefix("render__")
+            .and_then(|name| name.strip_suffix(".snap"))
+            .unwrap()
+            .replace('_', "-");
+        let python_file = tests
+            .join("fixtures/python-render")
+            .join(format!("{scenario}.txt"));
+        let python = std::fs::read_to_string(&python_file)
+            .unwrap_or_else(|error| panic!("{}: {error}", python_file.display()));
+        let snapshot = std::fs::read_to_string(tests.join("snapshots").join(&name))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(
+            trimmed_lines(snapshot_contents(&snapshot)),
+            trimmed_lines(&python),
+            "{name} differs from {}",
+            python_file.display()
+        );
     }
 }
 
