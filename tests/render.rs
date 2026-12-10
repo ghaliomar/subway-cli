@@ -390,8 +390,7 @@ fn assert_fits(lines: &[Text], width: usize, what: &str) {
 }
 
 /// BRD-1 to BRD-8, ALR-LINE, BRD-10: no line of the fixture boards or alert lists is
-/// wider than the terminal, at any width from 40 to 200. From the Python
-/// `test_real_data_never_overflows` and `test_real_alerts_never_overflow`.
+/// wider than the terminal, at any width from 40 to 200.
 #[test]
 fn nothing_overflows() {
     for (name, scenario) in boards() {

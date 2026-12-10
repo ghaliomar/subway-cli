@@ -4,16 +4,16 @@
 //! `fixtures/alerts-parity.tsv` holds what the Python version made of
 //! `fixtures/alerts.json`, with the clock frozen at the newest trip feed header:
 //!
-//! - every alert as `parse()` read it, with its classification and timing: kind, label,
+//! - every alert as it was parsed, with its classification and timing: kind, label,
 //!   urgency, whether it affects service, active, upcoming start, lead time, periods,
 //!   scopes, header, "when" and description;
-//! - the groups `relevant()` sorted the alerts into, in order, the flagged directions
+//! - the relevance groups the alerts were sorted into, in order, the flagged directions
 //!   and the board's alerts, for scenarios at stations (Union Sq, 86 St on the
 //!   Lexington Av line, Bedford Av, which has no alerts, Times Sq, Grand Central,
 //!   Flushing, Myrtle-Wyckoff, 5 Av/53 St, St George, 116 St, Coney Island, Van
 //!   Cortlandt, Far Rockaway), with and without lines and directions, and for lines
 //!   alone;
-//! - the system-wide `disruptions()`.
+//! - the system-wide disruptions.
 //!
 //! The fixture was recorded from the earlier Python implementation, and the maintainer
 //! refreshes it; don't edit it by hand.

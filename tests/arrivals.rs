@@ -1,8 +1,7 @@
-//! Arrivals from real MTA feeds, captured as fixtures: the Python version's
-//! `test_arrivals.py`, ported.
+//! Arrivals from real MTA feeds, captured as fixtures.
 //!
-//! The clock is frozen at the newest feed header, as the Python tests' `snapshot_now`
-//! did, so every prediction in the fixtures is in the future.
+//! The clock is frozen at the newest feed header, so every prediction in the
+//! fixtures is in the future.
 
 use jiff::{SignedDuration, Timestamp};
 use prost::Message as _;
@@ -11,7 +10,8 @@ use subway::direction::Direction;
 use subway::gtfs_rt::FeedMessage;
 use subway::stations::complex_for_stop;
 
-/// The fixture feeds, in the Python tests' order (sorted by file name).
+/// The fixture feeds, sorted by file name, the order the earlier Python
+/// implementation read them in.
 fn feeds() -> Vec<FeedMessage> {
     [
         &include_bytes!("fixtures/gtfs-l.pb")[..],
@@ -46,7 +46,7 @@ fn union_sq(window: SignedDuration, filter: &Filter) -> (Vec<Arrival>, Timestamp
 }
 
 /// ARR-4: Union Sq has arrivals on its own routes, in both directions, sorted, within
-/// the window, all with headsigns. Ported from `test_union_sq`.
+/// the window, all with headsigns.
 #[test]
 fn union_sq_arrivals() {
     let (arrivals, now) = union_sq(WINDOW, &Filter::default());
@@ -73,8 +73,7 @@ fn union_sq_arrivals() {
     );
 }
 
-/// ARR-4: a lowercase line filter keeps only that route. Ported from
-/// `test_line_filter`.
+/// ARR-4: a lowercase line filter keeps only that route.
 #[test]
 fn line_filter() {
     let filter = Filter {
@@ -86,8 +85,7 @@ fn line_filter() {
     assert!(arrivals.iter().all(|a| a.route == "L"));
 }
 
-/// ARR-4: a shorter window gives fewer arrivals, all within it. Ported from
-/// `test_window`.
+/// ARR-4: a shorter window gives fewer arrivals, all within it.
 #[test]
 fn window() {
     let five = SignedDuration::from_mins(5);
@@ -98,8 +96,7 @@ fn window() {
 }
 
 /// ARR-4: at the ends of the L (8 Av northbound, Canarsie southbound), trains ending
-/// there aren't listed, but trains leaving are. Ported from
-/// `test_trains_terminating_here_are_excluded`.
+/// there aren't listed, but trains leaving are.
 #[test]
 fn trains_terminating_here_are_excluded() {
     let feeds = feeds();
@@ -127,7 +124,6 @@ fn direction_filter() {
 }
 
 /// ARR-7: the fixtures are fresh at their own "now", and stale five minutes later.
-/// Ported from `test_staleness`.
 #[test]
 fn staleness() {
     let feeds = feeds();

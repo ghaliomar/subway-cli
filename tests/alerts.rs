@@ -1,5 +1,4 @@
-//! Service alerts from the real MTA feed, captured as a fixture: the fixture-based
-//! test of the Python version's `test_alerts.py`, ported.
+//! Service alerts from the real MTA feed, captured as a fixture.
 
 use subway::alerts::{Alert, parse};
 
@@ -9,8 +8,7 @@ fn snapshot_alerts() -> Vec<Alert> {
 }
 
 /// ALR-2, ARR-3: every alert in the fixture parses with a header and a kind, and routes
-/// are named as riders know them, not by feed route IDs. Ported from
-/// `test_parse_snapshot`.
+/// are named as riders know them, not by feed route IDs.
 #[test]
 fn parse_snapshot() {
     let alerts = snapshot_alerts();

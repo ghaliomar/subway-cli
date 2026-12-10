@@ -320,7 +320,8 @@ mod tests {
         text.chars().filter(|c| !c.is_whitespace()).collect()
     }
 
-    /// Alert headers from `tests/fixtures/alerts.json`, plus the Python tests' strings.
+    /// Alert headers from `tests/fixtures/alerts.json`, plus a few written for these
+    /// tests.
     const HEADERS: [&str; 10] = [
         "Take the [4][5][6][N][Q][R][W] or [L] instead of [A][C][E]",
         "Downtown [4][5][6] skip 86 St; [6X] runs express; [foo] stays",
@@ -342,8 +343,7 @@ mod tests {
     ];
 
     /// ALR-LINE: wrapping never splits a badge, never goes past the width, and loses
-    /// nothing but whitespace, at every width from 8 to 60. Extends the Python
-    /// `test_wrapping_never_splits_a_badge`.
+    /// nothing but whitespace, at every width from 8 to 60.
     #[test]
     fn wrapping_never_splits_a_badge() {
         for header in HEADERS {
@@ -530,8 +530,7 @@ mod tests {
     }
 
     /// ALR-LINE: a long alert at 60 columns wraps under its label and is capped at two
-    /// lines ending in `…`. From the Python
-    /// `test_alert_line_wraps_with_hanging_indent_and_cap`.
+    /// lines ending in `…`.
     #[test]
     fn alert_line_wraps_with_hanging_indent_and_cap() {
         let header = HEADERS[2];

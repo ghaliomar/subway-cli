@@ -513,13 +513,13 @@ mod tests {
     use crate::alerts::{Alert, Period, Scope};
     use crate::stations::complex_for_stop;
 
-    /// The Python tests' "now": 2026-11-14 08:00 in New York.
+    /// The tests' "now": 2026-11-14 08:00 in New York.
     fn now() -> Timestamp {
         "2026-11-14T08:00:00-05:00".parse().unwrap()
     }
 
     /// A train on `route` going `direction` to `headsign`, `minutes` and ten seconds
-    /// from now, at `platform`: the Python tests' `arrival()`.
+    /// from now, at `platform`.
     fn train(
         route: &str,
         direction: Direction,
@@ -565,7 +565,7 @@ mod tests {
     }
 
     /// BRD-1, BRD-3, BRD-4: the station name, each direction under its platform label,
-    /// and the times across. From the Python `test_layout_and_labels`.
+    /// and the times across.
     #[test]
     fn layout_and_labels() {
         let mut arrivals: Vec<Arrival> = [0, 4, 9]
@@ -645,7 +645,7 @@ mod tests {
     }
 
     /// BRD-4, BRD-5: a row with more trains than fit ends in `…`, and nothing goes past
-    /// the edge. From the Python `test_many_trains_are_cut_off_at_the_edge`.
+    /// the edge.
     #[test]
     fn many_trains_are_cut_off_at_the_edge() {
         let arrivals: Vec<Arrival> = (0..30)
@@ -711,8 +711,7 @@ mod tests {
         );
     }
 
-    /// BRD-6: at 120 columns and wider, the two directions sit side by side. From the
-    /// Python `test_side_by_side_when_wide`.
+    /// BRD-6: at 120 columns and wider, the two directions sit side by side.
     #[test]
     fn side_by_side_when_wide() {
         let arrivals = [
@@ -744,8 +743,7 @@ mod tests {
     }
 
     /// BRD-3, BRD-5: at a terminal, the onward direction has no label and no trains,
-    /// so only the departing side shows, even when it's empty. From the Python
-    /// `test_terminal_shows_only_departing_direction`.
+    /// so only the departing side shows, even when it's empty.
     #[test]
     fn terminal_shows_only_departing_direction() {
         let lines = plain(&board("L29", &[]), 80);
@@ -886,7 +884,7 @@ mod tests {
     }
 
     /// An alert of `kind` with `header` on the 6, under way since an hour ago, and with
-    /// a stop if `stop_id` is given: the Python tests' `alert()`.
+    /// a stop if `stop_id` is given.
     fn alert(kind: &str, header: &str, stop_id: Option<&str>) -> Alert {
         Alert {
             id: "id".to_owned(),
@@ -908,8 +906,7 @@ mod tests {
     }
 
     /// BRD-3, BRD-8: a flagged direction's heading ends with ⚠, urgent alerts come
-    /// first, alerts elsewhere aren't shown but are counted, with the hint. From the
-    /// Python `test_board_with_alerts`.
+    /// first, alerts elsewhere aren't shown but are counted, with the hint.
     #[test]
     fn board_with_alerts() {
         let arrivals = [
@@ -958,8 +955,7 @@ mod tests {
         assert_eq!(lines[10].spans()[0].style(), Style::new().dimmed());
     }
 
-    /// BRD-8: at most four alerts, and the count says how many more there are. From the
-    /// Python `test_board_alerts_are_capped`.
+    /// BRD-8: at most four alerts, and the count says how many more there are.
     #[test]
     fn board_alerts_are_capped() {
         let delays: Vec<Alert> = (0..6)

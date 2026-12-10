@@ -307,7 +307,7 @@ pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// A line wider than the terminal takes more than one row, and a frame taller than the
 /// terminal can't be moved back over once its top has scrolled away. So rows are
 /// counted at the frame's width, and a frame too tall for the terminal is cut to fit,
-/// ending with a dim `…`, as the Python version's Rich `Live` display did.
+/// ending with a dim `…`, as the earlier Python version's live display did.
 /// [`finish`](Screen::finish) then draws the last frame in full.
 ///
 /// Output that isn't a terminal, such as a file or a pipe, can't be redrawn: each frame

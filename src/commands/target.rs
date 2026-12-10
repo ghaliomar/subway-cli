@@ -136,7 +136,6 @@ mod tests {
     }
 
     /// CLI-4, CLI-8: station words resolve as a station, with no filters unless given.
-    /// The resolution part of `test_station_without_quotes`.
     #[test]
     fn station_without_quotes() {
         let target = resolve_target("union sq", &none(), &Favorites::new()).unwrap();
@@ -145,8 +144,7 @@ mod tests {
         assert_eq!(target.direction, None);
     }
 
-    /// CLI-5, CLI-6, CLI-8: a station's filters are the options given. The argument
-    /// part of `test_direction_and_line_filters`.
+    /// CLI-5, CLI-6, CLI-8: a station's filters are the options given.
     #[test]
     fn direction_and_line_filters() {
         let given = filters(&["l"], Some("down"));
@@ -214,14 +212,14 @@ mod tests {
         assert_eq!(target.lines, Vec::<String>::new());
     }
 
-    /// CLI-9: nothing matches. Ported from `test_unknown_station`.
+    /// CLI-9: nothing matches.
     #[test]
     fn unknown_station() {
         let error = resolve_station("xyzzy").unwrap_err();
         assert!(matches!(error, CliError::NoStation { query } if query == "xyzzy"));
     }
 
-    /// CLI-10: several stations match, best first. Ported from `test_ambiguous_station`.
+    /// CLI-10: several stations match, best first.
     #[test]
     fn ambiguous_station() {
         let CliError::AmbiguousStation { query, stations } = resolve_station("86 st").unwrap_err()

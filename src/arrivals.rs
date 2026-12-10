@@ -516,7 +516,8 @@ mod tests {
         assert_eq!(arrival(60).minutes(half_second_later), 0);
     }
 
-    /// ARR-3: the cases from the Python `test_display_route`.
+    /// ARR-3: route names and express flags, in the cases the earlier Python
+    /// implementation was tested with.
     #[test]
     fn route_names_python_cases() {
         for (route_id, expected) in [

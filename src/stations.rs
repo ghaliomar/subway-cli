@@ -612,9 +612,8 @@ mod tests {
     }
 
     /// STN-2: platforms sharing a Complex ID form one complex, and its routes are
-    /// every platform's routes. Ported from `test_complex_groups_platforms`, which
-    /// reached the complex through `resolve("union square")`; that lookup is tested
-    /// with resolve's other cases.
+    /// every platform's routes. The complex is found by stop ID here; resolving
+    /// "union square" to it is tested with resolve's other cases.
     #[test]
     fn complex_groups_platforms() {
         let union_sq = complex_for_stop("635").unwrap();
@@ -680,8 +679,7 @@ mod tests {
         assert!(complex_for_stop("XYZ").is_none());
     }
 
-    /// STN-9: each platform has a sign label per direction. Ported from
-    /// `test_direction_labels`.
+    /// STN-9: each platform has a sign label per direction.
     #[test]
     fn direction_labels() {
         let bedford = &complex_for_stop("L08").unwrap().platforms[0];
@@ -846,8 +844,7 @@ mod tests {
     }
 
     /// STN-8: names (with typos, ordinals, abbreviations and line or route hints) and
-    /// stop IDs that name exactly one complex. Ported from `test_resolves_to_one`;
-    /// "union square" comes from `test_complex_groups_platforms`.
+    /// stop IDs that name exactly one complex.
     #[test]
     fn resolves_to_one() {
         for (query, stop_id) in [
@@ -873,8 +870,7 @@ mod tests {
         assert_eq!(only("  r20 ").first_stop_id(), "R20");
     }
 
-    /// STN-8: names shared by several stations are ambiguous. Ported from
-    /// `test_ambiguous`.
+    /// STN-8: names shared by several stations are ambiguous.
     #[test]
     fn ambiguous() {
         assert_eq!(ambiguous_count("86 st"), 6);
@@ -894,14 +890,15 @@ mod tests {
         assert_eq!(names, ["8 Av", "14 St"]);
     }
 
-    /// STN-8: no search results means no match. Ported from `test_no_match`.
+    /// STN-8: no search results means no match.
     #[test]
     fn no_match() {
         assert_eq!(resolve("xyzzy"), Resolution::NotFound);
         assert_eq!(resolve(""), Resolution::NotFound);
     }
 
-    /// STN-4: the cases from the Python `test_normalize`.
+    /// STN-4: the normalization cases the earlier Python implementation was tested
+    /// with.
     #[test]
     fn normalize_python_cases() {
         for (raw, expected) in [
