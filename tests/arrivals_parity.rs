@@ -1,7 +1,7 @@
 //! Arrivals give the same results as the Python version of `subway`, on the fixtures.
 //!
-//! `fixtures/arrivals-parity.tsv` holds what the Python version's `upcoming()` returned,
-//! after its command line's direction filter, for scenarios at several stations: Union
+//! `fixtures/arrivals-parity.tsv` holds the arrivals the Python version found, after
+//! its command line's direction filter, for scenarios at several stations: Union
 //! Sq with line, direction and window options, 86 St, Bedford Av, the ends of the L, 1
 //! and 6, Times Sq, Grand Central, Atlantic Av and Coney Island. Every field must
 //! match: route, express flag, direction, platform, time, and order.
