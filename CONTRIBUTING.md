@@ -269,8 +269,10 @@ a version tag does. The steps:
    second approval for the job that holds the tokens, it updates the Homebrew tap and
    publishes the crate to crates.io.
 
-A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release and
-stops there: Homebrew and crates.io only get full releases. If publishing fails after
+A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release.
+Homebrew and crates.io only get full releases, so after the second approval the
+publishing job only rehearses: it checks the tokens, proves the tap token can push
+with a dry run, and pushes and publishes nothing. If publishing fails after
 the GitHub Release exists, fix the cause and re-run the failed job; don't tag again.
 
 Pull requests run the release workflow's builds too, without publishing anything, so a
