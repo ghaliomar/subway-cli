@@ -35,8 +35,10 @@ use crate::http::fetch;
 use crate::refresh_data::{Table, summarize_changes};
 
 /// The MTA's "MTA Subway Stations" dataset on the State of New York's open data portal,
-/// as CSV. No API key is needed.
-pub const URL: &str = "https://data.ny.gov/api/views/39hk-dx4f/rows.csv?accessType=DOWNLOAD";
+/// as CSV, from the portal's version 3 export, which uses the dataset's column names. No
+/// API key is needed. The older `/api/views/39hk-dx4f/rows.csv` download is retired on
+/// 2026-12-22.
+pub const URL: &str = "https://data.ny.gov/api/v3/views/39hk-dx4f/export.csv";
 
 /// The dataset, as the generated files' comments name it.
 const DATASET: &str = "data.ny.gov dataset 39hk-dx4f (MTA Subway Stations)";
