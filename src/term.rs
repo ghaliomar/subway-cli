@@ -534,7 +534,7 @@ mod tests {
     }
 
     /// OUT-2, OUT-2a: `COLORTERM` sets the depth, but never turns colors on for a
-    /// stream that OUT-2 keeps plain.
+    /// stream that gets none: one that isn't a terminal, or has `NO_COLOR` set.
     #[test]
     fn color_mode_decision() {
         let set = |value| Some(OsStr::new(value));
@@ -556,7 +556,7 @@ mod tests {
     }
 
     /// OUT-2, OUT-2a: a Windows console that understands ANSI codes gets 24-bit color,
-    /// but only if OUT-2 gives the stream colors at all.
+    /// but only if the stream gets colors at all: `NO_COLOR` still turns them off.
     #[test]
     fn color_mode_on_windows_consoles() {
         let set = |value| Some(OsStr::new(value));
