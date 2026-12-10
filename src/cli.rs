@@ -19,6 +19,10 @@ use crate::direction::{self, Direction};
 /// Run `subway <station or favorite>` to see the next trains at a station, as in
 /// `subway union sq`. Station names don't need quotes, and can be abbreviated or a
 /// little misspelled.
+///
+/// That's the `show` command, which runs whenever the first word isn't another
+/// command: `subway union sq -l L` is short for `subway show union sq -l L`. See
+/// `subway help show` for its options.
 #[derive(Debug, Parser)]
 #[command(
     name = "subway",

@@ -114,6 +114,7 @@ fn help_without_arguments() {
 }
 
 /// CLI-3: `--help` prints the help with examples and exits 0; so does each command's.
+/// The top-level help explains the default command (CLI-2).
 #[test]
 fn help() {
     for args in [
@@ -133,6 +134,7 @@ fn help() {
         subway(args).success().stdout(contains("Usage:")).stderr("");
     }
     subway(&["show", "--help"]).stdout(contains("Examples:"));
+    subway(&["--help"]).stdout(contains("is short for `subway show union sq -l L`"));
 }
 
 /// CLI-7: `-V` and `--version` print the version.
