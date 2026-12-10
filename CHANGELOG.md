@@ -19,7 +19,9 @@ Python tool, whose favorites it reads as they are.
   and one direction, `--window` sets how many minutes ahead to look, and
   `--no-alerts` leaves the alerts out. A favorite's name works in place of a
   station. If some of the MTA's feeds can't be loaded, the board says which and
-  shows the rest. Times are New York time, whatever the computer's time zone.
+  shows the rest; if none can, `subway` says why, such as a timeout, a server
+  error or missing CA certificates. Times are New York time, whatever the
+  computer's time zone.
 - `subway <station> --watch` keeps the board up to date, redrawing it every 30
   seconds, or every `--interval` seconds, until Ctrl-C, which leaves the last
   board on the screen. Service alerts are refreshed every few minutes. If the

@@ -79,22 +79,29 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Removes a favorite, named in any case (CLI-17), and says so.
+/// Removes a favorite, named in any case and with any whitespace around the name
+/// (CLI-17), and says so.
+///
+/// The config file is [locked](config::lock) from reading it until it's written back,
+/// so changes made at the same time aren't lost.
 ///
 /// # Errors
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
-/// config file can't be read or written, and [`CliError::Output`].
+/// config file can't be locked, read or written, and [`CliError::Output`].
 pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
-    let key = args.name.to_lowercase();
+    let name = args.name.trim();
+    let key = name.to_lowercase();
     let path = config::config_path()?;
+    let lock = config::lock(&path)?;
     let mut favorites = config::load_favorites(&path)?;
     if favorites.remove(&key).is_none() {
         return Err(CliError::NoFavorite {
-            name: args.name.clone(),
+            name: name.to_owned(),
         });
     }
     config::save_favorites(&path, &favorites)?;
+    drop(lock);
     let mut removed = Text::from("Removed ");
     removed
         .push(key, Style::new().bold())
@@ -105,21 +112,29 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 
 /// Saves a favorite (CLI-16), replacing any of the same name, and says so.
 ///
-/// The name is lowercased, and can't be a [reserved name](config::RESERVED_NAMES).
+/// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
+/// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
 /// The station is resolved as a station only, never as another favorite. Lines that
 /// don't normally stop there are saved anyway, after a note on stderr, since trains
 /// are sometimes rerouted. The favorite keeps the station's first stop ID, which
-/// names it exactly, and its name, for people reading the config file.
+/// names it exactly, and its name, for people reading the config file. The config
+/// file is [locked](config::lock) from reading it until it's written back, so changes
+/// made at the same time aren't lost.
 ///
 /// # Errors
 ///
-/// [`CliError::ReservedName`], [`resolve_station`]'s errors, [`CliError::Config`] if
-/// the config file can't be read or written, and [`CliError::Output`].
+/// [`CliError::EmptyName`], [`CliError::ReservedName`], [`resolve_station`]'s errors,
+/// [`CliError::Config`] if the config file can't be locked, read or written, and
+/// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
-    let key = args.name.to_lowercase();
+    let name = args.name.trim();
+    if name.is_empty() {
+        return Err(CliError::EmptyName);
+    }
+    let key = name.to_lowercase();
     if config::is_reserved(&key) {
         return Err(CliError::ReservedName {
-            name: args.name.clone(),
+            name: name.to_owned(),
         });
     }
     let station = resolve_station(&args.query())?;
@@ -132,20 +147,13 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
         .map(String::as_str)
         .collect();
     if !elsewhere.is_empty() {
-        let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
-        note.push(
-            format!(
-                " {} doesn't normally stop at {} ({}). Saving anyway.",
-                elsewhere.join(", "),
-                station.name,
-                station.routes.join(" ")
-            ),
-            Style::new(),
-        );
-        output.stderr.wrapped(&note)?;
+        output
+            .stderr
+            .wrapped(&elsewhere_note(&elsewhere, station))?;
     }
 
     let path = config::config_path()?;
+    let lock = config::lock(&path)?;
     let mut favorites = config::load_favorites(&path)?;
     favorites.insert(
         key.clone(),
@@ -157,6 +165,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
         },
     );
     config::save_favorites(&path, &favorites)?;
+    drop(lock);
 
     let mut saved = Text::from("Saved ");
     saved.push(key, Style::new().bold());
@@ -179,6 +188,22 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 
 /// The color of the "Note:" before a warning.
 const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
+
+/// The note that `lines` don't normally stop at `station` (CLI-16), after a yellow
+/// "Note:".
+fn elsewhere_note(lines: &[&str], station: &Complex) -> Text {
+    let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
+    note.push(
+        format!(
+            " {} doesn't normally stop at {} ({}). Saving anyway.",
+            lines.join(", "),
+            station.name,
+            station.routes.join(" ")
+        ),
+        Style::new(),
+    );
+    note
+}
 
 /// A direction as the board heads it: the arrow, then the platform signs' text for
 /// that direction (STN-9), such as `↓ Downtown & Brooklyn · Brooklyn`.
@@ -211,11 +236,26 @@ fn direction_label(station: Option<&Complex>, direction: Direction, lines: &[Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::ColorMode;
     use crate::stations::complex_for_stop;
 
     /// Lines as `-l` gives them.
     fn lines(routes: &[&str]) -> Vec<String> {
         routes.iter().map(|&route| route.to_owned()).collect()
+    }
+
+    /// CLI-16, OUT-2: the note about lines that don't stop at the station starts with
+    /// a yellow "Note:", where the stream has colors.
+    #[test]
+    fn elsewhere_note_in_color() {
+        let union_sq = complex_for_stop("635").unwrap();
+        let note = elsewhere_note(&["7", "G"], union_sq);
+        let text =
+            " 7, G doesn't normally stop at 14 St-Union Sq (N Q R W L 4 5 6). Saving anyway.";
+        for mode in [ColorMode::TrueColor, ColorMode::Ansi256] {
+            assert_eq!(note.render(mode), format!("\x1b[33mNote:\x1b[0m{text}"));
+        }
+        assert_eq!(note.render(ColorMode::Off), format!("Note:{text}"));
     }
 
     /// CLI-16, BRD-3: the label is every sign text for the direction, once each.

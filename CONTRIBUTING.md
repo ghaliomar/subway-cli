@@ -51,7 +51,8 @@ needs no account or token, and uploads nothing.
 
 CI runs the tests on Linux, macOS and Windows, and once more with the minimum Rust
 version (`cargo +1.100 test --workspace --all-features --locked`, with the version
-read from `rust-version`). A final job, `CI passed`, succeeds only if every other job
+read from `rust-version`). It also runs clippy and the tests without `--all-features`,
+as users build `subway`. A final job, `CI passed`, succeeds only if every other job
 did; it's the check branch protection requires.
 
 A few things the checks enforce that are worth knowing up front:
@@ -112,6 +113,11 @@ cargo insta review
 
 Accept what's right, and commit the updated snapshots in the same commit as the change
 that caused them.
+
+The 80- and 120-column snapshots are also compared, line by line and ignoring
+trailing spaces, with what the Python implementation printed for the same scenarios
+(`tests/fixtures/python-render/`, one of the parity fixtures below). A layout change
+that makes them differ fails that comparison too.
 
 ### Test hooks for the command-line tests
 
