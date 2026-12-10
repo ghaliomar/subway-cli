@@ -168,12 +168,45 @@ jobs:
       # Builds the packaged crate on its own, as `cargo install` would.
       - run: cargo publish --dry-run --locked -p subway-cli
 
+  # The test-hooks feature lets environment variables replace the MTA's feeds
+  # and the clock. src/lib.rs refuses to compile it in an optimized build, so
+  # no release can have it; this checks that the guard is still there and
+  # still fires.
+  release-guard:
+    name: Release build guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.workflow != 'Release'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check that a release build with test hooks fails
+        run: |
+          if cargo check --release --locked -p subway-cli --features test-hooks 2> check.log; then
+            cat check.log
+            echo "::error::a release build with the test-hooks feature compiled; restore the guard in src/lib.rs"
+            exit 1
+          fi
+          cat check.log
+          if ! grep -qF "the \`test-hooks\` feature is for tests only" check.log; then
+            echo "::error::the release build failed, but not because of the test-hooks guard"
+            exit 1
+          fi
+
   # The one check branch protection requires. Jobs can be added or renamed
   # above without touching the protection settings; just keep `needs` complete.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, deny, package]
+    needs: [fmt, clippy, test, docs, msrv, deny, package, release-guard]
     runs-on: ubuntu-latest
     steps:
       - name: Check that every job succeeded
