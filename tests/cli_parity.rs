@@ -153,7 +153,7 @@ fn check(names: &[&'static str]) {
     }
 }
 
-/// CLI-15: search results and their absence. STN-7 orders them.
+/// CLI-15, STN-7: search results, best match first, and their absence.
 #[test]
 fn search() {
     check(&["search-86-st", "search-bedford", "search-zzzz"]);
