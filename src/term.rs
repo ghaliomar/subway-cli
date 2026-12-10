@@ -94,6 +94,43 @@ impl Stream {
         size.map(|(_, terminal_size::Height(rows))| usize::from(rows))
             .filter(|&rows| rows > 0)
     }
+
+    /// Whether watch mode can redraw the board in place on the stream, judging by the
+    /// real terminal ([`redraws_in_place`]).
+    #[must_use]
+    pub fn redraws_in_place(self) -> bool {
+        let is_terminal = self.is_terminal();
+        redraws_in_place(
+            is_terminal,
+            cfg!(windows),
+            is_terminal && windows_ansi_console(),
+        )
+    }
+}
+
+/// Whether watch mode can redraw the board in place on a stream (BRD-11), moving the
+/// cursor back over the last board with ANSI codes: only on a terminal, and on Windows
+/// only on a console that understands them (`windows_ansi`), such as Windows Terminal
+/// or a recent conhost.
+///
+/// The legacy Windows console can't be switched to understanding ANSI codes, and would
+/// print them as text. Colors still reach it, translated by [`stdout`], but cursor
+/// movement wouldn't, so there each board is printed after the last, as for a pipe.
+/// That also happens on a console that understands them if stderr is redirected, as
+/// in `subway … --watch 2> log`: switching to ANSI codes is asked for stdout and stderr
+/// together, and fails as a whole.
+///
+/// ```
+/// use subway::term::redraws_in_place;
+///
+/// assert!(redraws_in_place(true, false, false));
+/// assert!(redraws_in_place(true, true, true));
+/// assert!(!redraws_in_place(true, true, false));
+/// assert!(!redraws_in_place(false, false, false));
+/// ```
+#[must_use]
+pub fn redraws_in_place(is_terminal: bool, windows: bool, windows_ansi: bool) -> bool {
+    is_terminal && (!windows || windows_ansi)
 }
 
 /// Whether the program's console is a Windows console that understands ANSI codes:
@@ -714,6 +751,20 @@ mod tests {
         for columns in ["", "0", "-5", "wide", "60.5", " 60", "60 ", "+"] {
             assert_eq!(width(None, set(columns), []), 80, "{columns:?}");
         }
+    }
+
+    /// BRD-11: boards are redrawn in place only on a terminal, and on Windows only on
+    /// a console that understands ANSI codes; the legacy console gets them one after
+    /// the other.
+    #[test]
+    fn in_place_decision() {
+        for windows_ansi in [false, true] {
+            assert!(redraws_in_place(true, false, windows_ansi));
+            assert!(!redraws_in_place(false, false, windows_ansi));
+            assert!(!redraws_in_place(false, true, windows_ansi));
+        }
+        assert!(redraws_in_place(true, true, true));
+        assert!(!redraws_in_place(true, true, false));
     }
 
     /// The board of [`Screen`]'s tests, `count` lines.

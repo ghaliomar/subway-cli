@@ -47,7 +47,7 @@ use crate::arrivals::{stale_minutes, upcoming};
 use crate::cli::ShowArgs;
 use crate::feeds::{FeedSet, FetchError};
 use crate::render::{Board, ColorMode, Text};
-use crate::term::Screen;
+use crate::term::{Screen, Stream};
 use crate::time::Timestamp;
 
 /// Shows the board for the station or favorite in `args`.
@@ -86,16 +86,20 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
 /// On a terminal, the boards are drawn in place, laid out for the terminal's size at
 /// the time, and written straight to the process's stdout, so the control codes reach
 /// the terminal even when colors are off. Anywhere else, they're written to `stdout`
-/// one after the other, laid out for its width.
+/// one after the other, laid out for its width: so are they on a legacy Windows
+/// console, which can't be redrawn ([`Stream::redraws_in_place`]), but there the width
+/// is the console's at the time.
 fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut Sink) -> CliError {
     let mode = stdout.mode();
-    let Some(stream) = stdout.stream().filter(|stream| stream.is_terminal()) else {
+    let terminal = stdout.stream().filter(|stream| stream.is_terminal());
+    let Some(stream) = terminal.filter(|stream| stream.redraws_in_place()) else {
         if let Err(error) = ctrlc::set_handler(|| std::process::exit(0)) {
             return CliError::Interrupt(error);
         }
         let width = stdout.width();
+        let size = move || (terminal.map_or(width, Stream::width), None);
         let screen = Mutex::new(Screen::new(stdout, false));
-        return redraw(request, interval, sources, &screen, mode, || (width, None));
+        return redraw(request, interval, sources, &screen, mode, size);
     };
     let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
     let on_interrupt = Arc::clone(&screen);

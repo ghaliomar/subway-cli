@@ -244,7 +244,8 @@ Ctrl-Z suspends it as usual, and `fg` brings the board back.
 If the MTA's feeds can't be reached for a while, the board keeps counting down from
 the last data that loaded, says so, and tries again on the next refresh. When the
 output isn't a terminal, each new board is printed after the last one instead of
-replacing it.
+replacing it. So it is in the old Windows console window, which can't redraw in
+place; Windows Terminal can.
 
 ## Colors and width
 
