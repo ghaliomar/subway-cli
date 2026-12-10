@@ -12,10 +12,26 @@
 #
 # Note that the GitHub Release will be created with a generated
 # title/body based on your changelogs.
+#
+# EDITED BY HAND. dist 0.34.0 generated this file from dist-workspace.toml, but
+# the release needs things dist can't generate, so it's maintained by hand
+# (`allow-dirty = ["ci"]`: dist neither rewrites it nor checks it). Every hand
+# edit is marked "Hand edit" where it is, and listed here:
+#
+# - Permissions: none for the workflow, instead of contents: write, and each
+#   job asks for what it needs (only host, which creates the release, writes).
+#
+# To regenerate it, for example after upgrading dist: first copy the action
+# pins below (Dependabot may have updated them) into github-action-commits in
+# dist-workspace.toml. Then take "ci" out of allow-dirty, run
+# `dist generate --mode=ci`, put it back, and apply the edits above again,
+# comparing with this version. The commit "Publish to the Homebrew tap and
+# crates.io" has the last unedited version, to diff against.
 
 name: Release
-permissions:
-  "contents": "write"
+# Hand edit: nothing by default (dist grants contents: write to every job);
+# each job asks for what it needs.
+permissions: {}
 
 # This task will run whenever you push a git tag that looks like a version
 # like "1.0.0", "v0.1.0-prerelease.1", "my-app/0.1.0", "releases/v1.0.0", etc.
@@ -48,6 +64,9 @@ jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:
     runs-on: "ubuntu-22.04"
+    # Hand edit: read-only.
+    permissions:
+      contents: read # to check out the repository
     outputs:
       val: ${{ steps.plan.outputs.manifest }}
       tag: ${{ !github.event.pull_request && github.ref_name || '' }}
@@ -122,6 +141,9 @@ jobs:
       # - N "local" tasks that build each platform's binaries and platform-specific installers
       matrix: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix }}
     runs-on: ${{ matrix.runner }}
+    # Hand edit: read-only.
+    permissions:
+      contents: read # to check out the repository
     container: ${{ matrix.container && matrix.container.image || null }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -195,6 +217,9 @@ jobs:
       - plan
       - build-local-artifacts
     runs-on: "ubuntu-22.04"
+    # Hand edit: read-only.
+    permissions:
+      contents: read # to check out the repository
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/global-dist-manifest.json
@@ -259,9 +284,9 @@ jobs:
     outputs:
       val: ${{ steps.host.outputs.manifest }}
     permissions:
-      "attestations": "write"
-      "contents": "write"
-      "id-token": "write"
+      "attestations": "write" # to store the attestations
+      "contents": "write" # to create the GitHub Release
+      "id-token": "write" # to sign the attestations (Sigstore, through OIDC)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -344,6 +369,9 @@ jobs:
     # "host" however must run to completion, no skipping allowed!
     if: ${{ always() && needs.host.result == 'success' && (needs.custom-publish.result == 'skipped' || needs.custom-publish.result == 'success') }}
     runs-on: "ubuntu-22.04"
+    # Hand edit: read-only.
+    permissions:
+      contents: read # to check out the repository
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:

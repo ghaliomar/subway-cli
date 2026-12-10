@@ -47,6 +47,10 @@ github-attestations = true
 github-attestations-phase = "host"
 
 ci = "github"
+# release.yml is maintained by hand from dist's output, so dist neither rewrites it
+# nor reports it as out of date. Its header lists the hand edits, and how to
+# regenerate it.
+allow-dirty = ["ci"]
 # Pull requests run the release workflow's builds for every target, without
 # publishing anything, so a broken release build shows up before a tag does.
 pr-run-mode = "upload"
