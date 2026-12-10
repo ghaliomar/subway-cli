@@ -149,6 +149,49 @@ fn version() {
     }
 }
 
+/// Runs `subway` with `args` in a fresh sandbox, with stdout a pipe whose reading end
+/// is already closed, as when the reader has stopped (`subway … | head -1`).
+fn with_closed_stdout(args: &[&str]) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Sandbox::new()
+        .command(args)
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap()
+}
+
+/// OUT-5, CLI-3, CLI-7: help and the version for a reader that has gone away exit as
+/// usual, without a message.
+#[test]
+fn help_to_closed_stdout() {
+    for (args, code) in [(&["--help"][..], 0), (&["--version"], 0), (&[], 2)] {
+        let output = with_closed_stdout(args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        assert_eq!(text(&output.stderr), "", "{args:?}");
+    }
+}
+
+/// OUT-5, CLI-7: help or the version that can't be written to a full disk exits 1,
+/// with a message.
+#[cfg(target_os = "linux")]
+#[test]
+fn help_to_full_disk() {
+    for args in [&["--help"][..], &["--version"]] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Sandbox::new().command(args).stdout(full).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(
+            text(&output.stderr).starts_with("Couldn't write output: "),
+            "{args:?}: {output:?}"
+        );
+    }
+}
+
 /// Checks that `routed` and `explicit` give the same exit code and output.
 fn same_runs(sandbox: &Sandbox, routed: &[&str], explicit: &[&str]) {
     let routed = sandbox.run(routed).get_output().clone();

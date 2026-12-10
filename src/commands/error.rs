@@ -251,22 +251,35 @@ pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
 /// Errors go to stderr, help and the version to stdout, each in its stream's color
 /// mode (OUT-1, OUT-2). Help asked for by giving no arguments goes to stdout too,
 /// though it exits with [`EXIT_USAGE`] (CLI-3), as in the Python version.
+///
+/// If the help or version can't be written to stdout, that's reported like any other
+/// output error ([`CliError::Output`]): a message on stderr and exit code 1, so
+/// `subway --help > file` on a full disk doesn't look like it worked. A reader that
+/// went away (`subway --help | head -1`) isn't a failure, and says nothing (OUT-5).
 pub fn report_usage(error: &clap::Error, output: &mut Output) -> ExitCode {
     let help = error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
-    let sink = if error.use_stderr() && !help {
+    let to_stderr = error.use_stderr() && !help;
+    let sink = if to_stderr {
         &mut output.stderr
     } else {
         &mut output.stdout
     };
     // The text is already styled; the sink strips the styles if its stream gets no
-    // colors. Nothing more can be done if the stream is broken.
-    let _ = write!(sink, "{}", error.render().ansi());
-    let code = u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE);
-    ExitCode::from(code)
+    // colors.
+    let written = write!(sink, "{}", error.render().ansi()).and_then(|()| sink.flush());
+    let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE));
+    match written {
+        // Nothing more can be done if stderr is broken.
+        Err(error) if !to_stderr && error.kind() != io::ErrorKind::BrokenPipe => {
+            report(&CliError::Output(error), &mut output.stderr)
+        }
+        _ => code,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::path::PathBuf;
 
     use super::*;
@@ -483,6 +496,67 @@ mod tests {
             "{}",
             reported(&error)
         );
+    }
+
+    /// A stream that fails every write with an error of this kind.
+    struct Failing(io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "no space left"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Reports the usage "error" for `args` with stdout failing with `kind`, returning
+    /// the exit code and what was written to stderr.
+    fn usage_reported(args: &[&str], kind: io::ErrorKind) -> (ExitCode, String) {
+        let args = args.iter().map(std::ffi::OsString::from);
+        let error = crate::cli::parse(args, 80).unwrap_err();
+        let mut stderr = Vec::new();
+        let mut output = Output {
+            stdout: Sink::new(Failing(kind), ColorMode::Off, 80),
+            stderr: Sink::new(&mut stderr, ColorMode::Off, 80),
+        };
+        let code = report_usage(&error, &mut output);
+        drop(output);
+        (code, String::from_utf8(stderr).unwrap())
+    }
+
+    /// OUT-5, CLI-7: help or a version that can't be written, on a full disk say, is a
+    /// failure with a message, except when the reader has gone away, which says
+    /// nothing; `--help` and `--version` then still exit 0, and help for no arguments
+    /// 2 (CLI-3).
+    #[test]
+    fn usage_output_errors() {
+        for args in [
+            &["subway", "--help"][..],
+            &["subway", "--version"],
+            &["subway"],
+        ] {
+            assert_eq!(
+                usage_reported(args, io::ErrorKind::StorageFull),
+                (
+                    ExitCode::from(EXIT_FAILURE),
+                    "Couldn't write output: no space left\n".to_owned()
+                ),
+                "{args:?}"
+            );
+        }
+        for (args, code) in [
+            (&["subway", "--help"][..], 0),
+            (&["subway", "--version"], 0),
+            (&["subway"], EXIT_USAGE),
+        ] {
+            assert_eq!(
+                usage_reported(args, io::ErrorKind::BrokenPipe),
+                (ExitCode::from(code), String::new()),
+                "{args:?}"
+            );
+        }
     }
 
     /// OUT-5: output that can't be written is a failure, except when the reader has
