@@ -12,10 +12,23 @@ publish = false
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
 csv = "1.4.0"
+# For the man page's date.
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+# For the man page's own sections; clap_mangen writes with it too.
+roff = "1.1.1"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+# The `subway` library, for its command-line definitions. cargo-deny rejects a path
+# dependency without a version as a wildcard; ">=" means a release's version bump
+# needs no change here.
+subway-cli = { path = "..", version = ">=0.1.0" }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

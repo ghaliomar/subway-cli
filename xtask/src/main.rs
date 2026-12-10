@@ -5,6 +5,8 @@
 //! never reach the published `subway` binary, and so they need nothing installed beyond
 //! Cargo.
 
+mod completions;
+mod man;
 mod refresh_data;
 
 use std::path::PathBuf;
@@ -31,10 +33,130 @@ enum Command {
         #[arg(long, value_name = "ZIP")]
         from: Option<PathBuf>,
     },
+
+    /// Write shell completion scripts for subway into a directory.
+    ///
+    /// One file per shell: subway.bash, _subway (zsh), subway.fish, _subway.ps1
+    /// (PowerShell) and subway.elv (Elvish), the same scripts `subway completions`
+    /// prints. They're for release archives and packages; don't commit them.
+    Completions {
+        /// The directory to write to, created if needed, such as target/completions.
+        #[arg(value_name = "DIR")]
+        out_dir: PathBuf,
+    },
+
+    /// Write subway's man page, subway.1, into a directory.
+    ///
+    /// One page for the whole tool, built from the same definitions as --help. It's for
+    /// release archives and packages; don't commit it. Preview it with
+    /// `man target/man/subway.1`.
+    Man {
+        /// The directory to write to, created if needed, such as target/man.
+        #[arg(value_name = "DIR")]
+        out_dir: PathBuf,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+    run(Cli::parse().command)
+}
+
+/// Runs `command`.
+fn run(command: Command) -> anyhow::Result<()> {
+    match command {
         Command::RefreshData { from } => refresh_data::run(from.as_deref()),
+        Command::Completions { out_dir } => completions::run(&out_dir).map(drop),
+        Command::Man { out_dir } => man::run(&out_dir).map(drop),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Runs `cargo xtask` with `args`, as typed after it.
+    fn xtask(args: &[&str]) -> anyhow::Result<()> {
+        let args = std::iter::once("cargo xtask").chain(args.iter().copied());
+        run(Cli::try_parse_from(args)?.command)
+    }
+
+    /// The names of the files in `dir`, sorted.
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `clap`'s own checks of the definitions.
+    #[test]
+    fn definitions_are_consistent() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
+    }
+
+    /// `completions` writes a non-empty script for each shell, under the names
+    /// release archives and packages expect, creating the directory.
+    #[test]
+    fn completions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("completions");
+        xtask(&["completions", dir.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            file_names(&dir),
+            [
+                "_subway",
+                "_subway.ps1",
+                "subway.bash",
+                "subway.elv",
+                "subway.fish"
+            ]
+        );
+        for name in file_names(&dir) {
+            let script = std::fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(script.contains("subway"), "{name}");
+            assert!(script.contains("completions"), "{name} lacks a subcommand");
+        }
+    }
+
+    /// Every command's full name, such as "subway fav add", after `prefix`, leaving out
+    /// `clap`'s `help`.
+    fn command_names(command: &clap::Command, prefix: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for subcommand in command.get_subcommands() {
+            if subcommand.get_name() != "help" {
+                let name = format!("{prefix} {}", subcommand.get_name());
+                names.extend(command_names(subcommand, &name));
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// `man` writes `subway.1`, creating the directory, with a subsection for every
+    /// command, `fav`'s included.
+    #[test]
+    fn man() {
+        use clap::CommandFactory as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("man");
+        xtask(&["man", dir.to_str().unwrap()]).unwrap();
+        assert_eq!(file_names(&dir), ["subway.1"]);
+        let page = std::fs::read_to_string(dir.join("subway.1")).unwrap();
+        assert!(page.contains(".TH SUBWAY 1"), "{page}");
+
+        let names = command_names(&subway::cli::Cli::command(), "subway");
+        assert!(
+            names.iter().any(|name| name == "subway fav add"),
+            "{names:?}"
+        );
+        for name in names {
+            assert!(page.contains(&format!(".SS \"{name}\"\n")), "{name}");
+        }
     }
 }
