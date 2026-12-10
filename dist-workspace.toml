@@ -35,6 +35,11 @@ install-updater = false
 tap = "ghaliomar/homebrew-tap"
 formula = "subway-cli"
 
+# Every archive has README.md, LICENSE and CHANGELOG.md (dist adds them), and the man
+# page and completion scripts, which the build jobs write first (github-build-setup).
+include = ["target/release-docs/subway.1", "target/release-docs/completions/"]
+github-build-setup = "../build-setup.yml"
+
 # The GitHub Release is created in the "host" job, after every build succeeded,
 # with GitHub's build provenance attestations for its files, made in the same job.
 github-release = "host"

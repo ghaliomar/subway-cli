@@ -127,6 +127,16 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
+      - name: "Install the current stable Rust"
+        run: "rustup update stable --no-self-update && rustup default stable"
+        shell: "bash"
+      - name: "Write the man page and completion scripts"
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          cargo run --locked --package xtask -- man target/release-docs
+          cargo run --locked --package xtask -- completions target/release-docs/completions
+        shell: "bash"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
