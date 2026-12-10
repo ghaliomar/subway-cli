@@ -1,0 +1,59 @@
+# Release configuration for dist (https://axodotdev.github.io/cargo-dist/), which
+# builds the release archives and installers and generates the release workflow,
+# .github/workflows/release.yml. CONTRIBUTING.md describes how releases are made.
+
+[workspace]
+members = ["cargo:."]
+
+[dist]
+# The dist version the release workflow installs and runs. Change it only with
+# `dist init` from that version, and review the regenerated workflow.
+cargo-dist-version = "0.34.0"
+# Only subway-cli is released. The xtask crate, maintenance tools, never is
+# (it's also `publish = false`).
+packages = ["subway-cli"]
+# Build only subway-cli (`cargo build --package`), not the whole workspace, so the
+# xtask crate's dependencies can't change the features the binary is built with.
+precise-builds = true
+
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    # Static Linux binaries, which run on any distribution.
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
+
+installers = ["shell", "powershell", "homebrew"]
+# The shell and PowerShell installers put `subway` in Cargo's bin directory
+# (~/.cargo/bin), and add it to PATH if needed. No self-updater: updates come
+# from running the installer again, or from Homebrew.
+install-path = "CARGO_HOME"
+install-updater = false
+# The formula `subway-cli`, for `brew install ghaliomar/tap/subway-cli`.
+tap = "ghaliomar/homebrew-tap"
+formula = "subway-cli"
+
+# The GitHub Release is created in the "host" job, after every build succeeded,
+# with GitHub's build provenance attestations for its files, made in the same job.
+github-release = "host"
+github-attestations = true
+github-attestations-phase = "host"
+
+ci = "github"
+# Pull requests run the release workflow's builds for every target, without
+# publishing anything, so a broken release build shows up before a tag does.
+pr-run-mode = "upload"
+# The release workflow uses no caches (dist turns them on for pull request builds
+# unless told not to).
+cache-builds = false
+
+# The actions dist's generated workflow uses, pinned to full commit SHAs (tags can
+# be moved). Dependabot updates the pins in release.yml; keep these in step with it,
+# so a regenerated workflow keeps the same pins.
+[dist.github-action-commits]
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
