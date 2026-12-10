@@ -6,6 +6,7 @@
 //! exit code; the binary [reports](report) it.
 
 pub mod alerts;
+pub mod completions;
 mod error;
 pub mod fav;
 mod output;
@@ -30,5 +31,6 @@ pub fn run(cli: &Cli, output: &mut Output) -> Result<(), CliError> {
         Command::Alerts(args) => alerts::run(args, output),
         Command::Search(args) => search::run(args, output),
         Command::Fav(command) => fav::run(command, output),
+        Command::Completions(args) => completions::run(args, output),
     }
 }

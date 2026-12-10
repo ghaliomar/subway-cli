@@ -79,6 +79,7 @@ fn help() {
         &["fav", "add", "--help"],
         &["fav", "rm", "--help"],
         &["fav", "list", "--help"],
+        &["completions", "--help"],
         &["help", "fav", "add"],
     ] {
         subway(args).success().stdout(contains("Usage:")).stderr("");
@@ -484,6 +485,32 @@ fn favorite_with_direction() {
         .run(&["fav", "list"])
         .success()
         .stdout(contains("↓ Brooklyn"));
+}
+
+/// CLI-7: `completions` prints a script for each shell it knows.
+#[test]
+fn completions() {
+    subway(&["completions", "zsh"])
+        .success()
+        .stdout(contains("#compdef subway").and(contains("search")))
+        .stderr("");
+    for shell in ["bash", "fish", "powershell", "elvish"] {
+        let assert = subway(&["completions", shell]).success().stderr("");
+        let script = text(&assert.get_output().stdout);
+        assert!(script.contains("subway"), "{shell}: {script}");
+        assert!(script.contains("search"), "{shell}: no commands");
+    }
+}
+
+/// CLI-7, OUT-5: an unknown shell is a usage error that lists the known ones.
+#[test]
+fn completions_for_unknown_shell() {
+    subway(&["completions", "tcsh"])
+        .code(2)
+        .stdout("")
+        .stderr(contains(
+            "possible values: bash, elvish, fish, powershell, zsh",
+        ));
 }
 
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command

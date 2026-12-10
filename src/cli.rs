@@ -106,6 +106,27 @@ Examples:
   subway fav rm home"
     )]
     Fav(FavCommand),
+
+    /// Print a shell completion script
+    ///
+    /// The script completes subway's commands and options. Save it where your shell
+    /// looks for completions, or load it from your shell's startup file. For zsh, the
+    /// directory must be in `fpath` before `compinit` runs.
+    #[command(after_help = "\
+Examples:
+  subway completions bash > ~/.local/share/bash-completion/completions/subway
+  subway completions zsh > ~/.zfunc/_subway
+  subway completions fish > ~/.config/fish/completions/subway.fish
+  subway completions powershell >> $PROFILE")]
+    Completions(CompletionsArgs),
+}
+
+/// The arguments of `completions`.
+#[derive(Debug, Clone, Args)]
+pub struct CompletionsArgs {
+    /// The shell to complete for
+    #[arg(value_name = "SHELL")]
+    pub shell: clap_complete::Shell,
 }
 
 /// The `-l` and `-d` filters, which `show`, `alerts` and `fav add` share.
@@ -509,8 +530,6 @@ mod tests {
         names.sort();
         let mut reserved = RESERVED_NAMES.map(str::to_owned).to_vec();
         reserved.sort();
-        // `completions` comes with its command.
-        reserved.retain(|name| name != "completions");
         assert_eq!(names, reserved);
     }
 
@@ -531,7 +550,7 @@ mod tests {
         );
         assert_eq!(routed(&["home"]), ["subway", "show", "home"]);
         assert_eq!(routed(&["Search", "x"]), ["subway", "show", "Search", "x"]);
-        for first in ["show", "alerts", "search", "fav", "help"] {
+        for first in ["show", "alerts", "search", "fav", "completions", "help"] {
             assert_eq!(routed(&[first, "x"]), ["subway", first, "x"]);
         }
         for flag in TOP_LEVEL_FLAGS {
@@ -673,6 +692,28 @@ mod tests {
         assert!(matches!(cli.command, Command::Fav(FavCommand::Rm(args)) if args.name == "home"));
         let cli = parse_args(&["fav", "list"]).unwrap();
         assert!(matches!(cli.command, Command::Fav(FavCommand::List)));
+    }
+
+    /// CLI-7: `completions` takes one of the shells `clap_complete` supports.
+    #[test]
+    fn completions() {
+        use clap_complete::Shell;
+
+        for (name, shell) in [
+            ("bash", Shell::Bash),
+            ("zsh", Shell::Zsh),
+            ("fish", Shell::Fish),
+            ("powershell", Shell::PowerShell),
+            ("elvish", Shell::Elvish),
+        ] {
+            let cli = parse_args(&["completions", name]).unwrap();
+            assert!(
+                matches!(cli.command, Command::Completions(ref args) if args.shell == shell),
+                "{name}"
+            );
+        }
+        let error = parse_args(&["completions", "tcsh"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     /// CLI-3: no arguments asks for help, as a usage error; so does `fav` alone.

@@ -19,3 +19,5 @@ versions may change the command-line interface.
   are kept in `~/.config/subway/config.toml` (or under `$XDG_CONFIG_HOME`),
   the same file as the Python version's, and in
   `%APPDATA%\subway\config.toml` on Windows.
+- `subway completions <shell>` prints a completion script for bash, zsh,
+  fish, PowerShell or Elvish.
