@@ -88,10 +88,12 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
 /// the terminal even when colors are off. Anywhere else, they're written to `stdout`
 /// one after the other, laid out for its width: so are they on a legacy Windows
 /// console, which can't be redrawn ([`Stream::redraws_in_place`]), but there the width
-/// is the console's at the time.
+/// is the console's at the time. On a Windows console, the boards are a column
+/// narrower than it ([`board_width`]).
 fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut Sink) -> CliError {
     let mode = stdout.mode();
     let terminal = stdout.stream().filter(|stream| stream.is_terminal());
+    let console = cfg!(windows) && terminal.is_some();
     let Some(stream) = terminal.filter(|stream| stream.redraws_in_place()) else {
         if let Err(error) = ctrlc::set_handler(|| std::process::exit(0)) {
             return CliError::Interrupt(error);
@@ -99,7 +101,7 @@ fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut S
         let width = stdout.width();
         let size = move || (terminal.map_or(width, Stream::width), None);
         let screen = Mutex::new(Screen::new(stdout, false));
-        return redraw(request, interval, sources, &screen, mode, size);
+        return redraw(request, interval, sources, &screen, mode, size, console);
     };
     let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
     let on_interrupt = Arc::clone(&screen);
@@ -116,7 +118,7 @@ fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut S
     #[cfg(unix)]
     on_suspend(Arc::clone(&screen));
     let size = || (stream.width(), stream.height());
-    let error = redraw(request, interval, sources, &screen, mode, size);
+    let error = redraw(request, interval, sources, &screen, mode, size, console);
     // Restore the cursor before the message about what went wrong.
     let _ = lock(&screen).finish();
     error
@@ -156,6 +158,7 @@ fn on_suspend(screen: Arc<Mutex<Screen<io::Stdout>>>) {
 
 /// Draws the board on `screen` every `interval`, in color mode `mode`, at the `(width,
 /// height)` that `size` gives each time, until something fails, which it returns.
+/// On a Windows `console`, the boards are a column narrower ([`board_width`]).
 ///
 /// The screen is locked while each board is drawn, so the Ctrl-C handler can wait for
 /// it to be finished. The interval counts from the start of each refresh, fetching
@@ -167,11 +170,12 @@ fn redraw<W: Write>(
     screen: &Mutex<Screen<W>>,
     mode: ColorMode,
     size: impl Fn() -> (usize, Option<usize>),
+    console: bool,
 ) -> CliError {
     loop {
         let started = Instant::now();
         let (width, height) = size();
-        let lines = match request.board(&mut sources, width) {
+        let lines = match request.board(&mut sources, board_width(width, console)) {
             Ok(lines) => lines,
             Err(error) => return error,
         };
@@ -179,6 +183,25 @@ fn redraw<W: Write>(
             return error.into();
         }
         std::thread::sleep(pause(interval, started.elapsed()));
+    }
+}
+
+/// The width to lay out a board for in watch mode, on a terminal `width` columns wide:
+/// a column less on a Windows `console`, so no line fills a whole row.
+///
+/// Windows consoles move the cursor to the next row as soon as a character is written
+/// in the last column, unless `DISABLE_NEWLINE_AUTO_RETURN` is set in their mode,
+/// which nothing here sets: switching on ANSI codes sets only
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, and setting it here would take `unsafe` code.
+/// The newline after a line as wide as the console then adds a blank row, so the
+/// frame takes more rows than counted, and redrawing it in place drifts down the
+/// screen; printed one after another, the boards get blank lines. Elsewhere the
+/// cursor waits at the end of a full row, and the newline only moves it down.
+fn board_width(width: usize, console: bool) -> usize {
+    if console {
+        width.saturating_sub(1).max(1)
+    } else {
+        width
     }
 }
 
@@ -460,6 +483,16 @@ mod tests {
         single.feeds = Some(l_feed());
         let result = request.draw(&mut single, outage(), None, now, 80);
         assert!(matches!(result, Err(CliError::FeedsUnavailable(_))));
+    }
+
+    /// BRD-11, BRD-12: in watch mode, boards on a Windows console are a column
+    /// narrower than it, so no line fills a row; elsewhere, they're as wide.
+    #[test]
+    fn watched_board_width() {
+        assert_eq!(board_width(80, false), 80);
+        assert_eq!(board_width(80, true), 79);
+        assert_eq!(board_width(1, true), 1);
+        assert_eq!(board_width(1, false), 1);
     }
 
     /// BRD-11: boards come every interval, however long fetching took, unless it

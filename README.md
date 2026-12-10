@@ -245,7 +245,8 @@ If the MTA's feeds can't be reached for a while, the board keeps counting down f
 the last data that loaded, says so, and tries again on the next refresh. When the
 output isn't a terminal, each new board is printed after the last one instead of
 replacing it. So it is in the old Windows console window, which can't redraw in
-place; Windows Terminal can.
+place; Windows Terminal can. On Windows, the board leaves the console's last column
+empty while watching, since a line that fills a whole row would take two.
 
 ## Colors and width
 
