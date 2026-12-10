@@ -182,7 +182,7 @@ fn show_is_the_default_command_for_boards() {
 }
 
 /// CLI-4, CLI-8, CLI-11, BRD-3: station words need no quotes, and the board has both
-/// directions. Ported from `test_station_without_quotes`.
+/// directions.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn station_without_quotes() {
@@ -199,8 +199,7 @@ fn station_without_quotes() {
 }
 
 /// CLI-5, CLI-6, BRD-1, BRD-2, BRD-3: lines and a direction after the station narrow
-/// the board to those lines' platforms in that direction. Ported from
-/// `test_direction_and_line_filters`.
+/// the board to those lines' platforms in that direction.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn direction_and_line_filters() {
@@ -247,7 +246,7 @@ fn window() {
 }
 
 /// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to
-/// use instead, and exits 2. Ported from `test_ambiguous_station`.
+/// use instead, and exits 2.
 #[test]
 fn ambiguous_station() {
     let expected = "\
@@ -266,8 +265,7 @@ ID on the left.
     }
 }
 
-/// CLI-9, OUT-5: a name that fits no station exits 1. Ported from
-/// `test_unknown_station`.
+/// CLI-9, OUT-5: a name that fits no station exits 1.
 #[test]
 fn unknown_station() {
     let expected = "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n";
@@ -303,8 +301,7 @@ fn malformed_config() {
         .stderr(contains(expected));
 }
 
-/// CLI-15: search lists matching stations with their stop IDs. Ported from
-/// `test_search`.
+/// CLI-15: search lists matching stations with their stop IDs.
 #[test]
 fn search() {
     subway(&["search", "bedford"])
@@ -409,7 +406,7 @@ fn fav_add_lines_elsewhere() {
 }
 
 /// CLI-16: the direction is labeled with the signs of the saved lines' platforms.
-/// The `fav add` part of `test_favorite_with_direction`.
+/// Using the saved direction is tested in `favorite_with_direction`.
 #[test]
 fn fav_add_with_direction() {
     subway(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
@@ -418,7 +415,7 @@ fn fav_add_with_direction() {
 }
 
 /// CLI-16, CFG-4, OUT-5: a command's name can't be a favorite's, in any case, and
-/// nothing is saved. Ported from `test_reserved_favorite_name`.
+/// nothing is saved.
 #[test]
 fn fav_add_reserved_name() {
     let sandbox = Sandbox::new();
@@ -531,7 +528,7 @@ gym   bedford av  all    ↑ Northbound
 }
 
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
-/// lines apply unless `-l` gives others. Ported from `test_favorites_flow`.
+/// lines apply unless `-l` gives others.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn favorites_flow() {
@@ -559,8 +556,7 @@ fn favorites_flow() {
 }
 
 /// CLI-8, CLI-16, CLI-18, BRD-3: a favorite's direction is saved, labeled, used and
-/// listed, and `-d` overrides it, `-d both` included. Ported from
-/// `test_favorite_with_direction`.
+/// listed, and `-d` overrides it, `-d both` included.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn favorite_with_direction() {
@@ -653,7 +649,7 @@ fn alert(
 }
 
 /// One alert, so assertions don't depend on what the MTA was saying the day the
-/// feeds were saved: the Python tests' `l_delay`.
+/// feeds were saved.
 #[cfg(feature = "test-hooks")]
 fn l_delay() -> Fixtures {
     Fixtures::with_alerts(&[alert(
@@ -666,8 +662,7 @@ fn l_delay() -> Fixtures {
 }
 
 /// BRD-8, ALR-LINE, ALR-5: the board lists the alerts on its lines, without their
-/// descriptions, which only `subway alerts` shows. Ported from
-/// `test_board_shows_alerts`.
+/// descriptions, which only `subway alerts` shows.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn board_shows_alerts() {
@@ -681,7 +676,7 @@ fn board_shows_alerts() {
 }
 
 /// CLI-11, BRD-8: `--no-alerts` leaves the alerts out, and `--alerts` puts them
-/// back. Ported from `test_no_alerts_flag`.
+/// back.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn no_alerts_flag() {
@@ -697,8 +692,7 @@ fn no_alerts_flag() {
         .stdout(contains("fix a signal"));
 }
 
-/// ALR-6, BRD-8: with `-l`, only alerts on those lines show. Ported from
-/// `test_alert_filtered_by_lines`.
+/// ALR-6, BRD-8: with `-l`, only alerts on those lines show.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alert_filtered_by_lines() {
@@ -710,9 +704,8 @@ fn alert_filtered_by_lines() {
 }
 
 /// ALR-8, BRD-7: when the alerts can't be loaded, the board still shows the trains,
-/// and says why the alerts are missing. Ported from `test_alerts_down_still_shows_board`;
-/// the alerts fail through a missing `alerts.json`, so the reason shown is `no
-/// connection` (OUT-6).
+/// and says why the alerts are missing. The alerts fail through a missing
+/// `alerts.json`, so the reason shown is `no connection` (OUT-6).
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alerts_down_still_shows_board() {
@@ -769,7 +762,7 @@ fn every_feed_fails() {
 }
 
 /// CLI-13, BRD-10, ALR-LINE: each form of `subway alerts` has its title, and shows
-/// the alert in full, description included. Ported from `test_alerts_command`.
+/// the alert in full, description included.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alerts_command() {
@@ -820,8 +813,7 @@ fn alerts_titles() {
 }
 
 /// CLI-8, CLI-13, ALR-5: `subway alerts <favorite>` uses the favorite's direction
-/// unless `-d` overrides it, as the board does. Ported from
-/// `test_alerts_command_uses_favorite_direction`.
+/// unless `-d` overrides it, as the board does.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alerts_command_uses_favorite_direction() {
@@ -850,8 +842,7 @@ fn alerts_command_uses_favorite_direction() {
         .stdout(contains("Uptown"));
 }
 
-/// CLI-13, BRD-10, CLI-11: the commands run on the saved alerts, which are real. Ported
-/// from `test_alerts_command_on_real_snapshot`.
+/// CLI-13, BRD-10, CLI-11: the commands run on the saved alerts, which are real.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alerts_command_on_real_snapshot() {
@@ -1032,7 +1023,7 @@ fn completions_for_unknown_shell() {
 }
 
 /// CLI-6, OUT-5: an unknown direction is a usage error with a hint, for every command
-/// that takes one. Ported from `test_bad_direction`.
+/// that takes one.
 #[test]
 fn bad_direction() {
     for args in [
