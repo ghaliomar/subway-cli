@@ -122,12 +122,47 @@ jobs:
           arguments: --all-features --workspace
           command: check
 
+  # What crates.io would get: a packaging mistake fails here, on the pull
+  # request, rather than in the release workflow after a tag. No token needed.
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Check the crate's files
+        run: |
+          # The maintainer keeps private notes in docs-for-claude/, outside
+          # version control, and Cargo.toml's include list must keep them out of
+          # the crate. A file put there now would show up below if it didn't
+          # (and `cargo package` would refuse it as uncommitted).
+          mkdir -p docs-for-claude
+          echo "Not for the crate." > docs-for-claude/canary.md
+          cargo package --list --locked -p subway-cli > files.txt
+          cat files.txt
+          for file in data/stations.csv data/headsigns.tsv data/stops.tsv; do
+            if ! grep -qx "$file" files.txt; then
+              echo "::error::$file is missing from the crate"
+              exit 1
+            fi
+          done
+          if grep -q '^docs-for-claude/' files.txt; then
+            echo "::error::the crate includes files from docs-for-claude/"
+            exit 1
+          fi
+      # Builds the packaged crate on its own, as `cargo install` would.
+      - run: cargo publish --dry-run --locked -p subway-cli
+
   # The one check branch protection requires. Jobs can be added or renamed
   # above without touching the protection settings; just keep `needs` complete.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, deny]
+    needs: [fmt, clippy, test, docs, msrv, deny, package]
     runs-on: ubuntu-latest
     steps:
       - name: Check that every job succeeded

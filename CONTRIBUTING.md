@@ -43,7 +43,11 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 cargo deny --all-features --workspace check
+cargo publish --dry-run --locked -p subway-cli
 ```
+
+The last one packages the crate as crates.io would get it and builds it on its own; it
+needs no account or token, and uploads nothing.
 
 CI runs the tests on Linux, macOS and Windows, and once more with the minimum Rust
 version (`cargo +1.100 test --workspace --all-features --locked`, with the version
