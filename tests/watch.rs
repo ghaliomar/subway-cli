@@ -1,0 +1,260 @@
+//! Watch mode on a real terminal (BRD-11): `subway --watch` run on a pseudo-terminal,
+//! the kind of device a terminal emulator gives the programs in it, with its output
+//! read through a model terminal to see what would be left on the screen.
+//!
+//! Like the other command-line tests, the runs read the saved feeds and alerts in
+//! `tests/fixtures/` with the clock frozen, so they need the `test-hooks` feature;
+//! pseudo-terminals as used here exist only on Unix.
+
+#![cfg(all(unix, feature = "test-hooks"))]
+
+#[path = "support/terminal.rs"]
+mod terminal;
+
+use std::fs::File;
+use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{Winsize, tcsetwinsize};
+use subway::render::display_width;
+use tempfile::TempDir;
+use terminal::Terminal;
+
+/// The pseudo-terminal's size: narrow and short, so the board is cut to fit.
+const COLUMNS: u16 = 40;
+
+/// See [`COLUMNS`].
+const ROWS: u16 = 8;
+
+/// The saved feeds and alerts.
+fn fixtures() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+}
+
+/// "Now" for the saved feeds, in Unix seconds: the newest feed's timestamp.
+fn snapshot_now() -> u64 {
+    ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"]
+        .iter()
+        .map(|name| {
+            let bytes = std::fs::read(fixtures().join(name)).unwrap();
+            subway::feeds::parse(&bytes)
+                .unwrap()
+                .header
+                .timestamp
+                .unwrap()
+        })
+        .max()
+        .unwrap()
+}
+
+/// A directory with the saved trip feeds and one alert, a delay on the L, under way
+/// since an hour before the feeds were saved. The Bedford Av board then takes 9 lines,
+/// more than the terminal's rows; without the alert it would fit.
+fn feeds_with_an_l_alert() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+        std::fs::copy(fixtures().join(name), dir.path().join(name)).unwrap();
+    }
+    let start = snapshot_now() - 3600;
+    let alerts = format!(
+        r#"{{"entity": [{{"id": "L-delays", "alert": {{
+            "active_period": [{{"start": {start}}}],
+            "informed_entity": [{{"route_id": "L"}}],
+            "header_text": {{"translation": [{{"text": "[L] trains are delayed while we fix a signal", "language": "en"}}]}},
+            "transit_realtime.mercury_alert": {{"alert_type": "Delays"}}
+        }}}}]}}"#
+    );
+    std::fs::write(dir.path().join("alerts.json"), alerts).unwrap();
+    dir
+}
+
+/// `subway` running on a pseudo-terminal, with what it writes read as it comes.
+struct Watching {
+    /// The process.
+    child: Child,
+    /// The chunks of output, as they're read from the terminal.
+    chunks: Receiver<Vec<u8>>,
+    /// Everything read so far.
+    output: Vec<u8>,
+    /// The empty config directory the process uses.
+    _config: TempDir,
+    /// The feeds and alerts the process reads.
+    _fixtures: TempDir,
+}
+
+impl Watching {
+    /// Starts `subway` with `args`, its stdout a pseudo-terminal [`COLUMNS`] wide and
+    /// [`ROWS`] high, with colors allowed and `COLUMNS=200`, which the terminal's own
+    /// width beats (OUT-3). Stderr is piped, to check nothing went wrong.
+    fn start(args: &[&str]) -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        // Not inherited by other tests' processes, which would keep it open.
+        rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let terminal = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NOCTTY.bits().cast_signed())
+            .open(name.to_str().unwrap())
+            .unwrap();
+        let size = Winsize {
+            ws_row: ROWS,
+            ws_col: COLUMNS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&terminal, size).unwrap();
+
+        let config = tempfile::tempdir().unwrap();
+        let fixtures = feeds_with_an_l_alert();
+        let child = Command::new(env!("CARGO_BIN_EXE_subway"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", config.path())
+            .env("SUBWAY_FIXTURES", fixtures.path())
+            .env("SUBWAY_NOW", snapshot_now().to_string())
+            .env("COLUMNS", "200")
+            .env_remove("NO_COLOR")
+            .env_remove("COLORTERM")
+            .stdin(Stdio::null())
+            .stdout(terminal)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The child has the only copy of the terminal's end now, so reading the other
+        // end stops when it exits.
+        let mut master = File::from(master);
+        let (sender, chunks) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            // Linux reports the terminal closing as an error, macOS as the end.
+            while let Ok(read @ 1..) = master.read(&mut buffer) {
+                if sender.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Watching {
+            child,
+            chunks,
+            output: Vec::new(),
+            _config: config,
+            _fixtures: fixtures,
+        }
+    }
+
+    /// Waits until the output so far, read as text, passes `done`, for at most a
+    /// minute.
+    fn wait_until(&mut self, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done(&String::from_utf8_lossy(&self.output)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let chunk = self.chunks.recv_timeout(left).unwrap_or_else(|_| {
+                panic!(
+                    "timed out, with {:?}",
+                    String::from_utf8_lossy(&self.output)
+                )
+            });
+            self.output.extend(chunk);
+        }
+    }
+
+    /// Sends the process `signal`, and returns its exit code, all its output, and
+    /// what it wrote to stderr.
+    fn signal(mut self, signal: &str) -> (Option<i32>, String, String) {
+        let sent = Command::new("kill")
+            .args([signal, &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = self.child.wait().unwrap();
+        self.output.extend(self.chunks.iter().flatten());
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        (
+            status.code(),
+            String::from_utf8(self.output).unwrap(),
+            stderr,
+        )
+    }
+}
+
+/// `text` without its escape sequences (`ESC [`, parameters, a final letter).
+fn without_escapes(text: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
+/// The lines of output, without escape sequences, split at line feeds and carriage
+/// returns, which the terminal adds before each line feed.
+fn plain_lines(output: &str) -> Vec<String> {
+    without_escapes(output)
+        .split(['\n', '\r'])
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `output` has the first frame in full: a frame too tall for the terminal
+/// ends with a line holding just `…`.
+fn first_frame_drawn(output: &str) -> bool {
+    without_escapes(output).ends_with("\n…\r\n")
+}
+
+/// BRD-11, OUT-3, OUT-2: on a terminal, watch mode hides the cursor, lays the board
+/// out for the terminal's own width rather than `COLUMNS`, in color, cuts it with `…`
+/// to leave the bottom row free, so the header stays on the screen, and after Ctrl-C
+/// draws it in full, shows the cursor again and exits 0.
+#[test]
+fn watch_on_a_terminal() {
+    let mut watching = Watching::start(&["bedford av", "--watch", "--interval", "10"]);
+    watching.wait_until(first_frame_drawn);
+    let first = String::from_utf8(watching.output.clone()).unwrap();
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+
+    assert!(output.starts_with("\x1b[?25l"), "{output:?}");
+    assert!(output.ends_with("\x1b[?25h"), "{output:?}");
+    assert!(output.contains("\x1b[1mBedford Av\x1b[0m"), "{output:?}");
+    for line in plain_lines(&output) {
+        assert!(display_width(&line) <= COLUMNS.into(), "{line:?}");
+    }
+
+    // The first frame: the board cut to a row less than the terminal has, the last
+    // one the `…`, with the header on the top row and nothing scrolled away.
+    let mut screen = Terminal::new(COLUMNS.into(), ROWS.into());
+    screen.write(&first);
+    let rows = usize::from(ROWS);
+    let header = screen.row(0);
+    assert!(
+        header.starts_with("Bedford Av") && header.contains("updated"),
+        "{header:?}"
+    );
+    assert_eq!(screen.row(rows - 2), "…");
+    assert_eq!(screen.row(rows - 1), "");
+    assert_eq!(screen.scrollback, [""; 0]);
+    assert!(!first.contains("we fix a signal"), "{first:?}");
+    // When watching ends, the board is drawn again in full over the first frame.
+    let last = &output[first.len()..];
+    assert!(last.starts_with("\x1b[7A\r\x1b[J"), "{last:?}");
+    assert!(last.contains("we fix a signal"), "{last:?}");
+}
