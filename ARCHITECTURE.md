@@ -210,6 +210,26 @@ a route, a stop, a direction, or a combination.
 The board shows up to four alerts from *here* and *line*, two lines each, and says how
 many more there are; `subway alerts` shows everything in full.
 
+### Feed text is untrusted
+
+Alert text and route IDs come from the network and end up on the user's terminal. If
+the MTA's endpoint, or a CDN in front of it, were compromised, they could carry escape
+sequences that retitle the terminal, write to the clipboard or clear the screen. So:
+
+- `alerts::parse` removes every control character and bidi control from the alerts'
+  text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`).
+- Route IDs from either feed must be 1 to 4 ASCII letters and digits
+  (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
+  alert scope that names one is dropped.
+- As a second line of defense, `render::Span` drops control characters from any text
+  it's given. Style codes are added only when a line is rendered, so this costs
+  nothing legitimate.
+- Nothing is quadratic in the size of the input: de-duplication uses hash sets, and
+  measuring how much of a text fits doesn't measure it again for each character.
+
+`tests/hostile_feeds.rs` checks the output of the commands on feeds built to attack
+the terminal.
+
 ### Time
 
 The subway runs on New York time, so every clock time shown is New York's, whatever
