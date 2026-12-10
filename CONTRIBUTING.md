@@ -303,9 +303,7 @@ publishing job only rehearses: it checks the tap token is set and proves it can 
 with a dry run, gets a crates.io token through trusted publishing, and pushes and
 publishes nothing. So a pre-release tests both credentials before a release needs them.
 A release candidate's pull request sets `version` in Cargo.toml to the pre-release
-(`0.1.0-rc.1`), and, for a new version, moves the lower bound of `xtask/Cargo.toml`'s
-`subway-cli` requirement to it: Cargo only matches a pre-release when the requirement
-names one.
+(`0.1.0-rc.1`); nothing else needs to change for it.
 
 If publishing fails after the GitHub Release exists, don't tag again. Re-running a
 failed job uses the workflow files of the tagged commit, not those on `main`. So a

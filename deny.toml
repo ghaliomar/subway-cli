@@ -41,6 +41,10 @@ unused-allowed-license = "allow"
 # Two versions of one crate bloat the binary; worth knowing, not worth failing.
 multiple-versions = "warn"
 wildcards = "deny"
+# A path dependency without a version counts as a wildcard, except in crates that
+# aren't published (`publish = false`), such as xtask. Its `subway-cli` dependency
+# has no version, so release candidates don't need it edited.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
