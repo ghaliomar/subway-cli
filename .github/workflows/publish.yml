@@ -1,7 +1,8 @@
 # Run by the release workflow (release.yml) once the GitHub Release exists:
-# pushes dist's Homebrew formula to the tap, then publishes the crate to
-# crates.io. crates.io comes last because its versions can't be deleted, only
-# yanked: a failure anywhere earlier never reaches it.
+# pushes dist's Homebrew formula to the tap, with the man page and completions
+# added (.github/patch-formula.rb), then publishes the crate to crates.io.
+# crates.io comes last because its versions can't be deleted, only yanked: a
+# failure anywhere earlier never reaches it.
 #
 # Full releases only. dist's job condition skips this for pre-releases (tags
 # such as v0.1.0-rc.1), and this workflow checks again: Homebrew has only one
@@ -98,6 +99,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh release download "$TAG" --pattern subway-cli.rb --dir formula
+
+      # dist's formula installs only the binary. .github/patch-formula.rb adds
+      # the man page (subway.1, at the archive's root) and completions generated
+      # by `subway completions bash|zsh|fish` to its `def install`, and fails if
+      # dist's formula doesn't look as expected. `ruby -c` checks the result
+      # parses.
+      - name: Add the man page and completions to the formula
+        run: |
+          ruby subway-cli/.github/patch-formula.rb formula/subway-cli.rb
+          ruby -c formula/subway-cli.rb
+          cat formula/subway-cli.rb
 
       # The tap is public: reading it needs no token.
       - name: Check out the tap
