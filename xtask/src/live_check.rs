@@ -15,14 +15,23 @@
 //! - **Static GTFS:** `cargo xtask refresh-data` would change nothing in
 //!   `data/headsigns.tsv` and `data/stops.tsv` (DATA-2). This runs refresh-data's own
 //!   code, without writing anything.
-//! - **Stations:** the columns of `data/stations.csv` that the code reads (STN-1) match
-//!   the MTA's current "Subway Stations" dataset, platform by platform.
+//! - **Stations:** the station list comes from two sources (STN-1): data.ny.gov's MTA
+//!   Subway Stations dataset, and the hand-maintained direction label table. Three
+//!   checks, each built with refresh-data's own code:
+//!   - `data/stations.csv` matches data.ny.gov in the columns taken from it: stops,
+//!     complexes, lines, names, boroughs, routes and row order.
+//!   - data.ny.gov's labels match `data/station-labels-upstream.tsv`, the snapshot
+//!     taken at the last refresh. A change means the MTA changed something, and a
+//!     person should check whether `data/direction-labels.tsv` should follow.
+//!   - `data/direction-labels.tsv` lists every stop data.ny.gov has, and no other.
+//!
+//!   Standing differences between data.ny.gov's labels and the table's aren't flagged:
+//!   they're why the table exists.
 //!
 //! Network failures count as failures, so that the MTA moving a feed is noticed too.
 //! The command prints a Markdown report, writes it to a file with `--report` (for the
 //! workflow's issue), and exits non-zero if any check failed or found drift.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -35,11 +44,7 @@ use subway::gtfs_rt::FeedMessage;
 
 use crate::http::download;
 use crate::refresh_data::{self, Refresh};
-
-/// The MTA's "Subway Stations" dataset on the State of New York's open data portal, as
-/// CSV. `data/stations.csv` came from an earlier download of the same dataset, with its
-/// columns in another order, so the check compares columns by name.
-const STATIONS_URL: &str = "https://data.ny.gov/api/views/39hk-dx4f/rows.csv?accessType=DOWNLOAD";
+use crate::stations::{self, LABEL_TABLE, STATION_LIST, UPSTREAM_LABELS};
 
 /// Stations that always have trains due, each named by one of its stop IDs. Together
 /// they're served by all eight trip feeds. The Staten Island Railway's is mid-line, so
@@ -57,20 +62,6 @@ const BUSY_STATIONS: &[&str] = &[
 
 /// How far ahead to look for trains at the busy stations.
 const ARRIVAL_WINDOW: SignedDuration = SignedDuration::from_mins(60);
-
-/// The column that identifies a platform in the stations data.
-const STATION_KEY: &str = "GTFS Stop ID";
-
-/// The other columns of the stations data that the code reads (STN-1).
-const STATION_COLUMNS: &[&str] = &[
-    "Complex ID",
-    "Line",
-    "Stop Name",
-    "Borough",
-    "Daytime Routes",
-    "North Direction Label",
-    "South Direction Label",
-];
 
 /// How many examples of each kind of drift the report lists.
 const EXAMPLES: usize = 5;
@@ -160,14 +151,12 @@ pub fn run(report: Option<&Path>) -> anyhow::Result<()> {
         Err(error) => Check::failed(STATIC_GTFS, format!("{error:#}")),
     });
 
-    println!("Downloading {STATIONS_URL}");
-    let bundled = refresh_data::repo_root().join("data/stations.csv");
-    let bundled = std::fs::read_to_string(&bundled)
-        .with_context(|| format!("couldn't read {}", bundled.display()))?;
-    checks.push(match fetch(STATIONS_URL) {
-        Ok(live) => stations(&bundled, &String::from_utf8_lossy(&live)),
-        Err(error) => Check::failed(STATIONS, error),
-    });
+    match stations::load(None)
+        .and_then(|source| stations::refresh(source, &refresh_data::repo_root()))
+    {
+        Ok(refresh) => checks.extend(station_checks(&refresh)),
+        Err(error) => checks.push(Check::failed(STATIONS, format!("{error:#}"))),
+    }
 
     let text = render(&checks, now);
     println!();
@@ -437,114 +426,73 @@ fn static_gtfs(feed_version: &str, refreshes: &[Refresh]) -> Check {
     check
 }
 
-/// The title of the stations check.
+/// The title of the station list check.
 const STATIONS: &str = "Stations (data/stations.csv)";
 
-/// The stations data: each platform's stop ID → the values of [`STATION_COLUMNS`].
-type Platforms = BTreeMap<String, Vec<String>>;
+/// The title of the check of data.ny.gov's labels against the snapshot.
+const UPSTREAM: &str = "data.ny.gov's direction labels (data/station-labels-upstream.tsv)";
 
-/// Reads stations data in CSV, keeping [`STATION_COLUMNS`].
-fn platforms(csv: &str) -> anyhow::Result<Platforms> {
-    let mut reader = csv::Reader::from_reader(csv.as_bytes());
-    let headers = reader.headers()?.clone();
-    let index = |name: &str| {
-        headers
-            .iter()
-            .position(|h| h == name)
-            .with_context(|| format!("there's no {name:?} column"))
-    };
-    let key = index(STATION_KEY)?;
-    let columns = STATION_COLUMNS
-        .iter()
-        .map(|name| index(name))
-        .collect::<anyhow::Result<Vec<usize>>>()?;
-    let mut platforms = Platforms::new();
-    for record in reader.records() {
-        let record = record?;
-        let field = |i: usize| record.get(i).unwrap_or_default().trim().to_owned();
-        platforms.insert(field(key), columns.iter().map(|&i| field(i)).collect());
-    }
-    Ok(platforms)
-}
+/// The title of the label table coverage check.
+const LABELS: &str = "Direction label table (data/direction-labels.tsv)";
 
-/// Compares the columns the code reads in the `bundled` stations data with the MTA's
-/// current (`live`) data, platform by platform. Column order, row order and other
-/// columns don't matter.
-fn stations(bundled: &str, live: &str) -> Check {
-    let old = match platforms(bundled) {
-        Ok(platforms) => platforms,
-        Err(error) => return Check::failed(STATIONS, format!("data/stations.csv: {error:#}")),
-    };
-    let new = match platforms(live) {
-        Ok(platforms) => platforms,
-        Err(error) => {
-            return Check::failed(STATIONS, format!("the MTA's stations data: {error:#}"));
-        }
-    };
-
-    let added: Vec<&String> = new.keys().filter(|id| !old.contains_key(*id)).collect();
-    let removed: Vec<&String> = old.keys().filter(|id| !new.contains_key(*id)).collect();
-    // Column → the platforms where it changed, as "stop: old → new".
-    let mut by_column: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    let mut changed = 0;
-    for (id, before) in &old {
-        let Some(after) = new.get(id) else { continue };
-        if before != after {
-            changed += 1;
-        }
-        for ((column, a), b) in STATION_COLUMNS.iter().zip(before).zip(after) {
-            if a != b {
-                by_column
-                    .entry(column)
-                    .or_default()
-                    .push(format!("{id}: {a:?} → {b:?}"));
-            }
-        }
-    }
-
-    let drift = !added.is_empty() || !removed.is_empty() || changed > 0;
-    let mut check = Check::new(STATIONS, if drift { Status::Drift } else { Status::Ok });
-    check.lines.push(format!(
-        "{} platforms (the MTA lists {}): {} added, {} removed, {changed} changed",
-        old.len(),
-        new.len(),
-        added.len(),
-        removed.len(),
+/// The station checks, given what `cargo xtask refresh-data` would do with data.ny.gov's
+/// current data (DATA-3): the station list against data.ny.gov's columns, data.ny.gov's
+/// labels against the snapshot, and the label table's coverage.
+fn station_checks(refresh: &stations::Refresh) -> [Check; 3] {
+    let data = refresh.data_changes();
+    let mut list = Check::new(
+        STATIONS,
+        if data.is_unchanged() {
+            Status::Ok
+        } else {
+            Status::Drift
+        },
+    );
+    list.lines.push(format!(
+        "data.ny.gov lists {} platforms, {STATION_LIST} {}: {}",
+        data.new_count,
+        data.old_count,
+        data.counts()
     ));
-    if drift {
-        check.lines.push(format!(
-            "Compare with the MTA's data ({STATIONS_URL}) and update data/stations.csv \
-             by hand."
+    if list.status == Status::Drift {
+        list.lines.push(format!(
+            "Run `cargo xtask refresh-data`, review the diff to {STATION_LIST} and commit it."
         ));
     }
-    let list = |ids: &[&String]| {
-        let mut text = ids
-            .iter()
-            .take(EXAMPLES)
-            .map(|id| id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if ids.len() > EXAMPLES {
-            let _ = write!(text, ", … and {} more", ids.len() - EXAMPLES);
-        }
-        text
-    };
-    if !added.is_empty() {
-        let _ = writeln!(check.details, "Added: {}", list(&added));
+    list.details = data.details(EXAMPLES);
+
+    let mut upstream = Check::new(UPSTREAM, Status::Ok);
+    if refresh.labels_changed() {
+        upstream.status = Status::Drift;
+        upstream.lines.push(format!(
+            "data.ny.gov changed its labels since {UPSTREAM_LABELS} was written. Check whether \
+             {LABEL_TABLE} should follow (its labels match the platform signs), then run \
+             `cargo xtask refresh-data` to update the snapshot."
+        ));
+        upstream.details = refresh.label_changes();
+    } else {
+        upstream
+            .lines
+            .push("data.ny.gov's labels are as in the snapshot.".to_owned());
     }
-    if !removed.is_empty() {
-        let _ = writeln!(check.details, "Removed: {}", list(&removed));
-    }
-    for (column, platforms) in &by_column {
-        let _ = writeln!(check.details, "{column}: {} platforms", platforms.len());
-        for change in platforms.iter().take(EXAMPLES) {
-            let _ = writeln!(check.details, "  {change}");
+
+    let warnings = refresh.merged.coverage_warnings();
+    let mut labels = Check::new(LABELS, Status::Ok);
+    if warnings.is_empty() {
+        labels.lines.push(format!(
+            "{LABEL_TABLE} lists every stop data.ny.gov has, and no other."
+        ));
+    } else {
+        labels.status = Status::Drift;
+        labels.lines.push(format!(
+            "Add the missing stops to {LABEL_TABLE}, with labels from the platform signs, and \
+             remove the gone ones. Then run `cargo xtask refresh-data`."
+        ));
+        for warning in &warnings {
+            let _ = writeln!(labels.details, "{warning}");
         }
-        if platforms.len() > EXAMPLES {
-            let _ = writeln!(check.details, "  … and {} more", platforms.len() - EXAMPLES);
-        }
     }
-    check
+    [list, upstream, labels]
 }
 
 /// The report, in Markdown: a summary line per check, then each check's findings.
@@ -737,61 +685,115 @@ mod tests {
         );
     }
 
-    /// Station data with the same values passes, whatever the order of rows and
-    /// columns and whatever other columns there are.
+    /// The station files under a temporary root, and data.ny.gov's CSV with these
+    /// rows after its header, as refresh-data would read them.
+    fn station_refresh(
+        table: &str,
+        list: &str,
+        snapshot: &str,
+        published: &str,
+    ) -> stations::Refresh {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir(root.join("data")).unwrap();
+        let labels_header = "stop_id\tnorth_label\tsouth_label\n";
+        std::fs::write(root.join(LABEL_TABLE), format!("{labels_header}{table}")).unwrap();
+        std::fs::write(
+            root.join(UPSTREAM_LABELS),
+            format!("{labels_header}{snapshot}"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(STATION_LIST),
+            format!(
+                "# Comment\nComplex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                 North Direction Label,South Direction Label\n{list}"
+            ),
+        )
+        .unwrap();
+        let csv = root.join("published.csv");
+        std::fs::write(
+            &csv,
+            format!(
+                "GTFS Stop ID,Station ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
+                 North Direction Label,South Direction Label\n{published}"
+            ),
+        )
+        .unwrap();
+        stations::refresh(stations::load(Some(&csv)).unwrap(), root).unwrap()
+    }
+
+    /// The station list as bundled for [`station_refresh`]'s tests.
+    const LIST: &str = "1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
+                        2,R03,Astoria,Astoria Blvd,Q,N W,Astoria - Ditmars Blvd,Manhattan\n";
+
+    /// The label table for [`station_refresh`]'s tests.
+    const TABLE: &str = "R01\t\tManhattan\nR03\tAstoria - Ditmars Blvd\tManhattan\n";
+
+    /// data.ny.gov's labels for [`station_refresh`]'s tests.
+    const SNAPSHOT: &str = "R01\tLast Stop\tManhattan\nR03\tAstoria\tManhattan\n";
+
+    /// data.ny.gov's rows for [`station_refresh`]'s tests, matching the others.
+    const PUBLISHED: &str = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Astoria,Manhattan\n\
+                             R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,N W,Last Stop,Manhattan\n";
+
+    /// DATA-3: with the files as refresh-data left them, all three station checks pass,
+    /// though data.ny.gov's labels differ from the table's ("Astoria", "Last Stop").
     #[test]
     fn stations_unchanged() {
-        let bundled = include_str!("../../data/stations.csv");
-        assert_eq!(stations(bundled, bundled).status, Status::Ok);
-
-        let reordered = "Extra,South Direction Label,North Direction Label,Daytime Routes,\
-                         Borough,Stop Name,Line,Complex ID,GTFS Stop ID\n\
-                         x,Manhattan,Ditmars Blvd,N W,Q,Astoria Blvd,Astoria,2,R03\n\
-                         y,Manhattan,,N W,Q,Astoria-Ditmars Blvd,Astoria,1,R01\n";
-        let original = "GTFS Stop ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
-                        North Direction Label,South Direction Label\n\
-                        R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
-                        R03,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n";
-        let check = stations(original, reordered);
-        assert_eq!(check.status, Status::Ok, "{check:?}");
+        let checks = station_checks(&station_refresh(TABLE, LIST, SNAPSHOT, PUBLISHED));
+        for check in &checks {
+            assert_eq!(check.status, Status::Ok, "{check:?}");
+        }
+        assert_eq!(
+            checks[0].lines,
+            [
+                "data.ny.gov lists 2 platforms, data/stations.csv 2: 0 added, 0 removed, 0 \
+              changed, same order"
+            ]
+        );
     }
 
-    /// Added, removed and changed platforms are drift, counted and listed by column.
+    /// DATA-3: a change in data.ny.gov's columns is drift in the station list, listed by
+    /// column; a change in its labels is drift against the snapshot, and nothing else.
     #[test]
     fn stations_drift() {
-        let header = "GTFS Stop ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
-                      North Direction Label,South Direction Label\n";
-        let old = format!(
-            "{header}R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
-             R03,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n"
-        );
-        let new = format!(
-            "{header}R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,Last Stop,Manhattan\n\
-             R04,3,Astoria,30 Av,Q,N W,Astoria,Manhattan\n"
-        );
-        let check = stations(&old, &new);
-        assert_eq!(check.status, Status::Drift);
+        let published = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n\
+                         R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,W,Last Stop,Manhattan\n";
+        let [list, upstream, labels] =
+            station_checks(&station_refresh(TABLE, LIST, SNAPSHOT, published));
+        assert_eq!(list.status, Status::Drift);
         assert_eq!(
-            check.lines[0],
-            "2 platforms (the MTA lists 2): 1 added, 1 removed, 1 changed"
+            list.details,
+            "Daytime Routes: 1 platforms\n  R01: \"N W\" → \"W\"\n"
         );
-        assert_eq!(
-            check.details,
-            "Added: R04\nRemoved: R03\nNorth Direction Label: 1 platforms\n  \
-             R01: \"\" → \"Last Stop\"\n"
+        assert_eq!(upstream.status, Status::Drift);
+        assert!(
+            upstream
+                .details
+                .contains("~ R03\tAstoria\tManhattan → Ditmars Blvd\tManhattan"),
+            "{}",
+            upstream.details
         );
+        assert_eq!(labels.status, Status::Ok, "{labels:?}");
     }
 
-    /// A column the code needs that the MTA's data lacks fails the check.
+    /// DATA-3: a stop the label table doesn't list, and a table entry for a stop that's
+    /// gone, are drift in the label table check (and the new stop in the others).
     #[test]
-    fn stations_missing_column() {
-        let bundled = include_str!("../../data/stations.csv");
-        let live = bundled.replacen("Daytime Routes", "Routes", 1);
-        let check = stations(bundled, &live);
-        assert_eq!(check.status, Status::Failed);
+    fn label_table_coverage() {
+        let published = format!("{PUBLISHED}X01,3,3,Astoria,New St,Q,N W,Uptown,Downtown\n");
+        let table = format!("{TABLE}Z99\tGone\t\n");
+        let [list, upstream, labels] =
+            station_checks(&station_refresh(&table, LIST, SNAPSHOT, &published));
+        assert_eq!(list.details, "Added: X01\n");
+        assert_eq!(upstream.status, Status::Drift);
+        assert_eq!(labels.status, Status::Drift);
         assert_eq!(
-            check.lines,
-            ["the MTA's stations data: there's no \"Daytime Routes\" column"]
+            labels.details,
+            "stop X01 (New St) isn't in data/direction-labels.tsv; used data.ny.gov's labels \
+             \"Uptown\" and \"Downtown\"\n\
+             data/direction-labels.tsv lists stop Z99, which data.ny.gov no longer has\n"
         );
     }
 

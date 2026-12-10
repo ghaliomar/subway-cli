@@ -4,7 +4,7 @@ exit: 0
 Stop ID  Station  Lines        Borough  
 R44      86 St     R           Brooklyn 
 N10      86 St     N           Brooklyn 
-A20      86 St     B   C       Manhattan
+A20      86 St     C   B       Manhattan
 121      86 St     1           Manhattan
 626      86 St     4   5   6   Manhattan
 Q04      86 St     Q           Manhattan

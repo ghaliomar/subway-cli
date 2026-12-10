@@ -755,6 +755,22 @@ mod tests {
         assert_eq!(empty[2].spans()[0].style(), Style::new().dimmed());
     }
 
+    /// BRD-3, STN-9: a terminal whose onward direction is labeled `Last Stop`, as the
+    /// MTA's data.ny.gov data labels it, still shows only the departing side.
+    #[test]
+    fn last_stop_label_leaves_out_onward_direction() {
+        let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                   North Direction Label,South Direction Label\n\
+                   1,X01,Test Line,End St,Bk,L,Manhattan,Last Stop\n";
+        let terminal = crate::stations::load_complexes(csv, &crate::stations::LabelTable::new());
+        let mut end = board("L29", &[]);
+        end.station = &terminal[0];
+        assert_eq!(
+            plain(&end, 80)[1..],
+            ["↑ Manhattan", "  No trains in the next 30 min"]
+        );
+    }
+
     /// BRD-3: a direction with trains but no platform label is headed "Northbound" or
     /// "Southbound".
     #[test]

@@ -72,7 +72,8 @@ src/
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
     └── alerts.rs     alert lines under the board, and the full alert list
-data/                 stations.csv, headsigns.tsv, stops.tsv, compiled into the binary
+data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
+                      into the binary
 tests/                integration and command-line tests, fixtures, insta snapshots
 xtask/                maintenance commands (`cargo xtask …`), never published
 ```
@@ -160,6 +161,11 @@ Bedford Av. The labels follow the arrows, so the heading always agrees with wher
 trains under it go. At a terminal, the onward direction has no sign and no trains, and
 is left out. `-d up` and `-d down` mean railroad north and south everywhere, since
 that's how riders use the words.
+
+The sign text comes from a hand-maintained table, `data/direction-labels.tsv`, rather
+than from the MTA's station data, whose labels are mostly generic ("Uptown",
+"Outbound"). The rest of `data/stations.csv` comes from the MTA's Subway Stations
+dataset on data.ny.gov; `cargo xtask refresh-data` merges the two.
 
 ### Why all eight feeds are fetched
 

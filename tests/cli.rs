@@ -253,7 +253,7 @@ fn ambiguous_station() {
 86 st matches several stations:
    R44  86 St [R] — 4th Av, Brooklyn
    N10  86 St [N] — Sea Beach, Brooklyn
-   A20  86 St [B C] — 8th Av - Fulton St, Manhattan
+   A20  86 St [C B] — 8th Av - Fulton St, Manhattan
    121  86 St [1] — Broadway - 7Av, Manhattan
    626  86 St [4 5 6] — Lexington Av, Manhattan
    Q04  86 St [Q] — Second Av, Manhattan
@@ -318,7 +318,7 @@ fn search_table() {
 Stop ID  Station  Lines        Borough
 R44      86 St     R           Brooklyn
 N10      86 St     N           Brooklyn
-A20      86 St     B   C       Manhattan
+A20      86 St     C   B       Manhattan
 121      86 St     1           Manhattan
 626      86 St     4   5   6   Manhattan
 Q04      86 St     Q           Manhattan

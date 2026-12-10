@@ -161,24 +161,34 @@ the test.
 
 ## Bundled data
 
-The binary carries three tables in `data/`:
+The binary carries these tables in `data/`:
 
-- `stations.csv`: the MTA's "Subway Stations" dataset, one row per platform. It's
-  updated by hand when the MTA changes it.
+- `stations.csv`: the stations, one row per platform, from the MTA's "MTA Subway
+  Stations" dataset on data.ny.gov, with the direction labels from
+  `direction-labels.tsv`.
+- `direction-labels.tsv`: what the platform signs say for each direction, by stop ID,
+  kept by hand. The MTA's own labels are mostly generic ("Uptown", "Outbound"). To fix
+  or add a label, edit this table to match the signs, then regenerate as below.
 - `headsigns.tsv` and `stops.tsv`: where each trip shape is going, and every stop's
   name, built from the MTA's static GTFS schedule.
 
-To regenerate the last two from the MTA's current schedule:
+`station-labels-upstream.tsv` isn't compiled in: it holds the MTA's own labels as of
+the last refresh, for the live check below.
+
+To regenerate everything but the label table from the MTA's current data:
 
 ```sh
 cargo xtask refresh-data
 ```
 
-It downloads the MTA's regular subway GTFS, rewrites both files, and prints a summary
-of what changed. `--from <zip>` reads a GTFS zip you already have instead. The files
-are sorted, so the diff is readable: review it, run the tests (snapshots and parity
-results may change where headsigns did), and commit it like any other change. Don't
-edit these files by hand.
+It downloads the MTA's regular subway GTFS and its station data, rewrites
+`headsigns.tsv`, `stops.tsv`, `stations.csv` and `station-labels-upstream.tsv`, and
+prints a summary of what changed. It also warns about any stop the label table is
+missing, which gets the MTA's label until you add it, and any it lists that the MTA
+no longer has. `--from <zip>` and `--stations-from <csv>` read copies you already have
+instead. The diff is readable: review it, run the tests (snapshots and parity results
+may change where names, routes or headsigns did), and commit it like any other
+change. Don't edit the generated files by hand.
 
 To find out whether the MTA has changed anything `subway` relies on:
 
@@ -187,9 +197,13 @@ cargo xtask live-check
 ```
 
 It fetches the MTA's live feeds and checks that they parse, that busy stations have
-trains due and that the alert fields `subway` reads are there. Then it compares all
-three tables in `data/` with the MTA's current files, without changing anything, and
-says what differs. It exits with an error if any check fails or finds a difference.
+trains due and that the alert fields `subway` reads are there. Then it compares the
+bundled data with the MTA's current files, without changing anything, and says what
+differs: the schedule tables, the station list, and the MTA's direction labels against
+`station-labels-upstream.tsv`. A changed MTA label is worth a look at the signs, in
+case `direction-labels.tsv` should follow; standing differences between the MTA's
+labels and ours aren't reported. It exits with an error if any check fails or finds a
+difference.
 A workflow runs it every week and opens an issue when it fails, or comments on the
 one already open.
 

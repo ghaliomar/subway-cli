@@ -1,0 +1,505 @@
+# Direction labels: what the platform signs say for trains going (railroad) north and
+# south, by GTFS stop ID. Empty means no sign, as on the onward side of a terminal.
+#
+# Hand-maintained. The MTA's current station data (data.ny.gov) mostly has generic
+# labels ("Uptown", "Outbound"), so subway takes its labels from this table instead.
+# Choose each label to match the signs on the platform, as riders see them.
+# `cargo xtask refresh-data` copies these labels into data/stations.csv; it never
+# writes this file.
+stop_id	north_label	south_label
+101		Manhattan
+103	242 St	Manhattan
+104	242 St	Manhattan
+106	242 St	Downtown
+107	The Bronx	Downtown
+108	Uptown & The Bronx	Downtown
+109	Uptown & The Bronx	Downtown
+110	Uptown & The Bronx	Downtown
+111	Uptown & The Bronx	Downtown
+112	Uptown & The Bronx	Downtown
+113	Uptown & The Bronx	Downtown
+114	Uptown & The Bronx	Downtown
+115	Uptown & The Bronx	Downtown
+116	Uptown & The Bronx	Downtown
+117	Uptown & The Bronx	Downtown
+118	Uptown & The Bronx	Downtown
+119	Uptown & The Bronx	Downtown
+120	Uptown & The Bronx	Downtown & Brooklyn
+121	Uptown & The Bronx	Downtown
+122	Uptown & The Bronx	Downtown
+123	Uptown & The Bronx	Downtown & Brooklyn
+124	Uptown & The Bronx	Downtown
+125	Uptown & The Bronx	Downtown
+126	Uptown & The Bronx	Downtown
+127	Uptown & The Bronx	Downtown & Brooklyn
+128	Uptown & The Bronx	Downtown & Brooklyn
+129	Uptown & The Bronx	Downtown
+130	Uptown & The Bronx	Downtown
+131	Uptown & The Bronx	Downtown
+132	Uptown & The Bronx	Downtown & Brooklyn
+133	Uptown & The Bronx	Downtown
+134	Uptown & The Bronx	Downtown
+135	Uptown & The Bronx	Downtown
+136	Uptown & The Bronx	Downtown
+137	Uptown & The Bronx	Downtown & Brooklyn
+138	Uptown & The Bronx	Downtown
+139	Uptown & The Bronx	Downtown
+142	Uptown & The Bronx	
+201		Manhattan
+204	Wakefield - 241 St	Manhattan
+205	Wakefield - 241 St	Manhattan
+206	Wakefield - 241 St	Manhattan
+207	Wakefield - 241 St	Manhattan
+208	Wakefield - 241 St	Manhattan
+209	Wakefield - 241 St	Manhattan
+210	Wakefield - 241 St	Manhattan
+211	Wakefield - 241 St	Manhattan
+212	Wakefield - 241 St	Manhattan
+213	Wakefield - Eastchester	Manhattan
+214	Wakefield - Eastchester	Manhattan
+215	Wakefield - Eastchester	Manhattan
+216	Wakefield - Eastchester	Manhattan
+217	Wakefield - Eastchester	Manhattan
+218	Wakefield - Eastchester	Manhattan
+219	Wakefield - Eastchester	Manhattan
+220	Wakefield - Eastchester	Manhattan
+221	Wakefield - Eastchester	Manhattan
+222	Wakefield - Eastchester	Manhattan
+224	Uptown & The Bronx	Downtown & Brooklyn
+225	Uptown & The Bronx	Downtown & Brooklyn
+226	Uptown & The Bronx	Downtown & Brooklyn
+227	Uptown & The Bronx	Downtown & Brooklyn
+228	Uptown & The Bronx	Downtown & Brooklyn
+229	Uptown & The Bronx	Downtown & Brooklyn
+230	Uptown & The Bronx	Brooklyn
+231	Manhattan	Flatbush - New Lots
+232	Manhattan	Flatbush - New Lots
+233	Manhattan	Flatbush - New Lots
+234	Manhattan	Flatbush - Utica - New Lots
+235	Manhattan	Flatbush - New Lots
+236	Manhattan	Flatbush - New Lots
+237	Manhattan	Flatbush - New Lots
+238	Manhattan	Flatbush - New Lots
+239	Manhattan	Flatbush - Utica - New Lots
+241	Manhattan	Flatbush
+242	Manhattan	Flatbush
+243	Manhattan	Flatbush
+244	Manhattan	Flatbush
+245	Manhattan	Flatbush
+246	Manhattan	Flatbush
+247	Manhattan	
+248	Manhattan	New Lots
+249	Manhattan	New Lots
+250	Manhattan	New Lots
+251	Manhattan	New Lots
+252	Manhattan	New Lots
+253	Manhattan	New Lots
+254	Manhattan	New Lots
+255	Manhattan	New Lots
+256	Manhattan	New Lots
+257	Manhattan	
+301		Downtown & Brooklyn
+302	148 St	Downtown & Brooklyn
+401		Manhattan
+402	Woodlawn	Manhattan
+405	Woodlawn	Manhattan
+406	Woodlawn	Manhattan
+407	Woodlawn	Manhattan
+408	Woodlawn	Manhattan
+409	Woodlawn	Manhattan
+410	Woodlawn	Manhattan
+411	Woodlawn	Manhattan
+412	Woodlawn	Manhattan
+413	Woodlawn	Manhattan
+414	Woodlawn	Manhattan
+415	Woodlawn	Manhattan
+416	Woodlawn - Eastchester Dyre Av	Manhattan
+418	Uptown & The Bronx	Downtown & Brooklyn
+419	Uptown & The Bronx	Downtown & Brooklyn
+420	Uptown & The Bronx	Brooklyn
+423	Manhattan	Flatbush - Utica
+501		Manhattan
+502	Eastchester - Dyre Av	Manhattan
+503	Eastchester - Dyre Av	Manhattan
+504	Eastchester - Dyre Av	Manhattan
+505	Eastchester - Dyre Av	Manhattan
+601		Manhattan
+602	Pelham Bay Park	Manhattan
+603	Pelham Bay Park	Manhattan
+604	Pelham Bay Park	Manhattan
+606	Pelham Bay Park	Manhattan
+607	Pelham Bay Park	Manhattan
+608	Pelham Bay Park	Manhattan
+609	Pelham Bay Park	Manhattan
+610	Pelham Bay Park	Manhattan
+611	Pelham Bay Park	Manhattan
+612	Pelham Bay Park	Manhattan
+613	Pelham Bay Park	Manhattan
+614	Pelham Bay Park	Manhattan
+615	Pelham Bay Park	Manhattan
+616	Pelham Bay Park	Manhattan
+617	Pelham Bay Park	Manhattan
+618	Pelham Bay Park	Manhattan
+619	Pelham Bay Park	Manhattan
+621	The Bronx	Downtown & Brooklyn
+622	Uptown & The Bronx	Downtown
+623	Uptown & The Bronx	Downtown
+624	Uptown & The Bronx	Downtown
+625	Uptown & The Bronx	Downtown
+626	Uptown & The Bronx	Downtown & Brooklyn
+627	Uptown & The Bronx	Downtown
+628	Uptown & The Bronx	Downtown
+629	Uptown & The Bronx	Downtown & Brooklyn
+630	Uptown & The Bronx	Downtown
+631	Uptown & The Bronx	Downtown & Brooklyn
+632	Uptown & The Bronx	Downtown
+633	Uptown & The Bronx	Downtown
+634	Uptown & The Bronx	Downtown
+635	Uptown & The Bronx	Downtown & Brooklyn
+636	Uptown & The Bronx	Downtown
+637	Uptown & The Bronx	Downtown
+638	Uptown & The Bronx	Downtown
+639	Uptown & The Bronx	Downtown
+640	Uptown & The Bronx	Downtown & Brooklyn
+701		Manhattan
+702	Flushing	Manhattan
+705	Flushing	Manhattan
+706	Flushing	Manhattan
+707	Flushing	Manhattan
+708	Flushing	Manhattan
+709	Flushing	Manhattan
+710	Flushing	Manhattan
+711	Flushing	Manhattan
+712	Flushing	Manhattan
+713	Flushing	Manhattan
+714	Flushing	Manhattan
+715	Flushing	Manhattan
+716	Flushing	Manhattan
+718	Astoria - Flushing	Manhattan
+719	Flushing	Manhattan
+720	Flushing	Manhattan
+721	Flushing	Manhattan
+723	Queens	34 St - Hudson Yards
+724	Queens	34 St - Hudson Yards
+725	Queens	34 St - Hudson Yards
+726	Queens	
+901	Times Sq	
+902		Grand Central
+A02		Downtown & Brooklyn
+A03	207 St	Downtown & Brooklyn
+A05	207 St	Downtown & Brooklyn
+A06	207 St	Downtown & Brooklyn
+A07	207 St	Downtown & Brooklyn
+A09	207 St	Downtown & Brooklyn
+A10	Uptown	Downtown & Brooklyn
+A11	Uptown	Downtown & Brooklyn
+A12	Uptown & The Bronx	Downtown & Brooklyn
+A14	Uptown & The Bronx	Downtown & Brooklyn
+A15	Uptown & The Bronx	Downtown & Brooklyn
+A16	Uptown & The Bronx	Downtown & Brooklyn
+A17	Uptown & The Bronx	Downtown & Brooklyn
+A18	Uptown & The Bronx	Downtown & Brooklyn
+A19	Uptown & The Bronx	Downtown & Brooklyn
+A20	Uptown & The Bronx	Downtown & Brooklyn
+A21	Uptown & The Bronx	Downtown & Brooklyn
+A22	Uptown & The Bronx	Downtown & Brooklyn
+A24	Uptown & The Bronx	Downtown & Brooklyn
+A25	Uptown - Queens	Downtown & Brooklyn
+A27	Uptown - Queens	Downtown & Brooklyn
+A28	Uptown - Queens	Downtown & Brooklyn
+A30	Uptown - Queens	Downtown & Brooklyn
+A31	Uptown - Queens	Downtown & Brooklyn
+A32	Uptown - Queens	Downtown & Brooklyn
+A33	Uptown - Queens	Downtown & Brooklyn
+A34	Uptown - Queens	Downtown & Brooklyn
+A36	Uptown	Downtown & Brooklyn
+A38	Uptown	Brooklyn
+A40	Manhattan	Euclid - Lefferts - Rockaways
+A41	Manhattan	Euclid - Lefferts - Rockaways - Coney Island
+A42	Manhattan - Church Av	Euclid Av & Queens - Court Sq
+A43	Manhattan	Euclid Av
+A44	Manhattan	Euclid Av
+A45	Manhattan	Euclid Av
+A46	Manhattan	Euclid - Lefferts - Rockaways
+A47	Manhattan	Euclid Av
+A48	Manhattan	Euclid - Lefferts - Rockaways
+A49	Manhattan	Euclid Av
+A50	Manhattan	Euclid Av
+A51	Manhattan	Euclid - Lefferts - Rockaways
+A52	Manhattan	Euclid Av
+A53	Manhattan	Euclid Av
+A54	Manhattan	Euclid Av
+A55	Manhattan	Lefferts - Rockaways
+A57	Manhattan	Lefferts - Rockaways
+A59	Manhattan	Lefferts - Rockaways
+A60	Manhattan	Lefferts - Rockaways
+A61	Manhattan	Lefferts - Rockaways
+A63	Manhattan	Lefferts Blvd
+A64	Manhattan	Lefferts Blvd
+A65	Manhattan	
+B04	Jamaica	Manhattan
+B06	Queens	Manhattan
+B08	Uptown - Queens	Downtown & Brooklyn
+B10	Uptown & Queens	Downtown & Brooklyn
+B12	Manhattan	Coney Island
+B13	Manhattan	Coney Island
+B14	Manhattan	Coney Island
+B15	Manhattan	Coney Island
+B16	Manhattan	Coney Island
+B17	Manhattan	Coney Island
+B18	Manhattan	Coney Island
+B19	Manhattan	Coney Island
+B20	Manhattan	Coney Island
+B21	Manhattan	Coney Island
+B22	Manhattan	Coney Island
+B23	Manhattan	Coney Island
+D01		Manhattan
+D03	Norwood - 205 St	Manhattan
+D04	Bedford Pk Blvd & 205 St	Manhattan
+D05	Bedford Pk Blvd & 205 St	Manhattan
+D06	Bedford Pk Blvd & 205 St	Manhattan
+D07	Bedford Pk Blvd & 205 St	Manhattan
+D08	Bedford Pk Blvd & 205 St	Manhattan
+D09	Bedford Pk Blvd & 205 St	Manhattan
+D10	Bedford Pk Blvd & 205 St	Manhattan
+D11	Bedford Pk Blvd & 205 St	Manhattan
+D12	The Bronx	Downtown & Brooklyn
+D13	Uptown & The Bronx	Downtown & Brooklyn
+D14	Uptown & The Bronx - Queens	Downtown & Brooklyn
+D15	Uptown & The Bronx - Queens	Downtown & Brooklyn
+D16	Uptown & The Bronx - Queens	Downtown & Brooklyn
+D17	Uptown & The Bronx - Queens	Downtown & Brooklyn
+D18	Uptown & Queens	Downtown & Brooklyn
+D19	Uptown & Queens	Downtown & Brooklyn
+D20	Uptown - Queens	Downtown & Brooklyn
+D21	Uptown & The Bronx - Queens	Downtown & Brooklyn
+D22	Uptown & The Bronx	Brooklyn
+D24	Manhattan	Brighton Beach & Coney Island
+D25	Manhattan	Brighton Beach & Coney Island
+D26	Manhattan & Franklin Av	Brighton Beach & Coney Island
+D27	Manhattan	Brighton Beach & Coney Island
+D28	Manhattan	Brighton Beach & Coney Island
+D29	Manhattan	Brighton Beach & Coney Island
+D30	Manhattan	Brighton Beach & Coney Island
+D31	Manhattan	Brighton Beach & Coney Island
+D32	Manhattan	Brighton Beach & Coney Island
+D33	Manhattan	Brighton Beach & Coney Island
+D34	Manhattan	Brighton Beach & Coney Island
+D35	Manhattan	Brighton Beach & Coney Island
+D37	Manhattan	Brighton Beach & Coney Island
+D38	Manhattan	Brighton Beach & Coney Island
+D39	Manhattan	Brighton Beach & Coney Island
+D40	Manhattan	Coney Island
+D41	Manhattan	Stillwell Av
+D42	Manhattan	Stillwell Av
+D43	Manhattan	
+E01	Uptown & Queens	
+F01		Manhattan
+F02	179 St	Manhattan
+F03	179 St	Manhattan
+F04	179 St	Manhattan
+F05	Jamaica	Manhattan
+F06	Jamaica	Manhattan
+F07	Jamaica	Manhattan
+F09	Forest Hills - Jamaica	Manhattan
+F11	Queens	Downtown & Brooklyn
+F12	Queens	Downtown & Brooklyn
+F14	Uptown & Queens	Downtown & Brooklyn
+F15	Uptown & Queens	Downtown & Brooklyn
+F16	Uptown & Queens	Brooklyn
+F18	Manhattan	Coney Island
+F20	Manhattan - Queens	Church Av - Coney Island
+F21	Manhattan - Queens	Church Av - Coney Island
+F22	Manhattan - Queens	Church Av - Coney Island
+F23	Manhattan - Queens	Church Av - Coney Island
+F24	Manhattan - Queens	Church Av - Coney Island
+F25	Manhattan - Queens	Church Av - Coney Island
+F26	Manhattan - Queens	Church Av - Coney Island
+F27	Manhattan	Coney Island
+F29	Manhattan	Coney Island
+F30	Manhattan	Coney Island
+F31	Manhattan	Coney Island
+F32	Manhattan	Coney Island
+F33	Manhattan	Coney Island
+F34	Manhattan	Coney Island
+F35	Manhattan	Coney Island
+F36	Manhattan	Coney Island
+F38	Manhattan	Coney Island
+F39	Manhattan	Stillwell Av
+G05		Manhattan
+G06	Jamaica Center	Manhattan
+G07	Jamaica Center	Manhattan
+G08	Jamaica	Manhattan
+G09	Forest Hills	Manhattan
+G10	Forest Hills	Manhattan
+G11	Forest Hills	Manhattan
+G12	Forest Hills	Manhattan
+G13	Forest Hills	Manhattan
+G14	Forest Hills - Jamaica	Manhattan
+G15	Forest Hills	Manhattan
+G16	Forest Hills	Manhattan
+G18	Forest Hills	Manhattan
+G19	Forest Hills	Manhattan
+G20	Forest Hills	Manhattan
+G21	Forest Hills - Jamaica	Manhattan
+G22		Brooklyn
+G24	Court Sq	Brooklyn
+G26	Queens	Church Av
+G28	Queens	Church Av
+G29	Queens	Church Av
+G30	Queens	Church Av
+G31	Queens	Church Av
+G32	Queens	Church Av
+G33	Queens	Church Av
+G34	Queens	Church Av
+G35	Queens	Church Av
+G36	Queens	Church Av
+H01	Manhattan	Rockaways
+H02	Manhattan	Rockaways
+H03	Manhattan	Rockaways
+H04	Manhattan	Rockaways
+H06	Manhattan	Far Rockaway
+H07	Manhattan	Far Rockaway
+H08	Manhattan	Far Rockaway
+H09	Manhattan	Far Rockaway
+H10	Manhattan	Far Rockaway
+H11	Manhattan	
+H12	Manhattan	Rockaway Park
+H13	Manhattan	Rockaway Park
+H14	Manhattan	Rockaway Park
+H15	Manhattan	
+J12	Jamaica	Manhattan
+J13	Jamaica	Manhattan
+J14	Jamaica	Manhattan
+J15	Jamaica	Manhattan
+J16	Jamaica	Manhattan
+J17	Jamaica	Manhattan
+J19	Jamaica	Manhattan
+J20	Jamaica	Manhattan
+J21	Jamaica	Manhattan
+J22	Jamaica	Manhattan
+J23	Jamaica	Manhattan
+J24	Jamaica	Manhattan
+J27	Jamaica	Manhattan
+J28	Jamaica	Manhattan
+J29	Jamaica	Manhattan
+J30	Jamaica	Manhattan
+J31	Jamaica	Manhattan
+L01		Brooklyn
+L02	8 Av	Brooklyn
+L03	8 Av	Brooklyn
+L05	8 Av	Brooklyn
+L06	8 Av	Brooklyn
+L08	Manhattan	Canarsie - Rockaway Parkway
+L10	Manhattan	Canarsie - Rockaway Parkway
+L11	Manhattan	Canarsie - Rockaway Parkway
+L12	Manhattan	Canarsie - Rockaway Parkway
+L13	Manhattan	Canarsie - Rockaway Parkway
+L14	Manhattan	Canarsie - Rockaway Parkway
+L15	Manhattan	Canarsie - Rockaway Parkway
+L16	Manhattan	Canarsie - Rockaway Parkway
+L17	Manhattan	Canarsie - Rockaway Parkway
+L19	Manhattan	Canarsie - Rockaway Parkway
+L20	Manhattan	Canarsie - Rockaway Parkway
+L21	Manhattan	Canarsie - Rockaway Parkway
+L22	Manhattan	Canarsie - Rockaway Parkway
+L24	Manhattan	Canarsie - Rockaway Parkway
+L25	Manhattan	Canarsie - Rockaway Parkway
+L26	Manhattan	Canarsie - Rockaway Parkway
+L27	Manhattan	Canarsie - Rockaway Parkway
+L28	Manhattan	Canarsie - Rockaway Parkway
+L29	Manhattan	
+M01	Manhattan	
+M04	Manhattan	Metropolitan Av
+M05	Manhattan	Metropolitan Av
+M06	Manhattan	Metropolitan Av
+M08	Manhattan	Metropolitan Av
+M09	Manhattan	Metropolitan Av
+M10	Manhattan	Metropolitan Av
+M11	Jamaica - Middle Village	Manhattan
+M12	Jamaica - Middle Village	Manhattan
+M13	Jamaica - Middle Village	Manhattan
+M14	Jamaica - Middle Village	Manhattan
+M16	Jamaica - Middle Village	Manhattan
+M18	Brooklyn	Broad St (JZ) - Uptown (M)
+M19	Brooklyn	Broad St
+M20	Brooklyn	Broad St
+M21	Brooklyn	Broad St
+M22	Brooklyn	Broad St
+M23	Brooklyn	
+N02	Manhattan	Coney Island
+N03	Manhattan	Coney Island
+N04	Manhattan	Coney Island
+N05	Manhattan	Coney Island
+N06	Manhattan	Coney Island
+N07	Manhattan	Coney Island
+N08	Manhattan	Coney Island
+N09	Manhattan	Coney Island
+N10	Manhattan	Coney Island
+Q01	Uptown & Queens	Downtown & Brooklyn
+Q03	Uptown	Downtown & Brooklyn
+Q04	Uptown	Downtown & Brooklyn
+Q05		Downtown & Brooklyn
+R01		Manhattan
+R03	Ditmars Blvd	Manhattan
+R04	Astoria - Ditmars Blvd	Manhattan
+R05	Astoria - Ditmars Blvd	Manhattan
+R06	Astoria - Ditmars Blvd	Manhattan
+R08	Astoria - Ditmars Blvd	Manhattan
+R09	Astoria - Flushing	Manhattan
+R11	Queens	Downtown & Brooklyn
+R13	Queens	Downtown & Brooklyn
+R14	Uptown & Queens	Downtown & Brooklyn
+R15	Uptown & Queens	Downtown & Brooklyn
+R16	Uptown & Queens	Downtown & Brooklyn
+R17	Uptown & Queens	Downtown & Brooklyn
+R18	Uptown & Queens	Downtown & Brooklyn
+R19	Uptown & Queens	Downtown & Brooklyn
+R20	Uptown & Queens	Downtown & Brooklyn
+R21	Uptown & Queens	Downtown & Brooklyn
+R22	Uptown & Queens	Downtown & Brooklyn
+R23	Uptown & Queens	Downtown & Brooklyn
+R24	Uptown & Queens	Downtown & Brooklyn
+R25	Uptown & Queens	Downtown & Brooklyn
+R26	Uptown & Queens	Downtown & Brooklyn
+R27	Uptown & Queens	Brooklyn
+R28	Manhattan	Bay Ridge - 95 St
+R29	Manhattan	Bay Ridge - 95 St
+R30	Manhattan	Coney Island - Bay Ridge
+R31	Manhattan	Coney Island - Bay Ridge
+R32	Manhattan	Bay Ridge - 95 St
+R33	Manhattan	Bay Ridge - 95 St
+R34	Manhattan	Bay Ridge - 95 St
+R35	Manhattan	Bay Ridge - 95 St
+R36	Manhattan	Coney Island - Bay Ridge
+R39	Manhattan	Bay Ridge - 95 St
+R40	Manhattan	Bay Ridge - 95 St
+R41	Manhattan	Coney Island - Bay Ridge
+R42	Manhattan	95 St
+R43	Manhattan	95 St
+R44	Manhattan	95 St
+R45	Manhattan	
+S01		Prospect Park
+S03	Franklin Av	Prospect Park
+S04	Franklin Av	Prospect Park
+S09	St George	
+S11	St George	Tottenville
+S13	St George	Tottenville
+S14	St George	Tottenville
+S15	St George	Tottenville
+S16	St George	Tottenville
+S17	St George	Tottenville
+S18	St George	Tottenville
+S19	St George	Tottenville
+S20	St George	Tottenville
+S21	St George	Tottenville
+S22	St George	Tottenville
+S23	St George	Tottenville
+S24	St George	Tottenville
+S25	St George	Tottenville
+S26	St George	Tottenville
+S27	St George	Tottenville
+S28	St George	Tottenville
+S29	St George	Tottenville
+S30	St George	Tottenville
+S31		Tottenville
