@@ -713,12 +713,13 @@ fn distinct_routes(platforms: &[Platform]) -> Vec<String> {
 ///
 /// Handles what the MTA's file can contain: an optional UTF-8 byte order mark, `\r\n`
 /// or `\n` line endings, and double-quoted fields with `""` escapes. Blank lines are
-/// skipped. A quoted field can't span lines; the MTA data has none, and the Python
-/// version couldn't read them either.
+/// skipped, and so are lines starting with `#`, which name the data's source. A quoted
+/// field can't span lines; the MTA data has none, and the Python version couldn't read
+/// them either.
 fn parse_csv(text: &str) -> Vec<Vec<String>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(parse_csv_line)
         .collect()
 }
@@ -1084,13 +1085,15 @@ mod tests {
         assert_eq!(normalize("Café Ñ 14"), "caf 14");
     }
 
-    /// STN-1: a byte order mark, CRLF endings and blank lines don't change the result,
-    /// and labels are trimmed.
+    /// STN-1: a byte order mark, comment lines, CRLF endings and blank lines don't
+    /// change the result, and labels are trimmed.
     #[test]
     fn csv_format_tolerance() {
-        let csv = "\u{feff}Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+        let csv = "\u{feff}# Source: somewhere\r\n\
+                   Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
                    North Direction Label,South Direction Label\r\n\
                    \r\n\
+                   # Another comment\n\
                    1,X01,Test Line,A St,Q,A B, Up ,\r\n";
         let complexes = load_complexes(csv, &LabelTable::new());
         assert_eq!(complexes.len(), 1);
