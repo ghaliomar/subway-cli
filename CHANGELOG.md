@@ -7,7 +7,7 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
-## [0.1.0] - YYYY-MM-DD
+## [0.1.0] - 2026-12-10
 
 The first release of `subway`, NYC Subway arrivals and service alerts in your
 terminal, for macOS, Linux and Windows. It's a rewrite in Rust of an earlier
