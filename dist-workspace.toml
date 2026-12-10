@@ -26,10 +26,11 @@ targets = [
 ]
 
 installers = ["shell", "powershell", "homebrew"]
-# The shell and PowerShell installers put `subway` in Cargo's bin directory
-# (~/.cargo/bin), and add it to PATH if needed. No self-updater: updates come
+# The shell and PowerShell installers put `subway` in ~/.local/bin
+# (%USERPROFILE%\.local\bin on Windows), not Cargo's ~/.cargo/bin: most users
+# don't have Rust. They add it to PATH if needed. No self-updater: updates come
 # from running the installer again, or from Homebrew.
-install-path = "CARGO_HOME"
+install-path = "~/.local/bin"
 install-updater = false
 # The formula `subway-cli`, for `brew install ghaliomar/tap/subway-cli`.
 tap = "ghaliomar/homebrew-tap"
