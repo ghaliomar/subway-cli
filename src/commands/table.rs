@@ -54,20 +54,36 @@ impl Table {
             .collect();
         std::iter::once(&header)
             .chain(&self.rows)
-            .map(|row| {
-                let mut line = Text::new();
-                for (column, (cell, &width)) in row.iter().zip(&widths).enumerate() {
-                    if column > 0 {
-                        line.push(GAP, Style::new());
-                    }
-                    line.append(cell.clone());
-                    line.pad_to(line.width() + width - cell.width());
-                }
-                line.trim_end();
-                line
+            .flat_map(|row| {
+                let cells: Vec<Vec<Text>> = row.iter().map(|cell| vec![cell.clone()]).collect();
+                draw_row(&cells, &widths)
             })
             .collect()
     }
+}
+
+/// The lines of one row, whose cells are given as lines of their own, each cell padded
+/// to its column's width. The row is as tall as its tallest cell; a shorter cell is
+/// blank below its last line. Lines have no trailing whitespace, except a badge's own
+/// padding.
+fn draw_row(cells: &[Vec<Text>], widths: &[usize]) -> Vec<Text> {
+    let height = cells.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    (0..height)
+        .map(|index| {
+            let mut line = Text::new();
+            for (column, (cell, &width)) in cells.iter().zip(widths).enumerate() {
+                if column > 0 {
+                    line.push(GAP, Style::new());
+                }
+                let part = cell.get(index).cloned().unwrap_or_default();
+                let missing = width.saturating_sub(part.width());
+                line.append(part);
+                line.pad_to(line.width() + missing);
+            }
+            line.trim_end();
+            line
+        })
+        .collect()
 }
 
 /// Badges for `routes`, one space apart, as in the Python version's tables.
