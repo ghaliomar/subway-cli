@@ -4,10 +4,14 @@
 //! official color (BRD-9). Routes that share a trunk line share its color, so the 4, 5
 //! and 6 are all green. An express adds a diamond, ` 6◆ `, as on the MTA's maps.
 //!
+//! On a terminal without 24-bit color ([`ColorMode::Ansi256`](super::ColorMode::Ansi256)),
+//! badges use palette colors picked so that lines with different colors still look
+//! different.
+//!
 //! Alert text names routes in brackets, `[4][5][6]`; [`route_text`] draws those as
 //! badges too.
 
-use anstyle::{Color, RgbColor};
+use anstyle::{Ansi256Color, Color, RgbColor};
 
 use super::{Span, Style, Text};
 use crate::arrivals::route_name;
@@ -48,6 +52,55 @@ const ROUTE_COLORS: [(&str, RgbColor, RgbColor); 24] = [
     ("S", GREY, WHITE),
     ("SIR", RgbColor(0x00, 0x39, 0xA6), WHITE),
 ];
+
+/// Each badge background's color in the 256-color palette, for terminals without
+/// 24-bit color (BRD-9). Every distinct official color has its own palette color;
+/// lines that share an official color (A C E and SIR, S and unknown routes) share one.
+///
+/// Other colors are mapped as Rich did (OUT-2a), but that maps the 1 2 3's red and the
+/// B D F M's orange both to 202, so the badges couldn't be told apart. These were
+/// chosen instead by perceptual distance, CIEDE2000 ΔE in CIELAB: the set of distinct
+/// palette colors with the smallest total ΔE to the official colors, taken from the
+/// 6×6×6 cube and the grey ramp (16–255). The first 16 colors are left out because
+/// terminals theme them. As it turns out, each is also the palette color nearest its
+/// official one, and they all differ. The most alike stay about as far apart as the
+/// official colors are: the 1 2 3 and the B D F M are ΔE 11.9 apart (13.7 officially),
+/// the L and the S 13.2 (13.1), the 4 5 6 and the G 15.4 (15.8).
+///
+/// Badge text keeps its official white or black (231 or 16). Where the official colors
+/// reach WCAG's 4.5:1 contrast, the palette colors do too; elsewhere their contrast is
+/// at least as high, except the 1 2 3's, 4.00:1 against 4.05:1.
+const ANSI256_BACKGROUNDS: [(RgbColor, u8); 10] = [
+    // 1 2 3: #FF0000, ΔE 5.37. (Rich's 202 is ΔE 14.40, and the B D F M's color.)
+    (RgbColor(0xEE, 0x35, 0x2E), 196),
+    // 4 5 6: #008700, ΔE 6.96. (Rich: 29, ΔE 10.31.)
+    (RgbColor(0x00, 0x93, 0x3C), 28),
+    // 7: #D700AF, ΔE 4.95. (Rich: 133, ΔE 8.36.)
+    (RgbColor(0xB9, 0x33, 0xAD), 163),
+    // A C E, SIR: #0000D7, ΔE 11.16. (Rich: 25, ΔE 13.31.) 19, #0000AF, is ΔE 11.26.
+    (RgbColor(0x00, 0x39, 0xA6), 20),
+    // B D F M: #FF5F00, ΔE 1.52, as Rich chose.
+    (RgbColor(0xFF, 0x63, 0x19), 202),
+    // G: #5FAF00, ΔE 5.94. (Rich: 71, ΔE 7.24.)
+    (RgbColor(0x6C, 0xBE, 0x45), 70),
+    // J Z: #AF5F00, ΔE 7.39. (Rich: 95, ΔE 18.84.)
+    (RgbColor(0x99, 0x66, 0x33), 130),
+    // L: #A8A8A8, ΔE 1.75, as Rich chose.
+    (RgbColor(0xA7, 0xA9, 0xAC), 248),
+    // N Q R W: #FFD700, ΔE 3.22, as Rich chose.
+    (RgbColor(0xFC, 0xCC, 0x0A), 220),
+    // S and unknown routes: #808080, ΔE 1.23, as Rich chose.
+    (GREY, 244),
+];
+
+/// The 256-palette color for a badge whose background is `background`, if that's one
+/// of the badges' official colors (BRD-9).
+pub(super) fn badge_ansi256(background: RgbColor) -> Option<Ansi256Color> {
+    ANSI256_BACKGROUNDS
+        .iter()
+        .find(|&&(color, _)| color == background)
+        .map(|&(_, index)| Ansi256Color(index))
+}
 
 /// A route's badge colors as (background, text), if it has official ones.
 fn route_colors(route: &str) -> Option<(RgbColor, RgbColor)> {
@@ -168,6 +221,7 @@ fn next_token(text: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ColorMode;
     use super::super::color::nearest_ansi256;
     use super::*;
 
@@ -235,37 +289,103 @@ mod tests {
         assert!(!is_known_route("T"));
     }
 
-    /// OUT-2a, BRD-9: on a terminal without 24-bit color, each badge color becomes the
-    /// 256-palette color Rich chose for it. The indices were generated once with Rich
-    /// 15.0.0: `Color.parse(hex).downgrade(ColorSystem.EIGHT_BIT).number`. As in the
-    /// Python version, the 1 2 3's red and the B D F M's orange both become 202.
+    /// A badge's (background, text) colors as written in 256-color mode.
+    fn ansi256(span: &Span) -> (Option<Color>, Option<Color>) {
+        let style = ColorMode::Ansi256.adapt(span.style());
+        (style.get_bg_color(), style.get_fg_color())
+    }
+
+    /// BRD-9: in 256-color mode, badges whose official colors differ get different
+    /// palette colors, and badges that share an official color share a palette color.
+    /// Rich's nearest-color mapping (OUT-2a), which the Python version used, gave the
+    /// 1 2 3's red and the B D F M's orange the same color, 202.
     #[test]
-    fn badge_colors_in_256_colors_match_rich() {
-        let rich = [
-            (RgbColor(0xEE, 0x35, 0x2E), 202),
-            (RgbColor(0x00, 0x93, 0x3C), 29),
-            (RgbColor(0xB9, 0x33, 0xAD), 133),
-            (RgbColor(0x00, 0x39, 0xA6), 25),
-            (RgbColor(0xFF, 0x63, 0x19), 202),
-            (RgbColor(0x6C, 0xBE, 0x45), 71),
-            (RgbColor(0x99, 0x66, 0x33), 95),
-            (RgbColor(0xA7, 0xA9, 0xAC), 248),
-            (RgbColor(0xFC, 0xCC, 0x0A), 220),
-            (RgbColor(0x80, 0x81, 0x83), 244),
-            (RgbColor(0xFF, 0xFF, 0xFF), 231),
-            (RgbColor(0x00, 0x00, 0x00), 16),
+    fn badge_colors_in_256_colors_are_distinct() {
+        let red = RgbColor(0xEE, 0x35, 0x2E);
+        let orange = RgbColor(0xFF, 0x63, 0x19);
+        assert_eq!(nearest_ansi256(red), nearest_ansi256(orange));
+
+        // Routes grouped by official color, unknown routes with the S.
+        let groups = [
+            "1 2 3",
+            "4 5 6",
+            "7",
+            "A C E SIR",
+            "B D F M",
+            "G",
+            "J Z",
+            "L",
+            "N Q R W",
+            "S T",
         ];
-        for (color, index) in rich {
-            assert_eq!(nearest_ansi256(color).index(), index, "{color:?}");
-        }
-        // The table covers every color a badge can have, including unknown routes'.
-        let colors = ROUTE_COLORS
+        let colors: Vec<_> = groups
             .iter()
-            .flat_map(|&(_, background, text)| [background, text])
-            .chain([GREY, WHITE]);
-        for color in colors {
-            assert!(rich.iter().any(|&(c, _)| c == color), "{color:?}");
+            .map(|group| {
+                let mut routes = group.split(' ');
+                let first = ansi256(&badge(routes.next().unwrap(), false));
+                for route in routes {
+                    assert_eq!(ansi256(&badge(route, false)), first, "{route}");
+                    assert_eq!(ansi256(&badge(route, true)), first, "{route}◆");
+                }
+                first
+            })
+            .collect();
+        for (i, a) in colors.iter().enumerate() {
+            assert!(matches!(a.0, Some(Color::Ansi256(_))), "{}", groups[i]);
+            for (j, b) in colors.iter().enumerate().skip(i + 1) {
+                assert_ne!(a.0, b.0, "{} and {}", groups[i], groups[j]);
+            }
         }
+    }
+
+    /// BRD-9: the badges' 256-palette colors are the committed table, and the text
+    /// keeps its official white (231) or black (16). Rendering writes the same codes.
+    #[test]
+    fn badge_colors_in_256_colors_match_table() {
+        for (routes, bg, fg) in [
+            ("1 2 3", 196, 231),
+            ("4 5 6", 28, 231),
+            ("7", 163, 231),
+            ("A C E SIR", 20, 231),
+            ("B D F M", 202, 231),
+            ("G", 70, 231),
+            ("J Z", 130, 231),
+            ("L", 248, 16),
+            ("N Q R W", 220, 16),
+            ("S T", 244, 231),
+        ] {
+            for route in routes.split(' ') {
+                let span = badge(route, false);
+                let expected = (Some(Ansi256Color(bg).into()), Some(Ansi256Color(fg).into()));
+                assert_eq!(ansi256(&span), expected, "{route}");
+                let codes = format!("\u{1b}[38;5;{fg}m\u{1b}[48;5;{bg}m");
+                assert!(Text::from(span).render(ColorMode::Ansi256).contains(&codes));
+            }
+        }
+        // The table has every badge background, and nothing else.
+        let backgrounds: Vec<_> = ROUTE_COLORS
+            .iter()
+            .map(|&(_, background, _)| background)
+            .chain([GREY])
+            .collect();
+        for background in &backgrounds {
+            assert!(badge_ansi256(*background).is_some(), "{background:?}");
+        }
+        for (color, _) in ANSI256_BACKGROUNDS {
+            assert!(backgrounds.contains(&color), "{color:?}");
+        }
+    }
+
+    /// BRD-9, OUT-2a: in 24-bit mode, badges keep their official colors.
+    #[test]
+    fn badge_colors_in_24_bit_color_are_official() {
+        let span = badge("1", false);
+        assert_eq!(ColorMode::TrueColor.adapt(span.style()), span.style());
+        assert!(
+            Text::from(span)
+                .render(ColorMode::TrueColor)
+                .contains("\u{1b}[48;2;238;53;46m")
+        );
     }
 
     /// The texts of `text`'s atomic spans: its badges.

@@ -320,8 +320,9 @@ impl Text {
     /// The text as it should be written to a stream in color mode `mode`: with ANSI
     /// escape codes for the styles, or [plain](Text::plain) if `mode` is
     /// [`Off`](ColorMode::Off). In [`Ansi256`](ColorMode::Ansi256), 24-bit colors are
-    /// written as the nearest colors of the 256-color palette (OUT-2a). Which mode a
-    /// stream gets is up to [`term`](crate::term).
+    /// written as the nearest colors of the 256-color palette (OUT-2a), and badges in
+    /// palette colors of their own (BRD-9). Which mode a stream gets is up to
+    /// [`term`](crate::term).
     ///
     /// Each styled span sets its whole style and resets afterwards, so a line can be
     /// written anywhere without leaking its style into what follows.
@@ -577,15 +578,16 @@ mod tests {
     }
 
     /// OUT-2a: in 256-color mode, the same codes, with each 24-bit color replaced by
-    /// its nearest 256-palette color.
+    /// its nearest 256-palette color. (Badges' colors have a table of their own,
+    /// BRD-9, so this isn't one of them.)
     #[test]
     fn renders_256_colors() {
-        let badge = Style::new()
+        let style = Style::new()
             .bold()
             .fg_color(Some(anstyle::RgbColor(255, 255, 255).into()))
-            .bg_color(Some(anstyle::RgbColor(0x00, 0x93, 0x3C).into()));
+            .bg_color(Some(anstyle::RgbColor(0x00, 0x8F, 0x60).into()));
         let mut text = Text::from("Take ");
-        text.push_span(Span::atomic(" 6 ", badge));
+        text.push_span(Span::atomic(" 6 ", style));
         text.push(" now", Style::new().dimmed().italic());
         assert_eq!(
             text.render(ColorMode::Ansi256),
