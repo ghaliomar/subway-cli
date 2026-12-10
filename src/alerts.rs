@@ -55,6 +55,8 @@
 //! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
 //!   and [`MAX_KIND_CHARS`], ending in `…` if anything was cut. Each is about ten
 //!   times the longest seen in real alerts, so only a feed gone wrong reaches them.
+//! - Only the first [`MAX_SCOPES`] scopes of an alert are read, about a hundred times
+//!   as many as a real alert has.
 //!
 //! # Refreshing
 //!
@@ -139,6 +141,10 @@ pub const MAX_WHEN_CHARS: usize = 1_000;
 /// The longest kind [`parse`] keeps, in characters (ALR-2); the longest in a day of
 /// real alerts was 26.
 pub const MAX_KIND_CHARS: usize = 250;
+
+/// How many of an alert's `informed_entity` entries [`parse`] reads, each giving a
+/// [`Scope`] (ALR-2); the rest are ignored. The most in a day of real alerts was 22.
+pub const MAX_SCOPES: usize = 2_000;
 
 /// `text` cut to at most `max` characters, the last of them `…`, if it's longer;
 /// otherwise `text` as it is. `max` is at least 1.
@@ -710,8 +716,8 @@ mod raw {
     use serde::Deserialize;
 
     use super::{
-        MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_WHEN_CHARS, Period, Scope,
-        Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls, unique,
+        MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_SCOPES, MAX_WHEN_CHARS,
+        Period, Scope, Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls, unique,
     };
     use crate::direction::Direction;
 
@@ -880,7 +886,12 @@ mod raw {
                 })
                 .collect();
             let selectors = self.informed_entity.unwrap_or_default();
-            let scopes = unique(selectors.into_iter().map(EntitySelector::into_scope));
+            let scopes = unique(
+                selectors
+                    .into_iter()
+                    .take(MAX_SCOPES)
+                    .map(EntitySelector::into_scope),
+            );
             super::Alert {
                 id,
                 kind: mercury.and_then(|m| m.alert_type.as_deref()).map_or_else(
@@ -1302,6 +1313,28 @@ mod tests {
             ]
         );
         assert_eq!(alert.routes(), ["SIR", "6"]);
+    }
+
+    /// ALR-2: only the first [`MAX_SCOPES`] entries of `informed_entity` are read,
+    /// duplicates included.
+    #[test]
+    fn parse_caps_scopes() {
+        let stops = |range: std::ops::Range<usize>| {
+            range
+                .map(|i| serde_json::json!({"stop_id": i.to_string()}))
+                .collect::<Vec<_>>()
+        };
+        let alert = parse_one(&serde_json::json!({ "informed_entity": stops(0..5_000) }));
+        assert_eq!(alert.scopes.len(), MAX_SCOPES);
+        assert_eq!(
+            alert.scopes.last(),
+            Some(&scope(None, Some(&(MAX_SCOPES - 1).to_string()), None))
+        );
+        let mut repeated = stops(0..10);
+        repeated.extend(stops(0..MAX_SCOPES));
+        repeated.extend(stops(MAX_SCOPES..MAX_SCOPES + 10));
+        let alert = parse_one(&serde_json::json!({ "informed_entity": repeated }));
+        assert_eq!(alert.scopes.len(), MAX_SCOPES - 10);
     }
 
     /// ALR-2, ARR-3: a route ID that isn't 1 to 4 ASCII letters and digits after
