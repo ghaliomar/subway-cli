@@ -451,7 +451,9 @@ impl Columns {
     ///
     /// The destination column is as wide as the longest destination, up to
     /// [`HEADSIGN_MAX`]. On a terminal too narrow for that and one time, it's narrower,
-    /// so rows still fit.
+    /// so rows still fit. If a row has more than one train, it also leaves room for the
+    /// `…` after that time: a row shows `fits - 1` times when they don't all fit, with
+    /// `fits` counting whole cells, so it takes two cells to show one time and `…`.
     fn new(sections: &[Section], width: usize) -> Self {
         let trains = || sections.iter().flat_map(|s| s.arrivals.iter());
         let badge = trains()
@@ -462,7 +464,12 @@ impl Columns {
             .map(|a| display_width(a.headsign))
             .max()
             .unwrap_or(0);
-        let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + TIME_CELL - 1);
+        let more = sections
+            .iter()
+            .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
+        // A lone time's trailing space is trimmed.
+        let times = if more { 2 * TIME_CELL } else { TIME_CELL - 1 };
+        let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + times);
         Columns {
             badge,
             headsign: longest.min(HEADSIGN_MAX).min(room),
@@ -665,21 +672,76 @@ mod tests {
         assert_eq!(spans[4].style(), Style::new());
     }
 
-    /// BRD-4: at least one time is shown however narrow the row: with a single train,
-    /// its time; with more, just the `…`.
+    /// BRD-4, BRD-12: on a narrow terminal, the destination column shrinks to leave
+    /// room for a time and, if a row has more trains, the `…` after it.
     #[test]
-    fn narrow_rows_show_one_cell() {
+    fn narrow_rows_show_a_time() {
         let arrivals = [
             l_train(Direction::North, "8 Av", 5),
             l_train(Direction::North, "8 Av", 9),
+            l_train(Direction::North, "8 Av", 14),
             l_train(Direction::South, "Canarsie-Rockaway Pkwy", 7),
         ];
         let lines = plain(&board("L08", &arrivals), 36);
-        assert_eq!(lines[2], "   L   8 Av                     …");
+        assert_eq!(lines[2], "   L   8 Av                   5   …");
+        assert_eq!(lines[5], "   L   Canarsie-Rockaway P…   7");
+        // With one train a row, only the time needs room.
+        let lines = plain(
+            &board("L08", &[arrivals[0].clone(), arrivals[3].clone()]),
+            36,
+        );
+        assert_eq!(lines[2], "   L   8 Av                     5");
         assert_eq!(lines[5], "   L   Canarsie-Rockaway Pkwy   7");
-        // Narrower still, the destination is cut to make room.
-        let lines = plain(&board("L08", &arrivals), 30);
+        let lines = plain(
+            &board("L08", &[arrivals[0].clone(), arrivals[3].clone()]),
+            30,
+        );
         assert_eq!(lines[5], "   L   Canarsie-Rockaway …   7");
+    }
+
+    /// BRD-4, BRD-12: from 20 to 40 columns, every row with trains shows at least one
+    /// time, with express badges and the longest destinations, and fits the width.
+    #[test]
+    fn every_narrow_row_shows_a_time() {
+        let mut express = train("6", Direction::South, "Brooklyn Bridge-City Hall", 2, "635");
+        express.express = true;
+        let mut arrivals = vec![express.clone()];
+        for minutes in [0, 1, 4, 9, 16] {
+            arrivals.push(train("4", Direction::North, "Woodlawn", minutes, "631"));
+            arrivals.push(train(
+                "6",
+                Direction::South,
+                "Brooklyn Bridge-City Hall",
+                minutes + 3,
+                "635",
+            ));
+        }
+        arrivals.push(train(
+            "5",
+            Direction::North,
+            "Eastchester-Dyre Av",
+            12,
+            "631",
+        ));
+        arrivals.sort_by_key(|a| a.time);
+        let union_sq = board("635", &arrivals);
+        for width in 20..=40 {
+            let lines = plain(&union_sq, width);
+            let rows: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.starts_with("   ") && !line.trim().is_empty())
+                .collect();
+            assert_eq!(rows.len(), 4, "{width}: {lines:#?}");
+            for row in rows {
+                // After the badge, only times are numbers: no destination here has one.
+                let has_time = row
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|word| word == "now" || word.parse::<u32>().is_ok());
+                assert!(has_time, "{width}: {row:?}");
+                assert!(display_width(row) <= width, "{width}: {row:?}");
+            }
+        }
     }
 
     /// BRD-4: rows are grouped by route, express and destination, ordered by their
