@@ -23,6 +23,9 @@
 # - host, which publishes the GitHub Release, runs only if every job before it
 #   succeeded, the approval included. dist's condition let it run when they
 #   were skipped, as they are when CI or the tag check fails.
+# - No template expansion in scripts: the tag, and values from dist's plan, reach
+#   them through environment variables. Installing dist and the musl build
+#   tools, which ran commands taken from the plan, are written out instead.
 #
 # To regenerate it, for example after upgrading dist: first copy the action
 # pins below (Dependabot may have updated them) into github-action-commits in
@@ -98,8 +101,16 @@ jobs:
       # (PRs run on the *source* but secrets are usually on the *target* -- that's *good*
       # but also really annoying to build CI around when it needs secrets to work right.)
       - id: plan
+        # Hand edit: the event and tag through the environment.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
         run: |
-          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
+          if [ "$EVENT_NAME" = pull_request ]; then
+            dist plan --output-format=json > plan-dist-manifest.json
+          else
+            dist host --steps=create --tag="$TAG" --output-format=json > plan-dist-manifest.json
+          fi
           echo "dist ran successfully"
           cat plan-dist-manifest.json
           echo "manifest=$(jq -c "." plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
@@ -176,8 +187,17 @@ jobs:
           cargo run --locked --package xtask -- man target/release-docs
           cargo run --locked --package xtask -- completions target/release-docs/completions
         shell: "bash"
+      # Hand edit: dist's own installers for the version in dist-workspace.toml,
+      # written out rather than run from the plan. That release of dist is an
+      # immutable GitHub release, so these always fetch the same files.
       - name: Install dist
-        run: ${{ matrix.install_dist.run }}
+        if: runner.os != 'Windows'
+        shell: bash
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+      - name: Install dist
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: irm https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.ps1 | iex
       # Get the dist-manifest
       - name: Fetch local artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -185,13 +205,22 @@ jobs:
           pattern: artifacts-*
           path: target/distrib/
           merge-multiple: true
+      # Hand edit: the only system packages dist installs for these targets,
+      # written out rather than run from the plan.
       - name: Install dependencies
-        run: |
-          ${{ matrix.packages_install }}
+        if: contains(join(matrix.targets, ','), '-linux-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build artifacts
+        # Hand edit: the tag and dist's arguments through the environment, in bash
+        # on every runner.
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          DIST_ARGS: ${{ matrix.dist_args }}
         run: |
           # Actually do builds and make zips and whatnot
-          dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
+          read -r -a dist_args <<< "$DIST_ARGS"
+          dist build ${TAG:+"--tag=$TAG"} --print=linkage --output-format=json "${dist_args[@]}" > dist-manifest.json
           echo "dist ran successfully"
       - id: cargo-dist
         name: Post-build
@@ -246,8 +275,11 @@ jobs:
           merge-multiple: true
       - id: cargo-dist
         shell: bash
+        # Hand edit: the tag through the environment.
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          dist build ${{ needs.plan.outputs.tag-flag }} --output-format=json "--artifacts=global" > dist-manifest.json
+          dist build ${TAG:+"--tag=$TAG"} --output-format=json "--artifacts=global" > dist-manifest.json
           echo "dist ran successfully"
 
           # Parse out what we just built and upload it to scratch storage
@@ -316,8 +348,11 @@ jobs:
           merge-multiple: true
       - id: host
         shell: bash
+        # Hand edit: the tag through the environment.
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
+          dist host --tag="$TAG" --steps=upload --steps=release --output-format=json > dist-manifest.json
           echo "artifacts uploaded and released successfully"
           cat dist-manifest.json
           echo "manifest=$(jq -c "." dist-manifest.json)" >> "$GITHUB_OUTPUT"
@@ -349,11 +384,13 @@ jobs:
           ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
           ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
           RELEASE_COMMIT: "${{ github.sha }}"
+          # Hand edit: the tag through the environment.
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           # Write and read notes from a file to avoid quoting breaking things
           echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
 
-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+          gh release create "$TAG" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
   custom-publish:
     needs:
