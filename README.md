@@ -40,38 +40,35 @@ In a terminal, each line's badge is in its official color.
 
 ## Install
 
-There's no release yet, so for now `subway` is built from source. The first release
-will add the other ways to install it listed below.
+| Channel | Command |
+|---|---|
+| Homebrew (macOS, Linux) | `brew install ghaliomar/tap/subway-cli` |
+| Shell installer (macOS, Linux) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.sh \| sh` |
+| PowerShell installer (Windows) | `irm https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.ps1 \| iex` |
+| Prebuilt binary with cargo-binstall | `cargo binstall subway-cli` |
+| crates.io, built from source | `cargo install --locked subway-cli` |
+| Direct download | archives for macOS, Linux and Windows on the [releases page](https://github.com/ghaliomar/subway-cli/releases) |
+
+Homebrew installs the man page and the bash, zsh and fish completions too; update with
+`brew upgrade subway-cli`. The shell and PowerShell installers put `subway` in
+`~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) and add it to your `PATH` if
+needed; run the installer again to update. Every release archive includes the man page
+and the completion scripts.
 
 ### From source
 
 You need [Rust](https://rustup.rs) 1.100 or newer, and a C compiler for
 [aws-lc-rs](https://aws.github.io/aws-lc-rs/requirements/index.html), the
 cryptography library behind the secure connection to the MTA (on macOS, the Xcode
-Command Line Tools: `xcode-select --install`). Then:
+Command Line Tools: `xcode-select --install`). Then `cargo install --locked subway-cli`,
+or, for the latest unreleased code:
 
 ```sh
 cargo install --locked --git https://github.com/ghaliomar/subway-cli subway-cli
 ```
 
-This puts `subway` in `~/.cargo/bin`. Run the same command with `--force` to update
+Either puts `subway` in `~/.cargo/bin`. Run the same command with `--force` to update
 it, and `cargo uninstall subway-cli` to remove it.
-
-### Coming with the first release
-
-These aren't available yet:
-
-| Channel | Command |
-|---|---|
-| Homebrew (macOS, Linux) | `brew install ghaliomar/tap/subway-cli` |
-| Shell installer (macOS, Linux) | a one-line `curl … \| sh` command |
-| PowerShell installer (Windows) | a one-line `irm … \| iex` command |
-| Prebuilt binary with cargo-binstall | `cargo binstall subway-cli` |
-| crates.io, built from source | `cargo install subway-cli` |
-| Direct download | archives for macOS, Linux and Windows on the [releases page](https://github.com/ghaliomar/subway-cli/releases) |
-
-The release archives and the Homebrew formula will include the man page and shell
-completions.
 
 ## Usage
 
