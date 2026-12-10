@@ -54,6 +54,14 @@ pr-run-mode = "upload"
 # unless told not to).
 cache-builds = false
 
+# The release workflow's own jobs, each a reusable workflow in .github/workflows/.
+# CI (ci.yml), in full, before anything is built: every build job needs it.
+plan-jobs = ["./ci"]
+
+# What each of those jobs may do with the workflow's token: nothing, unless listed.
+[dist.github-custom-job-permissions]
+ci = { contents = "read" }
+
 # The actions dist's generated workflow uses, pinned to full commit SHAs (tags can
 # be moved). Dependabot updates the pins in release.yml; keep these in step with it,
 # so a regenerated workflow keeps the same pins.
