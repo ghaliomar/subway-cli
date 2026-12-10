@@ -7,6 +7,8 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+## [0.1.0] - YYYY-MM-DD
+
 The first release of `subway`, NYC Subway arrivals and service alerts in your
 terminal, for macOS, Linux and Windows. It's a rewrite in Rust of an earlier
 Python tool, whose favorites it reads as they are.
@@ -50,3 +52,6 @@ Python tool, whose favorites it reads as they are.
   fish, PowerShell or Elvish.
 - A man page, `subway.1`, and ready-made completion scripts for each shell,
   for release archives and packages to install.
+
+[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ghaliomar/subway-cli/releases/tag/v0.1.0
