@@ -782,9 +782,10 @@ mod raw {
         /// The stop ID.
         #[serde(rename = "stop_id")]
         stop: Option<String>,
-        /// 0 for north, 1 for south.
+        /// 0 for north, 1 for south, written as an [`Int`] is. Anything else, even a
+        /// value that isn't an integer, means no direction (ALR-2).
         #[serde(rename = "direction_id")]
-        direction: Option<Int>,
+        direction: Option<serde_json::Value>,
     }
 
     impl EntitySelector {
@@ -798,7 +799,7 @@ mod raw {
                     .and_then(feed_route)
                     .map(|(name, _)| name.to_owned()),
                 stop_id: self.stop,
-                direction: match self.direction.and_then(|int| int.0) {
+                direction: match self.direction.as_ref().and_then(integer) {
                     Some(0) => Some(Direction::North),
                     Some(1) => Some(Direction::South),
                     _ => None,
@@ -837,20 +838,29 @@ mod raw {
     impl<'de> Deserialize<'de> for Int {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             use serde::de::Error as _;
-            use serde_json::Value;
 
-            let value = Value::deserialize(deserializer)?;
-            let int = match &value {
-                Value::Number(n) => n.as_i64().or_else(|| match n.as_u64() {
-                    Some(_) => Some(i64::MAX),
-                    None => n.as_f64().and_then(whole_number),
-                }),
-                Value::String(s) if s.is_empty() => return Ok(Int(None)),
-                Value::String(s) => digits(s),
-                _ => None,
-            };
-            int.map(|n| Int(Some(n)))
+            let value = serde_json::Value::deserialize(deserializer)?;
+            if value.as_str() == Some("") {
+                return Ok(Int(None));
+            }
+            integer(&value)
+                .map(|n| Int(Some(n)))
                 .ok_or_else(|| D::Error::custom(format!("not an integer: {value}")))
+        }
+    }
+
+    /// The integer `value` holds, as an [`Int`] reads it, or `None` if it isn't one.
+    /// An empty string isn't one either: only an [`Int`] counts it as missing.
+    fn integer(value: &serde_json::Value) -> Option<i64> {
+        use serde_json::Value;
+
+        match value {
+            Value::Number(n) => n.as_i64().or_else(|| match n.as_u64() {
+                Some(_) => Some(i64::MAX),
+                None => n.as_f64().and_then(whole_number),
+            }),
+            Value::String(s) => digits(s),
+            _ => None,
         }
     }
 
@@ -1357,13 +1367,19 @@ mod tests {
         assert!(alert.active(now()));
     }
 
-    /// ALR-2: the lead time and direction ID are read like times.
+    /// ALR-2: the lead time and direction ID are written like times, but a direction ID
+    /// that isn't 0 or 1, even one that isn't an integer, means no direction.
     #[test]
     fn parse_other_integers() {
         let alert = parse_one(&serde_json::json!({
             "informed_entity": [
                 {"route_id": "6", "direction_id": 1.0},
                 {"route_id": "L", "direction_id": "0"},
+                {"route_id": "A", "direction_id": "north"},
+                {"route_id": "A", "direction_id": 0.5},
+                {"route_id": "A", "direction_id": true},
+                {"route_id": "A", "direction_id": [0]},
+                {"route_id": "A", "direction_id": ""},
             ],
             "transit_realtime.mercury_alert": { "display_before_active": 3600.0 },
         }));
@@ -1373,6 +1389,7 @@ mod tests {
             [
                 scope(Some("6"), None, Some(Direction::South)),
                 scope(Some("L"), None, Some(Direction::North)),
+                route("A"),
             ]
         );
         let alert = parse_one(&serde_json::json!({
@@ -1381,9 +1398,9 @@ mod tests {
         assert_eq!(alert.lead, HOUR);
     }
 
-    /// ALR-2: a time, lead time or direction ID that isn't an integer, such as a
-    /// fraction, a boolean or a word, makes the feed bad data rather than counting as
-    /// missing, which would make an end time open-ended.
+    /// ALR-2: a time or lead time that isn't an integer, such as a fraction, a boolean
+    /// or a word, makes the feed bad data rather than counting as missing, which would
+    /// make an end time open-ended.
     #[test]
     fn parse_bad_integers() {
         for bad in [
@@ -1396,8 +1413,6 @@ mod tests {
             serde_json::json!({"active_period": [{"end": " "}]}),
             serde_json::json!({"active_period": [{"end": [1]}]}),
             serde_json::json!({"active_period": [{"start": {}}]}),
-            serde_json::json!({"informed_entity": [{"direction_id": "north"}]}),
-            serde_json::json!({"informed_entity": [{"direction_id": 0.5}]}),
             serde_json::json!({"transit_realtime.mercury_alert": {"display_before_active": "1h"}}),
         ] {
             let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": bad }] });
