@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use super::{Output, Sink};
 use crate::config::ConfigError;
-use crate::feeds::FetchError;
+use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Style, Text};
 use crate::stations::Complex;
 
@@ -59,8 +59,10 @@ pub enum CliError {
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
     /// None of the MTA's trip feeds could be loaded, so there's no board to show
-    /// (ARR-2). Usually the network is down.
-    FeedsUnavailable,
+    /// (ARR-2). Each feed that failed comes with why, so the message can say what
+    /// went wrong: usually the network is down, but it may be a missing CA
+    /// certificates package, a server error or a garbled response (OUT-6).
+    FeedsUnavailable(Vec<(&'static FeedSource, FetchError)>),
     /// The service alerts couldn't be loaded, so `subway alerts` has nothing to show
     /// (CLI-14).
     AlertsUnavailable(FetchError),
@@ -85,7 +87,7 @@ impl CliError {
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::Config(_)
-            | CliError::FeedsUnavailable
+            | CliError::FeedsUnavailable(_)
             | CliError::AlertsUnavailable(_)
             | CliError::Output(_)
             | CliError::Interrupt(_) => EXIT_FAILURE,
@@ -140,9 +142,7 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
-            CliError::FeedsUnavailable => vec![Text::from(
-                "Couldn't reach the MTA's realtime feeds. Check your connection and try again.",
-            )],
+            CliError::FeedsUnavailable(failures) => vec![feeds_unavailable(failures)],
             CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
                 "Couldn't load service alerts ({reason}). Try again in a moment."
             ))],
@@ -153,6 +153,39 @@ impl CliError {
             ))],
         }
     }
+}
+
+/// The message for feeds that all failed (ARR-2, OUT-6): why, then a suggestion to
+/// check the connection if that's what the reasons point to.
+///
+/// If every feed failed for the same reason, that reason is given; otherwise each
+/// distinct reason, once, in feed order. Checking the connection helps only when the
+/// feeds couldn't be reached or timed out, so the suggestion is left out when any
+/// other reason is among them: a server error or a missing CA certificates package
+/// has nothing to do with the connection.
+fn feeds_unavailable(failures: &[(&FeedSource, FetchError)]) -> Text {
+    let mut reasons: Vec<&FetchError> = Vec::new();
+    for (_, reason) in failures {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    let mut message = "Couldn't load the MTA's realtime feeds".to_owned();
+    if !reasons.is_empty() {
+        let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+        message.push_str(" (");
+        message.push_str(&reasons.join(", "));
+        message.push(')');
+    }
+    message.push('.');
+    let connection = !reasons.is_empty()
+        && reasons
+            .iter()
+            .all(|reason| matches!(reason, FetchError::NoConnection | FetchError::TimedOut));
+    if connection {
+        message.push_str(" Check your connection and try again.");
+    }
+    Text::from(message)
 }
 
 /// A line of text from pieces in their styles.
@@ -222,6 +255,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::feeds::FEEDS;
     use crate::render::ColorMode;
 
     /// Reports `error` to a buffer, returning what was written.
@@ -304,14 +338,95 @@ mod tests {
         );
     }
 
-    /// ARR-2, OUT-5: no trip feed loaded exits 1, suggesting the connection.
+    /// Every feed failing, with `reasons` given to the feeds in feed order.
+    fn all_failed(reasons: &[FetchError]) -> CliError {
+        CliError::FeedsUnavailable(FEEDS.iter().zip(reasons.iter().cloned()).collect())
+    }
+
+    /// ARR-2, OUT-5, OUT-6: no trip feed loaded exits 1, saying why. If the feeds
+    /// couldn't be reached or timed out, it suggests checking the connection.
     #[test]
     fn feeds_unavailable() {
-        let error = CliError::FeedsUnavailable;
+        let error = all_failed(&vec![FetchError::NoConnection; 8]);
         assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert_eq!(
             reported(&error),
-            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n"
+            "Couldn't load the MTA's realtime feeds (no connection). Check your connection\n\
+             and try again.\n"
+        );
+        let error = all_failed(&vec![FetchError::TimedOut; 8]);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (timed out). Check your connection and \
+             try again."
+        );
+        let error = all_failed(&[
+            FetchError::TimedOut,
+            FetchError::NoConnection,
+            FetchError::TimedOut,
+        ]);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (timed out, no connection). Check your \
+             connection and try again."
+        );
+    }
+
+    /// ARR-2, OUT-5, OUT-6: feeds that all failed for another reason say so, without
+    /// blaming the connection.
+    #[test]
+    fn feeds_unavailable_not_the_connection() {
+        for (reason, expected) in [
+            (
+                FetchError::MissingCertificates,
+                "Couldn't load the MTA's realtime feeds (no CA certificates on this system; \
+                 install its CA certificates package, such as ca-certificates).",
+            ),
+            (
+                FetchError::Tls,
+                "Couldn't load the MTA's realtime feeds (secure connection failed).",
+            ),
+            (
+                FetchError::Http(503),
+                "Couldn't load the MTA's realtime feeds (HTTP 503).",
+            ),
+            (
+                FetchError::Http(429),
+                "Couldn't load the MTA's realtime feeds (HTTP 429).",
+            ),
+            (
+                FetchError::BadData,
+                "Couldn't load the MTA's realtime feeds (bad data).",
+            ),
+        ] {
+            let error = all_failed(&vec![reason; 8]);
+            assert_eq!(error.exit_code(), EXIT_FAILURE);
+            assert_eq!(error.message()[0].plain(), expected);
+        }
+    }
+
+    /// ARR-2, OUT-6: feeds that failed for different reasons list each reason once,
+    /// in feed order, and the connection is suggested only if every reason points to
+    /// it.
+    #[test]
+    fn feeds_unavailable_mixed_reasons() {
+        let error = all_failed(&[
+            FetchError::Http(503),
+            FetchError::TimedOut,
+            FetchError::Http(503),
+            FetchError::Http(429),
+            FetchError::TimedOut,
+        ]);
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            error.message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds (HTTP 503, timed out, HTTP 429)."
+        );
+        // Some feed always fails when all do, but with none, the message still reads
+        // well.
+        assert_eq!(
+            CliError::FeedsUnavailable(Vec::new()).message()[0].plain(),
+            "Couldn't load the MTA's realtime feeds."
         );
     }
 

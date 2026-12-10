@@ -744,8 +744,9 @@ fn feed_failure() {
     );
 }
 
-/// ARR-2, BRD-11, OUT-5: when no feed loads, there's no board: a message on stderr,
-/// and exit 1. Watch mode stops the same way when no feed has loaded yet.
+/// ARR-2, BRD-11, OUT-5, OUT-6: when no feed loads, there's no board: a message on
+/// stderr saying why, and exit 1. Watch mode stops the same way when no feed has
+/// loaded yet.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn every_feed_fails() {
@@ -755,10 +756,31 @@ fn every_feed_fails() {
     }
     let sandbox = fixtures.sandbox();
     for args in [&["union sq"][..], &["union sq", "--watch"]] {
-        sandbox.run(args).code(1).stdout("").stderr(
-            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n",
-        );
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr("Couldn't load the MTA's realtime feeds (bad data).\n");
     }
+}
+
+/// ARR-2, OUT-5, OUT-6: feeds that fail for different reasons give each reason once.
+/// A feed file that can't be read, here a directory, fails as `request failed`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn every_feed_fails_for_different_reasons() {
+    let fixtures = l_delay();
+    std::fs::remove_file(fixtures.dir.path().join("gtfs.pb")).unwrap();
+    std::fs::create_dir(fixtures.dir.path().join("gtfs.pb")).unwrap();
+    for name in ["gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    fixtures
+        .sandbox()
+        .run(&["union sq"])
+        .code(1)
+        .stdout("")
+        .stderr("Couldn't load the MTA's realtime feeds (request failed, bad data).\n");
 }
 
 /// CLI-13, BRD-10, ALR-LINE: each form of `subway alerts` has its title, and shows
