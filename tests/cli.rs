@@ -765,6 +765,122 @@ fn every_feed_fails() {
     }
 }
 
+/// CLI-13, BRD-10, ALR-LINE: each form of `subway alerts` has its title, and shows
+/// the alert in full, description included. Ported from `test_alerts_command`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_command() {
+    let fixtures = l_delay();
+    let sandbox = fixtures.sandbox();
+    for (args, title, heading) in [
+        (
+            &["alerts", "union", "sq"][..],
+            "Alerts · 14 St-Union Sq",
+            "Line-wide\n",
+        ),
+        (&["alerts", "-l", "L"], "Alerts · L", "Line-wide\n"),
+        (&["alerts"], "Current disruptions", ""),
+    ] {
+        let expected = format!(
+            "{title}\n\n{heading}⚠ Delays     L  trains are delayed while we fix a signal\n            Allow extra time.\n"
+        );
+        sandbox.run(args).success().stdout(expected).stderr("");
+    }
+}
+
+/// CLI-13: a station's title names the lines and direction asked for.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_titles() {
+    let fixtures = l_delay();
+    let sandbox = fixtures.sandbox();
+    for (args, title) in [
+        (
+            &["alerts", "union", "sq", "-l", "l", "-d", "down"][..],
+            "Alerts · 14 St-Union Sq (L) ↓\n",
+        ),
+        (
+            &["alerts", "union sq", "-d", "up"],
+            "Alerts · 14 St-Union Sq ↑\n",
+        ),
+        (&["alerts", "-l", "4,5", "-l", "6"], "Alerts · 4 5 6\n"),
+    ] {
+        sandbox
+            .run(args)
+            .success()
+            .stdout(predicate::str::starts_with(title));
+    }
+    sandbox
+        .run(&["alerts", "-l", "4"])
+        .success()
+        .stdout("Alerts · 4\nNo current alerts.\n");
+}
+
+/// CLI-8, CLI-13, ALR-5: `subway alerts <favorite>` uses the favorite's direction
+/// unless `-d` overrides it, as the board does. Ported from
+/// `test_alerts_command_uses_favorite_direction`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_command_uses_favorite_direction() {
+    let fixtures = Fixtures::with_alerts(&[alert(
+        "Delays",
+        "Uptown [L] trains are delayed",
+        "",
+        "L",
+        Some(0),
+    )]);
+    let sandbox = fixtures.sandbox();
+    sandbox
+        .run(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
+        .success();
+    sandbox
+        .run(&["alerts", "work"])
+        .success()
+        .stdout(contains("Uptown").not());
+    sandbox
+        .run(&["alerts", "work", "-d", "up"])
+        .success()
+        .stdout(contains("Uptown"));
+    sandbox
+        .run(&["work", "-d", "both"])
+        .success()
+        .stdout(contains("Uptown"));
+}
+
+/// CLI-13, BRD-10, CLI-11: the commands run on the saved alerts, which are real. Ported
+/// from `test_alerts_command_on_real_snapshot`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_command_on_real_snapshot() {
+    for args in [
+        &["alerts", "86", "st", "lex"][..],
+        &["alerts"],
+        &["86 st lex"],
+    ] {
+        subway(args).success().stderr("");
+    }
+}
+
+/// CLI-14, OUT-5, OUT-6: when the alerts can't be loaded, `subway alerts` says why,
+/// on stderr, and exits 1.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_unavailable() {
+    let fixtures = Fixtures::feeds();
+    let sandbox = fixtures.sandbox();
+    sandbox
+        .run(&["alerts"])
+        .code(1)
+        .stdout("")
+        .stderr("Couldn't load service alerts (no connection). Try again in a moment.\n");
+    fixtures.write("alerts.json", "<html>busy</html>");
+    sandbox
+        .run(&["alerts", "union sq"])
+        .code(1)
+        .stdout("")
+        .stderr("Couldn't load service alerts (bad data). Try again in a moment.\n");
+}
+
 /// BRD-11, OUT-5: watch mode draws the board until Ctrl-C, then exits 0 without a
 /// message. Output that isn't a terminal gets each board in full, with no control
 /// codes; within the 10-second interval, there's just the first.

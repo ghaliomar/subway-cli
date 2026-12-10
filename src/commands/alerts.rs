@@ -1,23 +1,107 @@
 //! `subway alerts`: service alerts in full, for a station, for lines, or everywhere
 //! (CLI-13).
+//!
+//! The board shows a few alerts, cut to two lines each. This command shows them all,
+//! with when they apply and their descriptions, in one of three forms:
+//!
+//! - For a station or favorite, the alerts on its lines (or the lines given), grouped
+//!   into those at the station, those along whole lines, and those elsewhere on the
+//!   lines, such as planned work further down.
+//! - For lines given with `-l` alone, those along the whole lines, then the planned
+//!   work and station changes elsewhere on them.
+//! - With neither, the disruptions under way across the system now.
 
 use super::target::{load_favorites, resolve_target};
-use super::{CliError, Output};
+use super::{CliError, Output, source};
+use crate::alerts::{Alert, disruptions, relevant};
 use crate::cli::AlertsArgs;
+use crate::direction::Direction;
+use crate::render::alert_list;
 
 /// Shows the alerts `args` ask for.
 ///
 /// # Errors
 ///
 /// For a station: [`CliError::Config`] if the favorites can't be read, and the
-/// station errors of [`resolve_target`]. For now, [`CliError::NotImplemented`] after
-/// that.
-pub fn run(args: &AlertsArgs, _output: &mut Output) -> Result<(), CliError> {
-    if let Some(query) = args.query() {
-        let favorites = load_favorites()?;
-        let _target = resolve_target(&query, &args.filters, &favorites)?;
+/// station errors of [`resolve_target`]. Then [`CliError::AlertsUnavailable`] if the
+/// alerts can't be loaded (CLI-14), and [`CliError::Output`].
+pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
+    let target = match args.query() {
+        Some(query) => Some(resolve_target(&query, &args.filters, &load_favorites()?)?),
+        None => None,
+    };
+    let alerts = source::service_alerts().map_err(CliError::AlertsUnavailable)?;
+    let now = source::now();
+
+    let title;
+    let groups: Vec<(&str, Vec<&Alert>)>;
+    if let Some(target) = target {
+        let station = target.station;
+        let lines = if target.lines.is_empty() {
+            &station.routes
+        } else {
+            &target.lines
+        };
+        let routes: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let stop_ids: Vec<&str> = station.stop_ids().collect();
+        let found = relevant(&alerts, now, &routes, &stop_ids, target.direction);
+        title = station_title(&station.name, &target.lines, target.direction);
+        groups = vec![
+            ("At this station", found.here),
+            ("Line-wide", found.line),
+            ("Elsewhere on these lines", found.elsewhere),
+        ];
+    } else if !args.filters.lines().is_empty() {
+        let lines = args.filters.lines();
+        let routes: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
+        let found = relevant(&alerts, now, &routes, &[], direction);
+        title = format!("Alerts · {}", lines.join(" "));
+        groups = vec![
+            ("Line-wide", found.line),
+            ("Planned work and station changes", found.elsewhere),
+        ];
+    } else {
+        title = "Current disruptions".to_owned();
+        groups = vec![("", disruptions(&alerts, now))];
     }
-    // TODO(M6 part 2): fetch the alerts (CLI-14 if that fails) and show one of the
-    // three forms of CLI-13.
-    Err(CliError::NotImplemented { command: "alerts" })
+
+    let groups: Vec<(&str, &[&Alert])> = groups
+        .iter()
+        .map(|(heading, alerts)| (*heading, alerts.as_slice()))
+        .collect();
+    for line in alert_list(&title, &groups, now, output.stdout.width()) {
+        output.stdout.line(&line)?;
+    }
+    Ok(())
+}
+
+/// The title for a station's alerts (CLI-13): `Alerts · <name>`, then the lines asked
+/// for in brackets, if any, then the arrow of the one direction asked for, if any.
+///
+/// ```
+/// use subway::commands::alerts::station_title;
+/// use subway::direction::Direction;
+///
+/// assert_eq!(station_title("86 St", &[], None), "Alerts · 86 St");
+/// let lines = ["4".to_owned(), "6".to_owned()];
+/// assert_eq!(
+///     station_title("86 St", &lines, Some(Direction::South)),
+///     "Alerts · 86 St (4 6) ↓"
+/// );
+/// ```
+#[must_use]
+pub fn station_title(name: &str, lines: &[String], direction: Option<Direction>) -> String {
+    let mut title = format!("Alerts · {name}");
+    if !lines.is_empty() {
+        title.push_str(" (");
+        title.push_str(&lines.join(" "));
+        title.push(')');
+    }
+    match direction {
+        Some(Direction::North) => title.push_str(" ↑"),
+        Some(Direction::South) => title.push_str(" ↓"),
+        None => {}
+    }
+    title
 }

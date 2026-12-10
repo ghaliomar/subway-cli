@@ -9,8 +9,7 @@ versions may change the command-line interface.
 
 ### Added
 
-- `subway --version` and `subway --help`. The rest of the tool is being ported
-  from an earlier Python version.
+- `subway --version` and `subway --help`.
 - `subway <station>`, short for `subway show <station>`, shows the next trains
   at a station in each direction, headed with what the platform signs say, and
   the service alerts that affect them. `-l` and `-d` narrow it to some lines
@@ -22,6 +21,11 @@ versions may change the command-line interface.
   seconds, or every `--interval` seconds, until Ctrl-C, which leaves the last
   board on the screen. Service alerts are refreshed every few minutes. When the
   output isn't a terminal, each new board is printed after the last.
+- `subway alerts` shows service alerts in full, with when they apply and their
+  details: for a station or favorite (`subway alerts 86 st lex`), grouped into
+  those at the station, along its lines and elsewhere on them; for lines
+  (`subway alerts -l 4,5,6`); or, with neither, the disruptions under way across
+  the system.
 - `subway search <words>` lists the stations that match, with their stop IDs,
   lines and boroughs. Words can be abbreviated or a little misspelled.
 - `subway fav add <name> <station> [-l lines] [-d direction]` saves a station
