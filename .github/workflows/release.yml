@@ -20,6 +20,9 @@
 #
 # - Permissions: none for the workflow, instead of contents: write, and each
 #   job asks for what it needs (only host, which creates the release, writes).
+# - host, which publishes the GitHub Release, runs only if every job before it
+#   succeeded, the approval included. dist's condition let it run when they
+#   were skipped, as they are when CI or the tag check fails.
 #
 # To regenerate it, for example after upgrading dist: first copy the action
 # pins below (Dependabot may have updated them) into github-action-commits in
@@ -276,8 +279,14 @@ jobs:
       - build-local-artifacts
       - build-global-artifacts
       - custom-release-approval
-    # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.custom-release-approval.result == 'skipped' || needs.custom-release-approval.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+      # Hand edit: CI and the tag check too, which the builds already need.
+      - custom-ci
+      - custom-tag-on-main
+    # Hand edit: only when publishing (a tag push), and, with no status function
+    # here, only if every job above succeeded. dist's condition, with always(),
+    # accepted skipped jobs: if CI or the tag check failed, the builds and the
+    # approval were skipped, and the release went out without either.
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
