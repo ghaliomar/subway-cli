@@ -589,14 +589,38 @@ pub fn parse_label_table(text: &str) -> Result<LabelTable, LabelTableError> {
     Ok(table)
 }
 
+/// A direction label as the board uses it (STN-9): trimmed, and empty if it's
+/// `Last Stop`, in any case.
+///
+/// `Last Stop` is how the MTA's data.ny.gov station data labels a terminal's onward
+/// direction, where no train goes. Read as no label, it leaves that direction off the
+/// board, as an empty label does.
+///
+/// ```
+/// use subway::stations::clean_label;
+///
+/// assert_eq!(clean_label(" Manhattan "), "Manhattan");
+/// assert_eq!(clean_label("LAST STOP"), "");
+/// ```
+#[must_use]
+pub fn clean_label(label: &str) -> &str {
+    let label = label.trim();
+    if label.eq_ignore_ascii_case("last stop") {
+        ""
+    } else {
+        label
+    }
+}
+
 /// Builds the complexes from the station list's CSV text (STN-1, STN-2). A platform's
-/// labels come from `labels` if it lists the platform, and from the CSV otherwise.
+/// labels come from `labels` if it lists the platform, and from the CSV otherwise;
+/// either way they're [cleaned](clean_label) (STN-9).
 ///
 /// # Panics
 ///
 /// If the CSV lacks a column the code needs, or a row has fewer fields than the header.
 /// The data is compiled in and loaded by the tests, so this can't happen in a release.
-fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
+pub(crate) fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
     let mut records = parse_csv(csv).into_iter();
     let header = records.next().expect("stations.csv has a header row");
     let column = |name: &str| {
@@ -622,8 +646,14 @@ fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
     let mut group_of: HashMap<String, usize> = HashMap::new();
     for row in records {
         let (north_label, south_label) = match labels.get(&row[stop_id]) {
-            Some(listed) => (listed.north.clone(), listed.south.clone()),
-            None => (row[north].trim().to_owned(), row[south].trim().to_owned()),
+            Some(listed) => (
+                clean_label(&listed.north).to_owned(),
+                clean_label(&listed.south).to_owned(),
+            ),
+            None => (
+                clean_label(&row[north]).to_owned(),
+                clean_label(&row[south]).to_owned(),
+            ),
         };
         let platform = Platform {
             stop_id: row[stop_id].clone(),
@@ -1144,6 +1174,42 @@ mod tests {
             }
         }
         assert_eq!(table.len(), 496);
+    }
+
+    /// STN-9: `Last Stop`, in any case and with spaces around it, is no label. Other
+    /// labels are only trimmed.
+    #[test]
+    fn last_stop_is_no_label() {
+        for label in ["Last Stop", "last stop", " LAST STOP ", "Last stop\t", ""] {
+            assert_eq!(clean_label(label), "", "{label:?}");
+        }
+        for (label, cleaned) in [
+            (" Manhattan ", "Manhattan"),
+            ("Last Stop Av", "Last Stop Av"),
+            ("Last  Stop", "Last  Stop"),
+        ] {
+            assert_eq!(clean_label(label), cleaned, "{label:?}");
+        }
+    }
+
+    /// STN-9: `Last Stop` counts as no label whether it's in the station list or the
+    /// label table.
+    #[test]
+    fn last_stop_from_either_source() {
+        let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                   North Direction Label,South Direction Label\n\
+                   1,X01,Test Line,A St,Q,A,Inbound,Last Stop\n\
+                   2,X02,Test Line,B St,Q,A,Inbound,Outbound\n";
+        let table = label_table("X02\tlast stop\tCanarsie\n").unwrap();
+        let complexes = load_complexes(csv, &table);
+        let labels: Vec<(&str, &str)> = complexes
+            .iter()
+            .map(|c| {
+                let p = &c.platforms[0];
+                (p.label(Direction::North), p.label(Direction::South))
+            })
+            .collect();
+        assert_eq!(labels, [("Inbound", ""), ("", "Canarsie")]);
     }
 
     /// STN-1: a platform's labels come from the label table; a platform it doesn't list
