@@ -186,6 +186,8 @@ It fetches the MTA's live feeds and checks that they parse, that busy stations h
 trains due and that the alert fields `subway` reads are there. Then it compares all
 three tables in `data/` with the MTA's current files, without changing anything, and
 says what differs. It exits with an error if any check fails or finds a difference.
+A workflow runs it every week and opens an issue when it fails, or comments on the
+one already open.
 
 `cargo xtask --help` lists the maintenance commands.
 
