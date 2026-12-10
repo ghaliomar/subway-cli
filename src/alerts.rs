@@ -124,7 +124,7 @@ const INFO_KINDS: [&str; 4] = [
 const NON_SERVICE_KINDS: [&str; 3] = ["Station Notice", "Boarding Change", "Extra Service"];
 
 /// Short labels for kinds whose names don't fit the label column (ALR-3).
-const SHORT_LABELS: [(&str, &str); 9] = [
+const SHORT_LABELS: [(&str, &str); 11] = [
     ("Delays", "Delays"),
     ("Expect Delays", "Delays"),
     ("Information Outage", "No data"),
@@ -134,7 +134,30 @@ const SHORT_LABELS: [(&str, &str); 9] = [
     ("Extra Service", "Extra"),
     ("Suspended", "Suspended"),
     ("Part Suspended", "Suspended"),
+    ("Stops Skipped", "Skipped"),
+    ("Special Schedule", "Schedule"),
 ];
+
+/// As many whole words of `text` as fit in `width` characters, or if not even the
+/// first word fits, its first `width` characters (ALR-3).
+fn whole_words(text: &str, width: usize) -> &str {
+    // Where the first character that doesn't fit starts, if any.
+    let Some((cut, _)) = text.char_indices().nth(width) else {
+        return text;
+    };
+    let fits = &text[..cut];
+    let words = if text[cut..].starts_with(char::is_whitespace) {
+        fits
+    } else {
+        // Drop the word that was cut.
+        fits.rfind(char::is_whitespace)
+            .map_or("", |end| &fits[..end])
+    };
+    match words.trim_end() {
+        "" => fits,
+        words => words,
+    }
+}
 
 impl Alert {
     /// Whether something is wrong right now, as opposed to planned work or information
@@ -152,7 +175,9 @@ impl Alert {
     }
 
     /// A short label for the kind, at most [`LABEL_WIDTH`] characters (ALR-3): "Planned"
-    /// for all planned work, "Delays", "No data", and so on.
+    /// for all planned work, "Delays", "No data", and so on. Any other kind that's too
+    /// long keeps as many whole words as fit, so it's never cut mid-word, unless its
+    /// first word alone is too long.
     ///
     /// ```
     /// # use subway::alerts::Alert;
@@ -163,7 +188,8 @@ impl Alert {
     /// # };
     /// assert_eq!(alert("Planned - Stops Skipped").label(), "Planned");
     /// assert_eq!(alert("Information Outage").label(), "No data");
-    /// assert_eq!(alert("Slow Speeds").label(), "Slow Spee");
+    /// assert_eq!(alert("Stops Skipped").label(), "Skipped");
+    /// assert_eq!(alert("Station Reopening").label(), "Station");
     /// ```
     #[must_use]
     pub fn label(&self) -> &str {
@@ -175,10 +201,7 @@ impl Alert {
                 .find(|(kind, _)| *kind == self.kind)
                 .map_or(self.kind.as_str(), |&(_, label)| label)
         };
-        match label.char_indices().nth(LABEL_WIDTH) {
-            Some((end, _)) => &label[..end],
-            None => label,
-        }
+        whole_words(label, LABEL_WIDTH)
     }
 
     /// The routes the alert names, without duplicates, in feed order.
@@ -1114,7 +1137,8 @@ mod tests {
         }
     }
 
-    /// ALR-3: every short label, and other kinds cut to 9 characters.
+    /// ALR-3: every short label, and other kinds cut to 9 characters, at a word
+    /// boundary where there is one.
     #[test]
     fn labels() {
         let cases = [
@@ -1127,8 +1151,10 @@ mod tests {
             ("Extra Service", "Extra"),
             ("Suspended", "Suspended"),
             ("Part Suspended", "Suspended"),
+            ("Stops Skipped", "Skipped"),
+            ("Special Schedule", "Schedule"),
             ("Planned - Trains Rerouted", "Planned"),
-            ("Slow Speeds", "Slow Spee"),
+            ("Slow Speeds", "Slow"),
             ("Weekender", "Weekender"),
             ("Ünterbrüche", "Ünterbrüc"),
             ("", ""),
@@ -1137,6 +1163,30 @@ mod tests {
             assert_eq!(make(kind, "text", &[]).label(), label, "{kind:?}");
             assert!(label.chars().count() <= LABEL_WIDTH);
         }
+    }
+
+    /// ALR-3: a kind that's too long keeps the whole words that fit in 9 characters,
+    /// and is cut mid-word only when its first word alone is longer.
+    #[test]
+    fn long_labels_keep_whole_words() {
+        let cases = [
+            ("Station Reopening", "Station"),
+            ("New Bus Shuttle", "New Bus"),
+            ("Track Work Ahead", "Track"),
+            ("Two Words", "Two Words"),
+            ("Shuttle Bus", "Shuttle"),
+            ("Some Long  Spaces", "Some Long"),
+            ("Accessibility Notice", "Accessibi"),
+            ("Weekend Construction", "Weekend"),
+            ("Late Night Changes", "Late"),
+            ("Lift Out of Service", "Lift Out"),
+        ];
+        for (kind, label) in cases {
+            assert_eq!(make(kind, "text", &[]).label(), label, "{kind:?}");
+        }
+        assert_eq!(whole_words("abc def", 3), "abc");
+        assert_eq!(whole_words("  abcdef", 3), "  a");
+        assert_eq!(whole_words("short", 9), "short");
     }
 
     // --- timing (ALR-4) ------------------------------------------------------------

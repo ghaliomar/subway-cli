@@ -46,7 +46,9 @@ path = "src/main.rs"
 doc = false
 
 [features]
-# Test-only hooks (fixture data, frozen clock) for CLI tests. Never enabled in releases.
+# Test-only hooks for the CLI tests: SUBWAY_FIXTURES reads the feeds and alerts from
+# saved files, and SUBWAY_NOW freezes the clock (src/commands/source.rs). Never enabled
+# in releases: an optimized build with this feature fails to compile.
 test-hooks = []
 
 [dependencies]
@@ -55,6 +57,7 @@ anstyle = "1.0.15"
 anstyle-query = "1.1.6"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 clap_complete = "4.6.12"
+ctrlc = "3.5.4"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
 rustls = { version = "0.23.48", default-features = false, features = ["std", "aws_lc_rs"] }

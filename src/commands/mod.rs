@@ -12,6 +12,7 @@ pub mod fav;
 mod output;
 pub mod search;
 pub mod show;
+pub mod source;
 mod table;
 pub mod target;
 

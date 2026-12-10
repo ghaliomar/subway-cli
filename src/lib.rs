@@ -4,6 +4,12 @@
 //! stable API: anything here may change in any release. If you want to build on MTA
 //! data from Rust, depend on a GTFS-realtime crate directly instead.
 
+// The `test-hooks` feature lets environment variables replace the MTA's feeds and the
+// clock, for the binary's own tests (`commands::source`). A release binary must never
+// have it, so an optimized build with it is refused.
+#[cfg(all(feature = "test-hooks", not(debug_assertions)))]
+compile_error!("the `test-hooks` feature is for tests only; don't enable it in release builds");
+
 pub mod alerts;
 pub mod arrivals;
 pub mod cli;

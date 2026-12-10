@@ -2,27 +2,39 @@
 //! `tests/fixtures/python-cli/` (SCOPE-2).
 //!
 //! Each fixture holds a command, its exit code, stdout and stderr, from the Python
-//! version run with `NO_COLOR=1`, `COLUMNS=80` and a fresh config directory given as
-//! the relative path `cfg`, so the config path it prints is short and the same here.
+//! version run with `NO_COLOR=1`, `COLUMNS=80` (or the `columns:` line's width) and a
+//! fresh config directory given as the relative path `cfg`, so the config path it
+//! prints is short and the same here.
 //!
 //! The output should be faithful, not byte-identical: Rich padded table cells with
 //! trailing spaces and wrapped lines in its own way. So the exit codes must match
 //! exactly, and the text word for word, ignoring how it's spaced and wrapped. Usage
 //! errors come from clap here and from Click there, so for those only the hint must
 //! match.
+//!
+//! The boards and alert lists (`show-*`, `alerts-*`, at 80 and 120 columns) were
+//! recorded with the Python version patched as its own tests were: the saved feeds and
+//! alerts in `tests/fixtures/`, and the clock frozen at the newest feed's timestamp.
+//! Its destinations came from the bundled tables in `data/`, since its own date from
+//! 2021. Those runs here need the `test-hooks` feature, for the same saved data and
+//! clock, and their layout must match too: line for line, ignoring only the trailing
+//! spaces Rich left on some lines. The script that recorded them is kept outside this
+//! repository, with the private notes for the port.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 
 /// One recorded run of the Python version.
 struct Recorded {
     /// The fixture's name, for messages.
-    name: &'static str,
+    name: String,
     /// The arguments after `subway`.
     args: Vec<String>,
     /// The exit code.
     code: i32,
+    /// The terminal width it was run at.
+    columns: usize,
     /// What it wrote to stdout.
     stdout: String,
     /// What it wrote to stderr.
@@ -30,7 +42,7 @@ struct Recorded {
 }
 
 /// Reads the fixture `name`.
-fn recorded(name: &'static str) -> Recorded {
+fn recorded(name: &str) -> Recorded {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/python-cli")
         .join(format!("{name}.txt"));
@@ -42,10 +54,14 @@ fn recorded(name: &'static str) -> Recorded {
     let mut head = head.lines();
     let command = head.next().unwrap().strip_prefix("$ subway ").unwrap();
     let code = head.next().unwrap().strip_prefix("exit: ").unwrap();
+    let columns = head.next().map_or(80, |line| {
+        line.strip_prefix("columns: ").unwrap().parse().unwrap()
+    });
     Recorded {
-        name,
+        name: name.to_owned(),
         args: command.split_whitespace().map(str::to_owned).collect(),
         code: code.parse().unwrap(),
+        columns,
         stdout: stdout.to_owned(),
         stderr: stderr.to_owned(),
     }
@@ -61,15 +77,40 @@ struct Run {
     stderr: String,
 }
 
-/// Runs `subway` with `args` in `dir`, as the fixtures were recorded.
-fn run(dir: &Path, args: &[String]) -> Run {
+/// The saved feeds and alerts.
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// "Now" for the saved feeds, in Unix seconds: the newest feed's timestamp.
+fn snapshot_now() -> u64 {
+    ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"]
+        .iter()
+        .map(|name| {
+            let bytes = std::fs::read(fixtures().join(name)).unwrap();
+            subway::feeds::parse(&bytes)
+                .unwrap()
+                .header
+                .timestamp
+                .unwrap()
+        })
+        .max()
+        .unwrap()
+}
+
+/// Runs `subway` with `args` in `dir`, at `columns` wide, as the fixtures were
+/// recorded: with the saved feeds and alerts, and the clock frozen, if the binary has
+/// the test hooks.
+fn run(dir: &Path, args: &[String], columns: usize) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_subway"))
         .args(args)
         .current_dir(dir)
         .env("XDG_CONFIG_HOME", "cfg")
         .env("APPDATA", "cfg")
+        .env("SUBWAY_FIXTURES", fixtures())
+        .env("SUBWAY_NOW", snapshot_now().to_string())
         .env("NO_COLOR", "1")
-        .env("COLUMNS", "80")
+        .env("COLUMNS", columns.to_string())
         .env_remove("COLORTERM")
         .output()
         .unwrap();
@@ -95,7 +136,7 @@ fn check(names: &[&'static str]) {
     let dir = tempfile::tempdir().unwrap();
     for &name in names {
         let python = recorded(name);
-        let rust = run(dir.path(), &python.args);
+        let rust = run(dir.path(), &python.args, python.columns);
         assert_eq!(rust.code, python.code, "{}: exit code", python.name);
         assert_eq!(
             words(&rust.stdout),
@@ -146,11 +187,77 @@ fn favorites() {
 fn bad_direction() {
     let python = recorded("bad-direction");
     let dir = tempfile::tempdir().unwrap();
-    let rust = run(dir.path(), &python.args);
+    let rust = run(dir.path(), &python.args, python.columns);
     assert_eq!(rust.code, python.code);
     assert_eq!(rust.stdout, python.stdout);
     let hint = "use N/up, S/down or both";
     assert!(python.stderr.contains(hint), "{}", python.stderr);
     assert!(rust.stderr.contains(hint), "{}", rust.stderr);
     assert!(rust.stderr.contains("--direction"), "{}", rust.stderr);
+}
+
+/// The lines of `text`, without trailing spaces.
+#[cfg(feature = "test-hooks")]
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim_end).collect()
+}
+
+/// Runs each fixture's command at its width, and checks that the exit code and the
+/// lines of stdout and stderr match, ignoring trailing spaces.
+#[cfg(feature = "test-hooks")]
+fn check_layout(names: &[String]) {
+    for name in names {
+        let python = recorded(name);
+        let dir = tempfile::tempdir().unwrap();
+        let rust = run(dir.path(), &python.args, python.columns);
+        assert_eq!(rust.code, python.code, "{}: exit code", python.name);
+        assert_eq!(
+            lines(&rust.stdout),
+            lines(&python.stdout),
+            "{}: stdout",
+            python.name
+        );
+        assert_eq!(
+            lines(&rust.stderr),
+            lines(&python.stderr),
+            "{}: stderr",
+            python.name
+        );
+    }
+}
+
+/// The fixtures named `stem` at 80 and at 120 columns.
+#[cfg(feature = "test-hooks")]
+fn widths(stem: &str) -> [String; 2] {
+    [format!("{stem}-80"), format!("{stem}-120")]
+}
+
+/// CLI-11, CLI-12, BRD-1 to BRD-9, ALR-LINE: boards at 80 and 120 columns, stacked and
+/// side by side, with a line filter, one direction, a terminal station, and the
+/// alerts under them with "+ N more" and the hint; and a name that's still ambiguous
+/// with a line.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn boards() {
+    for stem in [
+        "show-union-sq",
+        "show-union-sq-l-L",
+        "show-union-sq-d-up",
+        "show-86-st-lex",
+        "show-86-st-l-6",
+        "show-bedford-av",
+        "show-canarsie",
+    ] {
+        check_layout(&widths(stem));
+    }
+}
+
+/// CLI-13, BRD-10, ALR-5, ALR-7: the three forms of `subway alerts`, at 80 and 120
+/// columns.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_lists() {
+    for stem in ["alerts-disruptions", "alerts-l-7", "alerts-86-st-lex"] {
+        check_layout(&widths(stem));
+    }
 }

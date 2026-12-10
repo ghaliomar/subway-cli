@@ -202,7 +202,7 @@ pub struct ShowArgs {
         default_value_t = 30,
         value_parser = parse_window
     )]
-    pub window: u64,
+    pub window: u32,
 
     /// Show service alerts under the board (the default)
     #[arg(long = "alerts", overrides_with = "no_alerts")]
@@ -409,7 +409,7 @@ const MIN_INTERVAL: u64 = 10;
 
 /// The longest `--window`, in minutes. The MTA's feeds rarely predict further ahead
 /// than this.
-const MAX_WINDOW: u64 = 90;
+const MAX_WINDOW: u32 = 90;
 
 /// Parses an `--interval` value: a whole number of seconds, at least
 /// [`MIN_INTERVAL`].
@@ -423,8 +423,8 @@ fn parse_interval(value: &str) -> Result<u64, String> {
 }
 
 /// Parses a `--window` value: a whole number of minutes from 1 to [`MAX_WINDOW`].
-fn parse_window(value: &str) -> Result<u64, String> {
-    match value.parse::<u64>() {
+fn parse_window(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
         Ok(minutes) if (1..=MAX_WINDOW).contains(&minutes) => Ok(minutes),
         _ => Err(format!(
             "use a whole number of minutes from 1 to {MAX_WINDOW}"

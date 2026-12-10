@@ -15,6 +15,7 @@ use std::process::ExitCode;
 
 use super::{Output, Sink};
 use crate::config::ConfigError;
+use crate::feeds::FetchError;
 use crate::render::{Style, Text};
 use crate::stations::Complex;
 
@@ -57,15 +58,17 @@ pub enum CliError {
     },
     /// The config file couldn't be found, read, written or parsed (CFG-3).
     Config(ConfigError),
+    /// None of the MTA's trip feeds could be loaded, so there's no board to show
+    /// (ARR-2). Usually the network is down.
+    FeedsUnavailable,
+    /// The service alerts couldn't be loaded, so `subway alerts` has nothing to show
+    /// (CLI-14).
+    AlertsUnavailable(FetchError),
     /// Writing the output failed.
     Output(io::Error),
-    /// The command isn't written yet. Its arguments are checked, and its station
-    /// resolved, so the errors for those already work.
-    // TODO(M6 part 2): remove once `show` and `alerts` are done.
-    NotImplemented {
-        /// The command, as typed after `subway`.
-        command: &'static str,
-    },
+    /// Watch mode couldn't arrange to catch Ctrl-C, so it couldn't end cleanly
+    /// (BRD-11). It doesn't start.
+    Interrupt(ctrlc::Error),
 }
 
 impl CliError {
@@ -82,8 +85,10 @@ impl CliError {
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::Config(_)
+            | CliError::FeedsUnavailable
+            | CliError::AlertsUnavailable(_)
             | CliError::Output(_)
-            | CliError::NotImplemented { .. } => EXIT_FAILURE,
+            | CliError::Interrupt(_) => EXIT_FAILURE,
         }
     }
 
@@ -135,10 +140,16 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::Config(error) => vec![Text::from(error.to_string())],
+            CliError::FeedsUnavailable => vec![Text::from(
+                "Couldn't reach the MTA's realtime feeds. Check your connection and try again.",
+            )],
+            CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
+                "Couldn't load service alerts ({reason}). Try again in a moment."
+            ))],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
-            CliError::NotImplemented { command } => vec![Text::from(format!(
-                "`subway {command}` isn't implemented yet."
+            CliError::Interrupt(error) => vec![Text::from(format!(
+                "Couldn't start watching: Ctrl-C can't be caught ({error})."
             ))],
         }
     }
@@ -290,6 +301,40 @@ mod tests {
         assert_eq!(
             reported(&error),
             format!("{} isn't valid TOML: expected `=`\n", path.display())
+        );
+    }
+
+    /// ARR-2, OUT-5: no trip feed loaded exits 1, suggesting the connection.
+    #[test]
+    fn feeds_unavailable() {
+        let error = CliError::FeedsUnavailable;
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n"
+        );
+    }
+
+    /// CLI-14, OUT-5, OUT-6: alerts that can't be loaded exit 1, with the reason.
+    #[test]
+    fn alerts_unavailable() {
+        let error = CliError::AlertsUnavailable(FetchError::Http(503));
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert_eq!(
+            reported(&error),
+            "Couldn't load service alerts (HTTP 503). Try again in a moment.\n"
+        );
+    }
+
+    /// BRD-11, OUT-5: watch mode that can't catch Ctrl-C doesn't start, and exits 1.
+    #[test]
+    fn interrupt() {
+        let error = CliError::Interrupt(ctrlc::Error::MultipleHandlers);
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert!(
+            reported(&error).starts_with("Couldn't start watching: Ctrl-C can't be caught ("),
+            "{}",
+            reported(&error)
         );
     }
 
