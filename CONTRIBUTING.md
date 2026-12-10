@@ -253,10 +253,28 @@ Small, focused commits make the history easy to review, bisect and revert.
 
 ## Releases
 
-Releases are automated. Pushing a version tag such as `v0.1.0` on a commit that's on
-`main` starts the release workflow, which runs CI again and then builds and publishes
-the release. Merging to `main` never publishes anything by itself. The release
-workflow is still being set up; this section will describe it in full once it lands.
+Only the maintainer makes releases. Merging to `main` never publishes anything; pushing
+a version tag does. The steps:
+
+1. A release pull request moves the `Unreleased` section of CHANGELOG.md under the new
+   version's heading and bumps `version` in Cargo.toml. It's merged like any other.
+2. The maintainer tags the merge commit on `main` with the version, `vX.Y.Z`, and
+   pushes the tag.
+3. The release workflow (`.github/workflows/release.yml`, made with
+   [dist](https://axodotdev.github.io/cargo-dist/) and configured in
+   `dist-workspace.toml`) checks that the tag is on `main` and matches Cargo.toml, runs
+   CI, and builds the archives and installers for every platform.
+4. The maintainer approves the `release` environment, and the workflow creates the
+   GitHub Release, with build provenance attestations for its files. Then, after a
+   second approval for the job that holds the tokens, it updates the Homebrew tap and
+   publishes the crate to crates.io.
+
+A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release and
+stops there: Homebrew and crates.io only get full releases. If publishing fails after
+the GitHub Release exists, fix the cause and re-run the failed job; don't tag again.
+
+Pull requests run the release workflow's builds too, without publishing anything, so a
+change that breaks a release build shows up before a tag does.
 
 Versions follow [Semantic Versioning](https://semver.org/). Until 1.0, minor versions
 may change the command line. The command line, the config file format and the exit
