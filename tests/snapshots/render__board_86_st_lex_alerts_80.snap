@@ -1,0 +1,24 @@
+---
+source: tests/render.rs
+description: subway 86 st lex alerts at 80 columns
+---
+86 St                                                           updated 11:23:55
+↑ Uptown & The Bronx
+   6   Pelham Bay Park            1   7  14  23
+   5   Eastchester-Dyre Av        7  27
+   4   Woodlawn                   9  16  24
+
+↓ Downtown & Brooklyn ⚠
+   6   Brooklyn Bridge-City Ha… now   7  16  22
+   4   Crown Hts-Utica Av         3  13  18  26
+   5   Bowling Green             18
+
+• Planned   In Manhattan, downtown  4  local and  6  skip 116 St, 110 St, 103
+            St, 96 St, 77 St, 68 St and 51 St · Nov 13 - 16, Nov 20 - 23, and…
+• Planned   In Manhattan, downtown  4   5   6  skip 86 St · Nov 13 - 16, Nov 20
+            - 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM
+• Reduced    5  runs every 20 minutes · Nov 14 - 15, Sat and Sun, days and
+            evenings
+• Reduced    6  runs every 8 minutes · Nov 14 - 15, Nov 21 - 22, Nov 28 - 29,
+            Dec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings
+  + 2 more alerts on these lines · subway alerts 86 st lex

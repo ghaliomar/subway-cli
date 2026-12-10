@@ -1,0 +1,17 @@
+---
+source: tests/render.rs
+description: subway alerts disruptions at 120 columns
+---
+Current disruptions
+
+⚠ Delays    Downtown  E   F   R  trains are running with delays while we conduct track maintenance in Queens.
+
+⚠ Delays    Uptown  F  trains are running with delays while we conduct track maintenance in Brooklyn.
+
+⚠ Delays     7  trains are running with delays in both directions after we moved a train that had its brakes activated
+            at Court Sq.
+
+⚠ No data   Downtown  1  trains are stopping at 116 St-Columbia University, Cathedral Pkwy-110 St, and 103 St, but
+            real-time arrival information may be unavailable
+            What's happening?
+            Technical issue

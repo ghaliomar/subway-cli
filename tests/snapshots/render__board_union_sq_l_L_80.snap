@@ -1,0 +1,10 @@
+---
+source: tests/render.rs
+description: subway union sq l L at 80 columns
+---
+14 St-Union Sq   L                                              updated 11:23:55
+↑ 8 Av
+   L   8 Av                     2   6  10  18  23
+
+↓ Brooklyn
+   L   Canarsie-Rockaway Pkwy now   4   9  13  18  22  27
