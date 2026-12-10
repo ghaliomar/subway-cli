@@ -31,9 +31,12 @@
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::fs::{File, Permissions};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::direction::{self, Direction};
 
@@ -207,21 +210,130 @@ const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add
 /// (CFG-5).
 ///
 /// The whole file is rewritten, so comments added by hand are lost, as in the Python
-/// version. The file is written in place rather than replaced, so a config file that
-/// is a symbolic link, as in many dotfile setups, stays one.
+/// version. The new file is written next to the old one and replaces it only once
+/// it's complete, so a write that fails partway, on a full disk say, leaves the old
+/// file as it was rather than a truncated one that every command would then fail to
+/// read. A config file that's a symbolic link, as in many dotfile setups, stays one:
+/// the file it points to is replaced. The new file keeps the old one's permissions.
 ///
 /// # Errors
 ///
-/// [`ConfigError::Write`] if the directory or the file can't be written.
+/// [`ConfigError::Write`] if the directory or the file can't be written, including
+/// when the file is read-only.
 pub fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
-    let write_error = |source| ConfigError::Write {
-        path: path.to_owned(),
-        source,
-    };
+    let text = favorites_to_toml(favorites);
+    write_atomically(path, |file| file.write_all(text.as_bytes())).map_err(|source| {
+        ConfigError::Write {
+            path: path.to_owned(),
+            source,
+        }
+    })
+}
+
+/// Writes the file at `path` with `write`, replacing it all at once: the new contents
+/// go to a temporary file in the same directory, which is flushed to disk and then
+/// renamed over the old file. Either the old file or the whole new one is there, even
+/// if writing fails or the process is killed partway.
+///
+/// - If `path` is a symbolic link, as in many dotfile setups, the file it points to is
+///   replaced, so the link stays a link. The temporary file goes next to that file,
+///   since a rename can't cross file systems.
+/// - The new file gets the old one's permissions, so a config made private stays
+///   private. A new file gets the usual permissions for a new file (`0666` less the
+///   umask on Unix).
+/// - A read-only file isn't replaced, though the rename would allow it: writing to it
+///   failed before files were replaced, and read-only says not to change it.
+/// - The temporary file is removed if anything fails.
+///
+/// # Errors
+///
+/// Any error creating the directory, writing, flushing or renaming, and
+/// [`PermissionDenied`](io::ErrorKind::PermissionDenied) for a read-only file.
+fn write_atomically(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(write_error)?;
+        std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, favorites_to_toml(favorites)).map_err(write_error)
+    let target = match std::fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => return Err(error),
+    };
+    let permissions = match std::fs::metadata(&target) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if permissions.as_ref().is_some_and(Permissions::readonly) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let (temp_path, mut file) = create_temp_file(&target)?;
+    let written = (|| {
+        write(&mut file)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp_path, &target)
+    })();
+    if written.is_err() {
+        // The error being returned matters more than a leftover temporary file.
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    written?;
+    sync_parent(&target);
+    Ok(())
+}
+
+/// Creates a new, empty temporary file next to `target`, named after it and this
+/// process (`.config.toml.1234.0.tmp`) so it's easy to place if it's ever left
+/// behind. Returns its path and the file, open for writing.
+///
+/// # Errors
+///
+/// Any error creating the file.
+fn create_temp_file(target: &Path) -> io::Result<(PathBuf, File)> {
+    /// Tells apart the temporary files of one process.
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let name = target
+        .file_name()
+        .unwrap_or(OsStr::new(FILE_NAME))
+        .display();
+    let process = std::process::id();
+    loop {
+        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = target.with_file_name(format!(".{name}.{process}.{count}.tmp"));
+        match File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => return Ok((temp_path, file)),
+            // Left behind by an earlier process with the same ID: try the next name.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Flushes the directory holding `path` to disk, so the rename that replaced the file
+/// is saved too. Unix only, and on a best-effort basis: the file is complete either
+/// way, and failing here would report an error after the change was made.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// The text of a config file holding `favorites` (CFG-5).
@@ -750,15 +862,135 @@ mod tests {
         );
     }
 
-    /// A file that can't be written is an error naming it.
+    /// A file that can't be written is an error naming it, and leaves nothing behind.
     #[test]
     fn unwritable_file() {
         let dir = tempfile::tempdir().unwrap();
-        let result = save_favorites(dir.path(), &Favorites::new());
+        let config = dir.path().join("config.toml");
+        std::fs::create_dir(&config).unwrap();
+        let result = save_favorites(&config, &Favorites::new());
         let Err(ConfigError::Write { path, .. }) = result else {
             panic!("expected a write error, got {result:?}");
         };
-        assert_eq!(path, dir.path());
+        assert_eq!(path, config);
+        assert_eq!(files_in(dir.path()), ["config.toml"]);
+    }
+
+    /// The names of the files in `dir`, sorted.
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// CFG-5: a write that fails partway, as on a full disk, leaves the old file as it
+    /// was, and no temporary file behind.
+    #[test]
+    fn failed_write_keeps_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let old = "[favorites.home]\nstation = \"L08\"\n";
+        std::fs::write(&path, old).unwrap();
+        let result = write_atomically(&path, |file| {
+            file.write_all(b"# subway fav")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert_eq!(result.unwrap_err().to_string(), "disk full");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(files_in(dir.path()), ["config.toml"]);
+    }
+
+    /// CFG-5: when the temporary file can't be created, here because the directory is
+    /// read-only, saving fails and the old file is left as it was. Writing in place
+    /// would have succeeded here; what matters is that the old file is only ever
+    /// replaced whole.
+    #[cfg(unix)]
+    #[test]
+    fn unwritable_directory_keeps_old_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("subway");
+        std::fs::create_dir(&config_dir).unwrap();
+        let path = config_dir.join("config.toml");
+        let old = "[favorites.home]\nstation = \"L08\"\n";
+        std::fs::write(&path, old).unwrap();
+        std::fs::set_permissions(&config_dir, Permissions::from_mode(0o555)).unwrap();
+        // Root can write to a read-only directory anyway; then there's nothing to test.
+        let can_create = File::create_new(config_dir.join("probe")).is_ok();
+        let result = save_favorites(&path, &Favorites::from([("new".to_owned(), at("635"))]));
+        std::fs::set_permissions(&config_dir, Permissions::from_mode(0o755)).unwrap();
+        if can_create {
+            return;
+        }
+        assert!(
+            matches!(result, Err(ConfigError::Write { .. })),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(files_in(&config_dir), ["config.toml"]);
+    }
+
+    /// CFG-5: a config file that's a symbolic link stays one, and the file it points
+    /// to gets the new favorites.
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_link_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let real = dotfiles.join("subway.toml");
+        std::fs::write(&real, "").unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink("dotfiles/subway.toml", &path).unwrap();
+        let favorites = Favorites::from([("home".to_owned(), at("L08"))]);
+        save_favorites(&path, &favorites).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            favorites_to_toml(&favorites)
+        );
+        assert_eq!(files_in(&dotfiles), ["subway.toml"]);
+    }
+
+    /// CFG-5: the new file keeps the old one's permissions.
+    #[cfg(unix)]
+    #[test]
+    fn keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        save_favorites(&path, &Favorites::from([("home".to_owned(), at("L08"))])).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// CFG-5: a read-only file isn't replaced.
+    #[test]
+    fn read_only_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let old = "[favorites.home]\nstation = \"L08\"\n";
+        std::fs::write(&path, old).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        let result = save_favorites(&path, &Favorites::new());
+        #[expect(clippy::permissions_set_readonly_false, reason = "to clean up")]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let Err(ConfigError::Write { source, .. }) = result else {
+            panic!("expected a write error, got {result:?}");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(files_in(dir.path()), ["config.toml"]);
     }
 
     /// Positions count lines and characters from 1.
