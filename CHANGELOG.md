@@ -33,6 +33,8 @@ Python tool, whose favorites it reads as they are.
   the system.
 - `subway search <words>` lists the stations that match, with their stop IDs,
   lines and boroughs. Words can be abbreviated or a little misspelled.
+- Stations come from the MTA's current station data, so a few names differ
+  from the Python version's: the 6's 23 St is now 23 St-Baruch College.
 - `subway fav add <name> <station> [-l lines] [-d direction]` saves a station
   under a short name, optionally with some lines and one direction, and
   `subway fav rm <name>` removes one; `subway fav list` lists them. Favorites
