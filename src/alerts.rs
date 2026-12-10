@@ -44,6 +44,18 @@
 //!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
+//! # Untrusted text
+//!
+//! The feed's text ends up on the rider's terminal, and a compromised endpoint could
+//! send anything, so [`parse`] doesn't trust it:
+//!
+//! - Control characters and bidi controls are removed from every piece of text
+//!   ([`strip_controls`]), so an alert can't send the terminal escape sequences.
+//! - Route IDs must look like routes ([`feed_route`]).
+//! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
+//!   and [`MAX_KIND_CHARS`], ending in `…` if anything was cut. Each is about ten
+//!   times the longest seen in real alerts, so only a feed gone wrong reaches them.
+//!
 //! # Refreshing
 //!
 //! Alerts change slowly. In watch mode the board refreshes every half minute or so,
@@ -111,6 +123,34 @@ pub struct Alert {
 /// The longest kind label ([`Alert::label`]), in characters: the width of the label
 /// column in alert lists.
 pub const LABEL_WIDTH: usize = 9;
+
+/// The longest header [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 151.
+pub const MAX_HEADER_CHARS: usize = 1_500;
+
+/// The longest description [`parse`] keeps, in characters (ALR-2); the longest in a day
+/// of real alerts was 1,323.
+pub const MAX_DESCRIPTION_CHARS: usize = 15_000;
+
+/// The longest "when" [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 97.
+pub const MAX_WHEN_CHARS: usize = 1_000;
+
+/// The longest kind [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 26.
+pub const MAX_KIND_CHARS: usize = 250;
+
+/// `text` cut to at most `max` characters, the last of them `…`, if it's longer;
+/// otherwise `text` as it is. `max` is at least 1.
+fn cap(mut text: String, max: usize) -> String {
+    if text.char_indices().nth(max).is_some() {
+        let keep = text.char_indices().nth(max - 1).map_or(0, |(end, _)| end);
+        text.truncate(keep);
+        text.truncate(text.trim_end().len());
+        text.push('…');
+    }
+    text
+}
 
 /// Kinds that are informational rather than "something is wrong", even though they
 /// aren't planned work (ALR-3).
@@ -392,7 +432,8 @@ fn is_icon(inside: &str) -> bool {
 /// Parses the alerts feed's JSON (ALR-2).
 ///
 /// Parsing is forgiving: missing fields take defaults (kind "Alert", no periods, empty
-/// text), and entities without an alert are skipped.
+/// text), and entities without an alert are skipped. The text is cleaned and cut to
+/// length (see [Untrusted text](self#untrusted-text)).
 ///
 /// # Errors
 ///
@@ -671,7 +712,10 @@ impl AlertCache {
 mod raw {
     use serde::Deserialize;
 
-    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, feed_route, strip_controls};
+    use super::{
+        MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_WHEN_CHARS, Period, Scope,
+        Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls,
+    };
     use crate::direction::Direction;
 
     /// The whole feed.
@@ -840,14 +884,21 @@ mod raw {
             }
             super::Alert {
                 id,
-                kind: mercury
-                    .and_then(|m| m.alert_type.as_deref())
-                    .map_or_else(|| "Alert".to_owned(), clean_kind),
-                header: clean(english(self.header_text.as_ref())),
-                description: clean_paragraphs(english(self.description_text.as_ref())),
-                when: clean(english(
-                    mercury.and_then(|m| m.human_readable_active_period.as_ref()),
-                )),
+                kind: mercury.and_then(|m| m.alert_type.as_deref()).map_or_else(
+                    || "Alert".to_owned(),
+                    |kind| cap(clean_kind(kind), MAX_KIND_CHARS),
+                ),
+                header: cap(clean(english(self.header_text.as_ref())), MAX_HEADER_CHARS),
+                description: cap(
+                    clean_paragraphs(english(self.description_text.as_ref())),
+                    MAX_DESCRIPTION_CHARS,
+                ),
+                when: cap(
+                    clean(english(
+                        mercury.and_then(|m| m.human_readable_active_period.as_ref()),
+                    )),
+                    MAX_WHEN_CHARS,
+                ),
                 periods,
                 lead: super::SignedDuration::from_secs(
                     mercury
@@ -1100,6 +1151,57 @@ mod tests {
         }));
         assert_eq!(alert.kind, "Station Notice");
         assert_eq!(alert.label(), "Notice");
+    }
+
+    /// ALR-2: text longer than its cap is cut to the cap, ending in `…` without a space
+    /// before it; text that fits is left alone.
+    #[test]
+    fn cap_text() {
+        assert_eq!(cap("abcdef".to_owned(), 6), "abcdef");
+        assert_eq!(cap("abcdefg".to_owned(), 6), "abcde…");
+        assert_eq!(cap("abcd fg".to_owned(), 6), "abcd…");
+        assert_eq!(cap("東京東京東京東".to_owned(), 3), "東京…");
+        assert_eq!(cap("ab".to_owned(), 1), "…");
+        assert_eq!(cap(String::new(), 1), "");
+    }
+
+    /// ALR-2: a hostile feed's huge header, description, "when" and kind are cut to
+    /// their caps when they're parsed.
+    #[test]
+    fn parse_caps_text() {
+        let translated = |text: String| serde_json::json!({"translation": [{"text": text}]});
+        let long = |max: usize| "word ".repeat(max);
+        let alert = parse_one(&serde_json::json!({
+            "header_text": translated(long(MAX_HEADER_CHARS)),
+            "description_text": translated(format!("{}\n", long(MAX_DESCRIPTION_CHARS)).repeat(3)),
+            "transit_realtime.mercury_alert": {
+                "alert_type": long(MAX_KIND_CHARS),
+                "human_readable_active_period": translated(long(MAX_WHEN_CHARS)),
+            },
+        }));
+        for (text, max) in [
+            (&alert.header, MAX_HEADER_CHARS),
+            (&alert.description, MAX_DESCRIPTION_CHARS),
+            (&alert.when, MAX_WHEN_CHARS),
+            (&alert.kind, MAX_KIND_CHARS),
+        ] {
+            assert!(
+                text.chars().count() <= max,
+                "{} > {max}",
+                text.chars().count()
+            );
+            assert!(
+                text.chars().count() > max - 6,
+                "{} cut too far",
+                text.chars().count()
+            );
+            assert!(text.ends_with("word…"), "{:?}", &text[text.len() - 10..]);
+        }
+        assert!(!alert.description.contains('\n'));
+
+        let fits = "x".repeat(MAX_HEADER_CHARS);
+        let alert = parse_one(&serde_json::json!({ "header_text": translated(fits.clone()) }));
+        assert_eq!(alert.header, fits);
     }
 
     /// ALR-2: missing fields take their defaults.
