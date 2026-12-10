@@ -1,5 +1,6 @@
 //! `cargo xtask refresh-data`: regenerates the bundled headsign and stop tables from the
-//! MTA's static GTFS schedule (DATA-1, DATA-2).
+//! MTA's static GTFS schedule, and the station list from data.ny.gov (DATA-1, DATA-2).
+//! This module covers the schedule; [`crate::stations`] covers the station list.
 //!
 //! The realtime feeds say which route a train runs and where it stops, but not where
 //! it's going. Two tables, built from the static schedule, fill that in (ARR-5):
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 
 use crate::http::download;
+use crate::stations;
 
 /// A key → value table, sorted by key.
 pub type Table = BTreeMap<String, String>;
@@ -65,12 +67,17 @@ const STATIC_GTFS_URL: &str = "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.
 /// How many added, removed or changed entries the summary lists by name.
 const SUMMARY_EXAMPLES: usize = 10;
 
-/// Runs the command: on the zip file at `from` if given, otherwise on the current
-/// schedule, downloaded.
-pub fn run(from: Option<&Path>) -> anyhow::Result<()> {
+/// Runs the command: on the GTFS zip file at `from` and the stations CSV file at
+/// `stations_from` if given, otherwise on the current data, downloaded.
+///
+/// Both sources are read before anything is written, so a failed download leaves every
+/// file as it was.
+pub fn run(from: Option<&Path>, stations_from: Option<&Path>) -> anyhow::Result<()> {
     let gtfs = load(from)?;
+    let station_source = stations::load(stations_from)?;
     let root = repo_root();
     let refreshes = refresh(&gtfs)?;
+    let station_refresh = stations::refresh(station_source, &root)?;
     for refresh in &refreshes {
         print!("{}", refresh.summary());
         let path = root.join(refresh.file.path);
@@ -78,7 +85,13 @@ pub fn run(from: Option<&Path>) -> anyhow::Result<()> {
         std::fs::write(&path, text)
             .with_context(|| format!("couldn't write {}", path.display()))?;
     }
-    for warning in refreshes.iter().flat_map(|refresh| &refresh.new.warnings) {
+    print!("{}", station_refresh.summary(SUMMARY_EXAMPLES));
+    station_refresh.write(&root)?;
+    let warnings = refreshes
+        .iter()
+        .flat_map(|refresh| refresh.new.warnings.iter().cloned())
+        .chain(station_refresh.merged.coverage_warnings());
+    for warning in warnings {
         println!("warning: {warning}");
     }
     Ok(())
@@ -345,7 +358,7 @@ fn parse_table(text: &str) -> Table {
 
 /// A summary of how a table changed: counts, then up to [`SUMMARY_EXAMPLES`] entries
 /// of each kind of change.
-fn summarize_changes(name: &str, old: &Table, new: &Table) -> String {
+pub fn summarize_changes(name: &str, old: &Table, new: &Table) -> String {
     let added: Vec<String> = new
         .iter()
         .filter(|(key, _)| !old.contains_key(*key))

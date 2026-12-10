@@ -10,6 +10,7 @@ mod http;
 mod live_check;
 mod man;
 mod refresh_data;
+mod stations;
 
 use std::path::PathBuf;
 
@@ -27,13 +28,24 @@ struct Cli {
 /// The available commands.
 #[derive(Subcommand)]
 enum Command {
-    /// Regenerate the headsign and stop tables in data/ from the MTA's static GTFS.
+    /// Regenerate the bundled data in data/ from the MTA's current files.
     ///
-    /// Prints what changed. Review the diff and commit it like any other change.
+    /// The headsign and stop tables come from the MTA's static GTFS. The station list,
+    /// stations.csv, comes from data.ny.gov's MTA Subway Stations dataset, with the
+    /// direction labels from the hand-maintained direction-labels.tsv, which this never
+    /// writes. It also writes data.ny.gov's own labels to station-labels-upstream.tsv,
+    /// for the live check.
+    ///
+    /// Prints what changed, and any stop the label table doesn't cover or that is gone.
+    /// Review the diff and commit it like any other change.
     RefreshData {
         /// Read this GTFS zip instead of downloading the current one.
         #[arg(long, value_name = "ZIP")]
         from: Option<PathBuf>,
+
+        /// Read this copy of data.ny.gov's stations CSV instead of downloading it.
+        #[arg(long, value_name = "CSV")]
+        stations_from: Option<PathBuf>,
     },
 
     /// Check the MTA's live feeds and current data against what subway expects.
@@ -79,7 +91,10 @@ fn main() -> anyhow::Result<()> {
 /// Runs `command`.
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::RefreshData { from } => refresh_data::run(from.as_deref()),
+        Command::RefreshData {
+            from,
+            stations_from,
+        } => refresh_data::run(from.as_deref(), stations_from.as_deref()),
         Command::LiveCheck { report } => live_check::run(report.as_deref()),
         Command::Completions { out_dir } => completions::run(&out_dir).map(drop),
         Command::Man { out_dir } => man::run(&out_dir).map(drop),

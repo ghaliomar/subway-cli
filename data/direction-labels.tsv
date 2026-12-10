@@ -4,6 +4,8 @@
 # Hand-maintained. The MTA's current station data (data.ny.gov) mostly has generic
 # labels ("Uptown", "Outbound"), so subway takes its labels from this table instead.
 # Choose each label to match the signs on the platform, as riders see them.
+# `cargo xtask refresh-data` copies these labels into data/stations.csv; it never
+# writes this file.
 stop_id	north_label	south_label
 101		Manhattan
 103	242 St	Manhattan
