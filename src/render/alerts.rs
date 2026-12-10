@@ -17,7 +17,7 @@
 //!   It's dim unless it's urgent and under way, so the alerts that change a rider's
 //!   trip right now stand out.
 //! - After the text comes **when** it applies, if that isn't "right now": the start
-//!   time of an alert that hasn't started yet, or the MTA's own words for planned work,
+//!   time of a period about to begin, or the MTA's own words for planned work,
 //!   such as "Weekends, 9:45 PM Fri to 5 AM Mon". Times are New York's
 //!   ([`time`](crate::time)).
 //!
@@ -67,14 +67,14 @@ fn body(alert: &Alert, now: Timestamp) -> Text {
 
 /// When the alert applies, if that's worth saying (ALR-LINE):
 ///
-/// - not under way yet: `from 9:45 PM` if it starts today, `from Sat 9:45 PM` otherwise,
-///   in New York time;
-/// - under way and not urgent: the MTA's own words, such as "Nov 14 - 15, Sat and Sun",
-///   if it gave any;
-/// - under way and urgent: nothing. It's happening now, which is what matters.
+/// - a period starts within the alert's lead time: `from 9:45 PM` if it starts today,
+///   `from Sat 9:45 PM` otherwise, in New York time. This holds even if another period
+///   is under way, as in the Python version;
+/// - otherwise, if it's urgent: nothing. It's happening now, which is what matters;
+/// - otherwise: the MTA's own words, such as "Nov 14 - 15, Sat and Sun", if it gave
+///   any.
 fn when(alert: &Alert, now: Timestamp) -> Option<String> {
-    if !alert.active(now) {
-        let start = alert.upcoming_start(now)?;
+    if let Some(start) = alert.upcoming_start(now) {
         let time = if same_day(start, now) {
             time_of_day(start)
         } else {
@@ -414,6 +414,46 @@ mod tests {
             plain(&alert_line(&delays, now(), 80)),
             ["⚠ Delays    Delays"]
         );
+    }
+
+    /// ALR-LINE: an alert under way with another period starting within its lead time
+    /// says when that one starts, as the Python version's `_when` did, rather than its
+    /// "when" text; its text isn't dimmed, since it's under way.
+    #[test]
+    fn under_way_with_a_period_starting_soon() {
+        for (kind, start) in [
+            ("Planned - Reroute", "• Planned "),
+            ("Delays", "⚠ Delays  "),
+        ] {
+            let mut again = alert(kind, "Reroute");
+            again.when = "Weekends".to_owned();
+            again.periods.push(Period {
+                start: now() + SignedDuration::from_mins(40),
+                end: None,
+            });
+            assert!(again.active(now()));
+            let lines = alert_line(&again, now(), 80);
+            assert_eq!(
+                plain(&lines),
+                [format!("{start}  Reroute · from 8:40 AM")],
+                "{kind}"
+            );
+            assert_eq!(
+                plain(&alert_details(&again, now(), 80)),
+                [
+                    format!("{start}  Reroute"),
+                    "            from 8:40 AM".to_owned()
+                ],
+                "{kind}"
+            );
+        }
+        let mut delays = alert("Delays", "Reroute");
+        delays.periods.push(Period {
+            start: now() + SignedDuration::from_mins(40),
+            end: None,
+        });
+        let lines = alert_line(&delays, now(), 80);
+        assert_eq!(lines[0].spans()[2], Span::new("Reroute", Style::new()));
     }
 
     /// ALR-LINE: in details mode nothing is cut, and when it applies and the description
