@@ -7,16 +7,19 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+The first release of `subway`, NYC Subway arrivals and service alerts in your
+terminal, for macOS, Linux and Windows. It's a rewrite in Rust of an earlier
+Python tool, whose favorites it reads as they are.
+
 ### Added
 
-- `subway --version` and `subway --help`.
 - `subway <station>`, short for `subway show <station>`, shows the next trains
   at a station in each direction, headed with what the platform signs say, and
   the service alerts that affect them. `-l` and `-d` narrow it to some lines
   and one direction, `--window` sets how many minutes ahead to look, and
   `--no-alerts` leaves the alerts out. A favorite's name works in place of a
   station. If some of the MTA's feeds can't be loaded, the board says which and
-  shows the rest.
+  shows the rest. Times are New York time, whatever the computer's time zone.
 - `subway <station> --watch` keeps the board up to date, redrawing it every 30
   seconds, or every `--interval` seconds, until Ctrl-C, which leaves the last
   board on the screen. Service alerts are refreshed every few minutes. If the
@@ -36,6 +39,9 @@ versions may change the command-line interface.
   are kept in `~/.config/subway/config.toml` (or under `$XDG_CONFIG_HOME`),
   the same file as the Python version's, and in
   `%APPDATA%\subway\config.toml` on Windows.
+- Output is fitted to the terminal's width, or to `COLUMNS` when it isn't a
+  terminal, and colored only on a terminal and when `NO_COLOR` isn't set.
+- `subway --help`, `subway help <command>` and `subway --version`.
 - `subway completions <shell>` prints a completion script for bash, zsh,
   fish, PowerShell or Elvish.
 - A man page, `subway.1`, and ready-made completion scripts for each shell,
