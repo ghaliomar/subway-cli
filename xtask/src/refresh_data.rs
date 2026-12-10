@@ -168,20 +168,40 @@ pub struct StaticGtfs {
     pub feed_version: String,
 }
 
+/// The most read from any one file in the GTFS zip. On 2026-12-09 the largest file read,
+/// `trips.txt`, was 1.6 MB (the largest in the zip, `stop_times.txt`, which isn't
+/// read, 37 MB). Compressed text can expand a thousandfold, so without a limit a broken
+/// or hostile zip of a few megabytes could fill memory.
+const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 impl StaticGtfs {
     /// Reads the needed files from a GTFS zip archive.
     fn from_zip(zip: &[u8]) -> anyhow::Result<Self> {
+        Self::from_zip_with_limit(zip, MAX_ENTRY_BYTES)
+    }
+
+    /// Reads the needed files from a GTFS zip archive, failing if any of them is
+    /// over `limit` bytes.
+    fn from_zip_with_limit(zip: &[u8], limit: u64) -> anyhow::Result<Self> {
         let mut archive =
             zip::ZipArchive::new(std::io::Cursor::new(zip)).context("not a zip file")?;
         let mut read = |name: &str| -> anyhow::Result<Option<String>> {
-            let mut file = match archive.by_name(name) {
+            let file = match archive.by_name(name) {
                 Ok(file) => file,
                 Err(zip::result::ZipError::FileNotFound) => return Ok(None),
                 Err(error) => return Err(error).with_context(|| format!("couldn't read {name}")),
             };
-            let mut text = String::new();
-            file.read_to_string(&mut text)
+            // One byte past the limit tells a file that's over it from one that's
+            // exactly at it.
+            let mut bytes = Vec::new();
+            file.take(limit.saturating_add(1))
+                .read_to_end(&mut bytes)
                 .with_context(|| format!("couldn't read {name}"))?;
+            if bytes.len() as u64 > limit {
+                bail!("{name} in the zip is over {limit} bytes uncompressed, too big to be right");
+            }
+            let text = String::from_utf8(bytes)
+                .with_context(|| format!("couldn't read {name}: it isn't UTF-8 text"))?;
             Ok(Some(text))
         };
         let trips = read("trips.txt")?.context("the zip has no trips.txt")?;
@@ -412,6 +432,47 @@ mod tests {
 
     /// The header of the current trips.txt, with columns in its order.
     const TRIPS_HEADER: &str = "route_id,trip_id,service_id,trip_headsign,direction_id,shape_id\n";
+
+    /// A zip archive holding `files`, uncompressed.
+    fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// DATA-2: the files are read from the zip, each up to the limit; one over it
+    /// fails, by name, rather than being read whole.
+    #[test]
+    fn zip_entry_limit() {
+        let trips = format!("{TRIPS_HEADER}1,x_000600_1..S03R,S,South Ferry,1,1..S03R\n");
+        let zip = zip_of(&[
+            ("trips.txt", &trips),
+            (
+                "stops.txt",
+                "stop_id,stop_name\n101,Van Cortlandt Park-242 St\n",
+            ),
+            ("feed_info.txt", "feed_version\nv1\n"),
+        ]);
+        let limit = trips.len() as u64;
+        let gtfs = StaticGtfs::from_zip_with_limit(&zip, limit).unwrap();
+        assert_eq!(gtfs.trips, trips);
+        assert_eq!(gtfs.feed_version, "v1");
+        let error = StaticGtfs::from_zip_with_limit(&zip, limit - 1)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .starts_with("trips.txt in the zip is over"),
+            "{error}"
+        );
+    }
 
     /// DATA-2, ARR-5: shapes come from the trip ID, whatever the column order.
     #[test]
