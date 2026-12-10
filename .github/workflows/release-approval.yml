@@ -1,0 +1,33 @@
+# Run by the release workflow (release.yml) once every build has succeeded, and
+# before anything is published: the job that creates the GitHub Release (dist's
+# `host` job) needs this one to succeed.
+#
+# The job waits in the `release` environment, whose protection rules (in the
+# repository's settings) allow only version tags and require the maintainer's
+# approval. It does nothing else, and reads no secrets.
+name: Release approval
+
+on:
+  workflow_call:
+    inputs:
+      # dist's plan for the release, as JSON.
+      plan:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  approve:
+    name: Approve the release
+    # Pull request runs build but never publish, so they don't ask.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - name: Approved
+        env:
+          TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+        run: echo "The release of $TAG was approved."

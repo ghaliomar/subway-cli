@@ -58,6 +58,9 @@ cache-builds = false
 # Before anything is built (every build job needs them): CI (ci.yml), in full,
 # and a check that the tag is a version tag on main (tag-on-main.yml).
 plan-jobs = ["./ci", "./tag-on-main"]
+# Once every build has succeeded: the maintainer's approval, in the protected
+# `release` environment (release-approval.yml). The GitHub Release waits for it.
+global-artifacts-jobs = ["./release-approval"]
 
 # What each of those jobs may do with the workflow's token: nothing, unless listed.
 [dist.github-custom-job-permissions]
