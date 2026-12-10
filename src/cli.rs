@@ -52,10 +52,10 @@ pub struct Cli {
 pub enum Command {
     /// Show upcoming trains at a station
     ///
-    /// The board lists the next trains in each direction, under the platform signs for
-    /// that direction, followed by service alerts that affect them. The station can be
-    /// a name, a stop ID from `subway search`, or a favorite. A favorite's saved lines
-    /// and direction apply unless -l or -d is given.
+    /// The board lists the next trains in each direction, in minutes from now, under
+    /// that direction's platform signs, followed by the service alerts that affect
+    /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
+    /// A favorite's saved lines and direction apply unless -l or -d is given.
     ///
     /// This is the default command: `subway union sq` means `subway show union sq`.
     #[command(after_help = "\
@@ -66,12 +66,20 @@ Examples:
   subway home -d both             A favorite, in both directions")]
     Show(ShowArgs),
 
-    /// Show service alerts in full: for a station, for lines, or everywhere
+    /// Show service alerts in full for a station, lines, or everywhere
     ///
-    /// For a station or favorite, the alerts that affect its lines, grouped into those
-    /// at the station, those along whole lines, and those elsewhere on its lines. For
-    /// lines given with -l alone, the alerts for those lines. With neither, the
-    /// disruptions under way across the system now.
+    /// Each alert comes with when it applies and the MTA's full description.
+    ///
+    /// For a station or favorite: the alerts that affect its lines, grouped into those
+    /// at the station, those along whole lines, and those elsewhere on its lines. -l
+    /// and -d narrow them to some lines and one direction; a favorite's saved lines and
+    /// direction apply unless -l or -d is given.
+    ///
+    /// For lines given with -l alone: the alerts for those lines, line-wide ones first,
+    /// then planned work and station changes.
+    ///
+    /// With neither: the disruptions under way across the system now, such as delays
+    /// and suspensions.
     #[command(after_help = "\
 Examples:
   subway alerts                   Disruptions under way everywhere
@@ -88,7 +96,7 @@ Examples:
     /// command.
     #[command(after_help = "\
 Examples:
-  subway search 86 st             Every 86 St, on six lines
+  subway search 86 st             All six stations named 86 St
   subway search 86 st lex         The 86 St on the Lexington Av line
   subway search bedford           Stations named after Bedford")]
     Search(SearchArgs),
@@ -97,7 +105,7 @@ Examples:
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
     /// one direction: `subway home` instead of `subway bedford av -l L -d up`.
-    /// Favorites are kept in a config file, which `subway fav list` shows.
+    /// Favorites are kept in a config file; `subway fav list` shows where.
     #[command(
         subcommand,
         subcommand_required = true,
@@ -121,7 +129,8 @@ Examples:
   subway completions bash > ~/.local/share/bash-completion/completions/subway
   subway completions zsh > ~/.zfunc/_subway
   subway completions fish > ~/.config/fish/completions/subway.fish
-  subway completions powershell >> $PROFILE")]
+  subway completions powershell >> $PROFILE
+  subway completions elvish >> ~/.config/elvish/rc.elv")]
     Completions(CompletionsArgs),
 }
 
@@ -138,15 +147,17 @@ pub struct CompletionsArgs {
 pub struct Filters {
     /// Only these lines (repeat, or comma-separate: -l 4,5,6)
     ///
-    /// Lines are routes as riders name them, in any case. -l 6 includes the 6 express.
+    /// Lines are routes as riders name them, in any case: 4, L, S for the shuttles,
+    /// SIR for the Staten Island Railway. -l 6 includes the 6 express.
     #[arg(short = 'l', long = "line", value_name = "LINES")]
     pub lines: Vec<String>,
 
     /// Only one direction: N/up or S/down (or both)
     ///
-    /// Accepts n, up, north or uptown; s, down, south or downtown; or both, in any
-    /// case. These are the MTA's railroad directions: north is uptown in Manhattan,
-    /// and the board's headings say where each direction goes elsewhere.
+    /// Accepts n, up, north or uptown (↑ on the board); s, down, south or downtown
+    /// (↓); or both; in any case. These are the MTA's railroad directions, which aren't
+    /// always compass directions: north is uptown in Manhattan, but west on the L,
+    /// towards 8 Av. The board labels each direction with its platform signs.
     #[arg(
         short = 'd',
         long = "direction",
@@ -305,6 +316,9 @@ pub enum FavCommand {
     /// Optionally with only some lines (-l) and one direction (-d), which then apply
     /// whenever the favorite is used. The station can be a name or a stop ID, but not
     /// another favorite. Saving under a name that's taken replaces that favorite.
+    ///
+    /// Names are saved in lowercase, and can't be one of subway's commands: show,
+    /// alerts, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
