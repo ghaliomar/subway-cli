@@ -147,17 +147,9 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
         .map(String::as_str)
         .collect();
     if !elsewhere.is_empty() {
-        let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
-        note.push(
-            format!(
-                " {} doesn't normally stop at {} ({}). Saving anyway.",
-                elsewhere.join(", "),
-                station.name,
-                station.routes.join(" ")
-            ),
-            Style::new(),
-        );
-        output.stderr.wrapped(&note)?;
+        output
+            .stderr
+            .wrapped(&elsewhere_note(&elsewhere, station))?;
     }
 
     let path = config::config_path()?;
@@ -197,6 +189,22 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 /// The color of the "Note:" before a warning.
 const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
 
+/// The note that `lines` don't normally stop at `station` (CLI-16), after a yellow
+/// "Note:".
+fn elsewhere_note(lines: &[&str], station: &Complex) -> Text {
+    let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
+    note.push(
+        format!(
+            " {} doesn't normally stop at {} ({}). Saving anyway.",
+            lines.join(", "),
+            station.name,
+            station.routes.join(" ")
+        ),
+        Style::new(),
+    );
+    note
+}
+
 /// A direction as the board heads it: the arrow, then the platform signs' text for
 /// that direction (STN-9), such as `↓ Downtown & Brooklyn · Brooklyn`.
 ///
@@ -228,11 +236,26 @@ fn direction_label(station: Option<&Complex>, direction: Direction, lines: &[Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::ColorMode;
     use crate::stations::complex_for_stop;
 
     /// Lines as `-l` gives them.
     fn lines(routes: &[&str]) -> Vec<String> {
         routes.iter().map(|&route| route.to_owned()).collect()
+    }
+
+    /// CLI-16, OUT-2: the note about lines that don't stop at the station starts with
+    /// a yellow "Note:", where the stream has colors.
+    #[test]
+    fn elsewhere_note_in_color() {
+        let union_sq = complex_for_stop("635").unwrap();
+        let note = elsewhere_note(&["7", "G"], union_sq);
+        let text =
+            " 7, G doesn't normally stop at 14 St-Union Sq (N Q R W L 4 5 6). Saving anyway.";
+        for mode in [ColorMode::TrueColor, ColorMode::Ansi256] {
+            assert_eq!(note.render(mode), format!("\x1b[33mNote:\x1b[0m{text}"));
+        }
+        assert_eq!(note.render(ColorMode::Off), format!("Note:{text}"));
     }
 
     /// CLI-16, BRD-3: the label is every sign text for the direction, once each.
