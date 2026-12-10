@@ -272,8 +272,12 @@ a version tag does. The steps:
 A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release.
 Homebrew and crates.io only get full releases, so after the second approval the
 publishing job only rehearses: it checks the tokens, proves the tap token can push
-with a dry run, and pushes and publishes nothing. If publishing fails after
-the GitHub Release exists, fix the cause and re-run the failed job; don't tag again.
+with a dry run, and pushes and publishes nothing.
+
+If publishing fails after the GitHub Release exists, don't tag again. Re-running a
+failed job uses the workflow files of the tagged commit, not those on `main`. So a
+problem outside the workflow, such as an expired token or a network failure, is fixed
+by fixing it and re-running the job; a fix to the workflow itself needs a new version.
 
 Pull requests run the release workflow's builds too, without publishing anything, so a
 change that breaks a release build shows up before a tag does.

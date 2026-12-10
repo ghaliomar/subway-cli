@@ -17,9 +17,12 @@
 # The two tokens are secrets of the `release` environment, which needs the
 # maintainer's approval. Each is passed only to the steps that use it.
 #
-# If the job fails after the GitHub Release exists, fix the cause and re-run
-# this job; don't re-tag. Both steps can run again safely: an unchanged formula
-# isn't pushed again, and a version already on crates.io is left alone.
+# If the job fails after the GitHub Release exists, don't re-tag. Re-running a
+# failed job runs the tagged commit's workflow files, not main's. So a problem
+# outside the workflow (an expired token, a network failure) is fixed by fixing
+# it and re-running this job, but a fix to the workflow itself needs a new
+# version. Re-runs are safe: an unchanged formula isn't pushed again, and a
+# version already on crates.io is left alone.
 name: Publish
 
 on:
