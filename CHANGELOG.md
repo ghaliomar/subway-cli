@@ -38,3 +38,5 @@ versions may change the command-line interface.
   `%APPDATA%\subway\config.toml` on Windows.
 - `subway completions <shell>` prints a completion script for bash, zsh,
   fish, PowerShell or Elvish.
+- A man page, `subway.1`, and ready-made completion scripts for each shell,
+  for release archives and packages to install.
