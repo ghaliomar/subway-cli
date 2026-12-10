@@ -19,6 +19,10 @@
 //! the operating system's own verifier, against its trust store, so no list of root
 //! certificates is bundled, and roots that users or companies install are honored.
 //!
+//! The client speaks only HTTPS and follows no redirects. The MTA's endpoints don't
+//! redirect, and following one would let whoever answers send the request to any
+//! host, over plain HTTP too. A redirect is reported by its status, such as `HTTP 302`.
+//!
 //! On Linux the trust store is the system's CA certificates package. Minimal
 //! containers often don't install it, and then every connection fails. That case is
 //! detected and gets its own reason, [`FetchError::MissingCertificates`], which tells
@@ -115,7 +119,8 @@ pub enum FetchError {
     /// The feed didn't arrive within [`TIMEOUT`].
     #[error("timed out")]
     TimedOut,
-    /// The server answered with an error status.
+    /// The server answered with an error status, or with a redirect, which isn't
+    /// followed.
     #[error("HTTP {0}")]
     Http(u16),
     /// The server couldn't be reached: no network, DNS failure, connection refused or
@@ -224,9 +229,9 @@ fn fetch_all_with(
     FeedSet::from_responses(FEEDS.iter().zip(responses))
 }
 
-/// An HTTP client for the MTA's feeds, trip feeds and alerts alike: HTTPS through
-/// rustls with the aws-lc-rs crypto provider and the operating system's certificate
-/// verifier, and [`TIMEOUT`] per request.
+/// An HTTP client for the MTA's feeds, trip feeds and alerts alike: HTTPS only,
+/// through rustls with the aws-lc-rs crypto provider and the operating system's
+/// certificate verifier, no redirects followed, and [`TIMEOUT`] per request.
 pub(crate) fn agent() -> ureq::Agent {
     agent_config(TIMEOUT).build().new_agent()
 }
@@ -241,6 +246,9 @@ fn agent_config(timeout: Duration) -> ureq::config::ConfigBuilder<ureq::typestat
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
+        .https_only(true)
+        // A redirect comes back as the response itself, which fetch_bytes refuses.
+        .max_redirects(0)
         .timeout_global(Some(timeout))
         .user_agent(concat!("subway-cli/", env!("CARGO_PKG_VERSION")))
 }
@@ -248,13 +256,19 @@ fn agent_config(timeout: Duration) -> ureq::config::ConfigBuilder<ureq::typestat
 /// Downloads one response's bytes, at most `limit` of them, with failures as short
 /// reasons (OUT-6). A longer response is [`FetchError::BadData`]: one that says its
 /// length up front is refused before its body is read, and one that doesn't is cut off
-/// at the limit.
+/// at the limit. Any status but success, including a redirect, is
+/// [`FetchError::Http`].
 pub(crate) fn fetch_bytes(
     agent: &ureq::Agent,
     url: &str,
     limit: u64,
 ) -> Result<Vec<u8>, FetchError> {
     let mut response = agent.get(url).call().map_err(classify)?;
+    // The client reports 4xx and 5xx itself; this catches redirects, which it
+    // returns unfollowed.
+    if !response.status().is_success() {
+        return Err(FetchError::Http(response.status().as_u16()));
+    }
     if response
         .body()
         .content_length()
@@ -285,9 +299,13 @@ fn classify(error: ureq::Error) -> FetchError {
         ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::Pem(_) => {
             tls_failure(system_has_no_certificates())
         }
+        // Redirects aren't followed, so too many of them can't happen; if it ever
+        // did, the server would have answered with something other than the feed.
         ureq::Error::Protocol(_)
         | ureq::Error::BodyExceedsLimit(_)
-        | ureq::Error::LargeResponseHeader(..) => FetchError::BadData,
+        | ureq::Error::LargeResponseHeader(..)
+        | ureq::Error::TooManyRedirects => FetchError::BadData,
+        // RequireHttpsOnly among them: every URL here is HTTPS.
         _ => FetchError::Other,
     }
 }
@@ -450,7 +468,11 @@ mod tests {
                 FetchError::TimedOut,
             ),
             (ureq::Error::BodyExceedsLimit(1), FetchError::BadData),
-            (ureq::Error::TooManyRedirects, FetchError::Other),
+            (ureq::Error::TooManyRedirects, FetchError::BadData),
+            (
+                ureq::Error::RequireHttpsOnly("http://example.com/".to_owned()),
+                FetchError::Other,
+            ),
         ];
         for (error, expected) in cases {
             let shown = error.to_string();
@@ -477,6 +499,7 @@ mod tests {
     mod http {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Instant;
 
         use super::*;
@@ -485,11 +508,59 @@ mod tests {
         /// enough that a test that goes wrong fails rather than hangs.
         const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-        /// A client configured as [`agent`] is, with two differences the local server
-        /// needs: `timeout` instead of [`TIMEOUT`], and no proxy, even if the
-        /// environment names one.
+        /// A client configured as [`agent`] is, with the differences the local server
+        /// needs: plain `http://` allowed, `timeout` instead of [`TIMEOUT`], and no
+        /// proxy, even if the environment names one. Redirects are still refused.
         fn test_agent(timeout: Duration) -> ureq::Agent {
-            agent_config(timeout).proxy(None).build().new_agent()
+            agent_config(timeout)
+                .https_only(false)
+                .proxy(None)
+                .build()
+                .new_agent()
+        }
+
+        /// The real client speaks only HTTPS and follows no redirects.
+        #[test]
+        fn real_client_settings() {
+            let agent = agent();
+            assert!(agent.config().https_only());
+            assert_eq!(agent.config().max_redirects(), 0);
+            assert_eq!(agent.config().timeouts().global, Some(TIMEOUT));
+        }
+
+        /// The real client refuses a plain `http://` URL without connecting.
+        #[test]
+        fn real_client_refuses_plain_http() {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&hits);
+            let address = serve(move |stream| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            });
+            let url = format!("http://{address}/feed");
+            let result = fetch_bytes(&agent(), &url, MAX_FEED_BYTES);
+            assert_eq!(result, Err(FetchError::Other));
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+        }
+
+        /// A redirect is an error, by its status, and isn't followed: the place it
+        /// points to never hears from the client.
+        #[test]
+        fn redirect_not_followed() {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&hits);
+            let target = serve(move |stream| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                read_request(&stream);
+            });
+            let address = serve(move |mut stream| {
+                read_request(&stream);
+                let location = format!("Location: http://{target}/elsewhere\r\n");
+                let headers = format!("{location}Content-Length: 0\r\n");
+                let _ = stream.write_all(head("302 Found", &headers).as_bytes());
+            });
+            assert_eq!(get(address, "/feed"), Err(FetchError::Http(302)));
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
         }
 
         /// Starts a server on a free local port that hands each connection to
