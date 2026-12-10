@@ -46,7 +46,9 @@ path = "src/main.rs"
 doc = false
 
 [features]
-# Test-only hooks (fixture data, frozen clock) for CLI tests. Never enabled in releases.
+# Test-only hooks for the CLI tests: SUBWAY_FIXTURES reads the feeds and alerts from
+# saved files, and SUBWAY_NOW freezes the clock (src/commands/source.rs). Never enabled
+# in releases: an optimized build with this feature fails to compile.
 test-hooks = []
 
 [dependencies]
