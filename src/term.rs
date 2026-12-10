@@ -23,6 +23,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal as _, Write};
+use std::num::IntErrorKind;
 
 use anstream::{AutoStream, ColorChoice};
 
@@ -112,6 +113,11 @@ fn columns_of(size: Option<(terminal_size::Width, terminal_size::Height)>) -> Op
 /// The width to use when neither a terminal nor `COLUMNS` gives one.
 pub const DEFAULT_WIDTH: usize = 80;
 
+/// The widest output is laid out for, whatever the terminal or `COLUMNS` says: lines
+/// are built padded to the width, so `COLUMNS=1000000000000` would otherwise allocate
+/// gigabytes per line, or abort.
+pub const MAX_WIDTH: usize = 1000;
+
 /// How many columns to lay output out for (OUT-3), the first of:
 ///
 /// 1. the width of the stream's own terminal, `own`, if it's a terminal;
@@ -125,6 +131,9 @@ pub const DEFAULT_WIDTH: usize = 80;
 /// terminal. A terminal width of 0 is ignored. `COLUMNS` comes before the other streams
 /// so tests and scripts get the width they ask for.
 ///
+/// Whichever gives it, the width is at most [`MAX_WIDTH`]: a `COLUMNS` too big to
+/// count is still a positive whole number, and gives that too.
+///
 /// ```
 /// use std::ffi::OsStr;
 /// use subway::term::width;
@@ -134,6 +143,7 @@ pub const DEFAULT_WIDTH: usize = 80;
 /// assert_eq!(width(None, columns, [Some(132)]), 100);
 /// assert_eq!(width(None, None, [None, Some(132)]), 132);
 /// assert_eq!(width(None, None, [None, None]), 80);
+/// assert_eq!(width(None, Some(OsStr::new("1000000000000")), []), 1000);
 /// ```
 #[must_use]
 pub fn width(
@@ -143,16 +153,18 @@ pub fn width(
 ) -> usize {
     let terminal = |width: Option<u16>| width.map(usize::from).filter(|&width| width > 0);
     let columns = || {
-        columns?
-            .to_str()?
-            .parse::<usize>()
-            .ok()
-            .filter(|&width| width > 0)
+        let width = match columns?.to_str()?.parse::<usize>() {
+            Ok(width) => width,
+            Err(error) if *error.kind() == IntErrorKind::PosOverflow => usize::MAX,
+            Err(_) => return None,
+        };
+        Some(width).filter(|&width| width > 0)
     };
     terminal(own)
         .or_else(columns)
         .or_else(|| others.into_iter().find_map(terminal))
         .unwrap_or(DEFAULT_WIDTH)
+        .min(MAX_WIDTH)
 }
 
 /// Whether to use colors on a stream (OUT-2): only if it's a terminal and the
@@ -592,6 +604,23 @@ mod tests {
         assert_eq!(width(None, None, [Some(90)]), 90);
         // A COLUMNS that isn't a positive whole number doesn't hide them.
         assert_eq!(width(None, Some(OsStr::new("0")), [None, Some(90)]), 90);
+    }
+
+    /// OUT-3: however wide the terminal or `COLUMNS` says it is, output is laid out
+    /// for at most 1000 columns, so building a line never allocates without bound.
+    #[test]
+    fn width_is_clamped() {
+        let set = |value| Some(OsStr::new(value));
+        assert_eq!(MAX_WIDTH, 1000);
+        assert_eq!(width(Some(u16::MAX), None, []), MAX_WIDTH);
+        assert_eq!(width(None, set("1000000000000"), []), MAX_WIDTH);
+        let too_big_to_count = "9".repeat(40);
+        assert_eq!(width(None, set(&too_big_to_count), []), MAX_WIDTH);
+        assert_eq!(width(None, set("1000"), []), 1000);
+        assert_eq!(width(None, set("1001"), [Some(90)]), MAX_WIDTH);
+        assert_eq!(width(None, None, [Some(1200)]), MAX_WIDTH);
+        assert_eq!(width(None, set("1"), []), 1);
+        assert_eq!(width(Some(1), None, []), 1);
     }
 
     /// OUT-3: widths that make no sense are ignored.
