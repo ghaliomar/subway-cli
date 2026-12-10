@@ -293,7 +293,10 @@ a version tag does. The steps:
 A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release.
 Homebrew and crates.io only get full releases, so after the second approval the
 publishing job only rehearses: it checks the tokens, proves the tap token can push
-with a dry run, and pushes and publishes nothing.
+with a dry run, and pushes and publishes nothing. A release candidate's pull request
+sets `version` in Cargo.toml to the pre-release (`0.1.0-rc.1`), and, for a new version,
+moves the lower bound of `xtask/Cargo.toml`'s `subway-cli` requirement to it: Cargo only
+matches a pre-release when the requirement names one.
 
 If publishing fails after the GitHub Release exists, don't tag again. Re-running a
 failed job uses the workflow files of the tagged commit, not those on `main`. So a
