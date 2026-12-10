@@ -14,7 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The release workflow runs this workflow too, on pull requests as well as on
+  # tags, and there github.workflow is the caller's name ("Release"). So its
+  # copy and this workflow's own run for the same pull request are in
+  # different groups, and never cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
   # Superseded pull request runs are cancelled; runs on main always finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -49,6 +53,10 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # The release workflow uses no caches at all, not even main's, so its
+        # copy of CI skips this. (In a called workflow, github.workflow is the
+        # caller's name.)
+        if: github.workflow != 'Release'
         with:
           # Only main writes caches, so a pull request can't plant a poisoned one.
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -69,6 +77,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.workflow != 'Release'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --all-features --locked
@@ -86,6 +95,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.workflow != 'Release'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo doc --workspace --no-deps --all-features --locked
@@ -104,6 +114,7 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.workflow != 'Release'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --all-features --locked
@@ -122,12 +133,47 @@ jobs:
           arguments: --all-features --workspace
           command: check
 
+  # What crates.io would get: a packaging mistake fails here, on the pull
+  # request, rather than in the release workflow after a tag. No token needed.
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Check the crate's files
+        run: |
+          # Cargo.toml's include list must keep untracked files, such as local
+          # notes or scratch files, out of the crate. This untracked file would
+          # show up below if it didn't (and `cargo package` would refuse it as
+          # uncommitted).
+          mkdir -p untracked-canary
+          echo "Not for the crate." > untracked-canary/canary.md
+          cargo package --list --locked -p subway-cli > files.txt
+          cat files.txt
+          for file in data/stations.csv data/headsigns.tsv data/stops.tsv; do
+            if ! grep -qx "$file" files.txt; then
+              echo "::error::$file is missing from the crate"
+              exit 1
+            fi
+          done
+          if grep -q '^untracked-canary/' files.txt; then
+            echo "::error::the crate includes an untracked file; check include in Cargo.toml"
+            exit 1
+          fi
+      # Builds the packaged crate on its own, as `cargo install` would.
+      - run: cargo publish --dry-run --locked -p subway-cli
+
   # The one check branch protection requires. Jobs can be added or renamed
   # above without touching the protection settings; just keep `needs` complete.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, deny]
+    needs: [fmt, clippy, test, docs, msrv, deny, package]
     runs-on: ubuntu-latest
     steps:
       - name: Check that every job succeeded

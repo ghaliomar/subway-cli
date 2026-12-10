@@ -1,0 +1,827 @@
+//! `cargo xtask live-check`: checks the MTA's live data against what `subway` expects
+//! of it (DATA-3).
+//!
+//! The tests run on saved copies of the MTA's feeds, so they can't notice when the MTA
+//! changes the real ones. This command looks at the real ones. A weekly workflow
+//! (`.github/workflows/live-check.yml`) runs it and opens an issue when it fails, and
+//! it can be run by hand at any time. It checks:
+//!
+//! - **Trip feeds:** all eight parse, have a header timestamp (ARR-7) and carry trips.
+//! - **Busy stations:** a few stations that always have trains, chosen so that together
+//!   they're served by every feed, have trains due in the next hour (ARR-4).
+//! - **Service alerts:** the alerts feed parses, and the fields that alert parsing reads
+//!   (ALR-2) appear in it. Parsing is lenient, filling in defaults for missing fields,
+//!   so a renamed field would otherwise go unnoticed.
+//! - **Static GTFS:** `cargo xtask refresh-data` would change nothing in
+//!   `data/headsigns.tsv` and `data/stops.tsv` (DATA-2). This runs refresh-data's own
+//!   code, without writing anything.
+//! - **Stations:** the columns of `data/stations.csv` that the code reads (STN-1) match
+//!   the MTA's current "Subway Stations" dataset, platform by platform.
+//!
+//! Network failures count as failures, so that the MTA moving a feed is noticed too.
+//! The command prints a Markdown report, writes it to a file with `--report` (for the
+//! workflow's issue), and exits non-zero if any check failed or found drift.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Context as _, bail};
+use jiff::{SignedDuration, Timestamp};
+use serde_json::Value;
+use subway::arrivals::{self, Filter};
+use subway::feeds::{FEEDS, FeedSource};
+use subway::gtfs_rt::FeedMessage;
+
+use crate::http::download;
+use crate::refresh_data::{self, Refresh};
+
+/// The MTA's "Subway Stations" dataset on the State of New York's open data portal, as
+/// CSV. `data/stations.csv` came from an earlier download of the same dataset, with its
+/// columns in another order, so the check compares columns by name.
+const STATIONS_URL: &str = "https://data.ny.gov/api/views/39hk-dx4f/rows.csv?accessType=DOWNLOAD";
+
+/// Stations that always have trains due, each named by one of its stop IDs. Together
+/// they're served by all eight trip feeds. The Staten Island Railway's is mid-line, so
+/// trains pass in both directions: a train leaving a terminal often isn't in the feed
+/// until shortly before it leaves.
+const BUSY_STATIONS: &[&str] = &[
+    "127", // Times Sq-42 St: 1 2 3 7 S, N Q R W, A C E
+    "635", // 14 St-Union Sq: 4 5 6, L, N Q R W
+    "R31", // Atlantic Av-Barclays Ctr: 2 3 4 5, B Q, D N R
+    "A41", // Jay St-MetroTech: A C F, R
+    "G22", // Court Sq: G, 7, E M
+    "M16", // Marcy Av: J M Z
+    "S22", // New Dorp: SIR
+];
+
+/// How far ahead to look for trains at the busy stations.
+const ARRIVAL_WINDOW: SignedDuration = SignedDuration::from_mins(60);
+
+/// The column that identifies a platform in the stations data.
+const STATION_KEY: &str = "GTFS Stop ID";
+
+/// The other columns of the stations data that the code reads (STN-1).
+const STATION_COLUMNS: &[&str] = &[
+    "Complex ID",
+    "Line",
+    "Stop Name",
+    "Borough",
+    "Daytime Routes",
+    "North Direction Label",
+    "South Direction Label",
+];
+
+/// How many examples of each kind of drift the report lists.
+const EXAMPLES: usize = 5;
+
+/// How a check came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// Everything was as expected.
+    Ok,
+    /// The live data broke an assumption the code makes, or couldn't be fetched.
+    Failed,
+    /// The live data is fine, but the bundled copy of it is out of date.
+    Drift,
+}
+
+impl Status {
+    /// The word for the report.
+    fn word(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Failed => "FAILED",
+            Status::Drift => "DRIFT",
+        }
+    }
+}
+
+/// The result of one check, for the report.
+#[derive(Debug)]
+struct Check {
+    /// What was checked.
+    title: &'static str,
+    /// How it came out.
+    status: Status,
+    /// Findings, one bullet point each.
+    lines: Vec<String>,
+    /// Longer details, shown as preformatted text.
+    details: String,
+}
+
+impl Check {
+    /// A check with `status` and no findings yet.
+    fn new(title: &'static str, status: Status) -> Self {
+        Self {
+            title,
+            status,
+            lines: Vec::new(),
+            details: String::new(),
+        }
+    }
+
+    /// A check that couldn't be done, because of `error`.
+    fn failed(title: &'static str, error: impl std::fmt::Display) -> Self {
+        let mut check = Self::new(title, Status::Failed);
+        check.lines.push(error.to_string());
+        check
+    }
+
+    /// Records a finding that fails the check.
+    fn fail(&mut self, line: String) {
+        self.status = Status::Failed;
+        self.lines.push(line);
+    }
+}
+
+/// Runs every check, prints the report and writes it to `report` if given.
+///
+/// # Errors
+///
+/// If any check failed or found drift, or the report couldn't be written.
+pub fn run(report: Option<&Path>) -> anyhow::Result<()> {
+    let now = Timestamp::now();
+    let mut checks = Vec::new();
+
+    println!("Fetching the eight trip feeds");
+    let (feeds, messages) = trip_feeds(FEEDS.iter().map(|source| (source, fetch(&source.url()))));
+    checks.push(feeds);
+    checks.push(busy_stations(&messages, now, BUSY_STATIONS));
+
+    println!("Fetching {}", subway::alerts::URL);
+    checks.push(service_alerts(fetch(subway::alerts::URL)));
+
+    checks.push(match refresh_data::load(None) {
+        Ok(gtfs) => match refresh_data::refresh(&gtfs) {
+            Ok(refreshes) => static_gtfs(&gtfs.feed_version, &refreshes),
+            Err(error) => Check::failed(STATIC_GTFS, format!("{error:#}")),
+        },
+        Err(error) => Check::failed(STATIC_GTFS, format!("{error:#}")),
+    });
+
+    println!("Downloading {STATIONS_URL}");
+    let bundled = refresh_data::repo_root().join("data/stations.csv");
+    let bundled = std::fs::read_to_string(&bundled)
+        .with_context(|| format!("couldn't read {}", bundled.display()))?;
+    checks.push(match fetch(STATIONS_URL) {
+        Ok(live) => stations(&bundled, &String::from_utf8_lossy(&live)),
+        Err(error) => Check::failed(STATIONS, error),
+    });
+
+    let text = render(&checks, now);
+    println!();
+    print!("{text}");
+    if let Some(path) = report {
+        std::fs::write(path, &text)
+            .with_context(|| format!("couldn't write {}", path.display()))?;
+    }
+    let problems = checks.iter().filter(|c| c.status != Status::Ok).count();
+    if problems > 0 {
+        bail!("{problems} of {} checks found problems", checks.len());
+    }
+    Ok(())
+}
+
+/// Downloads `url`, with any error as text for the report.
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    download(url).map_err(|error| format!("couldn't download {url}: {error:#}"))
+}
+
+/// The title of the trip feed check.
+const TRIP_FEEDS: &str = "Trip feeds";
+
+/// Checks each trip feed's download: it parses, has a header timestamp and has trips.
+/// Returns the check and the feeds that parsed.
+fn trip_feeds<'a>(
+    downloads: impl IntoIterator<Item = (&'a FeedSource, Result<Vec<u8>, String>)>,
+) -> (Check, Vec<FeedMessage>) {
+    let mut check = Check::new(TRIP_FEEDS, Status::Ok);
+    let mut messages = Vec::new();
+    for (source, download) in downloads {
+        let name = format!("{} ({})", source.name, source.lines);
+        let bytes = match download {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                check.fail(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        let message = match subway::feeds::parse(&bytes) {
+            Ok(message) => message,
+            Err(error) => {
+                check.fail(format!("{name}: doesn't parse ({error})"));
+                continue;
+            }
+        };
+        let trips = message
+            .entity
+            .iter()
+            .filter_map(|entity| entity.trip_update.as_ref())
+            .filter(|trip| !trip.stop_time_update.is_empty())
+            .count();
+        if message.header.timestamp.is_none() {
+            check.fail(format!("{name}: no header timestamp"));
+        } else if trips == 0 {
+            check.fail(format!("{name}: no trips with stop times"));
+        } else {
+            check.lines.push(format!("{name}: {trips} trips"));
+        }
+        messages.push(message);
+    }
+    (check, messages)
+}
+
+/// The title of the busy station check.
+const BUSY: &str = "Busy stations";
+
+/// Checks that each of `stations` (stop IDs) has trains due in the next
+/// [`ARRIVAL_WINDOW`] from `now`, in `feeds`.
+fn busy_stations(feeds: &[FeedMessage], now: Timestamp, stations: &[&str]) -> Check {
+    let mut check = Check::new(BUSY, Status::Ok);
+    if feeds.is_empty() {
+        check.fail("no trip feed loaded, so there were no trains to look for".to_owned());
+        return check;
+    }
+    for &stop_id in stations {
+        let Some(complex) = subway::stations::complex_for_stop(stop_id) else {
+            check.fail(format!("stop {stop_id} isn't in data/stations.csv"));
+            continue;
+        };
+        let platforms: Vec<&str> = complex.stop_ids().collect();
+        let trains = arrivals::upcoming(feeds, &platforms, now, ARRIVAL_WINDOW, &Filter::default());
+        let name = format!("{} ({stop_id})", complex.name);
+        let minutes = ARRIVAL_WINDOW.as_mins();
+        if trains.is_empty() {
+            check.fail(format!("{name}: no trains in the next {minutes} minutes"));
+        } else {
+            let mut routes: Vec<&str> = trains.iter().map(|t| t.route.as_str()).collect();
+            routes.sort_unstable();
+            routes.dedup();
+            check.lines.push(format!(
+                "{name}: {} in the next {minutes} minutes ({})",
+                match trains.len() {
+                    1 => "1 train".to_owned(),
+                    n => format!("{n} trains"),
+                },
+                routes.join(" ")
+            ));
+        }
+    }
+    check
+}
+
+/// The title of the service alert check.
+const ALERTS: &str = "Service alerts";
+
+/// A field of an alert that parsing reads (ALR-2), with how to tell whether an alert
+/// has it.
+struct AlertField {
+    /// Where it is, for the report.
+    path: &'static str,
+    /// Whether an alert (the `alert` object of an entity) has it.
+    present: fn(&Value) -> bool,
+}
+
+/// Whether `text` is a translated string with at least one non-empty translation, in
+/// `language` if given.
+fn has_translation(text: &Value, language: Option<&str>) -> bool {
+    text.get("translation")
+        .and_then(Value::as_array)
+        .is_some_and(|translations| {
+            translations.iter().any(|t| {
+                t.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && language.is_none_or(|l| t.get("language").and_then(Value::as_str) == Some(l))
+            })
+        })
+}
+
+/// Whether some informed entity of `alert` has `field`.
+fn entity_has(alert: &Value, field: &str) -> bool {
+    alert
+        .get("informed_entity")
+        .and_then(Value::as_array)
+        .is_some_and(|entities| entities.iter().any(|e| e.get(field).is_some()))
+}
+
+/// `alert`'s MTA extension object.
+fn mercury(alert: &Value) -> Option<&Value> {
+    alert.get("transit_realtime.mercury_alert")
+}
+
+/// The fields that alert parsing reads. Each must appear in at least one alert. Some,
+/// such as a description, are optional in any one alert.
+const ALERT_FIELDS: &[AlertField] = &[
+    AlertField {
+        path: "header_text, in English",
+        present: |a| {
+            a.get("header_text")
+                .is_some_and(|t| has_translation(t, Some("en")))
+        },
+    },
+    AlertField {
+        path: "description_text",
+        present: |a| {
+            a.get("description_text")
+                .is_some_and(|t| has_translation(t, None))
+        },
+    },
+    AlertField {
+        path: "active_period",
+        present: |a| a.get("active_period").and_then(Value::as_array).is_some(),
+    },
+    AlertField {
+        path: "informed_entity[].route_id",
+        present: |a| entity_has(a, "route_id"),
+    },
+    AlertField {
+        path: "informed_entity[].stop_id",
+        present: |a| entity_has(a, "stop_id"),
+    },
+    AlertField {
+        path: "informed_entity[].direction_id",
+        present: |a| entity_has(a, "direction_id"),
+    },
+    AlertField {
+        path: "mercury_alert.alert_type",
+        present: |a| {
+            mercury(a)
+                .and_then(|m| m.get("alert_type"))
+                .is_some_and(Value::is_string)
+        },
+    },
+    AlertField {
+        path: "mercury_alert.human_readable_active_period",
+        present: |a| {
+            mercury(a)
+                .and_then(|m| m.get("human_readable_active_period"))
+                .is_some_and(|t| has_translation(t, None))
+        },
+    },
+    AlertField {
+        path: "mercury_alert.display_before_active",
+        present: |a| {
+            mercury(a)
+                .and_then(|m| m.get("display_before_active"))
+                .is_some()
+        },
+    },
+];
+
+/// Checks the alerts feed's download: it parses as `subway` parses it, has alerts, and
+/// every field in [`ALERT_FIELDS`] appears in at least one of them.
+fn service_alerts(download: Result<Vec<u8>, String>) -> Check {
+    let json = match download {
+        Ok(json) => json,
+        Err(error) => return Check::failed(ALERTS, error),
+    };
+    let parsed = match subway::alerts::parse(&json) {
+        Ok(alerts) => alerts,
+        Err(error) => return Check::failed(ALERTS, format!("doesn't parse ({error})")),
+    };
+    // Parsing succeeded, so this is JSON in the feed's shape.
+    let feed: Value = serde_json::from_slice(&json).unwrap_or_default();
+    let alerts: Vec<&Value> = feed
+        .get("entity")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entity| entity.get("alert"))
+        .filter(|alert| alert.as_object().is_some_and(|object| !object.is_empty()))
+        .collect();
+
+    let mut check = Check::new(ALERTS, Status::Ok);
+    if alerts.is_empty() {
+        check.fail("the feed has no alerts".to_owned());
+        return check;
+    }
+    check.lines.push(format!("{} alerts", parsed.len()));
+    for field in ALERT_FIELDS {
+        let count = alerts.iter().filter(|alert| (field.present)(alert)).count();
+        let line = format!("{}: in {count} of {}", field.path, alerts.len());
+        if count == 0 {
+            check.fail(line);
+        } else {
+            check.lines.push(line);
+        }
+    }
+    check
+}
+
+/// The title of the static GTFS check.
+const STATIC_GTFS: &str = "Static GTFS (data/headsigns.tsv, data/stops.tsv)";
+
+/// Reports what `cargo xtask refresh-data` would change, given `refreshes` built from
+/// the current schedule, whose `feed_version` is given.
+fn static_gtfs(feed_version: &str, refreshes: &[Refresh]) -> Check {
+    let changed = refreshes
+        .iter()
+        .any(|refresh| refresh.old != refresh.new.table);
+    let mut check = Check::new(
+        STATIC_GTFS,
+        if changed { Status::Drift } else { Status::Ok },
+    );
+    check.lines.push(format!(
+        "The MTA's current schedule is feed_version {feed_version}."
+    ));
+    if changed {
+        check
+            .lines
+            .push("Run `cargo xtask refresh-data`, review the diff and commit it.".to_owned());
+    }
+    for refresh in refreshes {
+        check.details.push_str(&refresh.summary());
+    }
+    check
+}
+
+/// The title of the stations check.
+const STATIONS: &str = "Stations (data/stations.csv)";
+
+/// The stations data: each platform's stop ID → the values of [`STATION_COLUMNS`].
+type Platforms = BTreeMap<String, Vec<String>>;
+
+/// Reads stations data in CSV, keeping [`STATION_COLUMNS`].
+fn platforms(csv: &str) -> anyhow::Result<Platforms> {
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let headers = reader.headers()?.clone();
+    let index = |name: &str| {
+        headers
+            .iter()
+            .position(|h| h == name)
+            .with_context(|| format!("there's no {name:?} column"))
+    };
+    let key = index(STATION_KEY)?;
+    let columns = STATION_COLUMNS
+        .iter()
+        .map(|name| index(name))
+        .collect::<anyhow::Result<Vec<usize>>>()?;
+    let mut platforms = Platforms::new();
+    for record in reader.records() {
+        let record = record?;
+        let field = |i: usize| record.get(i).unwrap_or_default().trim().to_owned();
+        platforms.insert(field(key), columns.iter().map(|&i| field(i)).collect());
+    }
+    Ok(platforms)
+}
+
+/// Compares the columns the code reads in the `bundled` stations data with the MTA's
+/// current (`live`) data, platform by platform. Column order, row order and other
+/// columns don't matter.
+fn stations(bundled: &str, live: &str) -> Check {
+    let old = match platforms(bundled) {
+        Ok(platforms) => platforms,
+        Err(error) => return Check::failed(STATIONS, format!("data/stations.csv: {error:#}")),
+    };
+    let new = match platforms(live) {
+        Ok(platforms) => platforms,
+        Err(error) => {
+            return Check::failed(STATIONS, format!("the MTA's stations data: {error:#}"));
+        }
+    };
+
+    let added: Vec<&String> = new.keys().filter(|id| !old.contains_key(*id)).collect();
+    let removed: Vec<&String> = old.keys().filter(|id| !new.contains_key(*id)).collect();
+    // Column → the platforms where it changed, as "stop: old → new".
+    let mut by_column: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut changed = 0;
+    for (id, before) in &old {
+        let Some(after) = new.get(id) else { continue };
+        if before != after {
+            changed += 1;
+        }
+        for ((column, a), b) in STATION_COLUMNS.iter().zip(before).zip(after) {
+            if a != b {
+                by_column
+                    .entry(column)
+                    .or_default()
+                    .push(format!("{id}: {a:?} → {b:?}"));
+            }
+        }
+    }
+
+    let drift = !added.is_empty() || !removed.is_empty() || changed > 0;
+    let mut check = Check::new(STATIONS, if drift { Status::Drift } else { Status::Ok });
+    check.lines.push(format!(
+        "{} platforms (the MTA lists {}): {} added, {} removed, {changed} changed",
+        old.len(),
+        new.len(),
+        added.len(),
+        removed.len(),
+    ));
+    if drift {
+        check.lines.push(format!(
+            "Compare with the MTA's data ({STATIONS_URL}) and update data/stations.csv \
+             by hand."
+        ));
+    }
+    let list = |ids: &[&String]| {
+        let mut text = ids
+            .iter()
+            .take(EXAMPLES)
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if ids.len() > EXAMPLES {
+            let _ = write!(text, ", … and {} more", ids.len() - EXAMPLES);
+        }
+        text
+    };
+    if !added.is_empty() {
+        let _ = writeln!(check.details, "Added: {}", list(&added));
+    }
+    if !removed.is_empty() {
+        let _ = writeln!(check.details, "Removed: {}", list(&removed));
+    }
+    for (column, platforms) in &by_column {
+        let _ = writeln!(check.details, "{column}: {} platforms", platforms.len());
+        for change in platforms.iter().take(EXAMPLES) {
+            let _ = writeln!(check.details, "  {change}");
+        }
+        if platforms.len() > EXAMPLES {
+            let _ = writeln!(check.details, "  … and {} more", platforms.len() - EXAMPLES);
+        }
+    }
+    check
+}
+
+/// The report, in Markdown: a summary line per check, then each check's findings.
+fn render(checks: &[Check], now: Timestamp) -> String {
+    let problems = checks.iter().filter(|c| c.status != Status::Ok).count();
+    let mut out = String::new();
+    let _ = match problems {
+        0 => writeln!(out, "# Live check: all good"),
+        1 => writeln!(out, "# Live check: 1 problem"),
+        n => writeln!(out, "# Live check: {n} problems"),
+    };
+    let _ = writeln!(
+        out,
+        "\nChecked at {} (UTC).\n",
+        now.strftime("%Y-%m-%d %H:%M")
+    );
+    for check in checks {
+        let _ = writeln!(out, "- {}: {}", check.title, check.status.word());
+    }
+    for check in checks {
+        let _ = writeln!(out, "\n## {}: {}\n", check.title, check.status.word());
+        for line in &check.lines {
+            let _ = writeln!(out, "- {line}");
+        }
+        if !check.details.is_empty() {
+            // The data comes from the MTA: keep it out of Markdown's way.
+            let _ = writeln!(out, "\n```text\n{}```", check.details);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The saved trip feeds the other tests use, with their sources.
+    fn fixture_feeds() -> Vec<(&'static FeedSource, Result<Vec<u8>, String>)> {
+        let source = |name: &str| FEEDS.iter().find(|s| s.name == name).unwrap();
+        vec![
+            (
+                source("gtfs"),
+                Ok(include_bytes!("../../tests/fixtures/gtfs.pb").to_vec()),
+            ),
+            (
+                source("gtfs-l"),
+                Ok(include_bytes!("../../tests/fixtures/gtfs-l.pb").to_vec()),
+            ),
+            (
+                source("gtfs-nqrw"),
+                Ok(include_bytes!("../../tests/fixtures/gtfs-nqrw.pb").to_vec()),
+            ),
+        ]
+    }
+
+    /// The newest feed's timestamp: "now" in the saved feeds, as in the other tests.
+    fn fixture_now(feeds: &[FeedMessage]) -> Timestamp {
+        let newest = feeds
+            .iter()
+            .filter_map(|f| f.header.timestamp)
+            .max()
+            .unwrap();
+        Timestamp::from_second(i64::try_from(newest).unwrap()).unwrap()
+    }
+
+    /// Saved feeds pass; a feed that failed to download or doesn't parse fails the
+    /// check, naming the feed, and is left out.
+    #[test]
+    fn trip_feed_check() {
+        let (check, messages) = trip_feeds(fixture_feeds());
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+        assert_eq!(messages.len(), 3);
+        assert!(
+            check.lines[0].starts_with("gtfs (1 2 3 4 5 6 7 S): "),
+            "{check:?}"
+        );
+
+        let mut downloads = fixture_feeds();
+        downloads[1].1 = Err("couldn't download it".to_owned());
+        downloads[2].1 = Ok(b"not a feed".to_vec());
+        let (check, messages) = trip_feeds(downloads);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(check.lines[1], "gtfs-l (L): couldn't download it");
+        assert_eq!(
+            check.lines[2],
+            "gtfs-nqrw (N Q R W): doesn't parse (bad data)"
+        );
+    }
+
+    /// A feed without trips fails the check.
+    #[test]
+    fn empty_feed() {
+        // A feed message with only a header: version "1.0" and timestamp 1.
+        let empty = b"\x0a\x07\x0a\x031.0\x18\x01".to_vec();
+        let (check, _) = trip_feeds([(&FEEDS[7], Ok(empty))]);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(check.lines, ["gtfs-si (SIR): no trips with stop times"]);
+    }
+
+    /// Stations with trains in the feeds pass; one without fails the check, by name.
+    #[test]
+    fn busy_station_check() {
+        let (_, feeds) = trip_feeds(fixture_feeds());
+        let now = fixture_now(&feeds);
+        let check = busy_stations(&feeds, now, &["127", "635"]);
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+        assert!(
+            check.lines[0].starts_with("Times Sq-42 St (127): "),
+            "{check:?}"
+        );
+
+        // The saved feeds don't include the Staten Island Railway's.
+        let check = busy_stations(&feeds, now, &["127", "S22"]);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(
+            check.lines[1],
+            "New Dorp (S22): no trains in the next 60 minutes"
+        );
+
+        assert_eq!(busy_stations(&[], now, &["127"]).status, Status::Failed);
+        let check = busy_stations(&feeds, now, &["nowhere"]);
+        assert_eq!(check.lines, ["stop nowhere isn't in data/stations.csv"]);
+    }
+
+    /// Every busy station is in the bundled data, and together their routes cover every
+    /// feed.
+    #[test]
+    fn busy_stations_cover_every_feed() {
+        let routes: Vec<String> = BUSY_STATIONS
+            .iter()
+            .flat_map(|id| {
+                subway::stations::complex_for_stop(id)
+                    .unwrap()
+                    .routes
+                    .clone()
+            })
+            .collect();
+        for feed in &FEEDS {
+            assert!(
+                feed.lines
+                    .split(' ')
+                    .any(|line| routes.iter().any(|r| r == line)),
+                "{} isn't covered",
+                feed.name
+            );
+        }
+    }
+
+    /// The saved alerts feed has every field.
+    #[test]
+    fn alert_check() {
+        let json = include_bytes!("../../tests/fixtures/alerts.json").to_vec();
+        let check = service_alerts(Ok(json));
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+        assert_eq!(check.lines.len(), 1 + ALERT_FIELDS.len());
+    }
+
+    /// A field that no alert has fails the check, by name; so does a feed with no alerts
+    /// or one that doesn't parse.
+    #[test]
+    fn alert_check_failures() {
+        let alert = r#"{"entity": [{"id": "1", "alert": {
+            "header_text": {"translation": [{"text": "Delays", "language": "en"}]},
+            "active_period": [{"start": 1}],
+            "informed_entity": [{"route_id": "A", "stop_id": "A27", "direction_id": 0}],
+            "transit_realtime.mercury_alert": {
+                "alert_type": "Delays",
+                "display_before_active": 0,
+                "human_readable_active_period": {"translation": [{"text": "Now"}]}
+            }
+        }}]}"#;
+        let check = service_alerts(Ok(alert.as_bytes().to_vec()));
+        assert_eq!(check.status, Status::Failed);
+        let failed: Vec<&String> = check
+            .lines
+            .iter()
+            .filter(|l| l.contains(" in 0 of "))
+            .collect();
+        assert_eq!(failed, ["description_text: in 0 of 1"]);
+
+        let check = service_alerts(Ok(br#"{"entity": [{"id": "1"}]}"#.to_vec()));
+        assert_eq!(check.lines, ["the feed has no alerts"]);
+        let check = service_alerts(Ok(b"<html>".to_vec()));
+        assert_eq!(check.lines, ["doesn't parse (bad data)"]);
+        let check = service_alerts(Err("timed out".to_owned()));
+        assert_eq!(
+            (check.status, check.lines),
+            (Status::Failed, vec!["timed out".to_owned()])
+        );
+    }
+
+    /// Station data with the same values passes, whatever the order of rows and
+    /// columns and whatever other columns there are.
+    #[test]
+    fn stations_unchanged() {
+        let bundled = include_str!("../../data/stations.csv");
+        assert_eq!(stations(bundled, bundled).status, Status::Ok);
+
+        let reordered = "Extra,South Direction Label,North Direction Label,Daytime Routes,\
+                         Borough,Stop Name,Line,Complex ID,GTFS Stop ID\n\
+                         x,Manhattan,Ditmars Blvd,N W,Q,Astoria Blvd,Astoria,2,R03\n\
+                         y,Manhattan,,N W,Q,Astoria-Ditmars Blvd,Astoria,1,R01\n";
+        let original = "GTFS Stop ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
+                        North Direction Label,South Direction Label\n\
+                        R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
+                        R03,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n";
+        let check = stations(original, reordered);
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+    }
+
+    /// Added, removed and changed platforms are drift, counted and listed by column.
+    #[test]
+    fn stations_drift() {
+        let header = "GTFS Stop ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
+                      North Direction Label,South Direction Label\n";
+        let old = format!(
+            "{header}R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
+             R03,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n"
+        );
+        let new = format!(
+            "{header}R01,1,Astoria,Astoria-Ditmars Blvd,Q,N W,Last Stop,Manhattan\n\
+             R04,3,Astoria,30 Av,Q,N W,Astoria,Manhattan\n"
+        );
+        let check = stations(&old, &new);
+        assert_eq!(check.status, Status::Drift);
+        assert_eq!(
+            check.lines[0],
+            "2 platforms (the MTA lists 2): 1 added, 1 removed, 1 changed"
+        );
+        assert_eq!(
+            check.details,
+            "Added: R04\nRemoved: R03\nNorth Direction Label: 1 platforms\n  \
+             R01: \"\" → \"Last Stop\"\n"
+        );
+    }
+
+    /// A column the code needs that the MTA's data lacks fails the check.
+    #[test]
+    fn stations_missing_column() {
+        let bundled = include_str!("../../data/stations.csv");
+        let live = bundled.replacen("Daytime Routes", "Routes", 1);
+        let check = stations(bundled, &live);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(
+            check.lines,
+            ["the MTA's stations data: there's no \"Daytime Routes\" column"]
+        );
+    }
+
+    /// The report starts with the number of problems, then lists each check.
+    #[test]
+    fn report() {
+        let now = Timestamp::from_second(1_794_673_435).unwrap();
+        let mut drift = Check::new(STATIONS, Status::Drift);
+        drift.lines.push("1 changed".to_owned());
+        drift.details.push_str("Line: 1 platforms\n");
+        let checks = [Check::new(TRIP_FEEDS, Status::Ok), drift];
+        assert_eq!(
+            render(&checks, now),
+            "# Live check: 1 problem\n\
+             \n\
+             Checked at 2026-11-14 16:23 (UTC).\n\
+             \n\
+             - Trip feeds: ok\n\
+             - Stations (data/stations.csv): DRIFT\n\
+             \n\
+             ## Trip feeds: ok\n\
+             \n\
+             \n\
+             ## Stations (data/stations.csv): DRIFT\n\
+             \n\
+             - 1 changed\n\
+             \n\
+             ```text\n\
+             Line: 1 platforms\n\
+             ```\n"
+        );
+    }
+}

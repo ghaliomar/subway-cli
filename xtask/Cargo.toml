@@ -20,6 +20,8 @@ jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # For the man page's own sections; clap_mangen writes with it too.
 roff = "1.1.1"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+# For checking the fields of the live alerts feed.
+serde_json = "1.0.157"
 # The `subway` library, for its command-line definitions. cargo-deny rejects a path
 # dependency without a version as a wildcard; ">=" means a release's version bump
 # needs no change here.

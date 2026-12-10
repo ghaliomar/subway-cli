@@ -1,0 +1,88 @@
+# Release configuration for dist (https://axodotdev.github.io/cargo-dist/), which
+# builds the release archives and installers and generates the release workflow,
+# .github/workflows/release.yml. CONTRIBUTING.md describes how releases are made.
+
+[workspace]
+members = ["cargo:."]
+
+[dist]
+# The dist version the release workflow installs and runs. Change it only with
+# `dist init` from that version, and review the regenerated workflow.
+cargo-dist-version = "0.34.0"
+# Only subway-cli is released. The xtask crate, maintenance tools, never is
+# (it's also `publish = false`).
+packages = ["subway-cli"]
+# Build only subway-cli (`cargo build --package`), not the whole workspace, so the
+# xtask crate's dependencies can't change the features the binary is built with.
+precise-builds = true
+
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    # Static Linux binaries, which run on any distribution.
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
+
+installers = ["shell", "powershell", "homebrew"]
+# The shell and PowerShell installers put `subway` in ~/.local/bin
+# (%USERPROFILE%\.local\bin on Windows), not Cargo's ~/.cargo/bin: most users
+# don't have Rust. They add it to PATH if needed. No self-updater: updates come
+# from running the installer again, or from Homebrew.
+install-path = "~/.local/bin"
+install-updater = false
+# The formula `subway-cli`, for `brew install ghaliomar/tap/subway-cli`.
+tap = "ghaliomar/homebrew-tap"
+formula = "subway-cli"
+
+# Every archive has README.md, LICENSE and CHANGELOG.md (dist adds them), and the man
+# page and completion scripts, which the build jobs write first (github-build-setup).
+include = ["target/release-docs/subway.1", "target/release-docs/completions/"]
+github-build-setup = "../build-setup.yml"
+
+# The GitHub Release is created in the "host" job, after every build succeeded,
+# with GitHub's build provenance attestations for its files, made in the same job.
+github-release = "host"
+github-attestations = true
+github-attestations-phase = "host"
+
+ci = "github"
+# release.yml is maintained by hand from dist's output, so dist neither rewrites it
+# nor reports it as out of date. Its header lists the hand edits, and how to
+# regenerate it.
+allow-dirty = ["ci"]
+# Pull requests run the release workflow's builds for every target, without
+# publishing anything, so a broken release build shows up before a tag does.
+pr-run-mode = "upload"
+# The release workflow uses no caches (dist turns them on for pull request builds
+# unless told not to).
+cache-builds = false
+
+# The release workflow's own jobs, each a reusable workflow in .github/workflows/.
+# Before anything is built (every build job needs them): CI (ci.yml), in full,
+# and a check that the tag is a version tag on main (tag-on-main.yml).
+plan-jobs = ["./ci", "./tag-on-main"]
+# Once every build has succeeded: the maintainer's approval, in the protected
+# `release` environment (release-approval.yml). The GitHub Release waits for it.
+global-artifacts-jobs = ["./release-approval"]
+# Once the GitHub Release exists: the Homebrew tap, then crates.io (publish.yml),
+# or, for a pre-release, a rehearsal that publishes nothing. It replaces dist's own
+# Homebrew job, so that the tap's token is read only in the `release` environment.
+publish-jobs = ["./publish"]
+
+# What each of those jobs may do with the workflow's token: nothing, unless listed.
+[dist.github-custom-job-permissions]
+ci = { contents = "read" }
+tag-on-main = { contents = "read" }
+# Instead of dist's default for publish jobs, id-token and packages: write.
+publish = { contents = "read" }
+
+# The actions dist's generated workflow uses, pinned to full commit SHAs (tags can
+# be moved). Dependabot updates the pins in release.yml; keep these in step with it,
+# so a regenerated workflow keeps the same pins.
+[dist.github-action-commits]
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2

@@ -5,8 +5,8 @@
 [graph]
 all-features = true
 # Check the dependencies of the platforms we build for, not of every platform a
-# dependency supports. Release targets (RELEASE.md), plus Linux glibc for CI and
-# development. Extend this when a release target is added.
+# dependency supports: the release targets (`targets` in dist-workspace.toml), plus
+# Linux glibc for CI and development. Keep it in step with dist-workspace.toml.
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",

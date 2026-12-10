@@ -80,3 +80,9 @@ tempfile = "3.27.0"
 
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 rustls-native-certs = "0.8.5"
+
+# Release builds, made by `dist` (dist-workspace.toml): release, plus thin LTO for a
+# smaller, faster binary at a modest cost in build time.
+[profile.dist]
+inherits = "release"
+lto = "thin"

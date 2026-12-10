@@ -25,18 +25,18 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 
+use crate::http::download;
+
 /// A key → value table, sorted by key.
-type Table = BTreeMap<String, String>;
+pub type Table = BTreeMap<String, String>;
 
 /// One of the generated files.
-struct TableFile {
+pub struct TableFile {
     /// Path from the repository root.
-    path: &'static str,
+    pub path: &'static str,
     /// What the table maps, for the header comment.
     description: &'static str,
     /// Column names.
@@ -62,77 +62,83 @@ const STOPS: TableFile = TableFile {
 /// year. No API key is needed.
 const STATIC_GTFS_URL: &str = "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip";
 
-/// How long the download may take in all. The zip is about 6 MB.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The largest download accepted, well above the zip's size, so a wrong URL can't
-/// fill memory.
-const DOWNLOAD_LIMIT: u64 = 100 * 1024 * 1024;
-
 /// How many added, removed or changed entries the summary lists by name.
 const SUMMARY_EXAMPLES: usize = 10;
 
 /// Runs the command: on the zip file at `from` if given, otherwise on the current
 /// schedule, downloaded.
 pub fn run(from: Option<&Path>) -> anyhow::Result<()> {
+    let gtfs = load(from)?;
+    let root = repo_root();
+    let refreshes = refresh(&gtfs)?;
+    for refresh in &refreshes {
+        print!("{}", refresh.summary());
+        let path = root.join(refresh.file.path);
+        let text = render_table(refresh.file, &gtfs.feed_version, &refresh.new.table)?;
+        std::fs::write(&path, text)
+            .with_context(|| format!("couldn't write {}", path.display()))?;
+    }
+    for warning in refreshes.iter().flat_map(|refresh| &refresh.new.warnings) {
+        println!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Reads the static GTFS schedule: the zip file at `from` if given, otherwise the
+/// current one, downloaded.
+pub fn load(from: Option<&Path>) -> anyhow::Result<StaticGtfs> {
     let zip = if let Some(path) = from {
         std::fs::read(path).with_context(|| format!("couldn't read {}", path.display()))?
     } else {
         println!("Downloading {STATIC_GTFS_URL}");
         download(STATIC_GTFS_URL).with_context(|| format!("couldn't download {STATIC_GTFS_URL}"))?
     };
-    let gtfs = StaticGtfs::from_zip(&zip)?;
-    let root = repo_root();
-
-    let headsigns = headsign_table(&gtfs.trips)?;
-    let stops = stop_table(&gtfs.stops)?;
-    for (file, table) in [(&HEADSIGNS, &headsigns), (&STOPS, &stops)] {
-        let path = root.join(file.path);
-        let old = match std::fs::read_to_string(&path) {
-            Ok(text) => parse_table(&text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Table::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("couldn't read {}", path.display()));
-            }
-        };
-        print!("{}", summarize_changes(file.path, &old, &table.table));
-        let text = render_table(file, &gtfs.feed_version, &table.table)?;
-        std::fs::write(&path, text)
-            .with_context(|| format!("couldn't write {}", path.display()))?;
-    }
-    for warning in headsigns.warnings.iter().chain(&stops.warnings) {
-        println!("warning: {warning}");
-    }
-    Ok(())
+    StaticGtfs::from_zip(&zip)
 }
 
-/// Downloads `url` over HTTPS.
-///
-/// TLS is set up as in the `subway` binary: rustls with the aws-lc-rs crypto provider,
-/// and certificates checked by the operating system's own verifier, so no root
-/// certificate list is bundled.
-fn download(url: &str) -> anyhow::Result<Vec<u8>> {
-    let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(crypto)
-        .build();
-    let agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(DOWNLOAD_TIMEOUT))
-        .build()
-        .new_agent();
-    let mut response = agent.get(url).call()?;
-    Ok(response
-        .body_mut()
-        .with_config()
-        .limit(DOWNLOAD_LIMIT)
-        .read_to_vec()?)
+/// One table as a refresh would write it, next to the bundled copy.
+pub struct Refresh {
+    /// Which file it is.
+    pub file: &'static TableFile,
+    /// What the bundled file holds now; empty if there's no file yet.
+    pub old: Table,
+    /// The table built from the schedule.
+    pub new: Built,
+}
+
+impl Refresh {
+    /// A summary of the changes, as [`summarize_changes`] writes it.
+    pub fn summary(&self) -> String {
+        summarize_changes(self.file.path, &self.old, &self.new.table)
+    }
+}
+
+/// Builds every table from `gtfs`, and reads the bundled copies to compare. Nothing is
+/// written.
+pub fn refresh(gtfs: &StaticGtfs) -> anyhow::Result<Vec<Refresh>> {
+    let root = repo_root();
+    let built = [
+        (&HEADSIGNS, headsign_table(&gtfs.trips)?),
+        (&STOPS, stop_table(&gtfs.stops)?),
+    ];
+    built
+        .into_iter()
+        .map(|(file, new)| {
+            let path = root.join(file.path);
+            let old = match std::fs::read_to_string(&path) {
+                Ok(text) => parse_table(&text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Table::new(),
+                Err(error) => {
+                    return Err(error).with_context(|| format!("couldn't read {}", path.display()));
+                }
+            };
+            Ok(Refresh { file, old, new })
+        })
+        .collect()
 }
 
 /// The repository's root directory: the parent of this crate's.
-fn repo_root() -> PathBuf {
+pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask is inside the repository")
@@ -140,13 +146,13 @@ fn repo_root() -> PathBuf {
 }
 
 /// The parts of a static GTFS zip that the tables come from.
-struct StaticGtfs {
+pub struct StaticGtfs {
     /// `trips.txt`.
     trips: String,
     /// `stops.txt`.
     stops: String,
     /// `feed_version` from `feed_info.txt`, or empty if there's none.
-    feed_version: String,
+    pub feed_version: String,
 }
 
 impl StaticGtfs {
@@ -202,11 +208,11 @@ fn records(csv: &str) -> anyhow::Result<Vec<BTreeMap<String, String>>> {
 }
 
 /// A table built from GTFS data, with anything worth a maintainer's attention.
-struct Built {
+pub struct Built {
     /// The table.
-    table: Table,
+    pub table: Table,
     /// Problems in the data that didn't stop the table from being built.
-    warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// The value of a required column in a row.

@@ -1,0 +1,20 @@
+# Steps that the release workflow (.github/workflows/release.yml) runs in each
+# build job, before `dist build`. dist copies them into the workflow
+# (github-build-setup in dist-workspace.toml). They run on Linux, macOS and
+# Windows, so they use bash, which every runner has.
+
+# The runner images' Rust can lag behind; build with the current stable, as CI does.
+- name: Install the current stable Rust
+  shell: bash
+  run: rustup update stable --no-self-update && rustup default stable
+
+# The man page and completion scripts that every archive includes (`include` in
+# dist-workspace.toml). The man page is dated from SOURCE_DATE_EPOCH, set to the
+# commit's time, so building the same commit again gives the same page.
+- name: Write the man page and completion scripts
+  shell: bash
+  run: |
+    SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+    export SOURCE_DATE_EPOCH
+    cargo run --locked --package xtask -- man target/release-docs
+    cargo run --locked --package xtask -- completions target/release-docs/completions
