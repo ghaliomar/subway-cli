@@ -407,6 +407,8 @@ fn snapshots_match_python_render() {
     let mut names: Vec<String> = std::fs::read_dir(tests.join("snapshots"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        // The command-line tests keep their snapshots here too, as `cli__…`.
+        .filter(|name| name.starts_with("render__"))
         .filter(|name| name.ends_with("_80.snap") || name.ends_with("_120.snap"))
         .collect();
     names.sort();
