@@ -381,7 +381,8 @@ impl<W: Write> Screen<W> {
     }
 
     /// Writes the next frame: `lines` rendered in color mode `mode`, laid out for a
-    /// terminal `width` columns wide and, if known, `height` rows high.
+    /// terminal `width` columns wide and, if known, `height` rows high. Does nothing
+    /// once watching has [finished](Screen::finish).
     ///
     /// # Errors
     ///
@@ -393,6 +394,9 @@ impl<W: Write> Screen<W> {
         width: usize,
         height: Option<usize>,
     ) -> io::Result<()> {
+        if self.finished {
+            return Ok(());
+        }
         let mut out = String::new();
         if self.in_place {
             out.push_str(&if self.started {
@@ -415,16 +419,16 @@ impl<W: Write> Screen<W> {
     /// Ends watching, leaving the terminal as it was, with the last frame on it in
     /// full: if it was cut to fit, it's drawn again whole, and the cursor is shown.
     /// Does nothing after the first call, or if nothing was drawn, or if the output
-    /// isn't a terminal.
+    /// isn't a terminal. Either way, later frames are ignored, so a frame can't be
+    /// drawn after the last one between watching ending and the process exiting.
     ///
     /// # Errors
     ///
     /// Any error writing to the stream.
     pub fn finish(&mut self) -> io::Result<()> {
-        if self.finished || !self.started || !self.in_place {
+        if std::mem::replace(&mut self.finished, true) || !self.started || !self.in_place {
             return Ok(());
         }
-        self.finished = true;
         let mut out = String::new();
         if let Some(full) = self.cut.take() {
             out.push_str(&self.back());
@@ -798,6 +802,26 @@ mod tests {
         screen.finish().unwrap();
         screen.finish().unwrap();
         assert_eq!(out, b"\x1b[?25lline 1\n\x1b[?25h");
+    }
+
+    /// BRD-11: once watching has ended, a frame drawn late, such as by the main loop
+    /// racing the Ctrl-C handler, writes nothing, on a terminal or not.
+    #[test]
+    fn no_frames_after_finishing() {
+        for in_place in [true, false] {
+            let mut screen = Screen::new(Vec::new(), in_place);
+            screen.frame(&board(2), ColorMode::Off, 80, None).unwrap();
+            screen.finish().unwrap();
+            let before = screen.out.clone();
+            screen.frame(&board(3), ColorMode::Off, 80, None).unwrap();
+            screen.finish().unwrap();
+            assert_eq!(screen.out, before, "in place: {in_place}");
+        }
+        // Even if watching ended before the first frame.
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.finish().unwrap();
+        screen.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        assert_eq!(screen.out, b"");
     }
 
     /// BRD-11, OUT-2: frames keep their colors in a color mode, and the dim `…` of a

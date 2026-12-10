@@ -93,8 +93,11 @@ fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut S
     let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
     let on_interrupt = Arc::clone(&screen);
     if let Err(error) = ctrlc::set_handler(move || {
-        // Nothing more can be done if the terminal can't be written to.
-        let _ = lock(&on_interrupt).finish();
+        // The lock is held until the process exits, so the main loop can't start a
+        // frame after the last one. Nothing more can be done if the terminal can't be
+        // written to.
+        let mut screen = lock(&on_interrupt);
+        let _ = screen.finish();
         std::process::exit(0);
     }) {
         return CliError::Interrupt(error);
