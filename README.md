@@ -239,11 +239,14 @@ the same file in the same format.
 `subway <station> --watch` (or `-w`) redraws the board in place every 30 seconds, or
 every `--interval` seconds (10 or more), until you press Ctrl-C, which leaves the last
 board on the screen. Alerts are refreshed every 2½ minutes rather than every time.
+Ctrl-Z suspends it as usual, and `fg` brings the board back.
 
 If the MTA's feeds can't be reached for a while, the board keeps counting down from
 the last data that loaded, says so, and tries again on the next refresh. When the
 output isn't a terminal, each new board is printed after the last one instead of
-replacing it.
+replacing it. So it is in the old Windows console window, which can't redraw in
+place; Windows Terminal can. On Windows, the board leaves the console's last column
+empty while watching, since a line that fills a whole row would take two.
 
 ## Colors and width
 

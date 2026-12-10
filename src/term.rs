@@ -23,6 +23,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal as _, Write};
+use std::num::IntErrorKind;
 
 use anstream::{AutoStream, ColorChoice};
 
@@ -93,6 +94,43 @@ impl Stream {
         size.map(|(_, terminal_size::Height(rows))| usize::from(rows))
             .filter(|&rows| rows > 0)
     }
+
+    /// Whether watch mode can redraw the board in place on the stream, judging by the
+    /// real terminal ([`redraws_in_place`]).
+    #[must_use]
+    pub fn redraws_in_place(self) -> bool {
+        let is_terminal = self.is_terminal();
+        redraws_in_place(
+            is_terminal,
+            cfg!(windows),
+            is_terminal && windows_ansi_console(),
+        )
+    }
+}
+
+/// Whether watch mode can redraw the board in place on a stream (BRD-11), moving the
+/// cursor back over the last board with ANSI codes: only on a terminal, and on Windows
+/// only on a console that understands them (`windows_ansi`), such as Windows Terminal
+/// or a recent conhost.
+///
+/// The legacy Windows console can't be switched to understanding ANSI codes, and would
+/// print them as text. Colors still reach it, translated by [`stdout`], but cursor
+/// movement wouldn't, so there each board is printed after the last, as for a pipe.
+/// That also happens on a console that understands them if stderr is redirected, as
+/// in `subway … --watch 2> log`: switching to ANSI codes is asked for stdout and stderr
+/// together, and fails as a whole.
+///
+/// ```
+/// use subway::term::redraws_in_place;
+///
+/// assert!(redraws_in_place(true, false, false));
+/// assert!(redraws_in_place(true, true, true));
+/// assert!(!redraws_in_place(true, true, false));
+/// assert!(!redraws_in_place(false, false, false));
+/// ```
+#[must_use]
+pub fn redraws_in_place(is_terminal: bool, windows: bool, windows_ansi: bool) -> bool {
+    is_terminal && (!windows || windows_ansi)
 }
 
 /// Whether the program's console is a Windows console that understands ANSI codes:
@@ -112,6 +150,11 @@ fn columns_of(size: Option<(terminal_size::Width, terminal_size::Height)>) -> Op
 /// The width to use when neither a terminal nor `COLUMNS` gives one.
 pub const DEFAULT_WIDTH: usize = 80;
 
+/// The widest output is laid out for, whatever the terminal or `COLUMNS` says: lines
+/// are built padded to the width, so `COLUMNS=1000000000000` would otherwise allocate
+/// gigabytes per line, or abort.
+pub const MAX_WIDTH: usize = 1000;
+
 /// How many columns to lay output out for (OUT-3), the first of:
 ///
 /// 1. the width of the stream's own terminal, `own`, if it's a terminal;
@@ -125,6 +168,9 @@ pub const DEFAULT_WIDTH: usize = 80;
 /// terminal. A terminal width of 0 is ignored. `COLUMNS` comes before the other streams
 /// so tests and scripts get the width they ask for.
 ///
+/// Whichever gives it, the width is at most [`MAX_WIDTH`]: a `COLUMNS` too big to
+/// count is still a positive whole number, and gives that too.
+///
 /// ```
 /// use std::ffi::OsStr;
 /// use subway::term::width;
@@ -134,6 +180,7 @@ pub const DEFAULT_WIDTH: usize = 80;
 /// assert_eq!(width(None, columns, [Some(132)]), 100);
 /// assert_eq!(width(None, None, [None, Some(132)]), 132);
 /// assert_eq!(width(None, None, [None, None]), 80);
+/// assert_eq!(width(None, Some(OsStr::new("1000000000000")), []), 1000);
 /// ```
 #[must_use]
 pub fn width(
@@ -143,16 +190,18 @@ pub fn width(
 ) -> usize {
     let terminal = |width: Option<u16>| width.map(usize::from).filter(|&width| width > 0);
     let columns = || {
-        columns?
-            .to_str()?
-            .parse::<usize>()
-            .ok()
-            .filter(|&width| width > 0)
+        let width = match columns?.to_str()?.parse::<usize>() {
+            Ok(width) => width,
+            Err(error) if *error.kind() == IntErrorKind::PosOverflow => usize::MAX,
+            Err(_) => return None,
+        };
+        Some(width).filter(|&width| width > 0)
     };
     terminal(own)
         .or_else(columns)
         .or_else(|| others.into_iter().find_map(terminal))
         .unwrap_or(DEFAULT_WIDTH)
+        .min(MAX_WIDTH)
 }
 
 /// Whether to use colors on a stream (OUT-2): only if it's a terminal and the
@@ -295,6 +344,10 @@ pub const HIDE_CURSOR: &str = "\x1b[?25l";
 /// Shows the cursor again, when watch mode ends.
 pub const SHOW_CURSOR: &str = "\x1b[?25h";
 
+/// Moves the cursor to the top left corner and clears the screen, to draw a frame
+/// afresh when what's on the screen isn't known.
+const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
+
 /// What watch mode writes, frame after frame (BRD-11): on a terminal, each board
 /// replaces the last; anywhere else, each follows the last after a blank line.
 ///
@@ -309,6 +362,25 @@ pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// counted at the frame's width, and a frame too tall for the terminal is cut to fit,
 /// ending with a dim `…`, as the earlier Python version's live display did.
 /// [`finish`](Screen::finish) then draws the last frame in full.
+///
+/// Every line of a frame ends with a newline, so the cursor ends up on the row below
+/// it: a frame fits only in one row less than the terminal has. A frame as tall as the
+/// terminal would scroll its first line, the station's name, off the top, where the
+/// cursor can't move back to, and each redraw would leave a copy of it in the
+/// scrollback. So a frame of `height` rows or more is cut to `height - 1`, the `…`
+/// included, keeping the bottom row free for the cursor. Leaving out the last newline
+/// would gain that row, but then anything that ends watching without
+/// [`finish`](Screen::finish), such as `kill -9`, would leave the shell's prompt on
+/// the board's last line.
+///
+/// A terminal that's resized may rewrap the lines already on it, as many do, so the
+/// rows the last frame took are no longer known: if the size has changed since the
+/// last frame, the next one clears the screen and starts at the top instead of moving
+/// up, which would leave pieces of the old frame above the new one.
+///
+/// When the program is suspended (Ctrl-Z), [`suspend`](Screen::suspend) shows the
+/// cursor for the shell, and when it continues, [`resume`](Screen::resume) draws the
+/// frame again on a cleared screen.
 ///
 /// Output that isn't a terminal, such as a file or a pipe, can't be redrawn: each frame
 /// is written in full, after a blank line, and no control codes are written.
@@ -341,6 +413,11 @@ pub struct Screen<W> {
     rows: usize,
     /// The frame on the screen in full, rendered, if it was cut to fit.
     cut: Option<String>,
+    /// The frame on the screen as drawn, to draw it again after the program is
+    /// suspended.
+    shown: String,
+    /// The terminal size the frame on the screen was drawn for, `(width, height)`.
+    size: (usize, Option<usize>),
     /// Whether watching has ended.
     finished: bool,
 }
@@ -354,12 +431,15 @@ impl<W: Write> Screen<W> {
             started: false,
             rows: 0,
             cut: None,
+            shown: String::new(),
+            size: (0, None),
             finished: false,
         }
     }
 
     /// Writes the next frame: `lines` rendered in color mode `mode`, laid out for a
-    /// terminal `width` columns wide and, if known, `height` rows high.
+    /// terminal `width` columns wide and, if known, `height` rows high. Does nothing
+    /// once watching has [finished](Screen::finish).
     ///
     /// # Errors
     ///
@@ -371,14 +451,21 @@ impl<W: Write> Screen<W> {
         width: usize,
         height: Option<usize>,
     ) -> io::Result<()> {
+        if self.finished {
+            return Ok(());
+        }
         let mut out = String::new();
         if self.in_place {
-            out.push_str(&if self.started {
+            out.push_str(&if !self.started {
+                HIDE_CURSOR.to_owned()
+            } else if self.size == (width, height) {
                 self.back()
             } else {
-                HIDE_CURSOR.to_owned()
+                CLEAR_SCREEN.to_owned()
             });
-            out.push_str(&self.fit(lines, mode, width, height));
+            self.size = (width, height);
+            self.shown = self.fit(lines, mode, width, height);
+            out.push_str(&self.shown);
         } else {
             if self.started {
                 out.push('\n');
@@ -393,16 +480,16 @@ impl<W: Write> Screen<W> {
     /// Ends watching, leaving the terminal as it was, with the last frame on it in
     /// full: if it was cut to fit, it's drawn again whole, and the cursor is shown.
     /// Does nothing after the first call, or if nothing was drawn, or if the output
-    /// isn't a terminal.
+    /// isn't a terminal. Either way, later frames are ignored, so a frame can't be
+    /// drawn after the last one between watching ending and the process exiting.
     ///
     /// # Errors
     ///
     /// Any error writing to the stream.
     pub fn finish(&mut self) -> io::Result<()> {
-        if self.finished || !self.started || !self.in_place {
+        if std::mem::replace(&mut self.finished, true) || !self.started || !self.in_place {
             return Ok(());
         }
-        self.finished = true;
         let mut out = String::new();
         if let Some(full) = self.cut.take() {
             out.push_str(&self.back());
@@ -413,9 +500,43 @@ impl<W: Write> Screen<W> {
         self.out.flush()
     }
 
+    /// Shows the cursor while the program is suspended (Ctrl-Z), so the shell that
+    /// takes the terminal over has one. Does nothing if nothing was drawn, if the
+    /// output isn't a terminal or if watching has finished.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    pub fn suspend(&mut self) -> io::Result<()> {
+        if !self.started || !self.in_place || self.finished {
+            return Ok(());
+        }
+        self.out.write_all(SHOW_CURSOR.as_bytes())?;
+        self.out.flush()
+    }
+
+    /// Draws the frame on the screen again when the program continues after being
+    /// suspended, hiding the cursor again. The shell has written to the terminal in
+    /// the meantime, so moving up over the frame's rows would land in the wrong place:
+    /// the screen is cleared and the frame drawn from the top. Does nothing if nothing
+    /// was drawn, if the output isn't a terminal or if watching has finished.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    pub fn resume(&mut self) -> io::Result<()> {
+        if !self.started || !self.in_place || self.finished {
+            return Ok(());
+        }
+        let out = format!("{HIDE_CURSOR}{CLEAR_SCREEN}{}", self.shown);
+        self.out.write_all(out.as_bytes())?;
+        self.out.flush()
+    }
+
     /// `lines` rendered for a terminal `width` columns wide and, if known, `height`
-    /// rows high: cut to fit, ending with a dim `…`, if they'd take more rows. Keeps how
-    /// many rows they take, and if they were cut, the whole frame.
+    /// rows high: cut to fit in `height - 1` rows, ending with a dim `…`, if they'd take
+    /// more, leaving the bottom row for the cursor. Keeps how many rows they take, and
+    /// if they were cut, the whole frame.
     fn fit(
         &mut self,
         lines: &[Text],
@@ -425,13 +546,15 @@ impl<W: Write> Screen<W> {
     ) -> String {
         let rows: Vec<usize> = lines.iter().map(|line| rows(line, width)).collect();
         let total: usize = rows.iter().sum();
-        let Some(height) = height.filter(|&height| total > height) else {
+        // The cursor takes the row after the frame.
+        let Some(height) = height.filter(|&height| total >= height) else {
             self.rows = total;
             self.cut = None;
             return rendered(lines.iter(), mode);
         };
-        // Whole lines, with a row left for the `…`.
-        let mut room = height.saturating_sub(1);
+        // Whole lines, with a row left for the `…` and one for the cursor. A terminal
+        // of one or two rows gets just the `…`.
+        let mut room = height.saturating_sub(2);
         let shown = rows
             .iter()
             .take_while(|&&r| {
@@ -470,8 +593,14 @@ fn rendered<'a>(lines: impl Iterator<Item = &'a Text>, mode: ColorMode) -> Strin
     lines.map(|line| line.render(mode) + "\n").collect()
 }
 
+/// A model terminal for the tests, to check what [`Screen`] leaves on the screen.
+#[cfg(test)]
+#[path = "../tests/support/terminal.rs"]
+mod terminal;
+
 #[cfg(test)]
 mod tests {
+    use super::terminal::Terminal;
     use super::*;
 
     /// OUT-2: color only on a terminal, and never with `NO_COLOR` set to something.
@@ -594,6 +723,23 @@ mod tests {
         assert_eq!(width(None, Some(OsStr::new("0")), [None, Some(90)]), 90);
     }
 
+    /// OUT-3: however wide the terminal or `COLUMNS` says it is, output is laid out
+    /// for at most 1000 columns, so building a line never allocates without bound.
+    #[test]
+    fn width_is_clamped() {
+        let set = |value| Some(OsStr::new(value));
+        assert_eq!(MAX_WIDTH, 1000);
+        assert_eq!(width(Some(u16::MAX), None, []), MAX_WIDTH);
+        assert_eq!(width(None, set("1000000000000"), []), MAX_WIDTH);
+        let too_big_to_count = "9".repeat(40);
+        assert_eq!(width(None, set(&too_big_to_count), []), MAX_WIDTH);
+        assert_eq!(width(None, set("1000"), []), 1000);
+        assert_eq!(width(None, set("1001"), [Some(90)]), MAX_WIDTH);
+        assert_eq!(width(None, None, [Some(1200)]), MAX_WIDTH);
+        assert_eq!(width(None, set("1"), []), 1);
+        assert_eq!(width(Some(1), None, []), 1);
+    }
+
     /// OUT-3: widths that make no sense are ignored.
     #[test]
     fn width_ignores_nonsense() {
@@ -605,6 +751,20 @@ mod tests {
         for columns in ["", "0", "-5", "wide", "60.5", " 60", "60 ", "+"] {
             assert_eq!(width(None, set(columns), []), 80, "{columns:?}");
         }
+    }
+
+    /// BRD-11: boards are redrawn in place only on a terminal, and on Windows only on
+    /// a console that understands ANSI codes; the legacy console gets them one after
+    /// the other.
+    #[test]
+    fn in_place_decision() {
+        for windows_ansi in [false, true] {
+            assert!(redraws_in_place(true, false, windows_ansi));
+            assert!(!redraws_in_place(false, false, windows_ansi));
+            assert!(!redraws_in_place(false, true, windows_ansi));
+        }
+        assert!(redraws_in_place(true, true, true));
+        assert!(!redraws_in_place(true, true, false));
     }
 
     /// The board of [`Screen`]'s tests, `count` lines.
@@ -638,7 +798,7 @@ mod tests {
                 &[
                     (&three, 80, Some(24)),
                     (&one, 80, Some(24)),
-                    (&three, 80, None)
+                    (&three, 80, Some(24))
                 ]
             ),
             "\x1b[?25lline 1\nline 2\nline 3\n\
@@ -664,23 +824,72 @@ mod tests {
         assert_eq!(rows(&Text::new(), 10), 1);
     }
 
-    /// BRD-11: a frame taller than the terminal is cut to fit, ending with `…`, so it
-    /// can be moved back over; when watching ends, it's drawn again in full.
+    /// BRD-11: a frame too tall for the terminal is cut to one row less than it has,
+    /// ending with `…`, so it can be moved back over and the cursor keeps the bottom
+    /// row; when watching ends, it's drawn again in full.
     #[test]
     fn frames_cut_to_fit() {
         let five = board(5);
         assert_eq!(
-            written(true, &[(&five, 80, Some(3)), (&five, 80, Some(4))]),
+            written(true, &[(&five, 80, Some(4)), (&five, 80, Some(4))]),
             "\x1b[?25lline 1\nline 2\n…\n\
-             \x1b[3A\r\x1b[Jline 1\nline 2\nline 3\n…\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\n…\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
+             \x1b[?25h"
+        );
+        assert_eq!(
+            written(true, &[(&five, 80, Some(3))]),
+            "\x1b[?25lline 1\n…\n\
+             \x1b[2A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
+             \x1b[?25h"
+        );
+        // A frame exactly as tall as the terminal doesn't fit: the cursor needs a row.
+        assert_eq!(
+            written(true, &[(&five, 80, Some(5))]),
+            "\x1b[?25lline 1\nline 2\nline 3\n…\n\
              \x1b[4A\r\x1b[Jline 1\nline 2\nline 3\nline 4\nline 5\n\
              \x1b[?25h"
         );
-        // A frame that fits isn't drawn again.
+        // A frame with a row to spare isn't cut, or drawn again.
         assert_eq!(
-            written(true, &[(&five, 80, Some(5))]),
+            written(true, &[(&five, 80, Some(6))]),
             "\x1b[?25lline 1\nline 2\nline 3\nline 4\nline 5\n\x1b[?25h"
         );
+        // Lines that wrap count as the rows they take.
+        let x = "x".repeat(15);
+        let wide = [Text::from(x.as_str()), Text::from("y"), Text::from("z")];
+        assert_eq!(
+            written(true, &[(&wide, 10, Some(4))]),
+            format!("\x1b[?25l{x}\n…\n\x1b[3A\r\x1b[J{x}\ny\nz\n\x1b[?25h")
+        );
+    }
+
+    /// BRD-11: on a terminal 8 rows high, a frame of 7 lines, 8 lines or 11 keeps its
+    /// first line on the screen, redraw after redraw, and nothing ever scrolls into
+    /// the scrollback.
+    #[test]
+    fn first_line_stays_on_screen() {
+        let height = 8;
+        for count in [height - 1, height, height + 3] {
+            let lines = board(count);
+            let mut terminal = Terminal::new(80, height);
+            let mut screen = Screen::new(Vec::new(), true);
+            for _ in 0..3 {
+                screen
+                    .frame(&lines, ColorMode::TrueColor, 80, Some(height))
+                    .unwrap();
+                terminal.write(&String::from_utf8(std::mem::take(&mut screen.out)).unwrap());
+                assert_eq!(terminal.row(0), "line 1", "{count} lines");
+                assert_eq!(terminal.scrollback, [""; 0], "{count} lines");
+            }
+            let last = if count < height {
+                format!("line {count}")
+            } else {
+                "…".to_owned()
+            };
+            assert_eq!(terminal.row(height - 2), last, "{count} lines");
+            assert_eq!(terminal.row(height - 1), "", "{count} lines");
+        }
     }
 
     /// BRD-11: when the output isn't a terminal, frames follow each other after a
@@ -709,6 +918,102 @@ mod tests {
         assert_eq!(out, b"\x1b[?25lline 1\n\x1b[?25h");
     }
 
+    /// BRD-11: after the terminal is resized, the next frame clears the screen and
+    /// starts at the top, rather than moving up the rows the last frame took at the
+    /// old size; the one after that moves up again.
+    #[test]
+    fn frames_after_a_resize() {
+        let (two, three) = (board(2), board(3));
+        assert_eq!(
+            written(
+                true,
+                &[
+                    (&two, 80, Some(24)),
+                    (&three, 60, Some(24)),
+                    (&two, 60, Some(24)),
+                    (&two, 60, Some(30)),
+                    (&two, 60, None),
+                    (&two, 60, None),
+                ]
+            ),
+            "\x1b[?25lline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\nline 3\n\
+             \x1b[3A\r\x1b[Jline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\n\
+             \x1b[H\x1b[2Jline 1\nline 2\n\
+             \x1b[2A\r\x1b[Jline 1\nline 2\n\
+             \x1b[?25h"
+        );
+    }
+
+    /// BRD-11: while the program is suspended, the cursor is shown; when it continues,
+    /// the screen is cleared and the frame on it drawn again, as cut to fit, with the
+    /// cursor hidden. The next frame moves up over it as usual.
+    #[test]
+    fn suspending() {
+        let five = board(5);
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.frame(&five, ColorMode::Off, 80, Some(4)).unwrap();
+        screen.out.clear();
+        screen.suspend().unwrap();
+        assert_eq!(screen.out, b"\x1b[?25h");
+        screen.out.clear();
+        screen.resume().unwrap();
+        let resumed = String::from_utf8(std::mem::take(&mut screen.out)).unwrap();
+        assert_eq!(resumed, "\x1b[?25l\x1b[H\x1b[2Jline 1\nline 2\n…\n");
+        screen.frame(&five, ColorMode::Off, 80, Some(4)).unwrap();
+        assert!(screen.out.starts_with(b"\x1b[3A\r\x1b[J"));
+        // On a model terminal, the frame is back at the top, whatever the shell wrote.
+        let mut terminal = Terminal::new(80, 4);
+        terminal.write("line 1\nline 2\n…\n^Z\n[1]+ Stopped\n$ fg\nsubway\n");
+        terminal.write(&resumed);
+        assert_eq!(terminal.row(0), "line 1");
+        assert_eq!(terminal.row(2), "…");
+        assert_eq!(terminal.row(3), "");
+    }
+
+    /// BRD-11: before the first frame, on output that isn't a terminal, or once
+    /// watching has ended, suspending and continuing write nothing.
+    #[test]
+    fn suspending_without_a_frame_on_a_terminal() {
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.suspend().unwrap();
+        screen.resume().unwrap();
+        assert_eq!(screen.out, b"");
+        let mut plain = Screen::new(Vec::new(), false);
+        plain.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        plain.out.clear();
+        plain.suspend().unwrap();
+        plain.resume().unwrap();
+        assert_eq!(plain.out, b"");
+        screen.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        screen.finish().unwrap();
+        screen.out.clear();
+        screen.suspend().unwrap();
+        screen.resume().unwrap();
+        assert_eq!(screen.out, b"");
+    }
+
+    /// BRD-11: once watching has ended, a frame drawn late, such as by the main loop
+    /// racing the Ctrl-C handler, writes nothing, on a terminal or not.
+    #[test]
+    fn no_frames_after_finishing() {
+        for in_place in [true, false] {
+            let mut screen = Screen::new(Vec::new(), in_place);
+            screen.frame(&board(2), ColorMode::Off, 80, None).unwrap();
+            screen.finish().unwrap();
+            let before = screen.out.clone();
+            screen.frame(&board(3), ColorMode::Off, 80, None).unwrap();
+            screen.finish().unwrap();
+            assert_eq!(screen.out, before, "in place: {in_place}");
+        }
+        // Even if watching ended before the first frame.
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.finish().unwrap();
+        screen.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        assert_eq!(screen.out, b"");
+    }
+
     /// BRD-11, OUT-2: frames keep their colors in a color mode, and the dim `…` of a
     /// cut frame follows it.
     #[test]
@@ -721,7 +1026,7 @@ mod tests {
             Text::from("y"),
         ];
         screen
-            .frame(&lines, ColorMode::TrueColor, 80, Some(2))
+            .frame(&lines, ColorMode::TrueColor, 80, Some(3))
             .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),

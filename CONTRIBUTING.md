@@ -88,6 +88,7 @@ as arguments, so most tests just call them with saved data.
 | Integration tests | `tests/*.rs`, running saved feeds through arrivals, alerts and rendering |
 | Snapshot tests | `tests/render.rs`, with [`insta`](https://insta.rs/) |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
+| Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
 
 ### Fixtures
 

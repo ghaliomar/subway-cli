@@ -337,8 +337,14 @@ do nothing, and an optimized build with it fails to compile (`compile_error!` in
   wrapping, truncation and trimming treat it as a unit.
 - **Watch mode** redraws in place with plain ANSI codes: it moves the cursor up over
   the last frame and clears to the end of the screen. It doesn't switch to the
-  alternate screen, so the last board stays visible after Ctrl-C. When stdout isn't a
-  terminal, each frame is printed in full after the last.
+  alternate screen, so the last board stays visible after Ctrl-C. A frame is cut to a
+  row less than the terminal has, since the cursor ends up on the row below it. After
+  a resize, or when continuing after Ctrl-Z, the rows on the screen aren't known, so
+  the next frame clears the screen and starts at the top. When stdout isn't a
+  terminal, or is a legacy Windows console that can't take ANSI codes, each frame is
+  printed in full after the last. On Windows consoles, boards are drawn a column
+  narrower than the console, which would otherwise wrap a full-width line onto a
+  second row.
 - **Errors** are `thiserror` enums in the library; each command error knows its
   message and exit code (`commands::error`). Feed failures are shown as short reasons
   such as `timed out` or `HTTP 503`, not error type names.

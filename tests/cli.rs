@@ -1039,7 +1039,7 @@ fn alerts_unavailable() {
 }
 
 /// `subway` running in watch mode, with its output read as it comes.
-#[cfg(all(unix, feature = "test-hooks"))]
+#[cfg(feature = "test-hooks")]
 struct Watching {
     /// The process.
     child: std::process::Child,
@@ -1049,7 +1049,7 @@ struct Watching {
     output: Vec<u8>,
 }
 
-#[cfg(all(unix, feature = "test-hooks"))]
+#[cfg(feature = "test-hooks")]
 impl Watching {
     /// Starts `subway` with `args` in `sandbox`, with stdout and stderr piped.
     fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
@@ -1096,14 +1096,29 @@ impl Watching {
     }
 
     /// Sends Ctrl-C (SIGINT), and returns the exit code, all of stdout, and stderr.
-    fn interrupt(mut self) -> (Option<i32>, String, String) {
-        use std::io::Read as _;
-
+    #[cfg(unix)]
+    fn interrupt(self) -> (Option<i32>, String, String) {
         let killed = std::process::Command::new("kill")
             .args(["-INT", &self.child.id().to_string()])
             .status()
             .unwrap();
         assert!(killed.success());
+        self.end()
+    }
+
+    /// Kills the process, which works the same everywhere, and returns all of stdout
+    /// and stderr.
+    fn kill(mut self) -> (String, String) {
+        self.child.kill().unwrap();
+        let (_, stdout, stderr) = self.end();
+        (stdout, stderr)
+    }
+
+    /// Waits for the process to end, and returns its exit code, all of stdout, and
+    /// stderr.
+    fn end(mut self) -> (Option<i32>, String, String) {
+        use std::io::Read as _;
+
         let status = self.child.wait().unwrap();
         self.output.extend(self.chunks.iter().flatten());
         let mut stderr = String::new();
@@ -1137,8 +1152,9 @@ fn watch_until_ctrl_c() {
 /// BRD-11, ARR-2: when no feed can be reached on a refresh, watch mode keeps going:
 /// the next board is drawn from the last feeds that loaded, with a warning that the
 /// feeds are being retried. The feeds fail here by being replaced with files that
-/// aren't feeds after the first board.
-#[cfg(all(unix, feature = "test-hooks"))]
+/// aren't feeds after the first board. It runs everywhere, Windows included: the
+/// process is killed once both boards are read, rather than interrupted.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn watch_survives_an_outage() {
     let fixtures = Fixtures::feeds();
@@ -1153,8 +1169,7 @@ fn watch_survives_an_outage() {
     }
     let warning = "⚠ Couldn't reach the MTA's realtime feeds; retrying every 10 s\n";
     watching.wait_for(0, warning);
-    let (code, output, stderr) = watching.interrupt();
-    assert_eq!(code, Some(0), "{stderr}");
+    let (output, stderr) = watching.kill();
     assert_eq!(stderr, "");
     assert_eq!(output, format!("{board}\n{board}{warning}"));
 }
