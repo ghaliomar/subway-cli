@@ -18,6 +18,10 @@ versions may change the command-line interface.
   `--no-alerts` leaves the alerts out. A favorite's name works in place of a
   station. If some of the MTA's feeds can't be loaded, the board says which and
   shows the rest.
+- `subway <station> --watch` keeps the board up to date, redrawing it every 30
+  seconds, or every `--interval` seconds, until Ctrl-C, which leaves the last
+  board on the screen. Service alerts are refreshed every few minutes. When the
+  output isn't a terminal, each new board is printed after the last.
 - `subway search <words>` lists the stations that match, with their stop IDs,
   lines and boroughs. Words can be abbreviated or a little misspelled.
 - `subway fav add <name> <station> [-l lines] [-d direction]` saves a station

@@ -21,6 +21,8 @@ pub struct Sink<'a> {
     mode: ColorMode,
     /// How many columns to lay text out for.
     width: usize,
+    /// The process's stream that `writer` writes to, if it's one.
+    stream: Option<Stream>,
 }
 
 impl<'a> Sink<'a> {
@@ -31,7 +33,17 @@ impl<'a> Sink<'a> {
             writer: Box::new(writer),
             mode,
             width,
+            stream: None,
         }
+    }
+
+    /// The process's stream this sink writes to, or `None` if it writes elsewhere,
+    /// such as to a buffer in a test. Watch mode asks it whether it's a terminal it
+    /// can redraw, and for the terminal's size before each frame, since it may have
+    /// been resized.
+    #[must_use]
+    pub fn stream(&self) -> Option<Stream> {
+        self.stream
     }
 
     /// How this stream shows colors: pass it to anything that renders text itself.
@@ -101,7 +113,10 @@ impl Output<'static> {
                 Stream::Stdout => Box::new(term::stdout(mode)),
                 Stream::Stderr => Box::new(term::stderr(mode)),
             };
-            Sink::new(writer, mode, stream.width())
+            Sink {
+                stream: Some(stream),
+                ..Sink::new(writer, mode, stream.width())
+            }
         };
         Output {
             stdout: sink(Stream::Stdout),

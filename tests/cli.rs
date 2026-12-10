@@ -69,12 +69,12 @@ impl Sandbox {
     /// Runs `subway` with `args`, using this sandbox's config directory, feeds and
     /// alerts, without colors, at 80 columns.
     fn run(&self, args: &[&str]) -> Assert {
-        self.command(args).assert()
+        Command::from_std(self.command(args)).assert()
     }
 
     /// The command [`run`](Sandbox::run) runs.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_subway"));
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_subway"));
         command
             .args(args)
             .env("XDG_CONFIG_HOME", self.dir.path())
@@ -748,8 +748,8 @@ fn feed_failure() {
     );
 }
 
-/// ARR-2, OUT-5: when no feed loads, there's no board: a message on stderr, and exit
-/// 1.
+/// ARR-2, BRD-11, OUT-5: when no feed loads, there's no board: a message on stderr,
+/// and exit 1. Watch mode stops the same way, as in the Python version.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn every_feed_fails() {
@@ -757,12 +757,66 @@ fn every_feed_fails() {
     for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
         fixtures.write(name, "not a feed");
     }
-    fixtures
-        .sandbox()
-        .run(&["union sq"])
-        .code(1)
-        .stdout("")
-        .stderr("Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n");
+    let sandbox = fixtures.sandbox();
+    for args in [&["union sq"][..], &["union sq", "--watch"]] {
+        sandbox.run(args).code(1).stdout("").stderr(
+            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n",
+        );
+    }
+}
+
+/// BRD-11, OUT-5: watch mode draws the board until Ctrl-C, then exits 0 without a
+/// message. Output that isn't a terminal gets each board in full, with no control
+/// codes; within the 10-second interval, there's just the first.
+#[cfg(all(unix, feature = "test-hooks"))]
+#[test]
+fn watch_until_ctrl_c() {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let sandbox = Sandbox::new();
+    let once = sandbox.run(&["bedford av"]).success();
+    let board = text(&once.get_output().stdout);
+    let mut child = sandbox
+        .command(&["bedford av", "--watch", "--interval", "10"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Read the output as it comes, until the first board is all there.
+    let mut stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = stdout.read(&mut buffer) {
+            if sender.send(buffer[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while output.len() < board.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        output.extend(receiver.recv_timeout(left).expect("the first board"));
+    }
+
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    output.extend(receiver.iter().flatten());
+    let mut stderr = String::new();
+    child.stderr.unwrap().read_to_string(&mut stderr).unwrap();
+
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(text(&output), board);
 }
 
 /// CLI-7: `completions` prints a script for each shell it knows.

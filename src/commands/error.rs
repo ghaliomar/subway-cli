@@ -62,6 +62,9 @@ pub enum CliError {
     FeedsUnavailable,
     /// Writing the output failed.
     Output(io::Error),
+    /// Watch mode couldn't arrange to catch Ctrl-C, so it couldn't end cleanly
+    /// (BRD-11). It doesn't start.
+    Interrupt(ctrlc::Error),
     /// The command isn't written yet. Its arguments are checked, and its station
     /// resolved, so the errors for those already work.
     // TODO(M6 part 2): remove once `show` and `alerts` are done.
@@ -87,6 +90,7 @@ impl CliError {
             | CliError::Config(_)
             | CliError::FeedsUnavailable
             | CliError::Output(_)
+            | CliError::Interrupt(_)
             | CliError::NotImplemented { .. } => EXIT_FAILURE,
         }
     }
@@ -144,6 +148,9 @@ impl CliError {
             )],
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Vec::new(),
             CliError::Output(error) => vec![Text::from(format!("Couldn't write output: {error}"))],
+            CliError::Interrupt(error) => vec![Text::from(format!(
+                "Couldn't start watching: Ctrl-C can't be caught ({error})."
+            ))],
             CliError::NotImplemented { command } => vec![Text::from(format!(
                 "`subway {command}` isn't implemented yet."
             ))],
@@ -308,6 +315,18 @@ mod tests {
         assert_eq!(
             reported(&error),
             "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n"
+        );
+    }
+
+    /// BRD-11, OUT-5: watch mode that can't catch Ctrl-C doesn't start, and exits 1.
+    #[test]
+    fn interrupt() {
+        let error = CliError::Interrupt(ctrlc::Error::MultipleHandlers);
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
+        assert!(
+            reported(&error).starts_with("Couldn't start watching: Ctrl-C can't be caught ("),
+            "{}",
+            reported(&error)
         );
     }
 
