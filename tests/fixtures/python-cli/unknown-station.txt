@@ -1,0 +1,5 @@
+$ subway xyzzy
+exit: 1
+--- stdout ---
+--- stderr ---
+No station matches xyzzy. Try a stop ID, or `subway search <words>`.

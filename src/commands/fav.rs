@@ -1,0 +1,264 @@
+//! `subway fav`: saving, removing and listing favorite stations (CLI-16 to CLI-18).
+//!
+//! A favorite is a short name for a station, optionally with some lines and one
+//! direction; see [`config`] for the file they're kept in.
+
+use super::table::{Table, badges};
+use super::target::resolve_station;
+use super::{CliError, Output};
+use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
+use crate::config::{self, Favorite};
+use crate::direction::Direction;
+use crate::render::{Style, Text};
+use crate::stations::{self, Complex};
+
+/// Runs a `fav` subcommand.
+///
+/// # Errors
+///
+/// The subcommand's errors.
+pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
+    match command {
+        FavCommand::Add(args) => add(args, output),
+        FavCommand::Rm(args) => remove(args, output),
+        FavCommand::List => list(output),
+    }
+}
+
+/// Lists the favorites (CLI-18), sorted by name, as a table of name, station, lines
+/// and direction, followed by the config file's path. With no favorites, says how to
+/// add one.
+///
+/// # Errors
+///
+/// [`CliError::Config`] if the config file can't be found or read, and
+/// [`CliError::Output`].
+pub fn list(output: &mut Output) -> Result<(), CliError> {
+    let path = config::config_path()?;
+    let favorites = config::load_favorites(&path)?;
+    if favorites.is_empty() {
+        let mut hint = Text::from("No favorites yet. Add one with ");
+        hint.push("subway fav add home bedford av", Style::new().bold())
+            .push(".", Style::new());
+        output.stdout.wrapped(&hint)?;
+        return Ok(());
+    }
+    let mut table = Table::new(["Name", "Station", "Lines", "Direction"]);
+    for (name, favorite) in &favorites {
+        let station = if favorite.name.is_empty() {
+            &favorite.station
+        } else {
+            &favorite.name
+        };
+        let lines = if favorite.lines.is_empty() {
+            Text::from("all")
+        } else {
+            badges(&favorite.lines)
+        };
+        // A favorite written by hand may name its station rather than give a stop
+        // ID; its signs aren't looked up, as in the Python version.
+        let direction = favorite.direction.map_or_else(
+            || "both".to_owned(),
+            |direction| {
+                let station = stations::complex_for_stop(&favorite.station);
+                direction_label(station, direction, &favorite.lines)
+            },
+        );
+        table.push(vec![
+            Text::from(name.as_str()),
+            Text::from(station.as_str()),
+            lines,
+            Text::from(direction),
+        ]);
+    }
+    for line in table.lines() {
+        output.stdout.line(&line)?;
+    }
+    let path = Text::styled(path.display().to_string(), Style::new().dimmed());
+    output.stdout.line(&path)?;
+    Ok(())
+}
+
+/// Removes a favorite, named in any case (CLI-17), and says so.
+///
+/// # Errors
+///
+/// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
+/// config file can't be read or written, and [`CliError::Output`].
+pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
+    let key = args.name.to_lowercase();
+    let path = config::config_path()?;
+    let mut favorites = config::load_favorites(&path)?;
+    if favorites.remove(&key).is_none() {
+        return Err(CliError::NoFavorite {
+            name: args.name.clone(),
+        });
+    }
+    config::save_favorites(&path, &favorites)?;
+    let mut removed = Text::from("Removed ");
+    removed
+        .push(key, Style::new().bold())
+        .push(".", Style::new());
+    output.stdout.wrapped(&removed)?;
+    Ok(())
+}
+
+/// Saves a favorite (CLI-16), replacing any of the same name, and says so.
+///
+/// The name is lowercased, and can't be a [reserved name](config::RESERVED_NAMES).
+/// The station is resolved as a station only, never as another favorite. Lines that
+/// don't normally stop there are saved anyway, after a note on stderr, since trains
+/// are sometimes rerouted. The favorite keeps the station's first stop ID, which
+/// names it exactly, and its name, for people reading the config file.
+///
+/// # Errors
+///
+/// [`CliError::ReservedName`], [`resolve_station`]'s errors, [`CliError::Config`] if
+/// the config file can't be read or written, and [`CliError::Output`].
+pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
+    let key = args.name.to_lowercase();
+    if config::is_reserved(&key) {
+        return Err(CliError::ReservedName {
+            name: args.name.clone(),
+        });
+    }
+    let station = resolve_station(&args.query())?;
+    let lines = args.filters.lines();
+    let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
+
+    let elsewhere: Vec<&str> = lines
+        .iter()
+        .filter(|line| !station.routes.contains(line))
+        .map(String::as_str)
+        .collect();
+    if !elsewhere.is_empty() {
+        let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
+        note.push(
+            format!(
+                " {} doesn't normally stop at {} ({}). Saving anyway.",
+                elsewhere.join(", "),
+                station.name,
+                station.routes.join(" ")
+            ),
+            Style::new(),
+        );
+        output.stderr.wrapped(&note)?;
+    }
+
+    let path = config::config_path()?;
+    let mut favorites = config::load_favorites(&path)?;
+    favorites.insert(
+        key.clone(),
+        Favorite {
+            station: station.first_stop_id().to_owned(),
+            name: station.name.clone(),
+            lines: lines.clone(),
+            direction,
+        },
+    );
+    config::save_favorites(&path, &favorites)?;
+
+    let mut saved = Text::from("Saved ");
+    saved.push(key, Style::new().bold());
+    saved.push(format!(" → {}", station.name), Style::new());
+    if !lines.is_empty() {
+        saved.push(format!(" ({})", lines.join(" ")), Style::new());
+    }
+    if let Some(direction) = direction {
+        saved.push(
+            format!(" {}", direction_label(Some(station), direction, &lines)),
+            Style::new(),
+        );
+    }
+    saved.push("  ", Style::new());
+    saved.push(path.display().to_string(), Style::new().dimmed());
+    // Not wrapped, so the path can be copied whole.
+    output.stdout.line(&saved)?;
+    Ok(())
+}
+
+/// The color of the "Note:" before a warning.
+const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
+
+/// A direction as the board heads it: the arrow, then the platform signs' text for
+/// that direction (STN-9), such as `↓ Downtown & Brooklyn · Brooklyn`.
+///
+/// Only platforms that serve one of `lines` count, unless `lines` is empty. Each sign
+/// text is shown once. If there's none, or `station` isn't known (a favorite whose
+/// saved station is a name rather than a stop ID), the direction is called
+/// `Northbound` or `Southbound`, as on the board.
+fn direction_label(station: Option<&Complex>, direction: Direction, lines: &[String]) -> String {
+    let platforms = station.map_or(&[][..], |station| &station.platforms);
+    let mut labels: Vec<&str> = Vec::new();
+    for platform in platforms {
+        let serves = lines.is_empty() || platform.routes.iter().any(|r| lines.contains(r));
+        let label = platform.label(direction);
+        if serves && !label.is_empty() && !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    let (arrow, fallback) = match direction {
+        Direction::North => ("↑", "Northbound"),
+        Direction::South => ("↓", "Southbound"),
+    };
+    if labels.is_empty() {
+        format!("{arrow} {fallback}")
+    } else {
+        format!("{arrow} {}", labels.join(" · "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stations::complex_for_stop;
+
+    /// Lines as `-l` gives them.
+    fn lines(routes: &[&str]) -> Vec<String> {
+        routes.iter().map(|&route| route.to_owned()).collect()
+    }
+
+    /// CLI-16, BRD-3: the label is every sign text for the direction, once each.
+    #[test]
+    fn labels_of_all_platforms() {
+        let union_sq = complex_for_stop("635");
+        assert_eq!(
+            direction_label(union_sq, Direction::North, &[]),
+            "↑ Uptown & Queens · 8 Av · Uptown & The Bronx"
+        );
+        assert_eq!(
+            direction_label(union_sq, Direction::South, &[]),
+            "↓ Downtown & Brooklyn · Brooklyn"
+        );
+    }
+
+    /// CLI-16, BRD-3: with lines, only platforms that serve one of them count.
+    #[test]
+    fn labels_of_the_lines() {
+        let union_sq = complex_for_stop("635");
+        assert_eq!(
+            direction_label(union_sq, Direction::South, &lines(&["L"])),
+            "↓ Brooklyn"
+        );
+        assert_eq!(
+            direction_label(union_sq, Direction::North, &lines(&["L", "6"])),
+            "↑ 8 Av · Uptown & The Bronx"
+        );
+    }
+
+    /// CLI-16, BRD-3: without any sign text, the direction is named.
+    #[test]
+    fn fallback_labels() {
+        let union_sq = complex_for_stop("635");
+        assert_eq!(
+            direction_label(union_sq, Direction::South, &lines(&["7"])),
+            "↓ Southbound"
+        );
+        assert_eq!(direction_label(None, Direction::North, &[]), "↑ Northbound");
+        // South Ferry's 1 platform has no sign for the onward direction.
+        assert_eq!(
+            direction_label(complex_for_stop("142"), Direction::South, &lines(&["1"])),
+            "↓ Southbound"
+        );
+    }
+}

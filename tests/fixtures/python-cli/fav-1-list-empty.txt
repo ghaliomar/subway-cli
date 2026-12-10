@@ -1,0 +1,5 @@
+$ subway fav list
+exit: 0
+--- stdout ---
+No favorites yet. Add one with subway fav add home bedford av.
+--- stderr ---

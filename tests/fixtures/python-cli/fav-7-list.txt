@@ -1,0 +1,7 @@
+$ subway fav list
+exit: 0
+--- stdout ---
+Name  Station     Lines  Direction  
+home  Bedford Av  all    ↑ Manhattan
+cfg/subway/config.toml
+--- stderr ---

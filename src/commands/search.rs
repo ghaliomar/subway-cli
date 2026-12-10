@@ -1,0 +1,38 @@
+//! `subway search`: stations matching some words, with their stop IDs (CLI-15).
+
+use super::table::{Table, badges};
+use super::{CliError, Output};
+use crate::cli::SearchArgs;
+use crate::render::{Style, Text};
+use crate::stations;
+
+/// Lists the stations that match `args`' words, best first, as a table of stop ID,
+/// name, lines and borough (CLI-15).
+///
+/// The stop ID is the station's first platform's, which names the whole station in
+/// any command.
+///
+/// # Errors
+///
+/// [`CliError::NoSearchResults`] if nothing matches, and [`CliError::Output`] if the
+/// table can't be written.
+pub fn run(args: &SearchArgs, output: &mut Output) -> Result<(), CliError> {
+    let results = stations::search(&args.query());
+    if results.is_empty() {
+        return Err(CliError::NoSearchResults);
+    }
+    let mut table = Table::new(["Stop ID", "Station", "Lines", "Borough"]);
+    for found in results {
+        let station = found.complex;
+        table.push(vec![
+            Text::from(station.first_stop_id()),
+            Text::from(station.name.as_str()),
+            badges(&station.routes),
+            Text::styled(station.borough.as_str(), Style::new().dimmed()),
+        ]);
+    }
+    for line in table.lines() {
+        output.stdout.line(&line)?;
+    }
+    Ok(())
+}
