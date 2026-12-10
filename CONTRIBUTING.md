@@ -287,20 +287,29 @@ a version tag does. The steps:
    CI, and builds the archives and installers for every platform.
 4. The maintainer approves the `release` environment, and the workflow creates the
    GitHub Release, with build provenance attestations for its files. Then, after a
-   second approval for the job that holds the tokens, it updates the Homebrew tap and
-   publishes the crate to crates.io.
+   second approval for the job that holds the Homebrew tap's token, it updates the tap
+   and publishes the crate to crates.io.
+
+No crates.io token is stored anywhere: the crate uses crates.io's
+[trusted publishing](https://crates.io/docs/trusted-publishing), which trusts
+`release.yml` run in the `release` environment. The publishing job exchanges a
+GitHub OIDC token for a crates.io token that expires within 30 minutes and is revoked
+when the job ends. Renaming `release.yml` or the environment means updating the
+crate's trusted publisher on crates.io first.
 
 A tag with a pre-release part, such as `v0.1.0-rc.1`, makes a GitHub pre-release.
 Homebrew and crates.io only get full releases, so after the second approval the
-publishing job only rehearses: it checks the tokens, proves the tap token can push
-with a dry run, and pushes and publishes nothing. A release candidate's pull request
-sets `version` in Cargo.toml to the pre-release (`0.1.0-rc.1`); nothing else needs to
-change for it.
+publishing job only rehearses: it checks the tap token is set and proves it can push
+with a dry run, gets a crates.io token through trusted publishing, and pushes and
+publishes nothing. So a pre-release tests both credentials before a release needs them.
+A release candidate's pull request sets `version` in Cargo.toml to the pre-release
+(`0.1.0-rc.1`); nothing else needs to change for it.
 
 If publishing fails after the GitHub Release exists, don't tag again. Re-running a
 failed job uses the workflow files of the tagged commit, not those on `main`. So a
-problem outside the workflow, such as an expired token or a network failure, is fixed
-by fixing it and re-running the job; a fix to the workflow itself needs a new version.
+problem outside the workflow, such as an expired tap token, crates.io's trusted
+publisher settings or a network failure, is fixed by fixing it and re-running the job;
+a fix to the workflow itself needs a new version.
 
 Pull requests run the release workflow's builds too, without publishing anything, so a
 change that breaks a release build shows up before a tag does.

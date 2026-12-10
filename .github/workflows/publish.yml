@@ -8,21 +8,29 @@
 # publishes nothing: Homebrew has only one version of a formula, so `brew
 # install` must only ever get real releases, and crates.io versions are
 # permanent. The rehearsal goes through the same approval and gets the same
-# tokens, checks they're set, proves the tap token can push (`git push
-# --dry-run`), patches the formula and reads crates.io's index. So a
-# pre-release tests the token handoff before the real release does. The tap
-# push and `cargo publish` have explicit conditions, and a last step checks
-# that a rehearsal pushed and published nothing.
+# credentials: it checks the tap token is set, proves it can push (`git push
+# --dry-run`), patches the formula, reads crates.io's index and gets a crates.io
+# token. So a pre-release tests both credentials before the real release does.
+# The tap push and `cargo publish` have explicit conditions, and a last step
+# checks that a rehearsal pushed and published nothing.
 #
-# The two tokens are secrets of the `release` environment, which needs the
-# maintainer's approval. Each is passed only to the steps that use it.
+# The tap token is a secret of the `release` environment, which needs the
+# maintainer's approval. It's passed only to the steps that use it.
+#
+# crates.io has no stored token: it uses trusted publishing. Its settings for
+# the crate trust the release workflow, release.yml (the caller, not this file),
+# run in the `release` environment. The job gets an OIDC token from GitHub that
+# says so (hence id-token: write), and crates-io-auth-action exchanges it for a
+# crates.io token that expires within 30 minutes. Only `cargo publish` gets it,
+# and the action revokes it when the job ends.
 #
 # If the job fails after the GitHub Release exists, don't re-tag. Re-running a
 # failed job runs the tagged commit's workflow files, not main's. So a problem
-# outside the workflow (an expired token, a network failure) is fixed by fixing
-# it and re-running this job, but a fix to the workflow itself needs a new
-# version. Re-runs are safe: an unchanged formula isn't pushed again, and a
-# version already on crates.io is left alone.
+# outside the workflow (an expired tap token, crates.io's trusted publishing
+# settings, a network failure) is fixed by fixing it and re-running this job,
+# but a fix to the workflow itself needs a new version. Re-runs are safe: an
+# unchanged formula isn't pushed again, and a version already on crates.io is
+# left alone.
 name: Publish
 
 on:
@@ -32,12 +40,10 @@ on:
       plan:
         required: true
         type: string
-    # Secrets of the release environment, passed by name by release.yml. A run
-    # that doesn't pass them fails before it starts.
+    # The tap token, a secret of the release environment, passed by name by
+    # release.yml. A run that doesn't pass it fails before it starts.
     secrets:
       HOMEBREW_TAP_TOKEN:
-        required: true
-      CARGO_REGISTRY_TOKEN:
         required: true
 
 permissions:
@@ -51,6 +57,7 @@ jobs:
     environment: release
     permissions:
       contents: read # to check out the repository and read the release
+      id-token: write # to get an OIDC token for crates.io's trusted publishing
     env:
       TAG: ${{ fromJson(inputs.plan).announcement_tag }}
     steps:
@@ -76,19 +83,14 @@ jobs:
 
       # A secret that isn't set reaches the job as an empty string. Find out now,
       # before anything is published, rather than halfway through.
-      - name: Check that both tokens are set
+      - name: Check that the tap token is set
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          missing=0
-          for name in HOMEBREW_TAP_TOKEN CARGO_REGISTRY_TOKEN; do
-            if [ -z "${!name}" ]; then
-              echo "::error::$name isn't set in the release environment"
-              missing=1
-            fi
-          done
-          exit "$missing"
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN isn't set in the release environment"
+            exit 1
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,6 +214,16 @@ jobs:
           fi
           echo "published=$published" >> "$GITHUB_OUTPUT"
 
+      # Trusted publishing: exchanges the job's OIDC token for a crates.io
+      # token, which only the next step gets. Runs in both modes, so a
+      # rehearsal proves that crates.io accepts this release before a real one
+      # depends on it; the rehearsal then skips `cargo publish`. Skipped when
+      # crates.io already has this version (a re-run), since no token is needed.
+      - name: Get a crates.io token through trusted publishing
+        id: auth
+        if: steps.crates-io.outputs.published == 'false'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       # --no-verify: verifying would build the packaged crate here, running every
       # dependency's build script while CARGO_REGISTRY_TOKEN is in the
       # environment. This run's CI already built the packaged crate on its own
@@ -222,7 +234,7 @@ jobs:
         if: steps.mode.outputs.publish == 'true' && steps.crates-io.outputs.published == 'false'
         working-directory: subway-cli
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           # The step's condition already excludes pre-releases; check again.
           case "$TAG" in *-*) echo "::error::refusing to publish a pre-release"; exit 1 ;; esac
@@ -253,6 +265,6 @@ jobs:
             failed=1
           fi
           if [ "$failed" = 0 ]; then
-            echo "Rehearsal complete: nothing was pushed or published."
+            echo "Rehearsal complete: crates.io issued a token, and nothing was pushed or published."
           fi
           exit "$failed"

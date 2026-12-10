@@ -19,7 +19,8 @@
 # edit is marked "Hand edit" where it is, and listed here:
 #
 # - Permissions: none for the workflow, instead of contents: write, and each
-#   job asks for what it needs (only host, which creates the release, writes).
+#   job asks for what it needs (only host, which creates the release, writes
+#   to the repository).
 # - host, which publishes the GitHub Release, runs only if every job before it
 #   succeeded, the approval included. dist's condition let it run when they
 #   were skipped, as they are when CI or the tag check fails.
@@ -28,8 +29,11 @@
 #   tools, which ran commands taken from the plan, are written out instead.
 # - No container support in the build jobs: dist runs these targets on GitHub's
 #   own runners, so its container line and container-only step were unused.
-# - Secrets: the publish job gets the two tokens it uses, by name, and the
-#   other custom jobs none, instead of `secrets: inherit` for all of them.
+# - Secrets: the publish job gets the one it uses, the tap token, by name, and
+#   the other custom jobs none, instead of `secrets: inherit` for all of them.
+# - The publish job may also get an OIDC token (id-token: write), which
+#   publish.yml exchanges for a crates.io token (trusted publishing);
+#   dist-workspace.toml gives it only contents: read.
 # - The publish job runs for pre-releases too, as a rehearsal that publishes
 #   nothing (publish.yml), instead of being skipped.
 # - A version comment after each action's pinned SHA (dist writes the SHA from
@@ -400,21 +404,27 @@ jobs:
       - plan
       - host
     # Hand edit: pre-releases run this job too (dist skipped it for them), as a
-    # rehearsal that publishes nothing, so a pre-release tests the approval and
-    # the token handoff. publish.yml decides between publishing and rehearsing.
-    # With no condition here, it runs only if plan and host succeeded.
+    # rehearsal that publishes nothing, so a pre-release tests the approval, the
+    # tap token and crates.io's trusted publishing. publish.yml decides between
+    # publishing and rehearsing. With no condition here, it runs only if plan
+    # and host succeeded.
     uses: $/.github/workflows/publish.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
-    # Hand edit: only the two tokens publish.yml uses (dist had `secrets:
-    # inherit`). They exist only in the release environment, where publish.yml's
-    # job runs; a called workflow still needs its caller to pass them.
+    # Hand edit: only the secret publish.yml uses, the tap token (dist had
+    # `secrets: inherit`). It exists only in the release environment, where
+    # publish.yml's job runs; a called workflow still needs its caller to pass
+    # it. crates.io needs no secret: publish.yml uses trusted publishing.
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     # publish jobs get escalated permissions
+    # Hand edit: id-token: write too, for crates.io's trusted publishing; a
+    # called workflow gets no more than its caller grants. crates.io trusts this
+    # file, release.yml, because the OIDC token names the caller, not
+    # publish.yml.
     permissions:
       "contents": "read"
+      "id-token": "write" # to get an OIDC token for crates.io (publish.yml)
 
   announce:
     needs:
