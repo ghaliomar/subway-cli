@@ -209,6 +209,12 @@ pub fn fetch_all() -> FeedSet {
 /// rustls with the aws-lc-rs crypto provider and the operating system's certificate
 /// verifier, and [`TIMEOUT`] per request.
 pub(crate) fn agent() -> ureq::Agent {
+    agent_config(TIMEOUT).build().new_agent()
+}
+
+/// The configuration of [`agent`], with `timeout` per request. The tests build their
+/// client from it too, so they exercise the same settings.
+fn agent_config(timeout: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -216,10 +222,8 @@ pub(crate) fn agent() -> ureq::Agent {
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .user_agent(concat!("subway-cli/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .new_agent()
 }
 
 /// Downloads one response's bytes, with failures as short reasons (OUT-6).
@@ -393,5 +397,125 @@ mod tests {
     #[test]
     fn this_system_has_certificates() {
         assert!(!system_has_no_certificates());
+    }
+
+    /// The HTTP client, talking to a local server ([`serve`](http::serve)).
+    mod http {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::time::Instant;
+
+        use super::*;
+
+        /// How long a test request may take. Long enough for a slow CI machine, short
+        /// enough that a test that goes wrong fails rather than hangs.
+        const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+        /// A client configured as [`agent`] is, with two differences the local server
+        /// needs: `timeout` instead of [`TIMEOUT`], and no proxy, even if the
+        /// environment names one.
+        fn test_agent(timeout: Duration) -> ureq::Agent {
+            agent_config(timeout).proxy(None).build().new_agent()
+        }
+
+        /// Starts a server on a free local port that hands each connection to
+        /// `handle`, one at a time, and returns its address. The server runs until
+        /// the tests end.
+        pub(super) fn serve(handle: impl Fn(TcpStream) + Send + 'static) -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    handle(stream);
+                }
+            });
+            address
+        }
+
+        /// Reads an HTTP request's head from `stream` and returns its path.
+        fn read_request(stream: &TcpStream) -> String {
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            first.split(' ').nth(1).unwrap_or_default().to_owned()
+        }
+
+        /// The head of a response with `status` (such as `200 OK`) and `headers`
+        /// (each ending in CRLF), which closes the connection afterwards.
+        fn head(status: &str, headers: &str) -> String {
+            format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n")
+        }
+
+        /// A server that answers every request with `status` and `body`.
+        fn serve_body(status: &'static str, body: Vec<u8>) -> SocketAddr {
+            serve(move |mut stream| {
+                read_request(&stream);
+                let head = head(status, &format!("Content-Length: {}\r\n", body.len()));
+                // The client may hang up early; that's its business.
+                let _ = stream
+                    .write_all(head.as_bytes())
+                    .and_then(|()| stream.write_all(&body));
+            })
+        }
+
+        /// `len` bytes that aren't all the same.
+        fn bytes(len: usize) -> Vec<u8> {
+            (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
+        }
+
+        /// Fetches `path` from the server at `address` over plain HTTP.
+        fn get(address: SocketAddr, path: &str) -> Result<Vec<u8>, FetchError> {
+            fetch_bytes(
+                &test_agent(TEST_TIMEOUT),
+                &format!("http://{address}{path}"),
+            )
+        }
+
+        /// A successful response's body arrives whole.
+        #[test]
+        fn body() {
+            let body = bytes(2 * 1024 * 1024);
+            let address = serve_body("200 OK", body.clone());
+            assert!(get(address, "/feed").unwrap() == body);
+        }
+
+        /// ARR-2, OUT-6: an error status is its reason.
+        #[test]
+        fn error_status() {
+            let address = serve_body("503 Service Unavailable", Vec::new());
+            assert_eq!(get(address, "/feed"), Err(FetchError::Http(503)));
+        }
+
+        /// OUT-6: a server that isn't there is no connection.
+        #[test]
+        fn closed_port() {
+            let address = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            // The listener is dropped already, so nothing listens there now.
+            assert_eq!(get(address, "/feed"), Err(FetchError::NoConnection));
+        }
+
+        /// ARR-1, OUT-6: a server that never answers is cut off by the timeout.
+        #[test]
+        fn timeout() {
+            let address = serve(|stream| {
+                read_request(&stream);
+                // Keep the connection open, saying nothing, until long after the
+                // client gives up.
+                std::thread::sleep(TEST_TIMEOUT);
+                drop(stream);
+            });
+            let agent = test_agent(Duration::from_millis(300));
+            let started = Instant::now();
+            let result = fetch_bytes(&agent, &format!("http://{address}/feed"));
+            assert_eq!(result, Err(FetchError::TimedOut));
+            assert!(started.elapsed() < TEST_TIMEOUT, "{:?}", started.elapsed());
+        }
     }
 }
