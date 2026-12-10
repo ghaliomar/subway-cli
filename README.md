@@ -6,6 +6,10 @@ a station and it shows the next trains in each direction, under the station's ow
 platform signs, followed by the service alerts that affect them. It runs on macOS,
 Linux and Windows.
 
+<p align="center">
+  <img src="demo/demo.gif" width="800" alt="subway showing the next trains at 14 St-Union Sq, the six stations called 86 St, a favorite with only the 4, 5 and 6 trains, and the service alerts across the system">
+</p>
+
 ```
 $ subway union sq
 14 St-Union Sq                                                  updated 11:23:55
