@@ -3,6 +3,9 @@
 //! This library exists to support the `subway` binary and its tests. It is not a
 //! stable API: anything here may change in any release. If you want to build on MTA
 //! data from Rust, depend on a GTFS-realtime crate directly instead.
+//!
+//! For how the modules fit together, and the subway terms they use, see
+//! [ARCHITECTURE.md](https://github.com/ghaliomar/subway-cli/blob/main/ARCHITECTURE.md).
 
 // The `test-hooks` feature lets environment variables replace the MTA's feeds and the
 // clock, for the binary's own tests (`commands::source`). A release binary must never

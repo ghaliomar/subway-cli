@@ -709,7 +709,8 @@ fn alert_filtered_by_lines() {
 
 /// ALR-8, BRD-7: when the alerts can't be loaded, the board still shows the trains,
 /// and says why the alerts are missing. Ported from `test_alerts_down_still_shows_board`;
-/// the alerts fail through a missing `alerts.json`, and the reason is OUT-6's.
+/// the alerts fail through a missing `alerts.json`, so the reason shown is `no
+/// connection` (OUT-6).
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alerts_down_still_shows_board() {

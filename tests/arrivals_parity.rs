@@ -8,8 +8,8 @@
 //!
 //! Headsigns are compared against what the bundled tables give (ARR-5), which the
 //! generating script computed independently. They may differ from the Python version's,
-//! which used tables from 2021; the script lists any such rows. The script is kept
-//! outside this repository, with the private notes for the port.
+//! which used tables from 2021. The fixture was recorded from the earlier Python
+//! implementation, and the maintainer refreshes it; don't edit it by hand.
 
 use jiff::{SignedDuration, Timestamp};
 use subway::arrivals::{Arrival, Filter, upcoming};

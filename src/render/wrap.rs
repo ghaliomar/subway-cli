@@ -238,8 +238,8 @@ impl Lines {
 }
 
 /// Puts `prefix` before the first line and indents the others to match: a hanging
-/// indent, as in ALR-LINE's `⚠ Delays    ` before an alert. Trailing whitespace is
-/// trimmed from each line.
+/// indent, as for the mark and label (`⚠ Delays    `) that start an alert line
+/// (ALR-LINE). Trailing whitespace is trimmed from each line.
 ///
 /// ```
 /// use subway::render::{hang, wrap, Text};

@@ -18,8 +18,8 @@
 //! Its destinations came from the bundled tables in `data/`, since its own date from
 //! 2021. Those runs here need the `test-hooks` feature, for the same saved data and
 //! clock, and their layout must match too: line for line, ignoring only the trailing
-//! spaces Rich left on some lines. The script that recorded them is kept outside this
-//! repository, with the private notes for the port.
+//! spaces Rich left on some lines. The fixtures were recorded from the earlier Python
+//! implementation, and the maintainer refreshes them; don't edit them by hand.
 
 use std::path::{Path, PathBuf};
 
@@ -153,7 +153,7 @@ fn check(names: &[&'static str]) {
     }
 }
 
-/// CLI-15: search results and their absence. STN-7 orders them.
+/// CLI-15, STN-7: search results, best match first, and their absence.
 #[test]
 fn search() {
     check(&["search-86-st", "search-bedford", "search-zzzz"]);

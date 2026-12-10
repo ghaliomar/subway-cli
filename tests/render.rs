@@ -8,8 +8,8 @@
 //! same scenarios at 80 and 120 columns, for comparison. The Rust layout is meant to
 //! be faithful to it, not identical; when these tests were added, the only difference
 //! was the trailing spaces that Rich, which drew the Python version's output, left on
-//! some lines. The script that wrote those files is kept outside this repository, with
-//! the private notes for the port.
+//! some lines. Those files were recorded from the earlier Python implementation, and the
+//! maintainer refreshes them; don't edit them by hand.
 //!
 //! The clock is frozen at the newest feed header, as for the arrivals tests, and the
 //! scenarios are what the CLI would draw for the command lines they're named after.
