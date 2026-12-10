@@ -164,7 +164,8 @@ that's how riders use the words.
 
 The sign text comes from a hand-maintained table, `data/direction-labels.tsv`, rather
 than from the MTA's station data, whose labels are mostly generic ("Uptown",
-"Outbound").
+"Outbound"). The rest of `data/stations.csv` comes from the MTA's Subway Stations
+dataset on data.ny.gov; `cargo xtask refresh-data` merges the two.
 
 ### Why all eight feeds are fetched
 

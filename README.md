@@ -295,8 +295,9 @@ formula. From a clone of this repository, you can build it with
 - **Service alerts:** the MTA's subway alerts feed.
 - **Stations:** the MTA's
   [Subway Stations](https://data.ny.gov/Transportation/MTA-Subway-Stations/39hk-dx4f/about_data)
-  list (`Stations.csv`), bundled with `subway`: station names, lines, boroughs and
-  platform sign labels.
+  dataset, bundled with `subway`: station names, lines, boroughs and routes. The
+  direction labels come from a table kept with `subway` instead, matched to the
+  platform signs, since the dataset's labels are mostly generic ("Uptown", "Outbound").
 - **Destinations:** the MTA's static GTFS subway schedule, from which `subway` bundles
   each trip pattern's destination and every stop's name.
 
