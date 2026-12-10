@@ -307,6 +307,10 @@ pub const HIDE_CURSOR: &str = "\x1b[?25l";
 /// Shows the cursor again, when watch mode ends.
 pub const SHOW_CURSOR: &str = "\x1b[?25h";
 
+/// Moves the cursor to the top left corner and clears the screen, to draw a frame
+/// afresh when what's on the screen isn't known.
+const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
+
 /// What watch mode writes, frame after frame (BRD-11): on a terminal, each board
 /// replaces the last; anywhere else, each follows the last after a blank line.
 ///
@@ -331,6 +335,10 @@ pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// would gain that row, but then anything that ends watching without
 /// [`finish`](Screen::finish), such as `kill -9`, would leave the shell's prompt on
 /// the board's last line.
+///
+/// When the program is suspended (Ctrl-Z), [`suspend`](Screen::suspend) shows the
+/// cursor for the shell, and when it continues, [`resume`](Screen::resume) draws the
+/// frame again on a cleared screen.
 ///
 /// Output that isn't a terminal, such as a file or a pipe, can't be redrawn: each frame
 /// is written in full, after a blank line, and no control codes are written.
@@ -363,6 +371,9 @@ pub struct Screen<W> {
     rows: usize,
     /// The frame on the screen in full, rendered, if it was cut to fit.
     cut: Option<String>,
+    /// The frame on the screen as drawn, to draw it again after the program is
+    /// suspended.
+    shown: String,
     /// Whether watching has ended.
     finished: bool,
 }
@@ -376,6 +387,7 @@ impl<W: Write> Screen<W> {
             started: false,
             rows: 0,
             cut: None,
+            shown: String::new(),
             finished: false,
         }
     }
@@ -404,7 +416,8 @@ impl<W: Write> Screen<W> {
             } else {
                 HIDE_CURSOR.to_owned()
             });
-            out.push_str(&self.fit(lines, mode, width, height));
+            self.shown = self.fit(lines, mode, width, height);
+            out.push_str(&self.shown);
         } else {
             if self.started {
                 out.push('\n');
@@ -435,6 +448,39 @@ impl<W: Write> Screen<W> {
             out.push_str(&full);
         }
         out.push_str(SHOW_CURSOR);
+        self.out.write_all(out.as_bytes())?;
+        self.out.flush()
+    }
+
+    /// Shows the cursor while the program is suspended (Ctrl-Z), so the shell that
+    /// takes the terminal over has one. Does nothing if nothing was drawn, if the
+    /// output isn't a terminal or if watching has finished.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    pub fn suspend(&mut self) -> io::Result<()> {
+        if !self.started || !self.in_place || self.finished {
+            return Ok(());
+        }
+        self.out.write_all(SHOW_CURSOR.as_bytes())?;
+        self.out.flush()
+    }
+
+    /// Draws the frame on the screen again when the program continues after being
+    /// suspended, hiding the cursor again. The shell has written to the terminal in
+    /// the meantime, so moving up over the frame's rows would land in the wrong place:
+    /// the screen is cleared and the frame drawn from the top. Does nothing if nothing
+    /// was drawn, if the output isn't a terminal or if watching has finished.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    pub fn resume(&mut self) -> io::Result<()> {
+        if !self.started || !self.in_place || self.finished {
+            return Ok(());
+        }
+        let out = format!("{HIDE_CURSOR}{CLEAR_SCREEN}{}", self.shown);
         self.out.write_all(out.as_bytes())?;
         self.out.flush()
     }
@@ -802,6 +848,54 @@ mod tests {
         screen.finish().unwrap();
         screen.finish().unwrap();
         assert_eq!(out, b"\x1b[?25lline 1\n\x1b[?25h");
+    }
+
+    /// BRD-11: while the program is suspended, the cursor is shown; when it continues,
+    /// the screen is cleared and the frame on it drawn again, as cut to fit, with the
+    /// cursor hidden. The next frame moves up over it as usual.
+    #[test]
+    fn suspending() {
+        let five = board(5);
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.frame(&five, ColorMode::Off, 80, Some(4)).unwrap();
+        screen.out.clear();
+        screen.suspend().unwrap();
+        assert_eq!(screen.out, b"\x1b[?25h");
+        screen.out.clear();
+        screen.resume().unwrap();
+        let resumed = String::from_utf8(std::mem::take(&mut screen.out)).unwrap();
+        assert_eq!(resumed, "\x1b[?25l\x1b[H\x1b[2Jline 1\nline 2\n…\n");
+        screen.frame(&five, ColorMode::Off, 80, Some(4)).unwrap();
+        assert!(screen.out.starts_with(b"\x1b[3A\r\x1b[J"));
+        // On a model terminal, the frame is back at the top, whatever the shell wrote.
+        let mut terminal = Terminal::new(80, 4);
+        terminal.write("line 1\nline 2\n…\n^Z\n[1]+ Stopped\n$ fg\nsubway\n");
+        terminal.write(&resumed);
+        assert_eq!(terminal.row(0), "line 1");
+        assert_eq!(terminal.row(2), "…");
+        assert_eq!(terminal.row(3), "");
+    }
+
+    /// BRD-11: before the first frame, on output that isn't a terminal, or once
+    /// watching has ended, suspending and continuing write nothing.
+    #[test]
+    fn suspending_without_a_frame_on_a_terminal() {
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.suspend().unwrap();
+        screen.resume().unwrap();
+        assert_eq!(screen.out, b"");
+        let mut plain = Screen::new(Vec::new(), false);
+        plain.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        plain.out.clear();
+        plain.suspend().unwrap();
+        plain.resume().unwrap();
+        assert_eq!(plain.out, b"");
+        screen.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        screen.finish().unwrap();
+        screen.out.clear();
+        screen.suspend().unwrap();
+        screen.resume().unwrap();
+        assert_eq!(screen.out, b"");
     }
 
     /// BRD-11: once watching has ended, a frame drawn late, such as by the main loop

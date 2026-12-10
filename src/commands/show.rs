@@ -23,6 +23,10 @@
 //! drawn; it doesn't wait for feeds being fetched, which can take up to their 10
 //! second timeout.
 //!
+//! Ctrl-Z on Unix shows the cursor before the program stops, so the shell has one,
+//! and when it's continued with `fg`, the screen is cleared and the board drawn again
+//! from the top, since the shell's lines are where it would have moved back to.
+//!
 //! A refresh where no feed loads doesn't end watching: the board is drawn again from
 //! the last feeds that loaded, with the minutes counted from the current time, so
 //! trains that have left drop off, and a warning says the feeds are being retried.
@@ -105,11 +109,45 @@ fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut S
     }) {
         return CliError::Interrupt(error);
     }
+    #[cfg(unix)]
+    on_suspend(Arc::clone(&screen));
     let size = || (stream.width(), stream.height());
     let error = redraw(request, interval, sources, &screen, mode, size);
     // Restore the cursor before the message about what went wrong.
     let _ = lock(&screen).finish();
     error
+}
+
+/// Keeps the terminal usable when watching is suspended with Ctrl-Z (`SIGTSTP`), and
+/// the board whole when it continues (`SIGCONT`), on a thread of its own: the cursor
+/// is shown before the program stops, and when it continues, the screen is cleared and
+/// the board drawn again ([`Screen::suspend`], [`Screen::resume`]).
+///
+/// The screen stays locked while the program is stopped, so no board is drawn
+/// half-way through. If the signals can't be caught, which shouldn't happen, Ctrl-Z
+/// still stops the program, as it would without this, with the cursor hidden.
+#[cfg(unix)]
+fn on_suspend(screen: Arc<Mutex<Screen<io::Stdout>>>) {
+    use signal_hook::consts::{SIGCONT, SIGTSTP};
+    use signal_hook::iterator::Signals;
+    use signal_hook::low_level::emulate_default_handler;
+
+    let Ok(mut signals) = Signals::new([SIGTSTP, SIGCONT]) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            let mut screen = lock(&screen);
+            // Nothing more can be done if the terminal can't be written to.
+            if signal == SIGTSTP {
+                let _ = screen.suspend();
+                // Stop, as Ctrl-Z would have without the handler.
+                let _ = emulate_default_handler(SIGTSTP);
+            } else {
+                let _ = screen.resume();
+            }
+        }
+    });
 }
 
 /// Draws the board on `screen` every `interval`, in color mode `mode`, at the `(width,

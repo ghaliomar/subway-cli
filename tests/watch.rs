@@ -165,14 +165,38 @@ impl Watching {
         }
     }
 
-    /// Sends the process `signal`, and returns its exit code, all its output, and
-    /// what it wrote to stderr.
-    fn signal(mut self, signal: &str) -> (Option<i32>, String, String) {
+    /// Sends the process `signal`, such as `-INT`.
+    fn send(&self, signal: &str) {
         let sent = Command::new("kill")
             .args([signal, &self.child.id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
+    }
+
+    /// Waits until the process is stopped, as `ps` sees it, for at most a minute.
+    fn wait_until_stopped(&self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let ps = Command::new("ps")
+                .args(["-o", "stat=", "-p", &self.child.id().to_string()])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&ps.stdout)
+                .trim_start()
+                .starts_with('T')
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the process didn't stop");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sends the process `signal`, and returns its exit code, all its output, and
+    /// what it wrote to stderr.
+    fn signal(mut self, signal: &str) -> (Option<i32>, String, String) {
+        self.send(signal);
         let status = self.child.wait().unwrap();
         self.output.extend(self.chunks.iter().flatten());
         let mut stderr = String::new();
@@ -272,4 +296,29 @@ fn termination_signals_restore_the_terminal() {
         let end = "we fix a signal\r\n\x1b[?25h";
         assert!(output.ends_with(end), "{signal}: {output:?}");
     }
+}
+
+/// BRD-11: Ctrl-Z shows the cursor and stops the process; when it continues, the
+/// screen is cleared and the board drawn again from the top, with the cursor hidden.
+#[test]
+fn suspend_and_continue() {
+    let mut watching = Watching::start(&["bedford av", "--watch", "--interval", "10"]);
+    watching.wait_until(first_frame_drawn);
+    let first = String::from_utf8(watching.output.clone()).unwrap();
+    let frame = first.strip_prefix("\x1b[?25l").unwrap();
+
+    watching.send("-TSTP");
+    watching.wait_until(|output| output.ends_with("\x1b[?25h"));
+    watching.wait_until_stopped();
+    watching.send("-CONT");
+    let redrawn = format!("{first}\x1b[?25h\x1b[?25l\x1b[H\x1b[2J{frame}");
+    watching.wait_until(|output| output.len() >= redrawn.len());
+    assert_eq!(String::from_utf8_lossy(&watching.output), redrawn);
+
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        output.ends_with("we fix a signal\r\n\x1b[?25h"),
+        "{output:?}"
+    );
 }

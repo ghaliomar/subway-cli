@@ -83,6 +83,11 @@ tempfile = "3.27.0"
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1.1.6", features = ["pty", "termios"] }
 
+# Ctrl-Z in watch mode (src/commands/show.rs): SIGTSTP and SIGCONT, which ctrlc doesn't
+# handle.
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.4.6"
+
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 rustls-native-certs = "0.8.5"
 
