@@ -1,0 +1,5 @@
+$ subway fav rm work
+exit: 0
+--- stdout ---
+Removed work.
+--- stderr ---

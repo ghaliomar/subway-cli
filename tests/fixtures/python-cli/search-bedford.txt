@@ -1,0 +1,9 @@
+$ subway search bedford
+exit: 0
+--- stdout ---
+Stop ID  Station                           Lines    Borough 
+L08      Bedford Av                         L       Brooklyn
+D03      Bedford Park Blvd                  B   D   Bronx   
+G33      Bedford-Nostrand Avs               G       Brooklyn
+405      Bedford Park Blvd-Lehman College   4       Bronx   
+--- stderr ---

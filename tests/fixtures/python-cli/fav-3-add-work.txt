@@ -1,0 +1,5 @@
+$ subway fav add work union sq -l 4,5,6
+exit: 0
+--- stdout ---
+Saved work → 14 St-Union Sq (4 5 6)  cfg/subway/config.toml
+--- stderr ---

@@ -1,0 +1,9 @@
+$ subway union sq -d sideways
+exit: 2
+--- stdout ---
+--- stderr ---
+Usage: subway show [OPTIONS] {station}...
+Try 'subway show --help' for help.
+╭─ Error ──────────────────────────────────────────────────────────────────────╮
+│ Invalid value for --direction: use N/up, S/down or both                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
