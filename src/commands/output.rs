@@ -9,7 +9,7 @@
 
 use std::io::{self, Write};
 
-use crate::render::{ColorMode, Text, wrap};
+use crate::render::{ColorMode, Style, Text, wrap};
 use crate::term::{self, Stream};
 
 /// One output stream, with how it shows colors and how wide it is.
@@ -94,6 +94,18 @@ impl Write for Sink<'_> {
     }
 }
 
+/// The color of the "Note:" before a [note].
+const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
+
+/// A note for stderr: `message` after a yellow "Note:". A note is about something
+/// that's wrong, or looks wrong, but doesn't stop the command, which goes on as the
+/// note says.
+pub(super) fn note(message: &str) -> Text {
+    let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
+    note.push(format!(" {message}"), Style::new());
+    note
+}
+
 /// Both output streams.
 pub struct Output<'a> {
     /// Standard output, for results (OUT-1).
@@ -128,7 +140,6 @@ impl Output<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::Style;
 
     /// OUT-2: a sink renders text in its own color mode.
     #[test]
