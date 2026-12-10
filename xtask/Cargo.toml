@@ -22,12 +22,11 @@ roff = "1.1.1"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 # For checking the fields of the live alerts feed.
 serde_json = "1.0.157"
-# The `subway` library, for its command-line definitions. cargo-deny rejects a path
-# dependency without a version as a wildcard; ">=" means a release's version bump
-# needs no change here. Cargo matches a pre-release version (such as 0.2.0-rc.1) only
-# when the requirement names a pre-release of the same version, so a release candidate
-# of a new version needs this lower bound moved to it.
-subway-cli = { path = "..", version = ">=0.1.0-rc.1" }
+# The `subway` library, for its command-line definitions. No version requirement:
+# xtask is never published, so one would only get in the way (Cargo matches a
+# pre-release such as 0.2.0-rc.1 only when the requirement names one). deny.toml's
+# `allow-wildcard-paths` lets cargo-deny accept this.
+subway-cli = { path = ".." }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
