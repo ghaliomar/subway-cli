@@ -51,7 +51,8 @@
 //!
 //! - Control characters and bidi controls are removed from every piece of text
 //!   ([`strip_controls`]), so an alert can't send the terminal escape sequences.
-//! - Route IDs must look like routes ([`feed_route`]).
+//! - Route IDs must look like routes ([`feed_route`]); a scope whose route ID doesn't
+//!   is dropped.
 //! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
 //!   and [`MAX_KIND_CHARS`], ending in `…` if anything was cut. Each is about ten
 //!   times the longest seen in real alerts, so only a feed gone wrong reaches them.
@@ -789,22 +790,27 @@ mod raw {
     }
 
     impl EntitySelector {
-        /// The scope it describes (ALR-2).
-        fn into_scope(self) -> Scope {
-            Scope {
-                // A route ID that isn't a route name counts as none (ARR-3).
-                route: self
-                    .route
-                    .as_deref()
-                    .and_then(feed_route)
-                    .map(|(name, _)| name.to_owned()),
+        /// The scope it describes (ALR-2), or `None` if it names a route ID that isn't a
+        /// route name ([`feed_route`], ARR-3).
+        ///
+        /// Such a scope is dropped whole: keeping its stop and direction without the
+        /// route would widen it to every line, showing the alert where the MTA didn't
+        /// aim it. A selector with no route ID, or an empty one, is a scope for every
+        /// route, as before.
+        fn into_scope(self) -> Option<Scope> {
+            let route = match self.route.as_deref() {
+                None | Some("") => None,
+                Some(id) => Some(feed_route(id)?.0.to_owned()),
+            };
+            Some(Scope {
+                route,
                 stop_id: self.stop,
                 direction: match self.direction.as_ref().and_then(integer) {
                     Some(0) => Some(Direction::North),
                     Some(1) => Some(Direction::South),
                     _ => None,
                 },
-            }
+            })
         }
     }
 
@@ -942,7 +948,7 @@ mod raw {
                 selectors
                     .into_iter()
                     .take(MAX_SCOPES)
-                    .map(EntitySelector::into_scope),
+                    .filter_map(EntitySelector::into_scope),
             );
             super::Alert {
                 id,
@@ -1470,8 +1476,9 @@ mod tests {
         assert_eq!(alert.scopes.len(), MAX_SCOPES - 10);
     }
 
-    /// ALR-2, ARR-3: a route ID that isn't 1 to 4 ASCII letters and digits after
-    /// mapping is dropped from its scope, which keeps its stop and direction.
+    /// ALR-2, ARR-3: a scope whose route ID isn't 1 to 4 ASCII letters and digits
+    /// after mapping is dropped whole, stop and direction included, so it can't widen
+    /// into a scope for every line. A scope without a route ID stays.
     #[test]
     fn parse_scopes_drop_hostile_routes() {
         let alert = parse_one(&serde_json::json!({
@@ -1481,18 +1488,28 @@ mod tests {
                 {"route_id": "ABCDE"},
                 {"route_id": "\u{202e}L"},
                 {"route_id": "L"},
+                {"stop_id": "L08"},
+                {"route_id": "", "stop_id": "L03"},
             ],
         }));
         assert_eq!(
             alert.scopes,
             [
-                scope(None, Some("626"), None),
-                scope(None, None, Some(Direction::South)),
-                scope(None, None, None),
                 route("L"),
+                scope(None, Some("L08"), None),
+                scope(None, Some("L03"), None),
             ]
         );
         assert_eq!(alert.routes(), ["L"]);
+
+        // An alert left with no scopes matches no station or line.
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [{"route_id": "6\u{1b}[2J", "stop_id": "626"}],
+        }));
+        assert_eq!(alert.scopes, []);
+        let alerts = [alert];
+        let rel = relevant(&alerts, now(), &["4", "5", "6"], &["626"], None);
+        assert!(rel.here.is_empty() && rel.line.is_empty() && rel.elsewhere.is_empty());
     }
 
     /// ALR-2, OUT-6: anything that isn't the feed's JSON is bad data.

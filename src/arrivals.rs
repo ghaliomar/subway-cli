@@ -77,8 +77,8 @@ const MAX_ROUTE_LEN: usize = 4;
 ///
 /// Feeds are untrusted, and route names are drawn as badges on the board, so anything
 /// else, such as an escape sequence, never gets that far: the board shows a train
-/// whose route ID is rejected as route `?` ([`UNKNOWN_ROUTE`]), and an alert's scope
-/// drops it.
+/// whose route ID is rejected as route `?` ([`UNKNOWN_ROUTE`]), and an alert drops a
+/// scope that names one.
 ///
 /// ```
 /// use subway::arrivals::feed_route;
