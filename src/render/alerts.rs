@@ -345,7 +345,8 @@ mod tests {
     }
 
     /// ALR-3, ALR-LINE: labels are padded to the label column whatever their length,
-    /// and kinds the MTA may add later are cut to fit it.
+    /// and kinds the MTA may add later are cut to fit it, between words where they can
+    /// be.
     #[test]
     fn labels_line_up() {
         for (kind, start) in [
@@ -354,7 +355,8 @@ mod tests {
             ("Station Notice", "• Notice    Trains"),
             ("Boarding Change", "• Boarding  Trains"),
             ("Part Suspended", "⚠ Suspended Trains"),
-            ("Slow Speeds Ahead", "⚠ Slow Spee Trains"),
+            ("Slow Speeds Ahead", "⚠ Slow      Trains"),
+            ("Accessibility", "⚠ Accessibi Trains"),
         ] {
             let lines = alert_line(&alert(kind, "Trains"), now(), 80);
             assert_eq!(plain(&lines), [start], "{kind}");
