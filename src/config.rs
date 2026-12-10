@@ -74,6 +74,16 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
+    /// The lock file that keeps two changes from overlapping couldn't be created or
+    /// locked ([`lock`]).
+    #[error("couldn't lock {path}: {source}")]
+    Lock {
+        /// The lock file.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+
     /// The file isn't valid TOML, or isn't valid UTF-8 (CFG-3).
     #[error("{path} isn't valid TOML{}: {message}", at_position(*.position))]
     Malformed {
@@ -201,6 +211,55 @@ fn parse_favorites(text: &str) -> Result<Favorites, toml::de::Error> {
         favorites.insert(key.to_lowercase(), favorite);
     }
     Ok(favorites)
+}
+
+/// An exclusive lock on the config file at a path, from [`lock`]. It's released when
+/// dropped.
+#[derive(Debug)]
+#[must_use = "the lock is released as soon as it's dropped"]
+pub struct ConfigLock {
+    /// The open lock file, which holds the lock until it's closed.
+    _file: File,
+}
+
+/// Takes an exclusive lock on the config file at `path`, waiting for any other
+/// process that holds it, so that changes made by reading the favorites and writing
+/// them back can't overlap (CFG-5). Without it, two `subway fav add` run at the same
+/// time could each read the file before the other wrote it, and one favorite would be
+/// lost. Hold the lock from reading the favorites until they're saved.
+///
+/// The lock is taken on a file of its own next to the config file, `config.toml.lock`,
+/// since the config file itself is replaced on every save. The lock file is created if
+/// needed, with the directory, and left in place afterwards: removing it could let two
+/// processes lock different files. Only writers lock; readers don't need to, since a
+/// save replaces the file all at once. Where the system can't lock files at all, the
+/// change goes ahead unlocked, as before locking was added.
+///
+/// # Errors
+///
+/// [`ConfigError::Lock`] if the lock file can't be created or locked.
+pub fn lock(path: &Path) -> Result<ConfigLock, ConfigError> {
+    let name = path.file_name().unwrap_or(OsStr::new(FILE_NAME)).display();
+    let lock_path = path.with_file_name(format!("{name}.lock"));
+    let lock_error = |source| ConfigError::Lock {
+        path: lock_path.clone(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(lock_error)?;
+    }
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(lock_error)?;
+    match file.lock() {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+        Err(error) => return Err(lock_error(error)),
+    }
+    Ok(ConfigLock { _file: file })
 }
 
 /// The comment at the top of a written config file (CFG-5).
@@ -969,6 +1028,53 @@ mod tests {
         save_favorites(&path, &Favorites::from([("home".to_owned(), at("L08"))])).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// CFG-5: changes made under the lock at the same time all survive: each waits
+    /// for the last to be saved before reading the file.
+    #[test]
+    fn locked_changes_dont_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subway").join("config.toml");
+        let names: Vec<String> = (0..8).map(|i| format!("fav{i}")).collect();
+        std::thread::scope(|scope| {
+            for name in &names {
+                let path = &path;
+                scope.spawn(move || {
+                    let _lock = lock(path).unwrap();
+                    let mut favorites = load_favorites(path).unwrap();
+                    // Give the others every chance to read the file meanwhile.
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    favorites.insert(name.clone(), at("635"));
+                    save_favorites(path, &favorites).unwrap();
+                });
+            }
+        });
+        let saved: Vec<String> = load_favorites(&path).unwrap().into_keys().collect();
+        assert_eq!(saved, names);
+        assert_eq!(
+            files_in(path.parent().unwrap()),
+            ["config.toml", "config.toml.lock"]
+        );
+    }
+
+    /// The lock file is next to the config file, and an error locking names it.
+    #[test]
+    fn lock_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::create_dir(dir.path().join("config.toml.lock")).unwrap();
+        let result = lock(&path);
+        let Err(error @ ConfigError::Lock { .. }) = result else {
+            panic!("expected a lock error, got {result:?}");
+        };
+        let lock_path = dir.path().join("config.toml.lock");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("couldn't lock {}: ", lock_path.display())),
+            "{error}"
+        );
     }
 
     /// CFG-5: a read-only file isn't replaced.

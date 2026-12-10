@@ -467,6 +467,38 @@ fn fav_rm() {
         .stderr("No favorite named Work.\n");
 }
 
+/// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` run at the same time don't lose
+/// each other's changes.
+#[test]
+fn concurrent_fav_changes() {
+    let sandbox = Sandbox::new();
+    sandbox.run(&["fav", "add", "gone", "union sq"]).success();
+    let start = |args: &[&str]| {
+        sandbox
+            .command(args)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let names: Vec<String> = (0..8).map(|i| format!("fav{i}")).collect();
+    let mut children: Vec<std::process::Child> = names
+        .iter()
+        .map(|name| start(&["fav", "add", name, "bedford av"]))
+        .collect();
+    children.push(start(&["fav", "rm", "gone"]));
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    for name in &names {
+        assert!(
+            config.contains(&format!("[favorites.\"{name}\"]")),
+            "{config}"
+        );
+    }
+    assert!(!config.contains("gone"), "{config}");
+}
+
 /// CLI-18: with no favorites, `fav list` says how to add one.
 #[test]
 fn fav_list_empty() {

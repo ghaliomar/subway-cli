@@ -81,13 +81,17 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
 
 /// Removes a favorite, named in any case (CLI-17), and says so.
 ///
+/// The config file is [locked](config::lock) from reading it until it's written back,
+/// so changes made at the same time aren't lost.
+///
 /// # Errors
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
-/// config file can't be read or written, and [`CliError::Output`].
+/// config file can't be locked, read or written, and [`CliError::Output`].
 pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let key = args.name.to_lowercase();
     let path = config::config_path()?;
+    let lock = config::lock(&path)?;
     let mut favorites = config::load_favorites(&path)?;
     if favorites.remove(&key).is_none() {
         return Err(CliError::NoFavorite {
@@ -95,6 +99,7 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
         });
     }
     config::save_favorites(&path, &favorites)?;
+    drop(lock);
     let mut removed = Text::from("Removed ");
     removed
         .push(key, Style::new().bold())
@@ -109,12 +114,14 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 /// The station is resolved as a station only, never as another favorite. Lines that
 /// don't normally stop there are saved anyway, after a note on stderr, since trains
 /// are sometimes rerouted. The favorite keeps the station's first stop ID, which
-/// names it exactly, and its name, for people reading the config file.
+/// names it exactly, and its name, for people reading the config file. The config
+/// file is [locked](config::lock) from reading it until it's written back, so changes
+/// made at the same time aren't lost.
 ///
 /// # Errors
 ///
 /// [`CliError::ReservedName`], [`resolve_station`]'s errors, [`CliError::Config`] if
-/// the config file can't be read or written, and [`CliError::Output`].
+/// the config file can't be locked, read or written, and [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let key = args.name.to_lowercase();
     if config::is_reserved(&key) {
@@ -146,6 +153,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     }
 
     let path = config::config_path()?;
+    let lock = config::lock(&path)?;
     let mut favorites = config::load_favorites(&path)?;
     favorites.insert(
         key.clone(),
@@ -157,6 +165,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
         },
     );
     config::save_favorites(&path, &favorites)?;
+    drop(lock);
 
     let mut saved = Text::from("Saved ");
     saved.push(key, Style::new().bold());
