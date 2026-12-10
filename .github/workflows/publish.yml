@@ -1,0 +1,140 @@
+# Run by the release workflow (release.yml) once the GitHub Release exists:
+# pushes dist's Homebrew formula to the tap, then publishes the crate to
+# crates.io. crates.io comes last because its versions can't be deleted, only
+# yanked: a failure anywhere earlier never reaches it.
+#
+# Full releases only. dist's job condition skips this for pre-releases (tags
+# such as v0.1.0-rc.1), and this workflow checks again: Homebrew has only one
+# version of a formula, so `brew install` must only ever get real releases.
+#
+# The two tokens are secrets of the `release` environment, which needs the
+# maintainer's approval. Each is passed only to the one step that uses it.
+#
+# If the job fails after the GitHub Release exists, fix the cause and re-run
+# this job; don't re-tag. Both steps can run again safely: an unchanged formula
+# isn't pushed again, and a version already on crates.io is left alone.
+name: Publish
+
+on:
+  workflow_call:
+    inputs:
+      # dist's plan for the release, as JSON.
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Homebrew tap, then crates.io
+    if: ${{ !fromJson(inputs.plan).announcement_is_prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read # to check out the repository and read the release
+    env:
+      TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+    steps:
+      - name: Refuse a pre-release
+        run: |
+          # A version with a pre-release part, such as v0.1.0-rc.1.
+          case "$TAG" in
+            *-*)
+              echo "::error::$TAG is a pre-release; it must not reach Homebrew or crates.io"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: subway-cli
+          persist-credentials: false
+
+      # The runner image has rustup; no action needed.
+      - name: Install the current stable Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      # Before anything is published (tag-on-main.yml checked this too).
+      - name: Check the version
+        working-directory: subway-cli
+        run: |
+          manifest="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "subway-cli") | .version')"
+          if [ "v$manifest" != "$TAG" ]; then
+            echo "::error::$TAG doesn't match the version in Cargo.toml, $manifest"
+            exit 1
+          fi
+
+      # The formula as the GitHub Release has it, which also proves the release
+      # exists.
+      - name: Download the formula from the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release download "$TAG" --pattern subway-cli.rb --dir formula
+
+      # The tap is public: reading it needs no token.
+      - name: Check out the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ghaliomar/homebrew-tap
+          ref: main
+          path: tap
+          persist-credentials: false
+
+      - name: Push the formula to the tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        working-directory: tap
+        run: |
+          mkdir -p Formula
+          cp ../formula/subway-cli.rb Formula/subway-cli.rb
+          git add Formula/subway-cli.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this formula; nothing to push."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "subway-cli ${TAG#v}"
+          # The token goes to git through the environment, not the command line
+          # or a file, and only for this push.
+          auth="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git push origin HEAD:main
+
+      - name: Check whether crates.io already has this version
+        id: crates-io
+        run: |
+          version="${TAG#v}"
+          # crates.io's sparse index: one JSON line per published version.
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/index.jsonl" --write-out '%{http_code}' \
+            --user-agent "subway-cli release workflow (https://github.com/ghaliomar/subway-cli)" \
+            https://index.crates.io/su/bw/subway-cli)"
+          case "$status" in
+            200)
+              published="$(jq -s --arg v "$version" 'any(.[]; .vers == $v)' "$RUNNER_TEMP/index.jsonl")" ;;
+            404)
+              published=false ;; # Not on crates.io at all yet.
+            *)
+              echo "::error::crates.io's index answered HTTP $status"
+              exit 1
+              ;;
+          esac
+          if [ "$published" = true ]; then
+            echo "::notice::subway-cli $version is already on crates.io (is this a re-run?), so there's nothing to publish."
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to crates.io
+        if: steps.crates-io.outputs.published == 'false'
+        working-directory: subway-cli
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --package subway-cli

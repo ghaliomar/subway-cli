@@ -61,11 +61,17 @@ plan-jobs = ["./ci", "./tag-on-main"]
 # Once every build has succeeded: the maintainer's approval, in the protected
 # `release` environment (release-approval.yml). The GitHub Release waits for it.
 global-artifacts-jobs = ["./release-approval"]
+# Once the GitHub Release exists, for full releases only: the Homebrew tap, then
+# crates.io (publish.yml). It replaces dist's own Homebrew job, so that the tap's
+# token is read only in the `release` environment.
+publish-jobs = ["./publish"]
 
 # What each of those jobs may do with the workflow's token: nothing, unless listed.
 [dist.github-custom-job-permissions]
 ci = { contents = "read" }
 tag-on-main = { contents = "read" }
+# Instead of dist's default for publish jobs, id-token and packages: write.
+publish = { contents = "read" }
 
 # The actions dist's generated workflow uses, pinned to full commit SHAs (tags can
 # be moved). Dependabot updates the pins in release.yml; keep these in step with it,
