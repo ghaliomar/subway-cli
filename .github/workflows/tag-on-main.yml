@@ -1,0 +1,69 @@
+# Run by the release workflow (release.yml) before anything is built, as a job
+# that every build job needs. A release must come from a commit on main, which
+# only changes through pull requests that passed CI (branch protection), and its
+# tag must be a version tag for the version in Cargo.toml.
+#
+# On pull requests, where the release workflow builds but never publishes,
+# there's no tag, and this checks nothing.
+name: Tag on main
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out the repository and its history
+    steps:
+      - name: Skip unless a tag was pushed
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: echo "No tag to check on a $EVENT run."
+
+      # All of the history, with main's branch as origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # vMAJOR.MINOR.PATCH, with an optional pre-release part: v0.1.0, v0.1.0-rc.1.
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG isn't a version tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+
+          commit="$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG points to $commit, but this run is for $GITHUB_SHA"
+            exit 1
+          fi
+
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main > /dev/null; then
+            echo "::error::couldn't fetch main"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$TAG is on $commit, which isn't on main. Tag a commit on main."
+            exit 1
+          fi
+
+          version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "subway-cli") | .version')"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::$TAG doesn't match the version in Cargo.toml, $version"
+            exit 1
+          fi
+          echo "$TAG is on main ($commit), and is subway-cli's version."

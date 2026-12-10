@@ -93,6 +93,12 @@ jobs:
     permissions:
       "contents": "read"
 
+  custom-tag-on-main:
+    uses: $/.github/workflows/tag-on-main.yml
+    secrets: inherit
+    permissions:
+      "contents": "read"
+
   # Build and packages all the platform-specific things
   build-local-artifacts:
     name: build-local-artifacts (${{ join(matrix.targets, ', ') }})
@@ -100,6 +106,7 @@ jobs:
     needs:
       - plan
       - custom-ci
+      - custom-tag-on-main
     if: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix.include != null && (needs.plan.outputs.publishing == 'true' || fromJson(needs.plan.outputs.val).ci.github.pr_run_mode == 'upload') }}
     strategy:
       fail-fast: false
