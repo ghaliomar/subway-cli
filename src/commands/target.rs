@@ -4,14 +4,19 @@
 //! looked up as a favorite's name, then as a station. A station name can fit several
 //! stations (there are six 86 Sts); then the user is asked to choose, rather than
 //! shown the wrong one (CLI-10).
+//!
+//! A config file that can't be read doesn't stop `show` or `alerts`: they say so and
+//! go on without favorites ([`find_target`], CFG-3).
 
 use crate::arrivals::Filter;
 use crate::cli::Filters;
-use crate::config::{self, Favorites};
+use crate::config::{self, ConfigError, Favorites};
 use crate::direction::Direction;
+use crate::render::Text;
 use crate::stations::{self, Complex, Resolution};
 
-use super::CliError;
+use super::output::note;
+use super::{CliError, Sink};
 
 /// A station, with the lines and direction to show there: what `show` and `alerts`
 /// work from.
@@ -36,13 +41,58 @@ impl Target {
     }
 }
 
-/// The favorites in the user's config file (CFG-1, CFG-2). No file means none.
+/// What `query` and the `-l` and `-d` options ask for in `show` and `alerts`, looked up
+/// among the favorites in the user's config file first (CLI-8, CFG-1, CFG-2). No file
+/// means no favorites.
+///
+/// If the config file can't be found, read or parsed, a note on `stderr` says why and
+/// that favorites are skipped, and `query` is looked up as a station only (CFG-3):
+/// a broken config file shouldn't keep anyone from a station's trains. The note comes
+/// before anything else, and only once, since this runs once even in watch mode.
+/// `subway fav` stops instead, since it would overwrite a file it couldn't read.
 ///
 /// # Errors
 ///
-/// [`CliError::Config`] if the file can't be found, read or parsed (CFG-3).
-pub fn load_favorites() -> Result<Favorites, CliError> {
-    Ok(config::load_favorites(&config::config_path()?)?)
+/// [`resolve_target`]'s.
+pub fn find_target(query: &str, filters: &Filters, stderr: &mut Sink) -> Result<Target, CliError> {
+    let favorites = config::config_path().and_then(|path| config::load_favorites(&path));
+    target_among(query, filters, favorites, stderr)
+}
+
+/// [`find_target`], with the `favorites` read from the config file, or why they
+/// couldn't be.
+///
+/// When favorites were skipped and no station matches, the error says `query` may
+/// have been meant as a favorite, rather than only suggesting a stop ID or a search.
+fn target_among(
+    query: &str,
+    filters: &Filters,
+    favorites: Result<Favorites, ConfigError>,
+    stderr: &mut Sink,
+) -> Result<Target, CliError> {
+    let (favorites, skipped) = match favorites {
+        Ok(favorites) => (favorites, false),
+        Err(error) => {
+            // Not wrapped, so the path can be copied whole. Nothing more can be done
+            // if stderr is broken, and the board can still be shown.
+            let _ = stderr.line(&skipping_favorites(&error));
+            (Favorites::new(), true)
+        }
+    };
+    let mut result = resolve_target(query, filters, &favorites);
+    if let Err(CliError::NoStation {
+        favorites_skipped, ..
+    }) = &mut result
+    {
+        *favorites_skipped = skipped;
+    }
+    result
+}
+
+/// The [note] that favorites are skipped because of `error` (CFG-3), in the words
+/// `subway fav` stops with, which say what's wrong and with which file.
+fn skipping_favorites(error: &ConfigError) -> Text {
+    note(&format!("{error}. Skipping favorites."))
 }
 
 /// The station `query` names, by stop ID or by name (STN-8).
@@ -58,6 +108,7 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
         Resolution::NotFound => Err(CliError::NoStation {
             query: query.to_owned(),
             favorite: None,
+            favorites_skipped: false,
         }),
         Resolution::Ambiguous(stations) => Err(CliError::AmbiguousStation {
             query: query.to_owned(),
@@ -97,6 +148,7 @@ pub fn resolve_target(
         CliError::NoStation { query, .. } => CliError::NoStation {
             query,
             favorite: Some(key),
+            favorites_skipped: false,
         },
         error => error,
     })?;
@@ -113,9 +165,13 @@ pub fn resolve_target(
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::path::PathBuf;
+
     use super::*;
     use crate::cli::parse_direction;
     use crate::config::Favorite;
+    use crate::render::ColorMode;
 
     /// Filters as `-l` and `-d` would give them.
     fn filters(lines: &[&str], direction: Option<&str>) -> Filters {
@@ -229,7 +285,7 @@ mod tests {
         let error = resolve_station("xyzzy").unwrap_err();
         assert!(matches!(
             error,
-            CliError::NoStation { query, favorite: None } if query == "xyzzy"
+            CliError::NoStation { query, favorite: None, favorites_skipped: false } if query == "xyzzy"
         ));
     }
 
@@ -245,11 +301,97 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                CliError::NoStation { query, favorite: Some(name) }
+                CliError::NoStation { query, favorite: Some(name), .. }
                     if query == "Z99" && name == "gone"
             ),
             "{error:?}"
         );
+    }
+
+    /// Finds the target for `query`, with no `-l` or `-d`, among `favorites` as read
+    /// from the config file, returning it and what was written to stderr.
+    fn among(
+        query: &str,
+        favorites: Result<Favorites, ConfigError>,
+    ) -> (Result<Target, CliError>, String) {
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
+        let result = target_among(query, &none(), favorites, &mut sink);
+        drop(sink);
+        (result, String::from_utf8(stderr).unwrap())
+    }
+
+    /// CFG-3, OUT-1: a config file that can't be found, read or parsed is skipped,
+    /// after a note on stderr that says why, on one line however long, so the path can
+    /// be copied whole. The query is then looked up as a station.
+    #[test]
+    fn unreadable_config() {
+        let path = PathBuf::from("/home/me/.config/subway/config.toml");
+        for (error, expected) in [
+            (
+                ConfigError::NoLocation {
+                    variables: "XDG_CONFIG_HOME or HOME",
+                },
+                "Note: can't find a config directory: set XDG_CONFIG_HOME or HOME. Skipping \
+                 favorites.\n",
+            ),
+            (
+                ConfigError::Read {
+                    path: path.clone(),
+                    source: io::Error::from(io::ErrorKind::PermissionDenied),
+                },
+                "Note: couldn't read /home/me/.config/subway/config.toml: permission denied. \
+                 Skipping favorites.\n",
+            ),
+            (
+                ConfigError::Malformed {
+                    path: path.clone(),
+                    position: Some((1, 16)),
+                    message: "unclosed table, expected `]`".to_owned(),
+                },
+                "Note: /home/me/.config/subway/config.toml isn't valid TOML at line 1, column \
+                 16: unclosed table, expected `]`. Skipping favorites.\n",
+            ),
+        ] {
+            let (target, stderr) = among("bedford av", Err(error));
+            assert_eq!(target.unwrap().station.name, "Bedford Av");
+            assert_eq!(stderr, expected);
+        }
+    }
+
+    /// CLI-9, CFG-3: when favorites were skipped, a query that matches no station may
+    /// have been meant as one, and the error says so; otherwise it doesn't.
+    #[test]
+    fn unknown_station_without_favorites() {
+        let error = ConfigError::NoLocation { variables: "HOME" };
+        let (result, _) = among("home", Err(error));
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::NoStation { query, favorite: None, favorites_skipped: true })
+                    if query == "home"
+            ),
+            "{result:?}"
+        );
+        let (result, _) = among("home", Ok(Favorites::new()));
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::NoStation {
+                    favorites_skipped: false,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// CLI-8: favorites that were read are used, without a note.
+    #[test]
+    fn readable_config() {
+        let (target, stderr) = among("work", Ok(favorites()));
+        assert_eq!(target.unwrap().lines, ["L"]);
+        assert_eq!(stderr, "");
     }
 
     /// CLI-10: several stations match, best first.

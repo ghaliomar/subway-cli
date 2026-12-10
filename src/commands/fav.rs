@@ -3,6 +3,7 @@
 //! A favorite is a short name for a station, optionally with some lines and one
 //! direction; see [`config`] for the file they're kept in.
 
+use super::output::note;
 use super::table::{Table, badges};
 use super::target::resolve_station;
 use super::{CliError, Output};
@@ -186,23 +187,14 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The color of the "Note:" before a warning.
-const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
-
-/// The note that `lines` don't normally stop at `station` (CLI-16), after a yellow
-/// "Note:".
+/// The [note] that `lines` don't normally stop at `station` (CLI-16).
 fn elsewhere_note(lines: &[&str], station: &Complex) -> Text {
-    let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
-    note.push(
-        format!(
-            " {} doesn't normally stop at {} ({}). Saving anyway.",
-            lines.join(", "),
-            station.name,
-            station.routes.join(" ")
-        ),
-        Style::new(),
-    );
-    note
+    note(&format!(
+        "{} doesn't normally stop at {} ({}). Saving anyway.",
+        lines.join(", "),
+        station.name,
+        station.routes.join(" ")
+    ))
 }
 
 /// A direction as the board heads it: the arrow, then the platform signs' text for

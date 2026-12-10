@@ -44,7 +44,10 @@ Python tool, whose favorites it reads as they are.
   `subway fav rm <name>` removes one; `subway fav list` lists them. Favorites
   are kept in `~/.config/subway/config.toml` (or under `$XDG_CONFIG_HOME`),
   the same file as the Python version's, and in
-  `%APPDATA%\subway\config.toml` on Windows.
+  `%APPDATA%\subway\config.toml` on Windows. If the file can't be read or
+  isn't valid TOML, `subway <station>` and `subway alerts <station>` say what's
+  wrong on stderr and carry on without favorites, while `subway fav` stops
+  rather than overwrite it.
 - Output is fitted to the terminal's width, or to `COLUMNS` when it isn't a
   terminal, and colored only on a terminal and when `NO_COLOR` isn't set.
 - `subway --help`, `subway help <command>` and `subway --version`.
