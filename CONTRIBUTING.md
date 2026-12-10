@@ -113,6 +113,11 @@ cargo insta review
 Accept what's right, and commit the updated snapshots in the same commit as the change
 that caused them.
 
+The 80- and 120-column snapshots are also compared, line by line and ignoring
+trailing spaces, with what the Python implementation printed for the same scenarios
+(`tests/fixtures/python-render/`, one of the parity fixtures below). A layout change
+that makes them differ fails that comparison too.
+
 ### Test hooks for the command-line tests
 
 `tests/cli.rs` runs the real binary, which would normally fetch live data. Built with
