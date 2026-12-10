@@ -154,7 +154,8 @@ fn on_suspend(screen: Arc<Mutex<Screen<io::Stdout>>>) {
 /// height)` that `size` gives each time, until something fails, which it returns.
 ///
 /// The screen is locked while each board is drawn, so the Ctrl-C handler can wait for
-/// it to be finished.
+/// it to be finished. The interval counts from the start of each refresh, fetching
+/// included ([`pause`]).
 fn redraw<W: Write>(
     request: &Request,
     interval: Duration,
@@ -164,6 +165,7 @@ fn redraw<W: Write>(
     size: impl Fn() -> (usize, Option<usize>),
 ) -> CliError {
     loop {
+        let started = Instant::now();
         let (width, height) = size();
         let lines = match request.board(&mut sources, width) {
             Ok(lines) => lines,
@@ -172,8 +174,17 @@ fn redraw<W: Write>(
         if let Err(error) = lock(screen).frame(&lines, mode, width, height) {
             return error.into();
         }
-        std::thread::sleep(interval);
+        std::thread::sleep(pause(interval, started.elapsed()));
     }
+}
+
+/// How long to wait before the next refresh, `interval` after the start of one that
+/// took `took` (BRD-11): fetching the feeds can take up to their 10 second timeout, so
+/// waiting the whole interval after it would space boards further apart than
+/// `--interval`, and make "retrying every 30 s" untrue. A refresh that took longer than
+/// the interval is followed by the next at once.
+fn pause(interval: Duration, took: Duration) -> Duration {
+    interval.saturating_sub(took)
 }
 
 /// Locks `screen`, even if a thread panicked while holding it: drawing is all it's
@@ -445,6 +456,21 @@ mod tests {
         single.feeds = Some(l_feed());
         let result = request.draw(&mut single, outage(), None, now, 80);
         assert!(matches!(result, Err(CliError::FeedsUnavailable(_))));
+    }
+
+    /// BRD-11: boards come every interval, however long fetching took, unless it
+    /// took longer than that.
+    #[test]
+    fn refreshes_count_from_their_start() {
+        let secs = Duration::from_secs;
+        assert_eq!(pause(secs(30), Duration::ZERO), secs(30));
+        assert_eq!(pause(secs(30), secs(4)), secs(26));
+        assert_eq!(
+            pause(secs(10), Duration::from_millis(9_500)),
+            Duration::from_millis(500)
+        );
+        assert_eq!(pause(secs(10), secs(10)), Duration::ZERO);
+        assert_eq!(pause(secs(10), secs(25)), Duration::ZERO);
     }
 
     /// BRD-7, ALR-8: during an outage, alerts that fail are still named.
