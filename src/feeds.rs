@@ -91,9 +91,19 @@ pub const FEEDS: [FeedSource; 8] = [
 /// (ARR-1, ALR-1).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The largest response accepted. Real feeds, trip feeds and alerts alike, are under
-/// 1 MB; the limit keeps a wrong response from filling memory.
-const MAX_FEED_BYTES: u64 = 20 * 1024 * 1024;
+// Response size limits. A response is held in memory and decoded whole, and decoding
+// multiplies its size: an empty feed entity is 2 bytes on the wire and 96 in memory,
+// so 20 MB of them would decode to about 1 GB. The limits keep a wrong or hostile
+// response from doing that, while leaving real feeds plenty of room to grow. Measured
+// on 2026-12-09, the largest trip feed (`gtfs`, the 1 to 7 and S) was 91 KB, and the
+// alerts feed about 790 KB.
+
+/// The largest trip feed accepted: 4 MiB, over 40 times the largest real one.
+pub(crate) const MAX_FEED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The largest alerts feed accepted: 8 MiB, 10 times the real one, whose size
+/// depends on how many alerts are posted.
+pub(crate) const MAX_ALERTS_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Why a feed couldn't be loaded, in a few words a rider can act on (OUT-6).
 ///
@@ -192,7 +202,7 @@ pub fn parse(bytes: &[u8]) -> Result<FeedMessage, FetchError> {
 #[must_use]
 pub fn fetch_all() -> FeedSet {
     let agent = agent();
-    fetch_all_with(|source| fetch_bytes(&agent, &source.url()))
+    fetch_all_with(|source| fetch_bytes(&agent, &source.url(), MAX_FEED_BYTES))
 }
 
 /// Fetches every feed with `fetch`, each in its own thread, and parses them. A thread
@@ -235,13 +245,27 @@ fn agent_config(timeout: Duration) -> ureq::config::ConfigBuilder<ureq::typestat
         .user_agent(concat!("subway-cli/", env!("CARGO_PKG_VERSION")))
 }
 
-/// Downloads one response's bytes, with failures as short reasons (OUT-6).
-pub(crate) fn fetch_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
+/// Downloads one response's bytes, at most `limit` of them, with failures as short
+/// reasons (OUT-6). A longer response is [`FetchError::BadData`]: one that says its
+/// length up front is refused before its body is read, and one that doesn't is cut off
+/// at the limit.
+pub(crate) fn fetch_bytes(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: u64,
+) -> Result<Vec<u8>, FetchError> {
     let mut response = agent.get(url).call().map_err(classify)?;
+    if response
+        .body()
+        .content_length()
+        .is_some_and(|len| len > limit)
+    {
+        return Err(FetchError::BadData);
+    }
     response
         .body_mut()
         .with_config()
-        .limit(MAX_FEED_BYTES)
+        .limit(limit)
         .read_to_vec()
         .map_err(classify)
 }
@@ -517,12 +541,40 @@ mod tests {
             (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
         }
 
-        /// Fetches `path` from the server at `address` over plain HTTP.
+        /// Fetches `path` from the server at `address` over plain HTTP, as a trip feed.
         fn get(address: SocketAddr, path: &str) -> Result<Vec<u8>, FetchError> {
+            get_limited(address, path, MAX_FEED_BYTES)
+        }
+
+        /// Fetches `path` from the server at `address` over plain HTTP, accepting at
+        /// most `limit` bytes.
+        fn get_limited(address: SocketAddr, path: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
             fetch_bytes(
                 &test_agent(TEST_TIMEOUT),
                 &format!("http://{address}{path}"),
+                limit,
             )
+        }
+
+        /// A server that answers every request with a chunked body of `len` bytes, in
+        /// 64 KiB chunks, without saying its length up front.
+        fn serve_chunked(len: usize) -> SocketAddr {
+            serve(move |mut stream| {
+                read_request(&stream);
+                let mut send = || -> std::io::Result<()> {
+                    let head = head("200 OK", "Transfer-Encoding: chunked\r\n");
+                    stream.write_all(head.as_bytes())?;
+                    let body = bytes(len);
+                    for chunk in body.chunks(64 * 1024) {
+                        write!(stream, "{:x}\r\n", chunk.len())?;
+                        stream.write_all(chunk)?;
+                        stream.write_all(b"\r\n")?;
+                    }
+                    stream.write_all(b"0\r\n\r\n")
+                };
+                // The client hangs up when it has had enough.
+                let _ = send();
+            })
         }
 
         /// A successful response's body arrives whole.
@@ -531,6 +583,41 @@ mod tests {
             let body = bytes(2 * 1024 * 1024);
             let address = serve_body("200 OK", body.clone());
             assert!(get(address, "/feed").unwrap() == body);
+        }
+
+        /// A response that says up front that it's over the limit is bad data, without
+        /// waiting for its body: this server never sends one.
+        #[test]
+        fn content_length_over_limit() {
+            let address = serve(|mut stream| {
+                read_request(&stream);
+                let length = format!("Content-Length: {}\r\n", MAX_FEED_BYTES + 1);
+                let _ = stream.write_all(head("200 OK", &length).as_bytes());
+                std::thread::sleep(TEST_TIMEOUT);
+            });
+            assert_eq!(get(address, "/feed"), Err(FetchError::BadData));
+        }
+
+        /// A response that doesn't say its length is cut off at the limit, as bad data.
+        /// One of exactly the limit is fine.
+        #[test]
+        fn chunked_over_limit() {
+            let limit = usize::try_from(MAX_FEED_BYTES).unwrap();
+            let address = serve_chunked(limit + 1);
+            assert_eq!(get(address, "/feed"), Err(FetchError::BadData));
+            let address = serve_chunked(limit);
+            assert_eq!(get(address, "/feed").map(|body| body.len()), Ok(limit));
+        }
+
+        /// The alerts feed has a higher limit than trip feeds: a response between the
+        /// two is fine for alerts, and too much for a trip feed.
+        #[test]
+        fn alerts_limit() {
+            let body = bytes(6 * 1024 * 1024);
+            let address = serve_body("200 OK", body.clone());
+            let alerts = get_limited(address, "/alerts", MAX_ALERTS_BYTES);
+            assert!(alerts.unwrap() == body);
+            assert_eq!(get(address, "/feed"), Err(FetchError::BadData));
         }
 
         /// ARR-2, OUT-6: an error status is its reason.
@@ -563,7 +650,8 @@ mod tests {
             });
             let agent = test_agent(Duration::from_millis(300));
             let started = Instant::now();
-            let result = fetch_bytes(&agent, &format!("http://{address}/feed"));
+            let url = format!("http://{address}/feed");
+            let result = fetch_bytes(&agent, &url, MAX_FEED_BYTES);
             assert_eq!(result, Err(FetchError::TimedOut));
             assert!(started.elapsed() < TEST_TIMEOUT, "{:?}", started.elapsed());
         }

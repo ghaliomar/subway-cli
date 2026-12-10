@@ -541,7 +541,8 @@ pub fn disruptions<'a>(
 ///
 /// The reason the feed couldn't be loaded (OUT-6).
 pub fn fetch() -> Result<Vec<Alert>, FetchError> {
-    parse(&feeds::fetch_bytes(&feeds::agent(), URL)?)
+    let json = feeds::fetch_bytes(&feeds::agent(), URL, feeds::MAX_ALERTS_BYTES)?;
+    parse(&json)
 }
 
 /// How long the [`AlertCache`] keeps alerts before fetching them again (ALR-8). Alerts
