@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::arrivals::{Arrival, route_name};
+use crate::arrivals::{Arrival, feed_route};
 use crate::direction::Direction;
 use crate::feeds::{self, FetchError};
 
@@ -67,7 +67,9 @@ pub const URL: &str =
 /// (ALR-2). `None` means "any".
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
-    /// The route, as riders name it ([`route_name`]): `6`, not `6X`.
+    /// The route, as riders name it ([`route_name`](crate::arrivals::route_name)): `6`,
+    /// not `6X`. From the feed, only names of 1 to 4 ASCII letters and digits
+    /// ([`feed_route`]).
     pub route: Option<String>,
     /// The stop ID of a platform, such as `626`.
     pub stop_id: Option<String>,
@@ -669,7 +671,7 @@ impl AlertCache {
 mod raw {
     use serde::Deserialize;
 
-    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name, strip_controls};
+    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, feed_route, strip_controls};
     use crate::direction::Direction;
 
     /// The whole feed.
@@ -819,10 +821,12 @@ mod raw {
             let mut scopes: Vec<Scope> = Vec::new();
             for selector in self.informed_entity.unwrap_or_default() {
                 let scope = Scope {
+                    // A route ID that isn't a route name counts as none (ARR-3).
                     route: selector
                         .route
-                        .filter(|id| !id.is_empty())
-                        .map(|id| route_name(&id).0.to_owned()),
+                        .as_deref()
+                        .and_then(feed_route)
+                        .map(|(name, _)| name.to_owned()),
                     stop_id: selector.stop,
                     direction: match selector.direction.and_then(|int| int.0) {
                         Some(0) => Some(Direction::North),
@@ -1197,6 +1201,31 @@ mod tests {
             ]
         );
         assert_eq!(alert.routes(), ["SIR", "6"]);
+    }
+
+    /// ALR-2, ARR-3: a route ID that isn't 1 to 4 ASCII letters and digits after
+    /// mapping is dropped from its scope, which keeps its stop and direction.
+    #[test]
+    fn parse_scopes_drop_hostile_routes() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "6\u{1b}[2J", "stop_id": "626"},
+                {"route_id": "\u{1b}]0;x\u{7}", "direction_id": 1},
+                {"route_id": "ABCDE"},
+                {"route_id": "\u{202e}L"},
+                {"route_id": "L"},
+            ],
+        }));
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(None, Some("626"), None),
+                scope(None, None, Some(Direction::South)),
+                scope(None, None, None),
+                route("L"),
+            ]
+        );
+        assert_eq!(alert.routes(), ["L"]);
     }
 
     /// ALR-2, OUT-6: anything that isn't the feed's JSON is bad data.

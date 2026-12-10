@@ -67,6 +67,38 @@ pub fn route_name(route_id: &str) -> (&str, bool) {
     }
 }
 
+/// The longest route name a feed may give, in characters ([`feed_route`]). The
+/// longest real one is `SIR`.
+const MAX_ROUTE_LEN: usize = 4;
+
+/// The route a feed's route ID names and whether it's that route's express, as
+/// [`route_name`] maps it, if the name is 1 to 4 ASCII letters and digits; `None` if
+/// it isn't (ARR-3).
+///
+/// Feeds are untrusted, and route names are drawn as badges on the board, so anything
+/// else, such as an escape sequence, never gets that far: the board shows a train
+/// whose route ID is rejected as route `?` ([`UNKNOWN_ROUTE`]), and an alert's scope
+/// drops it.
+///
+/// ```
+/// use subway::arrivals::feed_route;
+///
+/// assert_eq!(feed_route("6X"), Some(("6", true)));
+/// assert_eq!(feed_route("SI"), Some(("SIR", false)));
+/// assert_eq!(feed_route("6\u{1b}[2J"), None);
+/// assert_eq!(feed_route(""), None);
+/// ```
+#[must_use]
+pub fn feed_route(route_id: &str) -> Option<(&str, bool)> {
+    let (name, express) = route_name(route_id);
+    let plain = (1..=MAX_ROUTE_LEN).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then_some((name, express))
+}
+
+/// The route of a train whose feed route ID isn't a route name ([`feed_route`]).
+pub const UNKNOWN_ROUTE: &str = "?";
+
 /// How far in the past a prediction can be and still count (ARR-4): a train predicted
 /// to arrive a few seconds ago is usually still in the station.
 pub const GRACE: SignedDuration = SignedDuration::from_secs(30);
@@ -74,7 +106,8 @@ pub const GRACE: SignedDuration = SignedDuration::from_secs(30);
 /// A train due at the station.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arrival {
-    /// The route, as riders name it ([`route_name`]).
+    /// The route, as riders name it ([`route_name`]), or [`UNKNOWN_ROUTE`] if the feed's
+    /// route ID isn't a route name ([`feed_route`]).
     pub route: String,
     /// Whether the train runs as its route's express, such as the 6 express.
     pub express: bool,
@@ -131,7 +164,8 @@ pub fn upcoming<'a>(
         .flat_map(|feed| &feed.entity)
         .filter_map(|entity| entity.trip_update.as_ref())
         .filter_map(|trip| {
-            let (route, express) = route_name(trip.trip.route_id.as_deref().unwrap_or(""));
+            let (route, express) = feed_route(trip.trip.route_id.as_deref().unwrap_or(""))
+                .unwrap_or((UNKNOWN_ROUTE, false));
             if !lines.is_empty() && !lines.iter().any(|line| line == route) {
                 return None;
             }
@@ -447,6 +481,62 @@ mod tests {
             direction: None,
         };
         assert_eq!(upcoming([&gs], &["902"], at(0), WINDOW, &filter).len(), 1);
+    }
+
+    /// ARR-3: only route names of 1 to 4 ASCII letters and digits, after mapping, are
+    /// taken from a feed.
+    #[test]
+    fn feed_routes() {
+        for (route_id, expected) in [
+            ("6", Some(("6", false))),
+            ("6X", Some(("6", true))),
+            ("GS", Some(("S", false))),
+            ("SS", Some(("SIR", false))),
+            ("ABCD", Some(("ABCD", false))),
+            ("ABCDE", None),
+            ("", None),
+            ("X", Some(("X", false))),
+            ("\u{1b}X", None),
+            ("6\u{1b}[2J", None),
+            ("6 ", None),
+            ("é", None),
+            ("６", None),
+            ("\u{202e}L", None),
+            ("L\u{9b}", None),
+        ] {
+            assert_eq!(feed_route(route_id), expected, "{route_id:?}");
+        }
+    }
+
+    /// ARR-3, ARR-4: a train whose route ID isn't a route name is still listed, as
+    /// route `?`, never with the feed's text; a missing route ID is `?` too.
+    #[test]
+    fn hostile_route_ids() {
+        let mut unnamed = trip("c_6..S", "", vec![stop("635S", 180), stop("640S", 900)]);
+        unnamed.trip.route_id = None;
+        let feed = feed(vec![
+            trip(
+                "a_6..S",
+                "\u{1b}]0;pwned\u{7}6",
+                vec![stop("635S", 60), stop("640S", 900)],
+            ),
+            trip(
+                "b_6X..S",
+                "\u{1b}X",
+                vec![stop("635S", 120), stop("640S", 900)],
+            ),
+            unnamed,
+        ]);
+        let routes: Vec<(String, bool)> = at_635(&feed, &Filter::default())
+            .into_iter()
+            .map(|a| (a.route, a.express))
+            .collect();
+        assert_eq!(routes, vec![("?".to_owned(), false); 3]);
+        let six = Filter {
+            lines: vec!["6".to_owned()],
+            direction: None,
+        };
+        assert_eq!(at_635(&feed, &six), []);
     }
 
     /// ARR-4: the direction filter applies after sorting.
