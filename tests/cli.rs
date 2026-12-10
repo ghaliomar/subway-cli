@@ -168,6 +168,15 @@ fn with_closed_stdout(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// OUT-5: output for a reader that has gone away, as in `subway search st | head -1`,
+/// isn't a failure: exit 0, without a message.
+#[test]
+fn closed_stdout_is_not_an_error() {
+    let output = with_closed_stdout(&["search", "st"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stderr), "");
+}
+
 /// OUT-5, CLI-3, CLI-7: help and the version for a reader that has gone away exit as
 /// usual, without a message.
 #[test]
