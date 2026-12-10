@@ -5,6 +5,7 @@
 //! never reach the published `subway` binary, and so they need nothing installed beyond
 //! Cargo.
 
+mod completions;
 mod refresh_data;
 
 use std::path::PathBuf;
@@ -31,10 +32,81 @@ enum Command {
         #[arg(long, value_name = "ZIP")]
         from: Option<PathBuf>,
     },
+
+    /// Write shell completion scripts for subway into a directory.
+    ///
+    /// One file per shell: subway.bash, _subway (zsh), subway.fish, _subway.ps1
+    /// (PowerShell) and subway.elv (Elvish), the same scripts `subway completions`
+    /// prints. They're for release archives and packages; don't commit them.
+    Completions {
+        /// The directory to write to, created if needed, such as target/completions.
+        #[arg(value_name = "DIR")]
+        out_dir: PathBuf,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+    run(Cli::parse().command)
+}
+
+/// Runs `command`.
+fn run(command: Command) -> anyhow::Result<()> {
+    match command {
         Command::RefreshData { from } => refresh_data::run(from.as_deref()),
+        Command::Completions { out_dir } => completions::run(&out_dir).map(drop),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Runs `cargo xtask` with `args`, as typed after it.
+    fn xtask(args: &[&str]) -> anyhow::Result<()> {
+        let args = std::iter::once("cargo xtask").chain(args.iter().copied());
+        run(Cli::try_parse_from(args)?.command)
+    }
+
+    /// The names of the files in `dir`, sorted.
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `clap`'s own checks of the definitions.
+    #[test]
+    fn definitions_are_consistent() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
+    }
+
+    /// `completions` writes a non-empty script for each shell, under the names
+    /// release archives and packages expect, creating the directory.
+    #[test]
+    fn completions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("completions");
+        xtask(&["completions", dir.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            file_names(&dir),
+            [
+                "_subway",
+                "_subway.ps1",
+                "subway.bash",
+                "subway.elv",
+                "subway.fish"
+            ]
+        );
+        for name in file_names(&dir) {
+            let script = std::fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(script.contains("subway"), "{name}");
+            assert!(script.contains("completions"), "{name} lacks a subcommand");
+        }
     }
 }
