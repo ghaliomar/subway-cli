@@ -45,6 +45,9 @@ pub enum CliError {
     },
     /// `subway search` found nothing (CLI-15).
     NoSearchResults,
+    /// A favorite's name can't be empty or only whitespace (CLI-16): `subway ''` would
+    /// show it.
+    EmptyName,
     /// A favorite can't have this name, because `subway <name>` runs a command (CLI-16,
     /// CFG-4).
     ReservedName {
@@ -84,6 +87,7 @@ impl CliError {
             CliError::AmbiguousStation { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults
+            | CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::Config(_)
@@ -132,6 +136,11 @@ impl CliError {
                 lines
             }
             CliError::NoSearchResults => vec![Text::from("No matching stations.")],
+            CliError::EmptyName => vec![line(&[
+                ("A favorite needs a name, such as ", plain),
+                ("home", bold),
+                (".", plain),
+            ])],
             CliError::ReservedName { name } => vec![line(&[
                 (name, bold),
                 (" is a subway command; pick another name.", plain),

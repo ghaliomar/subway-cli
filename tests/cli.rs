@@ -429,6 +429,42 @@ fn fav_add_reserved_name() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-16, OUT-5: a favorite's name can't be empty or only whitespace, and nothing
+/// is saved.
+#[test]
+fn fav_add_empty_name() {
+    let sandbox = Sandbox::new();
+    for name in ["", " ", "\t \n"] {
+        sandbox
+            .run(&["fav", "add", name, "635"])
+            .code(1)
+            .stdout("")
+            .stderr("A favorite needs a name, such as home.\n");
+    }
+    assert!(!sandbox.config_path().exists());
+}
+
+/// CLI-16, CLI-17, CFG-4: whitespace around a name is dropped, before checking for a
+/// reserved name too.
+#[test]
+fn fav_names_are_trimmed() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", " show ", "635"])
+        .code(1)
+        .stderr("show is a subway command; pick another name.\n");
+    sandbox
+        .run(&["fav", "add", "  Home\t", "bedford av"])
+        .success()
+        .stdout(predicate::str::starts_with("Saved home → Bedford Av  "));
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(config.contains("[favorites.\"home\"]"), "{config}");
+    sandbox
+        .run(&["fav", "rm", " home "])
+        .success()
+        .stdout("Removed home.\n");
+}
+
 /// CLI-16, CLI-9, CLI-10: the station must name exactly one station, and nothing is
 /// saved otherwise.
 #[test]

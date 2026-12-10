@@ -79,7 +79,8 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Removes a favorite, named in any case (CLI-17), and says so.
+/// Removes a favorite, named in any case and with any whitespace around the name
+/// (CLI-17), and says so.
 ///
 /// The config file is [locked](config::lock) from reading it until it's written back,
 /// so changes made at the same time aren't lost.
@@ -89,13 +90,14 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
 /// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
 /// config file can't be locked, read or written, and [`CliError::Output`].
 pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
-    let key = args.name.to_lowercase();
+    let name = args.name.trim();
+    let key = name.to_lowercase();
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut favorites = config::load_favorites(&path)?;
     if favorites.remove(&key).is_none() {
         return Err(CliError::NoFavorite {
-            name: args.name.clone(),
+            name: name.to_owned(),
         });
     }
     config::save_favorites(&path, &favorites)?;
@@ -110,7 +112,8 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 
 /// Saves a favorite (CLI-16), replacing any of the same name, and says so.
 ///
-/// The name is lowercased, and can't be a [reserved name](config::RESERVED_NAMES).
+/// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
+/// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
 /// The station is resolved as a station only, never as another favorite. Lines that
 /// don't normally stop there are saved anyway, after a note on stderr, since trains
 /// are sometimes rerouted. The favorite keeps the station's first stop ID, which
@@ -120,13 +123,18 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 ///
 /// # Errors
 ///
-/// [`CliError::ReservedName`], [`resolve_station`]'s errors, [`CliError::Config`] if
-/// the config file can't be locked, read or written, and [`CliError::Output`].
+/// [`CliError::EmptyName`], [`CliError::ReservedName`], [`resolve_station`]'s errors,
+/// [`CliError::Config`] if the config file can't be locked, read or written, and
+/// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
-    let key = args.name.to_lowercase();
+    let name = args.name.trim();
+    if name.is_empty() {
+        return Err(CliError::EmptyName);
+    }
+    let key = name.to_lowercase();
     if config::is_reserved(&key) {
         return Err(CliError::ReservedName {
-            name: args.name.clone(),
+            name: name.to_owned(),
         });
     }
     let station = resolve_station(&args.query())?;
