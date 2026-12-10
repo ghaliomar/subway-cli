@@ -289,6 +289,7 @@ fn classify(error: ureq::Error) -> FetchError {
     match error {
         ureq::Error::Timeout(_) | ureq::Error::BodyStalled => FetchError::TimedOut,
         ureq::Error::StatusCode(status) => FetchError::Http(status),
+        ureq::Error::Io(error) if is_tls_error(&error) => tls_failure(system_has_no_certificates()),
         ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
             FetchError::TimedOut
         }
@@ -308,6 +309,13 @@ fn classify(error: ureq::Error) -> FetchError {
         // RequireHttpsOnly among them: every URL here is HTTPS.
         _ => FetchError::Other,
     }
+}
+
+/// Whether an I/O error is a failed secure connection. rustls reports a rejected
+/// certificate, or a server that doesn't speak TLS, as an I/O error carrying a
+/// [`rustls::Error`], and ureq passes it on as it is.
+fn is_tls_error(error: &std::io::Error) -> bool {
+    matches!(error.get_ref(), Some(inner) if inner.is::<rustls::Error>())
 }
 
 /// The reason for a failed secure connection: missing certificates, if the system has
@@ -466,6 +474,18 @@ mod tests {
             (
                 ureq::Error::Io(Error::from(ErrorKind::TimedOut)),
                 FetchError::TimedOut,
+            ),
+            // How ureq reports a certificate rustls rejects.
+            (
+                ureq::Error::Io(Error::new(
+                    ErrorKind::InvalidData,
+                    rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+                )),
+                FetchError::Tls,
+            ),
+            (
+                ureq::Error::Io(Error::new(ErrorKind::InvalidData, "something else")),
+                FetchError::NoConnection,
             ),
             (ureq::Error::BodyExceedsLimit(1), FetchError::BadData),
             (ureq::Error::TooManyRedirects, FetchError::BadData),
@@ -696,6 +716,21 @@ mod tests {
         fn error_status() {
             let address = serve_body("503 Service Unavailable", Vec::new());
             assert_eq!(get(address, "/feed"), Err(FetchError::Http(503)));
+        }
+
+        /// OUT-6: a secure connection to a server that doesn't speak TLS fails as one,
+        /// not as no connection.
+        #[test]
+        fn not_tls() {
+            let address = serve(|mut stream| {
+                // Read the client's greeting, and answer in plain HTTP.
+                let mut greeting = [0; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut greeting);
+                let _ = stream.write_all(head("400 Bad Request", "").as_bytes());
+            });
+            let url = format!("https://{address}/feed");
+            let result = fetch_bytes(&test_agent(TEST_TIMEOUT), &url, MAX_FEED_BYTES);
+            assert_eq!(result, Err(FetchError::Tls));
         }
 
         /// OUT-6: a server that isn't there is no connection.
