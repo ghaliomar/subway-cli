@@ -57,6 +57,7 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
         Resolution::Found(station) => Ok(station),
         Resolution::NotFound => Err(CliError::NoStation {
             query: query.to_owned(),
+            favorite: None,
         }),
         Resolution::Ambiguous(stations) => Err(CliError::AmbiguousStation {
             query: query.to_owned(),
@@ -74,7 +75,9 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
 ///
 /// # Errors
 ///
-/// [`resolve_station`]'s, for `query` or for the favorite's saved station.
+/// [`resolve_station`]'s, for `query` or for the favorite's saved station. For a
+/// favorite, [`CliError::NoStation`] names it, so the user knows which favorite to
+/// fix.
 pub fn resolve_target(
     query: &str,
     filters: &Filters,
@@ -82,15 +85,23 @@ pub fn resolve_target(
 ) -> Result<Target, CliError> {
     let lines = filters.lines();
     let direction = filters.direction.as_ref().map(|given| given.direction);
-    let Some(favorite) = favorites.get(&query.to_lowercase()) else {
+    let key = query.to_lowercase();
+    let Some(favorite) = favorites.get(&key) else {
         return Ok(Target {
             station: resolve_station(query)?,
             lines,
             direction: direction.flatten(),
         });
     };
+    let station = resolve_station(&favorite.station).map_err(|error| match error {
+        CliError::NoStation { query, .. } => CliError::NoStation {
+            query,
+            favorite: Some(key),
+        },
+        error => error,
+    })?;
     Ok(Target {
-        station: resolve_station(&favorite.station)?,
+        station,
         lines: if lines.is_empty() {
             favorite.lines.clone()
         } else {
@@ -216,7 +227,29 @@ mod tests {
     #[test]
     fn unknown_station() {
         let error = resolve_station("xyzzy").unwrap_err();
-        assert!(matches!(error, CliError::NoStation { query } if query == "xyzzy"));
+        assert!(matches!(
+            error,
+            CliError::NoStation { query, favorite: None } if query == "xyzzy"
+        ));
+    }
+
+    /// CLI-9: a favorite whose saved station matches nothing is named, in lowercase.
+    #[test]
+    fn favorite_station_gone() {
+        let gone = Favorite {
+            station: "Z99".to_owned(),
+            ..Favorite::default()
+        };
+        let favorites = Favorites::from([("gone".to_owned(), gone)]);
+        let error = resolve_target("Gone", &none(), &favorites).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CliError::NoStation { query, favorite: Some(name) }
+                    if query == "Z99" && name == "gone"
+            ),
+            "{error:?}"
+        );
     }
 
     /// CLI-10: several stations match, best first.

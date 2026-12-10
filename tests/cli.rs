@@ -104,12 +104,18 @@ fn text(stream: &[u8]) -> String {
 }
 
 /// CLI-3: no arguments prints the help to stdout, exiting 2 as the Python version did.
+/// So does `subway fav` without a subcommand, with `fav`'s help.
 #[test]
 fn help_without_arguments() {
     subway(&[])
         .code(2)
         .stdout(contains("Usage: subway <STATION>..."))
         .stdout(contains("Commands:"))
+        .stderr("");
+    subway(&["fav"])
+        .code(2)
+        .stdout(contains("Usage: subway fav <COMMAND>"))
+        .stdout(contains("add").and(contains("rm")).and(contains("list")))
         .stderr("");
 }
 
@@ -146,6 +152,58 @@ fn version() {
             .success()
             .stdout(expected.clone())
             .stderr("");
+    }
+}
+
+/// Runs `subway` with `args` in a fresh sandbox, with stdout a pipe whose reading end
+/// is already closed, as when the reader has stopped (`subway … | head -1`).
+fn with_closed_stdout(args: &[&str]) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Sandbox::new()
+        .command(args)
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap()
+}
+
+/// OUT-5: output for a reader that has gone away, as in `subway search st | head -1`,
+/// isn't a failure: exit 0, without a message.
+#[test]
+fn closed_stdout_is_not_an_error() {
+    let output = with_closed_stdout(&["search", "st"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stderr), "");
+}
+
+/// OUT-5, CLI-3, CLI-7: help and the version for a reader that has gone away exit as
+/// usual, without a message.
+#[test]
+fn help_to_closed_stdout() {
+    for (args, code) in [(&["--help"][..], 0), (&["--version"], 0), (&[], 2)] {
+        let output = with_closed_stdout(args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        assert_eq!(text(&output.stderr), "", "{args:?}");
+    }
+}
+
+/// OUT-5, CLI-7: help or the version that can't be written to a full disk exits 1,
+/// with a message.
+#[cfg(target_os = "linux")]
+#[test]
+fn help_to_full_disk() {
+    for args in [&["--help"][..], &["--version"]] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Sandbox::new().command(args).stdout(full).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(
+            text(&output.stderr).starts_with("Couldn't write output: "),
+            "{args:?}: {output:?}"
+        );
     }
 }
 
@@ -271,6 +329,21 @@ fn unknown_station() {
     let expected = "No station matches xyzzy. Try a stop ID, or `subway search <words>`.\n";
     for args in [&["xyzzy"][..], &["alerts", "xyzzy"]] {
         subway(args).code(1).stdout("").stderr(expected);
+    }
+}
+
+/// CLI-9, OUT-5: a favorite whose saved station matches nothing says which favorite
+/// it is, and exits 1.
+#[test]
+fn favorite_station_gone() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[favorites.gone]\nstation = \"Z99\"\n").unwrap();
+    let expected = "No station matches Z99 (favorite `gone`). Try a stop ID, or `subway search\n\
+                    <words>`.\n";
+    for args in [&["Gone"][..], &["alerts", "gone"]] {
+        sandbox.run(args).code(1).stdout("").stderr(expected);
     }
 }
 
@@ -429,6 +502,42 @@ fn fav_add_reserved_name() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-16, OUT-5: a favorite's name can't be empty or only whitespace, and nothing
+/// is saved.
+#[test]
+fn fav_add_empty_name() {
+    let sandbox = Sandbox::new();
+    for name in ["", " ", "\t \n"] {
+        sandbox
+            .run(&["fav", "add", name, "635"])
+            .code(1)
+            .stdout("")
+            .stderr("A favorite needs a name, such as home.\n");
+    }
+    assert!(!sandbox.config_path().exists());
+}
+
+/// CLI-16, CLI-17, CFG-4: whitespace around a name is dropped, before checking for a
+/// reserved name too.
+#[test]
+fn fav_names_are_trimmed() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", " show ", "635"])
+        .code(1)
+        .stderr("show is a subway command; pick another name.\n");
+    sandbox
+        .run(&["fav", "add", "  Home\t", "bedford av"])
+        .success()
+        .stdout(predicate::str::starts_with("Saved home → Bedford Av  "));
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(config.contains("[favorites.\"home\"]"), "{config}");
+    sandbox
+        .run(&["fav", "rm", " home "])
+        .success()
+        .stdout("Removed home.\n");
+}
+
 /// CLI-16, CLI-9, CLI-10: the station must name exactly one station, and nothing is
 /// saved otherwise.
 #[test]
@@ -465,6 +574,38 @@ fn fav_rm() {
         .code(1)
         .stdout("")
         .stderr("No favorite named Work.\n");
+}
+
+/// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` run at the same time don't lose
+/// each other's changes.
+#[test]
+fn concurrent_fav_changes() {
+    let sandbox = Sandbox::new();
+    sandbox.run(&["fav", "add", "gone", "union sq"]).success();
+    let start = |args: &[&str]| {
+        sandbox
+            .command(args)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let names: Vec<String> = (0..8).map(|i| format!("fav{i}")).collect();
+    let mut children: Vec<std::process::Child> = names
+        .iter()
+        .map(|name| start(&["fav", "add", name, "bedford av"]))
+        .collect();
+    children.push(start(&["fav", "rm", "gone"]));
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    for name in &names {
+        assert!(
+            config.contains(&format!("[favorites.\"{name}\"]")),
+            "{config}"
+        );
+    }
+    assert!(!config.contains("gone"), "{config}");
 }
 
 /// CLI-18: with no favorites, `fav list` says how to add one.
@@ -744,8 +885,9 @@ fn feed_failure() {
     );
 }
 
-/// ARR-2, BRD-11, OUT-5: when no feed loads, there's no board: a message on stderr,
-/// and exit 1. Watch mode stops the same way when no feed has loaded yet.
+/// ARR-2, BRD-11, OUT-5, OUT-6: when no feed loads, there's no board: a message on
+/// stderr saying why, and exit 1. Watch mode stops the same way when no feed has
+/// loaded yet.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn every_feed_fails() {
@@ -755,10 +897,31 @@ fn every_feed_fails() {
     }
     let sandbox = fixtures.sandbox();
     for args in [&["union sq"][..], &["union sq", "--watch"]] {
-        sandbox.run(args).code(1).stdout("").stderr(
-            "Couldn't reach the MTA's realtime feeds. Check your connection and try again.\n",
-        );
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr("Couldn't load the MTA's realtime feeds (bad data).\n");
     }
+}
+
+/// ARR-2, OUT-5, OUT-6: feeds that fail for different reasons give each reason once.
+/// A feed file that can't be read, here a directory, fails as `request failed`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn every_feed_fails_for_different_reasons() {
+    let fixtures = l_delay();
+    std::fs::remove_file(fixtures.dir.path().join("gtfs.pb")).unwrap();
+    std::fs::create_dir(fixtures.dir.path().join("gtfs.pb")).unwrap();
+    for name in ["gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    fixtures
+        .sandbox()
+        .run(&["union sq"])
+        .code(1)
+        .stdout("")
+        .stderr("Couldn't load the MTA's realtime feeds (request failed, bad data).\n");
 }
 
 /// CLI-13, BRD-10, ALR-LINE: each form of `subway alerts` has its title, and shows
@@ -1057,4 +1220,7 @@ fn usage_errors() {
     subway(&["union", "sq", "--window", "91"])
         .code(2)
         .stderr(contains("from 1 to 90").and(contains("--window")));
+    subway(&["union", "sq", "--interval", "5"])
+        .code(2)
+        .stderr(contains("10 or more").and(contains("--interval")));
 }

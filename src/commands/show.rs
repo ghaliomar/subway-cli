@@ -194,14 +194,14 @@ impl Request<'_> {
         let retrying_every = if fetched.all_failed() {
             match sources.interval {
                 Some(interval) if sources.feeds.is_some() => Some(interval.as_secs()),
-                _ => return Err(CliError::FeedsUnavailable),
+                _ => return Err(CliError::FeedsUnavailable(fetched.failures)),
             }
         } else {
             sources.feeds = Some(fetched);
             None
         };
         let Some(feeds) = &sources.feeds else {
-            return Err(CliError::FeedsUnavailable);
+            return Err(CliError::FeedsUnavailable(Vec::new()));
         };
         let target = self.target;
         let station = target.station;
@@ -391,7 +391,7 @@ mod tests {
         for interval in [Some(30), None] {
             let result = request.draw(&mut sources_for(interval), outage(), None, now, 80);
             assert!(
-                matches!(result, Err(CliError::FeedsUnavailable)),
+                matches!(&result, Err(CliError::FeedsUnavailable(failures)) if failures.len() == 8),
                 "{interval:?}"
             );
         }
@@ -400,7 +400,7 @@ mod tests {
         let mut single = sources_for(None);
         single.feeds = Some(l_feed());
         let result = request.draw(&mut single, outage(), None, now, 80);
-        assert!(matches!(result, Err(CliError::FeedsUnavailable)));
+        assert!(matches!(result, Err(CliError::FeedsUnavailable(_))));
     }
 
     /// BRD-7, ALR-8: during an outage, alerts that fail are still named.
