@@ -1,0 +1,342 @@
+# Architecture
+
+How `subway` is put together, and why. This is for people who want to work on the
+code. For using the tool, see the [README](README.md); for setting up, testing and
+sending changes, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The module docs (`cargo doc --open`) go into more detail; this page is the map.
+
+## What it does
+
+`subway` shows the next trains at a New York City Subway station, in each direction,
+with the service alerts that affect them. It reads the MTA's public realtime feeds,
+which need no API key, and draws a board in the terminal:
+
+```text
+14 St-Union Sq                                                  updated 11:23:55
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   4   Woodlawn                 now   7  15  25
+   L   8 Av                       2   6  10  18  23
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
+```
+
+It also searches stations (`subway search`), lists alerts in full (`subway alerts`)
+and keeps favorites in a config file (`subway fav`).
+
+## Principles
+
+- **Pure core, input and output at the edges.** Parsing feeds, finding stations,
+  choosing which trains and alerts to show, and laying out the board are plain
+  functions. They take data in (feed bytes, alert JSON, the current time, the
+  terminal's width) and return values. Only `feeds`, `alerts::fetch`, `config`,
+  `term` and the commands touch the network, files, the clock or the terminal. So the
+  tests run offline and give the same result every time, without any mocking.
+- **A library and a thin binary.** `src/lib.rs` holds everything; `src/main.rs`
+  parses the arguments, runs a command and turns the result into an exit code. The
+  library exists for the binary and its tests. It's documented as internal, and may
+  change in any release: the command line is the public interface, not the Rust API.
+- **No async runtime.** A board needs nine HTTP requests (eight trip feeds and the
+  alerts) at once. That fits in `std::thread::scope`, with one blocking HTTP client.
+- **No build-time tools.** `cargo install subway-cli` must work with nothing installed
+  but Rust and a C compiler: no `protoc`, no code generators. Generated code and
+  derived data are committed to the repository.
+- **Every item is documented**, private ones included, and the lints enforce it.
+  Comments explain why, not what.
+
+## Module map
+
+```text
+src/
+├── main.rs           the binary: parse arguments, run a command, exit code
+├── lib.rs            crate docs and the module list
+├── cli.rs            clap definitions; makes `show` the default command
+├── commands/         one module per command (show, alerts, search, fav, completions),
+│                     plus where output goes, errors and exit codes, and the test hooks
+├── stations.rs       the bundled station list: complexes, normalization, search, resolve
+├── fuzzy.rs          the Indel similarity ratio used by search
+├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
+├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
+├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
+├── arrivals.rs       upcoming trains at a station, route names, stale data
+├── headsigns.rs      where a train is going, from bundled static schedule tables
+├── alerts.rs         service alerts: parsing, classification, relevance, refresh cache
+├── time.rs           New York time for everything shown
+├── config.rs         the config file: where it is, reading and writing favorites
+├── term.rs           color decisions, terminal width, watch mode's in-place redraw
+└── render/
+    ├── styled.rs     styled text measured in terminal columns, with atomic spans
+    ├── badge.rs      route badges in official colors
+    ├── wrap.rs       wrapping that never splits a badge; hanging indents
+    ├── color.rs      color modes and the 256-color fallback
+    ├── board.rs      the departure board
+    └── alerts.rs     alert lines under the board, and the full alert list
+data/                 stations.csv, headsigns.tsv, stops.tsv, compiled into the binary
+tests/                integration and command-line tests, fixtures, insta snapshots
+xtask/                maintenance commands (`cargo xtask …`), never published
+```
+
+## How data flows
+
+For `subway union sq`:
+
+```text
+argv ──► cli ──► commands::target ──► stations::resolve (or a favorite from config)
+                                           │
+              ┌────────────────────────────┴───────────────┐
+              ▼                                            ▼
+   feeds::fetch_all (8 feeds, in parallel)       alerts::fetch (at the same time)
+              │                                            │
+              ▼                                            ▼
+   gtfs_rt messages ──► arrivals::upcoming       alerts::parse ──► alerts::relevant
+              │         (+ headsigns)                          │
+              └───────────────────┬────────────────────────────┘
+                                  ▼
+                        render::Board::draw(width)
+                                  │
+                                  ▼
+                   lines of styled Text ──► term (color mode) ──► stdout
+```
+
+1. **Arguments.** `cli` parses the command line. A first argument that isn't a
+   subcommand or a top-level flag means `show`, so `subway union sq` is
+   `subway show union sq`.
+2. **What to show.** `commands::target` looks the words up as a favorite's name, then
+   as a station with `stations::resolve`. Several equally good matches are an error
+   that lists them, rather than a guess.
+3. **Fetching.** `commands::source` fetches the eight trip feeds (`feeds`) and the
+   alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
+   board shows what loaded and says what didn't.
+4. **The core.** `arrivals::upcoming` finds each train's next stop at the station's
+   platforms and its time; `headsigns` says where it's going. `alerts::relevant` sorts
+   the alerts into those at the station, along its lines and elsewhere on them.
+5. **Layout.** `render::Board` turns all of that, plus the current time and the
+   terminal's width, into lines of styled text. Nothing in `render` knows whether it's
+   writing to a terminal.
+6. **Output.** `term` decides, separately for stdout and stderr, whether to use color
+   and how many colors, and how wide the output is. The command writes the lines.
+
+Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
+board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
+them at most every 2½ minutes and keeps the last good copy when a fetch fails.
+
+## The domain, for newcomers
+
+You don't need to know the subway to work on this code, but a few of its quirks shape
+the design.
+
+### Platforms and complexes
+
+The MTA lists its stations one row per **platform**: a GTFS stop ID such as `635` or
+`L08`, the routes that normally stop there, and the text on the platform's signs for
+each direction. Realtime arrivals are reported per platform, by stop ID.
+
+Riders don't think in platforms. 14 St-Union Sq is one place, but three platforms on
+three lines: `635` (4 5 6), `L03` (L) and `R20` (N Q R W). Platforms that share an MTA
+*Complex ID*, which riders can walk between, form a **complex**
+(`stations::Complex`). "Station" in anything a user reads means a complex. A board
+covers every platform of the complex; a stop ID typed by the user names its whole
+complex.
+
+Station names are ambiguous and abbreviated. There are six stations called 86 St, and
+people type "86th street lex" for "86 St" on the Lexington Av line. So search
+normalizes words ("street" → "st", "14th" → "14"), scores each station by how well
+the query's words match its name and its context (line names, routes, borough), and
+forgives typos with a fuzzy ratio. If several stations score within a point of the
+best, the user is asked to choose.
+
+### Railroad direction versus compass direction
+
+Every track has a **railroad direction**, north or south: the `N` or `S` at the end of
+a realtime stop ID such as `635N`. It's a convention, not a compass bearing. In
+Manhattan, north is uptown; in Brooklyn it usually means towards Manhattan, even where
+the line runs east and west.
+
+So the board never says "Northbound" if it can help it. Each direction's section is
+headed with an arrow, ↑ for railroad north and ↓ for south, and the text on the
+platform signs for that direction: "Manhattan" and "Canarsie - Rockaway Parkway" at
+Bedford Av. The labels follow the arrows, so the heading always agrees with where the
+trains under it go. At a terminal, the onward direction has no sign and no trains, and
+is left out. `-d up` and `-d down` mean railroad north and south everywhere, since
+that's how riders use the words.
+
+### Why all eight feeds are fetched
+
+The MTA splits realtime data into eight feeds by route group (`1 2 3 4 5 6 7 S`,
+`A C E`, `B D F M`, `G`, `J Z`, `N Q R W`, `L` and the Staten Island Railway). Every
+board fetches all eight, even for a station served by one route. Reroutes, common at
+night and on weekends, send trains through stations their routes don't normally
+serve, and those trains are in their own route's feed. The eight requests run in
+parallel and take a fraction of a second together.
+
+### Where a train is going
+
+Realtime trip updates don't say where a train is headed. Their trip IDs carry a
+*shape*, the route, direction and stopping pattern (`1..S03R` in `000600_1..S03R`),
+and the MTA's static schedule gives each shape a headsign ("South Ferry"). `subway`
+bundles two tables built from the static schedule: shape → headsign
+(`data/headsigns.tsv`) and stop → name (`data/stops.tsv`). A trip on a shape the
+schedule doesn't know, often one added in real time, shows the name of its last stop
+instead. The tables are regenerated with `cargo xtask refresh-data` (see
+CONTRIBUTING.md), not downloaded at run time.
+
+### How alerts are grouped
+
+Service alerts come from a separate feed, in JSON: the MTA's extensions, which carry
+each alert's type ("Delays", "Planned - Stops Skipped") and a human-readable "when",
+aren't in the standard protobuf definitions. Each alert applies to one or more scopes:
+a route, a stop, a direction, or a combination.
+
+- **Kinds.** An alert is *urgent* (something is wrong now: delays, suspensions), or
+  planned work and information. Some kinds (station notices, boarding changes, extra
+  service) don't change which trains a rider can catch.
+- **Timing.** An alert shows while one of its periods is under way, and a little
+  before one starts if the MTA gives a lead time.
+- **Groups.** For a station and its lines, each alert goes to the first group it fits:
+  **here** (it names one of the station's stops), **line** (it covers a whole route),
+  or **elsewhere** (it names other stops on those routes). Within a group, urgent
+  alerts come first.
+- **⚠ on a heading.** When an alert here changes service and is under way, the
+  affected direction's heading gets a yellow ⚠, so a rider sees at a glance that their
+  train is affected.
+
+The board shows up to four alerts from *here* and *line*, two lines each, and says how
+many more there are; `subway alerts` shows everything in full.
+
+### Time
+
+The subway runs on New York time, so every clock time shown is New York's, whatever
+the computer's time zone. The time zone database is compiled in (through `jiff`), so
+this works on Windows and in minimal containers. Arithmetic uses absolute instants,
+so daylight-saving changes can't skew the minutes until a train.
+
+## Key decisions
+
+### TLS: rustls, aws-lc-rs and the platform verifier
+
+The HTTP client is `ureq` with rustls, not OpenSSL, so static Linux binaries (musl)
+build and run without system libraries.
+
+- **Crypto provider: aws-lc-rs**, rustls's default. An earlier draft used `ring`, but
+  rustls deprecated its `ring` provider (it lacks post-quantum key exchange), and a
+  deprecated provider could later disappear from the binary users install. aws-lc-rs
+  costs about 1.5 MB of binary size and a slower clean build, and needs a **C
+  compiler**, but nothing else: no CMake, no NASM (rustls enables prebuilt assembly),
+  no clang or bindgen (bindings are pregenerated for the release targets). On Windows
+  the C compiler is MSVC Build Tools.
+- **Certificates: the operating system's verifier** (`rustls-platform-verifier`), not
+  a bundled root list. Certificates are checked by Security.framework on macOS, the
+  Windows certificate store, and the system CA bundle on Linux. User-installed and
+  corporate roots work, and there's no root list to keep current.
+- **Missing CA certificates.** A minimal Linux container without the CA certificates
+  package fails every connection. After a TLS failure, `feeds` checks whether the
+  system's trust store is empty, using the same loader as the verifier
+  (`rustls-native-certs`), and if so says to install the package instead of a generic
+  "secure connection failed".
+
+### Protobuf: hand-declared messages
+
+The realtime feeds are GTFS-realtime protocol buffers. The `gtfs-realtime` crate
+generates its code in a build script, which needs `protoc` installed, and that would
+break `cargo install`. Generating code in an xtask would work, but adds a generator to
+maintain and about a thousand undocumented lines for fields nobody reads.
+
+The board needs a handful of fields: the trip ID, the route ID, the stop time updates
+and the feed header's timestamp. `gtfs_rt.rs` declares just those messages with
+`#[derive(prost::Message)]`, which is what the generator would emit for them, with
+field numbers from the official `gtfs-realtime.proto`. The decoder skips fields a
+message doesn't declare, so everything else in the feed, the MTA's extensions
+included, is ignored. If more fields are needed, add them the same way.
+
+### Fuzzy matching: a hand-rolled Indel ratio
+
+Search forgives typos with the *Indel* similarity ratio: `100 × (1 − distance /
+(len(a) + len(b)))`, where the distance counts single-character insertions and
+deletions (no substitutions, unlike Levenshtein). It's the formula of the Python
+library rapidfuzz's `fuzz.ratio`, which the earlier Python version of this tool used.
+
+The `rapidfuzz` Rust crate has the right formula, but its latest release dates from
+2023, and in that release its batch comparator returns a different ratio than its
+single-pair one. Station words are short, so a plain longest-common-subsequence table
+is fast enough: `fuzzy::ratio` is about twenty lines with no dependency.
+
+Search scores match the Python version's bit for bit, because results within one
+point of the best count as ties, so a last-bit difference could change which station
+a query finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are
+summed with Neumaier's compensated summation, as Python's `sum()` does since 3.12.
+`tests/stations_parity.rs` checks about 1,200 queries.
+
+### The config file on macOS
+
+On macOS and Linux the config file is `$XDG_CONFIG_HOME/subway/config.toml`, or
+`~/.config/subway/config.toml`. On macOS that's deliberate: the `dirs` crate and many
+tools use `~/Library/Application Support`, but the earlier Python version used
+`~/.config`, and its users' files must keep working. On Windows the file is
+`%APPDATA%\subway\config.toml`.
+
+The path rules are pure functions of the environment's values, compiled and tested on
+every platform. Tests don't change the real environment: `std::env::set_var` is
+`unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
+
+The file is TOML, read leniently, because people edit it by hand: a favorite without a
+station is skipped, an unknown direction means both, and only a file that isn't TOML
+at all is an error, which says where the problem is. Writing produces the same layout
+the Python version wrote, byte for byte.
+
+### Colors: the 256-color fallback and the badge table
+
+Route badges and other colors are 24-bit. A terminal that says it shows 24-bit color
+(`COLORTERM=truecolor` or `24bit`), or a Windows console that understands ANSI codes,
+gets them as they are. Anything else gets the 256-color palette, because some
+terminals, older versions of macOS Terminal.app among them, show 24-bit colors
+wrongly.
+
+- **Text colors** map to the palette exactly as the Python library Rich did, which
+  the earlier version used, so the output looks the same.
+- **Badge backgrounds** use a fixed table instead (`render::badge`). Rich's mapping
+  turns the 1 2 3's red and the B D F M's orange into the same palette color, so those
+  badges couldn't be told apart. The table holds, for each distinct official line
+  color, a palette color chosen by perceptual distance (CIEDE2000), skipping the first
+  16 colors, which terminals theme. Every distinct official color gets a distinct
+  palette color.
+
+Whether to use color at all is decided per stream: only on a terminal, and never when
+`NO_COLOR` is set to a non-empty value. So `subway union sq | less` prints a plain
+board, while errors on stderr can still be in color.
+
+### Test hooks
+
+The command-line tests run the real binary, which would need the network and give
+different trains every time. A Cargo feature, `test-hooks`, adds two environment
+variables (`commands::source`):
+
+- `SUBWAY_FIXTURES=<dir>` reads the trip feeds and alerts from saved files instead of
+  the network;
+- `SUBWAY_NOW=<unix seconds>` freezes the clock.
+
+The feature is never enabled in releases: in a binary built without it the variables
+do nothing, and an optimized build with it fails to compile (`compile_error!` in
+`lib.rs`). Tests that need it are behind `cfg(feature = "test-hooks")`, so a plain
+`cargo test` stays offline too.
+
+### Smaller choices
+
+- **Station and schedule data** are compiled in with `include_str!` and parsed once,
+  on first use, through `std::sync::LazyLock`. The tables are small, so startup cost is
+  negligible. The bundled tables are tab-separated and split by hand; only the xtask
+  uses a CSV and zip library.
+- **Wrapping keeps badges whole.** A badge's padding is spaces, but those spaces
+  belong to the badge. The styled-text type marks a badge as one *atomic* span, and
+  wrapping, truncation and trimming treat it as a unit.
+- **Watch mode** redraws in place with plain ANSI codes: it moves the cursor up over
+  the last frame and clears to the end of the screen. It doesn't switch to the
+  alternate screen, so the last board stays visible after Ctrl-C. When stdout isn't a
+  terminal, each frame is printed in full after the last.
+- **Errors** are `thiserror` enums in the library; each command error knows its
+  message and exit code (`commands::error`). Feed failures are shown as short reasons
+  such as `timed out` or `HTTP 503`, not error type names.
+- **The workspace.** The root `Cargo.toml` is both the workspace and the `subway-cli`
+  package. Lints are set once in `[workspace.lints]`, so the xtask crate is held to the
+  same rules. Maintenance tools live in `xtask/`, so their dependencies never reach
+  the published crate.
