@@ -1,6 +1,8 @@
 //! Service alerts from the real MTA feed, captured as a fixture.
 
-use subway::alerts::{Alert, parse};
+use subway::alerts::{
+    Alert, MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_WHEN_CHARS, parse,
+};
 
 /// The fixture's alerts.
 fn snapshot_alerts() -> Vec<Alert> {
@@ -23,6 +25,23 @@ fn parse_snapshot() {
         for route in alert.routes() {
             assert!(!feed_ids.contains(&route), "{}: route {route}", alert.id);
         }
+    }
+}
+
+/// ALR-2: real alerts are far from the caps on their text, which only a feed gone
+/// wrong should reach: none of them is even a fifth of its cap.
+#[test]
+fn snapshot_is_far_from_the_caps() {
+    let chars = |text: &str| text.chars().count();
+    for alert in snapshot_alerts() {
+        assert!(chars(&alert.header) * 5 < MAX_HEADER_CHARS, "{}", alert.id);
+        assert!(
+            chars(&alert.description) * 5 < MAX_DESCRIPTION_CHARS,
+            "{}",
+            alert.id
+        );
+        assert!(chars(&alert.when) * 5 < MAX_WHEN_CHARS, "{}", alert.id);
+        assert!(chars(&alert.kind) * 5 < MAX_KIND_CHARS, "{}", alert.id);
     }
 }
 

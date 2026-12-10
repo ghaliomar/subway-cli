@@ -1,0 +1,299 @@
+//! Feeds from a compromised MTA endpoint or CDN: whatever text they carry, no control
+//! character or bidi control reaches the terminal (ALR-2, ARR-3, BRD-9, ALR-LINE).
+//!
+//! The fixtures are built here rather than saved, so the escape sequences are readable:
+//! an alerts feed whose headers, descriptions, "when" text and kinds are full of them,
+//! and a trip feed (`gtfs.pb`) with trains at 14 St-Union Sq (stop 635) whose route
+//! IDs carry them.
+//!
+//! The binary runs on them through the test hooks (the `test-hooks` feature), without
+//! colors, since it colors only a terminal. The same views are drawn in color through
+//! the library, as the render tests draw their color snapshots, where the only escape
+//! codes allowed are the styles' own.
+
+use jiff::{SignedDuration, Timestamp};
+use prost::Message as _;
+use subway::alerts::{self, board_routes, disruptions, relevant};
+use subway::arrivals::{Filter, upcoming};
+use subway::gtfs_rt::{
+    FeedEntity, FeedHeader, FeedMessage, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+};
+use subway::render::{Board, ColorMode, Text, alert_list};
+use subway::stations::complex_for_stop;
+
+/// "Now" for the fixtures, in Unix seconds: 2026-11-14 11:23:55 New York time.
+const NOW: i64 = 1_794_673_435;
+
+/// Escape sequences and other control characters: OSC 0 (window title), OSC 52
+/// (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen), BEL, backspace, DEL, NUL,
+/// carriage return, the one-character CSI U+009B, other C1 controls and every bidi
+/// embedding, override and isolate control.
+const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJmIH4=\u{7}\
+    \u{1b}]8;;https://evil.example/\u{1b}\\click\u{1b}]8;;\u{1b}\\\
+    \u{1b}[2J\u{1b}[H\u{7}\u{8}\u{8}\u{7f}\u{0}\r\u{9b}31m\u{9b}2J\u{90}q\u{9c}\u{85}\
+    \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+
+/// Text in the feed's translation format, in English.
+fn english(text: &str) -> serde_json::Value {
+    serde_json::json!({"translation": [{"text": text, "language": "en"}]})
+}
+
+/// The alerts feed: an urgent alert and planned work at Union Sq on the 6, with
+/// hostile text in every field that's shown, and hostile route IDs in some scopes.
+fn alerts_json() -> String {
+    let alert = |id: &str, kind: &str| {
+        serde_json::json!({"id": id, "alert": {
+            "active_period": [{"start": NOW - 3600}],
+            "informed_entity": [
+                {"route_id": "6", "stop_id": "635"},
+                {"route_id": format!("L{HOSTILE}"), "stop_id": "L03"},
+                {"route_id": HOSTILE},
+            ],
+            "header_text": english(&format!("{HOSTILE}[6] trains{HOSTILE} [6{HOSTILE}] delayed{HOSTILE}")),
+            "description_text": english(&format!("First{HOSTILE}\n{HOSTILE}\nSecond\tparagraph{HOSTILE}")),
+            "transit_realtime.mercury_alert": {
+                "alert_type": kind,
+                "human_readable_active_period": english(&format!("Weekends{HOSTILE} until{HOSTILE}")),
+            },
+        }})
+    };
+    serde_json::json!({"entity": [
+        alert("urgent", &format!("{HOSTILE}Delays{HOSTILE}")),
+        alert("planned", &format!("Planned{HOSTILE} Work")),
+    ]})
+    .to_string()
+}
+
+/// The 1 2 3 4 5 6 7 S feed: three trains through Union Sq whose route IDs carry
+/// escape sequences, ending at a stop whose ID does too.
+fn trip_feed() -> Vec<u8> {
+    let stop = |stop_id: &str, offset: i64| StopTimeUpdate {
+        stop_id: Some(stop_id.to_owned()),
+        arrival: Some(StopTimeEvent {
+            time: Some(NOW + offset),
+        }),
+        departure: None,
+    };
+    let trip = |id: &str, route_id: &str, direction: &str| FeedEntity {
+        id: id.to_owned(),
+        trip_update: Some(TripUpdate {
+            trip: TripDescriptor {
+                trip_id: Some(format!("{HOSTILE}{id}")),
+                route_id: Some(route_id.to_owned()),
+            },
+            stop_time_update: vec![
+                stop(&format!("635{direction}"), 120),
+                stop(&format!("640{direction}{HOSTILE}"), 600),
+            ],
+        }),
+    };
+    FeedMessage {
+        header: FeedHeader {
+            gtfs_realtime_version: "1.0".to_owned(),
+            timestamp: Some(NOW.unsigned_abs()),
+        },
+        entity: vec![
+            trip("a", &format!("6{HOSTILE}"), "S"),
+            trip("b", "\u{1b}]0;pwned\u{7}", "N"),
+            trip("c", "\u{9b}2J", "S"),
+            trip("d", "\u{202e}6X", "N"),
+        ],
+    }
+    .encode_to_vec()
+}
+
+/// A directory with the hostile feeds, as `SUBWAY_FIXTURES` reads them.
+#[cfg(feature = "test-hooks")]
+fn hostile_fixtures() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("alerts.json"), alerts_json()).unwrap();
+    std::fs::write(dir.path().join("gtfs.pb"), trip_feed()).unwrap();
+    dir
+}
+
+/// Fails if `output` has a control character other than `\n` (C0, DEL, C1) or a bidi
+/// control. With `color`, Select Graphic Rendition codes (`ESC [ … m`), which the
+/// styles write, are allowed, and there must be some. `what` names the output.
+fn assert_clean(output: &[u8], color: bool, what: &str) {
+    let text = std::str::from_utf8(output).unwrap_or_else(|_| panic!("{what}: not UTF-8"));
+    let mut styles = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if color && c == '\u{1b}' {
+            // ESC [ digits and semicolons m, and nothing else.
+            let rest = &text[index + 1..];
+            let parameters = rest.strip_prefix('[').map(|after| {
+                after
+                    .find(|c: char| !(c.is_ascii_digit() || c == ';'))
+                    .map(|end| &after[end..])
+            });
+            match parameters {
+                Some(Some(after)) if after.starts_with('m') => {
+                    styles += 1;
+                    let length = rest.len() - after.len() + 1;
+                    while chars
+                        .peek()
+                        .is_some_and(|&(next, _)| next <= index + length)
+                    {
+                        chars.next();
+                    }
+                    continue;
+                }
+                _ => panic!("{what}: escape sequence other than a style at byte {index}: {text:?}"),
+            }
+        }
+        let control = (c.is_control() && c != '\n')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        assert!(!control, "{what}: {c:?} at byte {index}: {text:?}");
+    }
+    assert_eq!(color, styles > 0, "{what}: {styles} styles");
+}
+
+/// The binary, as the user would run it, on the hostile feeds in `fixtures`, with a
+/// config directory of its own, without colors and at `columns` columns.
+#[cfg(feature = "test-hooks")]
+fn subway(
+    fixtures: &std::path::Path,
+    config: &std::path::Path,
+    args: &[&str],
+    columns: usize,
+) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", config)
+        .env("APPDATA", config)
+        .env("SUBWAY_FIXTURES", fixtures)
+        .env("SUBWAY_NOW", NOW.to_string())
+        .env("NO_COLOR", "1")
+        .env("COLUMNS", columns.to_string())
+        .env_remove("COLORTERM")
+        .output()
+        .unwrap()
+}
+
+/// ALR-2, ARR-3, BRD-9, ALR-LINE: `subway alerts`, `subway alerts union sq` and
+/// `subway union sq` print the hostile feeds' alerts and trains with every control
+/// character gone, at any width; what's left of the escape sequences shows as text,
+/// and the trains' routes as `?`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn cli_output_has_no_control_characters() {
+    let fixtures = hostile_fixtures();
+    let config = tempfile::tempdir().unwrap();
+    for args in [&["alerts"][..], &["alerts", "union", "sq"], &["union sq"]] {
+        for columns in [40, 80, 160] {
+            let what = format!("subway {} at {columns} columns", args.join(" "));
+            let output = subway(fixtures.path(), config.path(), args, columns);
+            assert!(output.status.success(), "{what}: {output:?}");
+            assert_clean(&output.stdout, false, &what);
+            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{what}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.contains("]0;pwned"), "{what}: {stdout}");
+            if columns == 80 {
+                println!("$ {what}\n{stdout}");
+            }
+        }
+    }
+    let board = subway(fixtures.path(), config.path(), &["union sq"], 80);
+    let board = String::from_utf8(board.stdout).unwrap();
+    assert_eq!(board.matches(" ? ").count(), 4, "{board}");
+}
+
+/// ALR-2, ARR-3, BRD-9, ALR-LINE, OUT-2a: the same three views, drawn in color
+/// through the library as the commands draw them: the only escape codes are the
+/// styles'.
+#[test]
+fn colored_output_has_no_control_characters() {
+    let alerts = alerts::parse(alerts_json().as_bytes()).unwrap();
+    let feeds = [subway::feeds::parse(&trip_feed()).unwrap()];
+    let now = Timestamp::from_second(NOW).unwrap();
+    let station = complex_for_stop("635").unwrap();
+    let stop_ids: Vec<&str> = station.stop_ids().collect();
+    let arrivals = upcoming(
+        &feeds,
+        &stop_ids,
+        now,
+        SignedDuration::from_mins(30),
+        &Filter::default(),
+    );
+    assert_eq!(arrivals.len(), 4);
+    let routes = board_routes(&[], &station.routes, &arrivals);
+    let on_board = relevant(&alerts, now, &routes, &stop_ids, None);
+    let board = Board {
+        station,
+        arrivals: &arrivals,
+        now,
+        lines: &[],
+        direction: None,
+        window_minutes: 30,
+        stale_minutes: None,
+        retrying_every: None,
+        failures: &[],
+        alerts: Some(&on_board),
+        hint: "subway alerts union sq",
+    };
+
+    let station_routes: Vec<&str> = station.routes.iter().map(String::as_str).collect();
+    let at_station = relevant(&alerts, now, &station_routes, &stop_ids, None);
+    let everywhere = disruptions(&alerts, now);
+    assert!(!at_station.here.is_empty() && !everywhere.is_empty());
+    let station_groups: [(&str, &[&alerts::Alert]); 3] = [
+        ("At this station", &at_station.here),
+        ("Line-wide", &at_station.line),
+        ("Elsewhere on these lines", &at_station.elsewhere),
+    ];
+
+    for width in [40, 80, 160] {
+        let views: [(&str, Vec<Text>); 3] = [
+            (
+                "subway alerts",
+                alert_list("Current disruptions", &[("", &everywhere)], now, width),
+            ),
+            (
+                "subway alerts union sq",
+                alert_list("Alerts · 14 St-Union Sq", &station_groups, now, width),
+            ),
+            ("subway union sq", board.draw(width)),
+        ];
+        for (name, lines) in views {
+            for mode in [ColorMode::TrueColor, ColorMode::Ansi256] {
+                let output: String = lines.iter().map(|line| line.render(mode) + "\n").collect();
+                assert_clean(
+                    output.as_bytes(),
+                    true,
+                    &format!("{name} at {width}, {mode:?}"),
+                );
+            }
+        }
+    }
+}
+
+/// The checker itself: it catches each kind of character it's meant to, and lets
+/// styles through only in color.
+#[test]
+fn checker_catches_controls() {
+    let caught = |output: &str, color: bool| {
+        std::panic::catch_unwind(|| assert_clean(output.as_bytes(), color, "test")).is_err()
+    };
+    for bad in [
+        "\u{1b}]0;x\u{7}",
+        "\u{7}",
+        "\r",
+        "\u{7f}",
+        "\u{9b}",
+        "\u{85}",
+        "\u{202e}",
+        "\u{2066}",
+    ] {
+        assert!(caught(&format!("a{bad}b\n"), false), "{bad:?}");
+        assert!(
+            caught(&format!("\u{1b}[1ma{bad}b\u{1b}[0m\n"), true),
+            "{bad:?}"
+        );
+    }
+    assert!(!caught("plain\ntext · 東京\n", false));
+    assert!(caught("\u{1b}[1mstyled\u{1b}[0m\n", false));
+    assert!(!caught("\u{1b}[1;38;5;231mstyled\u{1b}[0m\n", true));
+    assert!(caught("\u{1b}[2J\u{1b}[1mstyled\n", true));
+    assert!(caught("no styles\n", true));
+}

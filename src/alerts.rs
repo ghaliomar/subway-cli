@@ -44,6 +44,21 @@
 //!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
+//! # Untrusted text
+//!
+//! The feed's text ends up on the rider's terminal, and a compromised endpoint could
+//! send anything, so [`parse`] doesn't trust it:
+//!
+//! - Control characters and bidi controls are removed from every piece of text
+//!   ([`strip_controls`]), so an alert can't send the terminal escape sequences.
+//! - Route IDs must look like routes ([`feed_route`]); a scope whose route ID doesn't
+//!   is dropped.
+//! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
+//!   and [`MAX_KIND_CHARS`], ending in `…` if anything was cut. Each is about ten
+//!   times the longest seen in real alerts, so only a feed gone wrong reaches them.
+//! - Only the first [`MAX_SCOPES`] scopes of an alert are read, about a hundred times
+//!   as many as a real alert has.
+//!
 //! # Refreshing
 //!
 //! Alerts change slowly. In watch mode the board refreshes every half minute or so,
@@ -55,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::arrivals::{Arrival, route_name};
+use crate::arrivals::{Arrival, feed_route};
 use crate::direction::Direction;
 use crate::feeds::{self, FetchError};
 
@@ -67,7 +82,9 @@ pub const URL: &str =
 /// (ALR-2). `None` means "any".
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
-    /// The route, as riders name it ([`route_name`]): `6`, not `6X`.
+    /// The route, as riders name it ([`route_name`](crate::arrivals::route_name)): `6`,
+    /// not `6X`. From the feed, only names of 1 to 4 ASCII letters and digits
+    /// ([`feed_route`]).
     pub route: Option<String>,
     /// The stop ID of a platform, such as `626`.
     pub stop_id: Option<String>,
@@ -109,6 +126,38 @@ pub struct Alert {
 /// The longest kind label ([`Alert::label`]), in characters: the width of the label
 /// column in alert lists.
 pub const LABEL_WIDTH: usize = 9;
+
+/// The longest header [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 151.
+pub const MAX_HEADER_CHARS: usize = 1_500;
+
+/// The longest description [`parse`] keeps, in characters (ALR-2); the longest in a day
+/// of real alerts was 1,323.
+pub const MAX_DESCRIPTION_CHARS: usize = 15_000;
+
+/// The longest "when" [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 97.
+pub const MAX_WHEN_CHARS: usize = 1_000;
+
+/// The longest kind [`parse`] keeps, in characters (ALR-2); the longest in a day of
+/// real alerts was 26.
+pub const MAX_KIND_CHARS: usize = 250;
+
+/// How many of an alert's `informed_entity` entries [`parse`] reads, each giving a
+/// [`Scope`] (ALR-2); the rest are ignored. The most in a day of real alerts was 22.
+pub const MAX_SCOPES: usize = 2_000;
+
+/// `text` cut to at most `max` characters, the last of them `…`, if it's longer;
+/// otherwise `text` as it is. `max` is at least 1.
+fn cap(mut text: String, max: usize) -> String {
+    if text.char_indices().nth(max).is_some() {
+        let keep = text.char_indices().nth(max - 1).map_or(0, |(end, _)| end);
+        text.truncate(keep);
+        text.truncate(text.trim_end().len());
+        text.push('…');
+    }
+    text
+}
 
 /// Kinds that are informational rather than "something is wrong", even though they
 /// aren't planned work (ALR-3).
@@ -207,13 +256,7 @@ impl Alert {
     /// The routes the alert names, without duplicates, in feed order.
     #[must_use]
     pub fn routes(&self) -> Vec<&str> {
-        let mut routes: Vec<&str> = Vec::new();
-        for route in self.scopes.iter().filter_map(|s| s.route.as_deref()) {
-            if !routes.contains(&route) {
-                routes.push(route);
-            }
-        }
-        routes
+        unique(self.scopes.iter().filter_map(|s| s.route.as_deref()))
     }
 
     /// Whether the alert applies at `now` (ALR-4): it has no periods, or `now` is within
@@ -253,21 +296,24 @@ impl Alert {
     }
 }
 
-/// Removes icon placeholders such as `[shuttle bus icon]` and collapses runs of
-/// whitespace, line breaks included, into single spaces (ALR-2).
+/// Removes control characters and icon placeholders such as `[shuttle bus icon]`, and
+/// collapses runs of whitespace, line breaks included, into single spaces (ALR-2).
 ///
 /// The MTA's text marks routes as `[6]`, which is kept, and pictures as `[… icon]`,
-/// which can't be shown in a terminal.
+/// which can't be shown in a terminal. Control characters could do worse than not
+/// show: the feed is untrusted, and an escape sequence in it could retitle the
+/// terminal, write to the clipboard or clear the screen ([`strip_controls`]).
 ///
 /// ```
 /// use subway::alerts::clean;
 ///
 /// assert_eq!(clean("[shuttle bus icon] Free  shuttle\nbuses"), "Free shuttle buses");
 /// assert_eq!(clean("Take the [4][5][6]"), "Take the [4][5][6]");
+/// assert_eq!(clean("Delays\u{1b}[2J\tahead"), "Delays[2J ahead");
 /// ```
 #[must_use]
 pub fn clean(text: &str) -> String {
-    collapse(&strip_icons(text))
+    collapse(&strip_icons(&strip_controls(text)))
 }
 
 /// Like [`clean`], but keeps each non-empty line as a paragraph, separated by `\n`
@@ -283,8 +329,8 @@ pub fn clean(text: &str) -> String {
 /// ```
 #[must_use]
 pub fn clean_paragraphs(text: &str) -> String {
-    strip_icons(text)
-        .split(is_line_break)
+    strip_icons(&strip_controls(text))
+        .split('\n')
         .map(collapse)
         .filter(|paragraph| !paragraph.is_empty())
         .collect::<Vec<_>>()
@@ -294,6 +340,41 @@ pub fn clean_paragraphs(text: &str) -> String {
 /// Joins the words of `text` with single spaces.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Removes the characters of `text` that could control the terminal rather than show
+/// as text (ALR-2): every control character (C0, DEL and C1, including U+009B, the
+/// one-character escape sequence introducer) and the bidirectional embedding, override
+/// and isolate controls (U+202A to U+202E, U+2066 to U+2069), which can make text
+/// display in another order than it reads.
+///
+/// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
+/// and words; so does U+001F, which Python's `str.split` counted as whitespace.
+/// Everything else listed is dropped, so what's left of an escape sequence (`]0;title`,
+/// `[2J`) shows as harmless text.
+///
+/// ```
+/// use subway::alerts::strip_controls;
+///
+/// assert_eq!(strip_controls("a\u{1b}]0;x\u{7}b\r\nc\td"), "a]0;xb\n\nc d");
+/// assert_eq!(strip_controls("\u{9b}31m\u{202e}red"), "31mred");
+/// ```
+#[must_use]
+pub fn strip_controls(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            c if is_line_break(c) => Some('\n'),
+            '\t' | '\u{1f}' => Some(' '),
+            c if c.is_control() || is_bidi_control(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Whether `c` is a bidirectional embedding, override or isolate control: LRE, RLE,
+/// PDF, LRO, RLO, LRI, RLI, FSI or PDI.
+pub(crate) fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
@@ -352,7 +433,8 @@ fn is_icon(inside: &str) -> bool {
 /// Parses the alerts feed's JSON (ALR-2).
 ///
 /// Parsing is forgiving: missing fields take defaults (kind "Alert", no periods, empty
-/// text), and entities without an alert are skipped.
+/// text), and entities without an alert are skipped. The text is cleaned and cut to
+/// length (see [Untrusted text](self#untrusted-text)).
 ///
 /// # Errors
 ///
@@ -511,13 +593,16 @@ pub fn board_routes<'a>(
     } else {
         lines.iter().map(String::as_str).collect()
     };
-    let mut routes: Vec<&str> = Vec::new();
-    for route in all {
-        if !routes.contains(&route) {
-            routes.push(route);
-        }
-    }
-    routes
+    unique(all)
+}
+
+/// The items of `items` without duplicates, in their first places, in linear time.
+fn unique<T: Eq + std::hash::Hash + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.clone()))
+        .collect()
 }
 
 /// Everything urgent that's under way at `now`, system-wide, in display order (ALR-7).
@@ -541,7 +626,8 @@ pub fn disruptions<'a>(
 ///
 /// The reason the feed couldn't be loaded (OUT-6).
 pub fn fetch() -> Result<Vec<Alert>, FetchError> {
-    parse(&feeds::fetch_bytes(&feeds::agent(), URL)?)
+    let json = feeds::fetch_bytes(&feeds::agent(), URL, feeds::MAX_ALERTS_BYTES)?;
+    parse(&json)
 }
 
 /// How long the [`AlertCache`] keeps alerts before fetching them again (ALR-8). Alerts
@@ -631,7 +717,10 @@ impl AlertCache {
 mod raw {
     use serde::Deserialize;
 
-    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name};
+    use super::{
+        MAX_DESCRIPTION_CHARS, MAX_HEADER_CHARS, MAX_KIND_CHARS, MAX_SCOPES, MAX_WHEN_CHARS,
+        Period, Scope, Timestamp, cap, clean, clean_paragraphs, feed_route, strip_controls, unique,
+    };
     use crate::direction::Direction;
 
     /// The whole feed.
@@ -695,9 +784,35 @@ mod raw {
         /// The stop ID.
         #[serde(rename = "stop_id")]
         stop: Option<String>,
-        /// 0 for north, 1 for south.
+        /// 0 for north, 1 for south, written as an [`Int`] is. Anything else, even a
+        /// value that isn't an integer, means no direction (ALR-2).
         #[serde(rename = "direction_id")]
-        direction: Option<Int>,
+        direction: Option<serde_json::Value>,
+    }
+
+    impl EntitySelector {
+        /// The scope it describes (ALR-2), or `None` if it names a route ID that isn't a
+        /// route name ([`feed_route`], ARR-3).
+        ///
+        /// Such a scope is dropped whole: keeping its stop and direction without the
+        /// route would widen it to every line, showing the alert where the MTA didn't
+        /// aim it. A selector with no route ID, or an empty one, is a scope for every
+        /// route, as before.
+        fn into_scope(self) -> Option<Scope> {
+            let route = match self.route.as_deref() {
+                None | Some("") => None,
+                Some(id) => Some(feed_route(id)?.0.to_owned()),
+            };
+            Some(Scope {
+                route,
+                stop_id: self.stop,
+                direction: match self.direction.as_ref().and_then(integer) {
+                    Some(0) => Some(Direction::North),
+                    Some(1) => Some(Direction::South),
+                    _ => None,
+                },
+            })
+        }
     }
 
     /// Text in one or more languages.
@@ -716,17 +831,68 @@ mod raw {
         language: Option<String>,
     }
 
-    /// An integer, written as a JSON number or a string of digits. Anything else, or a
-    /// fraction, counts as missing.
+    /// An integer, as Python's `int()` read it: a JSON integer, a float with nothing
+    /// after the point (`1000000000.0`) or a string of digits, with an optional sign
+    /// and surrounding whitespace. Values beyond the range of `i64` are clamped to it.
+    /// An empty string counts as missing (`None`), as it did in the Python version.
+    ///
+    /// Anything else (a fraction, a boolean, a string that isn't a number, an array)
+    /// fails, which makes the whole feed bad data (ALR-2), rather than counting as
+    /// missing: a garbled end time read as "open-ended" would keep an alert that has
+    /// ended on the board forever.
     struct Int(Option<i64>);
 
     impl<'de> Deserialize<'de> for Int {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            Ok(Int(match serde_json::Value::deserialize(deserializer)? {
-                serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|_| i64::MAX)),
-                serde_json::Value::String(s) => s.trim().parse().ok(),
+            use serde::de::Error as _;
+
+            let value = serde_json::Value::deserialize(deserializer)?;
+            if value.as_str() == Some("") {
+                return Ok(Int(None));
+            }
+            integer(&value)
+                .map(|n| Int(Some(n)))
+                .ok_or_else(|| D::Error::custom(format!("not an integer: {value}")))
+        }
+    }
+
+    /// The integer `value` holds, as an [`Int`] reads it, or `None` if it isn't one.
+    /// An empty string isn't one either: only an [`Int`] counts it as missing.
+    fn integer(value: &serde_json::Value) -> Option<i64> {
+        use serde_json::Value;
+
+        match value {
+            Value::Number(n) => n.as_i64().or_else(|| match n.as_u64() {
+                Some(_) => Some(i64::MAX),
+                None => n.as_f64().and_then(whole_number),
+            }),
+            Value::String(s) => digits(s),
+            _ => None,
+        }
+    }
+
+    /// `float` as an integer, clamped to the range of `i64`, if it has nothing after
+    /// the point.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a float without a fraction converts exactly, or saturates when out of range"
+    )]
+    fn whole_number(float: f64) -> Option<i64> {
+        (float.fract() == 0.0).then_some(float as i64)
+    }
+
+    /// The integer `text` writes in decimal digits, with an optional sign and
+    /// surrounding whitespace, clamped to the range of `i64`; `None` if it isn't one.
+    fn digits(text: &str) -> Option<i64> {
+        use std::num::IntErrorKind;
+
+        match text.trim().parse::<i64>() {
+            Ok(n) => Some(n),
+            Err(error) => match error.kind() {
+                IntErrorKind::PosOverflow => Some(i64::MAX),
+                IntErrorKind::NegOverflow => Some(i64::MIN),
                 _ => None,
-            }))
+            },
         }
     }
 
@@ -743,6 +909,13 @@ mod raw {
         } else {
             Timestamp::MAX
         })
+    }
+
+    /// The alert type without control characters ([`strip_controls`]), on one line
+    /// (ALR-2). It isn't otherwise cleaned, as in the Python version: the
+    /// classification compares it with the kinds it knows (ALR-3).
+    fn clean_kind(kind: &str) -> String {
+        strip_controls(kind).replace('\n', " ")
     }
 
     /// The English text, or the first translation's if there's no English (ALR-2).
@@ -771,34 +944,30 @@ mod raw {
                     end: nonzero(p.end.as_ref()).map(timestamp),
                 })
                 .collect();
-            let mut scopes: Vec<Scope> = Vec::new();
-            for selector in self.informed_entity.unwrap_or_default() {
-                let scope = Scope {
-                    route: selector
-                        .route
-                        .filter(|id| !id.is_empty())
-                        .map(|id| route_name(&id).0.to_owned()),
-                    stop_id: selector.stop,
-                    direction: match selector.direction.and_then(|int| int.0) {
-                        Some(0) => Some(Direction::North),
-                        Some(1) => Some(Direction::South),
-                        _ => None,
-                    },
-                };
-                if !scopes.contains(&scope) {
-                    scopes.push(scope);
-                }
-            }
+            let selectors = self.informed_entity.unwrap_or_default();
+            let scopes = unique(
+                selectors
+                    .into_iter()
+                    .take(MAX_SCOPES)
+                    .filter_map(EntitySelector::into_scope),
+            );
             super::Alert {
                 id,
-                kind: mercury
-                    .and_then(|m| m.alert_type.clone())
-                    .unwrap_or_else(|| "Alert".to_owned()),
-                header: clean(english(self.header_text.as_ref())),
-                description: clean_paragraphs(english(self.description_text.as_ref())),
-                when: clean(english(
-                    mercury.and_then(|m| m.human_readable_active_period.as_ref()),
-                )),
+                kind: mercury.and_then(|m| m.alert_type.as_deref()).map_or_else(
+                    || "Alert".to_owned(),
+                    |kind| cap(clean_kind(kind), MAX_KIND_CHARS),
+                ),
+                header: cap(clean(english(self.header_text.as_ref())), MAX_HEADER_CHARS),
+                description: cap(
+                    clean_paragraphs(english(self.description_text.as_ref())),
+                    MAX_DESCRIPTION_CHARS,
+                ),
+                when: cap(
+                    clean(english(
+                        mercury.and_then(|m| m.human_readable_active_period.as_ref()),
+                    )),
+                    MAX_WHEN_CHARS,
+                ),
                 periods,
                 lead: super::SignedDuration::from_secs(
                     mercury
@@ -979,6 +1148,131 @@ mod tests {
         assert_eq!(clean_paragraphs(" \n "), "");
     }
 
+    /// Escape sequences and other control characters a hostile feed could send: OSC 0
+    /// (window title), OSC 52 (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen),
+    /// BEL, backspace, DEL, the one-character CSI U+009B and bidi overrides.
+    const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJm\u{1b}\\\
+        \u{1b}]8;;https://evil.example\u{1b}\\link\u{1b}]8;;\u{1b}\\\
+        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}";
+
+    /// Whether `text` has a character that could control the terminal.
+    fn has_controls(text: &str) -> bool {
+        text.chars()
+            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c))
+    }
+
+    /// ALR-2: control characters and bidi controls are dropped from all the text,
+    /// whatever their kind; line breaks and tabs still separate paragraphs and words.
+    #[test]
+    fn strip_control_characters() {
+        assert_eq!(
+            strip_controls(HOSTILE),
+            "]0;pwned]52;c;cm0gLXJm\\]8;;https://evil.example\\link]8;;\\[2Jx31m"
+        );
+        for c in ('\0'..='\u{10ffff}').filter(|&c| c.is_control() || is_bidi_control(c)) {
+            let stripped = strip_controls(&format!("a{c}b"));
+            assert!(
+                ["ab", "a b", "a\nb"].contains(&stripped.as_str()),
+                "{c:?} gave {stripped:?}"
+            );
+        }
+        assert_eq!(strip_controls("a\tb\u{1f}c\u{b}d\u{85}e"), "a b c\nd\ne");
+        assert_eq!(clean("a\u{1c}b\u{1f}c"), "a b c");
+        assert_eq!(clean_paragraphs("one\u{1e}two\r\nthree"), "one\ntwo\nthree");
+        // Ordinary text is left alone.
+        let text = "Délais [6] · 東京 — e\u{301} \u{200b}";
+        assert_eq!(strip_controls(text), text);
+    }
+
+    /// ALR-2, ALR-3: a hostile feed's header, description, "when" and kind come out
+    /// without control characters, and the kind is stripped before it's shortened to a
+    /// label, so no sequence is cut in half.
+    #[test]
+    fn parse_strips_control_characters() {
+        let translated =
+            |text: &str| serde_json::json!({"translation": [{"text": text, "language": "en"}]});
+        let alert = parse_one(&serde_json::json!({
+            "header_text": translated(&format!("Delays {HOSTILE} on the [6]")),
+            "description_text": translated(&format!("First{HOSTILE}\nSecond\tline")),
+            "transit_realtime.mercury_alert": {
+                "alert_type": "\u{1b}[31mDe\u{9b}lays\u{202e}",
+                "human_readable_active_period": translated(&format!("Weekends{HOSTILE}")),
+            },
+        }));
+        for text in [&alert.header, &alert.description, &alert.when, &alert.kind] {
+            assert!(!has_controls(text), "{text:?}");
+        }
+        assert!(
+            alert.header.ends_with("x31m on the [6]"),
+            "{}",
+            alert.header
+        );
+        assert!(
+            alert.description.ends_with("31m\nSecond line"),
+            "{}",
+            alert.description
+        );
+        assert_eq!(alert.kind, "[31mDelays");
+        assert_eq!(alert.label(), "[31mDelay");
+
+        let alert = parse_one(&serde_json::json!({
+            "transit_realtime.mercury_alert": { "alert_type": "Station\tNotice\u{7}" },
+        }));
+        assert_eq!(alert.kind, "Station Notice");
+        assert_eq!(alert.label(), "Notice");
+    }
+
+    /// ALR-2: text longer than its cap is cut to the cap, ending in `…` without a space
+    /// before it; text that fits is left alone.
+    #[test]
+    fn cap_text() {
+        assert_eq!(cap("abcdef".to_owned(), 6), "abcdef");
+        assert_eq!(cap("abcdefg".to_owned(), 6), "abcde…");
+        assert_eq!(cap("abcd fg".to_owned(), 6), "abcd…");
+        assert_eq!(cap("東京東京東京東".to_owned(), 3), "東京…");
+        assert_eq!(cap("ab".to_owned(), 1), "…");
+        assert_eq!(cap(String::new(), 1), "");
+    }
+
+    /// ALR-2: a hostile feed's huge header, description, "when" and kind are cut to
+    /// their caps when they're parsed.
+    #[test]
+    fn parse_caps_text() {
+        let translated = |text: String| serde_json::json!({"translation": [{"text": text}]});
+        let long = |max: usize| "word ".repeat(max);
+        let alert = parse_one(&serde_json::json!({
+            "header_text": translated(long(MAX_HEADER_CHARS)),
+            "description_text": translated(format!("{}\n", long(MAX_DESCRIPTION_CHARS)).repeat(3)),
+            "transit_realtime.mercury_alert": {
+                "alert_type": long(MAX_KIND_CHARS),
+                "human_readable_active_period": translated(long(MAX_WHEN_CHARS)),
+            },
+        }));
+        for (text, max) in [
+            (&alert.header, MAX_HEADER_CHARS),
+            (&alert.description, MAX_DESCRIPTION_CHARS),
+            (&alert.when, MAX_WHEN_CHARS),
+            (&alert.kind, MAX_KIND_CHARS),
+        ] {
+            assert!(
+                text.chars().count() <= max,
+                "{} > {max}",
+                text.chars().count()
+            );
+            assert!(
+                text.chars().count() > max - 6,
+                "{} cut too far",
+                text.chars().count()
+            );
+            assert!(text.ends_with("word…"), "{:?}", &text[text.len() - 10..]);
+        }
+        assert!(!alert.description.contains('\n'));
+
+        let fits = "x".repeat(MAX_HEADER_CHARS);
+        let alert = parse_one(&serde_json::json!({ "header_text": translated(fits.clone()) }));
+        assert_eq!(alert.header, fits);
+    }
+
     /// ALR-2: missing fields take their defaults.
     #[test]
     fn parse_defaults() {
@@ -1034,15 +1328,19 @@ mod tests {
     }
 
     /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
-    /// is open-ended; times may be written as strings.
+    /// is open-ended; times may be written as strings of digits, or as floats with
+    /// nothing after the point, as Python's `int()` read them. An empty string is
+    /// missing.
     #[test]
     fn parse_periods() {
         let alert = parse_one(&serde_json::json!({
             "active_period": [
                 {"end": 1_794_700_000},
                 {"start": 0, "end": 0},
-                {"start": "1794600000", "end": "1794700000"},
-                {"start": 1.5},
+                {"start": "1794600000", "end": " +1794700000\n"},
+                {"start": 1_794_600_000.0, "end": 1.7947e9},
+                {"start": "", "end": null},
+                {"start": -0.0},
             ],
         }));
         assert_eq!(
@@ -1051,9 +1349,86 @@ mod tests {
                 period(Timestamp::MIN, Some(at(1_794_700_000))),
                 period(Timestamp::MIN, None),
                 period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(at(1_794_600_000), Some(at(1_794_700_000))),
+                period(Timestamp::MIN, None),
                 period(Timestamp::MIN, None),
             ]
         );
+    }
+
+    /// ALR-2: times beyond what a timestamp can hold are clamped: a start long ago is
+    /// the beginning of time, and an end far off never comes, however they're written,
+    /// even beyond the range of a 64-bit integer.
+    #[test]
+    fn parse_out_of_range_times() {
+        let alert = parse_one(&serde_json::json!({
+            "active_period": [
+                {"start": -99_999_999_999_999_999_i64, "end": 99_999_999_999_999_999_i64},
+                {"start": "-99999999999999999999", "end": "99999999999999999999"},
+                {"start": -1e300, "end": 1e300},
+                {"end": u64::MAX},
+            ],
+        }));
+        let forever = period(Timestamp::MIN, Some(Timestamp::MAX));
+        assert_eq!(alert.periods, [forever; 4]);
+        assert!(alert.active(now()));
+    }
+
+    /// ALR-2: the lead time and direction ID are written like times, but a direction ID
+    /// that isn't 0 or 1, even one that isn't an integer, means no direction.
+    #[test]
+    fn parse_other_integers() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "6", "direction_id": 1.0},
+                {"route_id": "L", "direction_id": "0"},
+                {"route_id": "A", "direction_id": "north"},
+                {"route_id": "A", "direction_id": 0.5},
+                {"route_id": "A", "direction_id": true},
+                {"route_id": "A", "direction_id": [0]},
+                {"route_id": "A", "direction_id": ""},
+            ],
+            "transit_realtime.mercury_alert": { "display_before_active": 3600.0 },
+        }));
+        assert_eq!(alert.lead, HOUR);
+        assert_eq!(
+            alert.scopes,
+            [
+                scope(Some("6"), None, Some(Direction::South)),
+                scope(Some("L"), None, Some(Direction::North)),
+                route("A"),
+            ]
+        );
+        let alert = parse_one(&serde_json::json!({
+            "transit_realtime.mercury_alert": { "display_before_active": "3600" },
+        }));
+        assert_eq!(alert.lead, HOUR);
+    }
+
+    /// ALR-2: a time or lead time that isn't an integer, such as a fraction, a boolean
+    /// or a word, makes the feed bad data rather than counting as missing, which would
+    /// make an end time open-ended.
+    #[test]
+    fn parse_bad_integers() {
+        for bad in [
+            serde_json::json!({"active_period": [{"start": 1.5}]}),
+            serde_json::json!({"active_period": [{"end": 1_794_700_000.5}]}),
+            serde_json::json!({"active_period": [{"end": true}]}),
+            serde_json::json!({"active_period": [{"end": false}]}),
+            serde_json::json!({"active_period": [{"end": "soon"}]}),
+            serde_json::json!({"active_period": [{"end": "1794700000.0"}]}),
+            serde_json::json!({"active_period": [{"end": " "}]}),
+            serde_json::json!({"active_period": [{"end": [1]}]}),
+            serde_json::json!({"active_period": [{"start": {}}]}),
+            serde_json::json!({"transit_realtime.mercury_alert": {"display_before_active": "1h"}}),
+        ] {
+            let feed = serde_json::json!({ "entity": [{ "id": "x", "alert": bad }] });
+            assert_eq!(
+                parse(feed.to_string().as_bytes()),
+                Err(FetchError::BadData),
+                "{bad}"
+            );
+        }
     }
 
     /// ALR-2, ARR-3: direction IDs 0 and 1 are north and south, anything else none;
@@ -1078,6 +1453,64 @@ mod tests {
             ]
         );
         assert_eq!(alert.routes(), ["SIR", "6"]);
+    }
+
+    /// ALR-2: only the first [`MAX_SCOPES`] entries of `informed_entity` are read,
+    /// duplicates included.
+    #[test]
+    fn parse_caps_scopes() {
+        let stops = |range: std::ops::Range<usize>| {
+            range
+                .map(|i| serde_json::json!({"stop_id": i.to_string()}))
+                .collect::<Vec<_>>()
+        };
+        let alert = parse_one(&serde_json::json!({ "informed_entity": stops(0..5_000) }));
+        assert_eq!(alert.scopes.len(), MAX_SCOPES);
+        assert_eq!(
+            alert.scopes.last(),
+            Some(&scope(None, Some(&(MAX_SCOPES - 1).to_string()), None))
+        );
+        let mut repeated = stops(0..10);
+        repeated.extend(stops(0..MAX_SCOPES));
+        repeated.extend(stops(MAX_SCOPES..MAX_SCOPES + 10));
+        let alert = parse_one(&serde_json::json!({ "informed_entity": repeated }));
+        assert_eq!(alert.scopes.len(), MAX_SCOPES - 10);
+    }
+
+    /// ALR-2, ARR-3: a scope whose route ID isn't 1 to 4 ASCII letters and digits
+    /// after mapping is dropped whole, stop and direction included, so it can't widen
+    /// into a scope for every line. A scope without a route ID stays.
+    #[test]
+    fn parse_scopes_drop_hostile_routes() {
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [
+                {"route_id": "6\u{1b}[2J", "stop_id": "626"},
+                {"route_id": "\u{1b}]0;x\u{7}", "direction_id": 1},
+                {"route_id": "ABCDE"},
+                {"route_id": "\u{202e}L"},
+                {"route_id": "L"},
+                {"stop_id": "L08"},
+                {"route_id": "", "stop_id": "L03"},
+            ],
+        }));
+        assert_eq!(
+            alert.scopes,
+            [
+                route("L"),
+                scope(None, Some("L08"), None),
+                scope(None, Some("L03"), None),
+            ]
+        );
+        assert_eq!(alert.routes(), ["L"]);
+
+        // An alert left with no scopes matches no station or line.
+        let alert = parse_one(&serde_json::json!({
+            "informed_entity": [{"route_id": "6\u{1b}[2J", "stop_id": "626"}],
+        }));
+        assert_eq!(alert.scopes, []);
+        let alerts = [alert];
+        let rel = relevant(&alerts, now(), &["4", "5", "6"], &["626"], None);
+        assert!(rel.here.is_empty() && rel.line.is_empty() && rel.elsewhere.is_empty());
     }
 
     /// ALR-2, OUT-6: anything that isn't the feed's JSON is bad data.
@@ -1493,6 +1926,19 @@ mod tests {
             ["6"]
         );
         assert_eq!(board_routes(&[], &station, &[]), ["4", "5", "6"]);
+    }
+
+    /// ALR-6: duplicates are removed in linear time, so a hostile feed with a great
+    /// many trains at the station can't stall the board.
+    #[test]
+    fn board_routes_in_linear_time() {
+        let arrivals: Vec<Arrival> = (0..100_000).map(|i| arrival(&i.to_string())).collect();
+        let start = Instant::now();
+        let routes = board_routes(&[], &[], &arrivals);
+        assert_eq!(routes.len(), 100_000);
+        assert_eq!(routes[99_999], "99999");
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     }
 
     // --- disruptions (ALR-7) -------------------------------------------------------

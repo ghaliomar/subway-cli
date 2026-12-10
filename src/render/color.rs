@@ -174,6 +174,8 @@ mod tests {
             ("#FAFAFA", 231),
             ("#FFFEFF", 231),
             ("#FFFFFF", 231),
+            // A light blue-grey, just saturated enough to map to the cube, not the greys.
+            ("#D0D8E0", 188),
         ] {
             assert_eq!(index(hex), expected, "{hex}");
         }

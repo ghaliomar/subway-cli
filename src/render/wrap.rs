@@ -436,6 +436,17 @@ mod tests {
         assert_eq!(plain(&wrap(&text, 6, None)), ["abcdef", " SIR g", "hi"]);
     }
 
+    /// ALR-LINE: a badge that exactly fills what's left of a line, after the end of a
+    /// word split across lines, stays on that line.
+    #[test]
+    fn badge_exactly_filling_a_line_inside_a_long_word() {
+        let text = route_text("abcdefghijklm[A]", Style::new());
+        let lines = wrap(&text, 8, None);
+        assert_eq!(plain(&lines), ["abcdefgh", "ijklm A "]);
+        assert_eq!(badges(&lines), [" A "]);
+        assert!(lines.iter().all(|line| line.width() <= 8));
+    }
+
     /// ALR-LINE: a badge wider than the line gets a line of its own rather than being
     /// split.
     #[test]

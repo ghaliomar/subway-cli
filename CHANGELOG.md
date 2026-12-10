@@ -53,5 +53,13 @@ Python tool, whose favorites it reads as they are.
 - A man page, `subway.1`, and ready-made completion scripts for each shell,
   for release archives and packages to install.
 
+### Security
+
+- Text from the MTA's feeds is treated as untrusted. Control characters, and
+  with them terminal escape sequences, are removed from service alerts and
+  route names before anything is shown, so a compromised feed can't retitle
+  the terminal, write to the clipboard or clear the screen. Oversized alerts
+  are cut down to a sane length.
+
 [Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/ghaliomar/subway-cli/releases/tag/v0.1.0

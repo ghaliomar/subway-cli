@@ -95,9 +95,10 @@ struct Check {
     title: &'static str,
     /// How it came out.
     status: Status,
-    /// Findings, one bullet point each.
+    /// Findings, one bullet point each, in Markdown. Text from the MTA or data.ny.gov
+    /// goes in through [`code`].
     lines: Vec<String>,
-    /// Longer details, shown as preformatted text.
+    /// Longer details, shown as preformatted text, so they can hold anything.
     details: String,
 }
 
@@ -112,10 +113,11 @@ impl Check {
         }
     }
 
-    /// A check that couldn't be done, because of `error`.
+    /// A check that couldn't be done, because of `error`. Errors can quote what the
+    /// servers sent, so it's shown as code.
     fn failed(title: &'static str, error: impl std::fmt::Display) -> Self {
         let mut check = Self::new(title, Status::Failed);
-        check.lines.push(error.to_string());
+        check.lines.push(code(&error.to_string()));
         check
     }
 
@@ -192,7 +194,7 @@ fn trip_feeds<'a>(
         let bytes = match download {
             Ok(bytes) => bytes,
             Err(error) => {
-                check.fail(format!("{name}: {error}"));
+                check.fail(format!("{name}: {}", code(&error)));
                 continue;
             }
         };
@@ -209,9 +211,8 @@ fn trip_feeds<'a>(
             .filter_map(|entity| entity.trip_update.as_ref())
             .filter(|trip| !trip.stop_time_update.is_empty())
             .count();
-        if message.header.timestamp.is_none() {
-            check.fail(format!("{name}: no header timestamp"));
-        } else if trips == 0 {
+        // Parsing has checked the header timestamp (ARR-7).
+        if trips == 0 {
             check.fail(format!("{name}: no trips with stop times"));
         } else {
             check.lines.push(format!("{name}: {trips} trips"));
@@ -239,7 +240,7 @@ fn busy_stations(feeds: &[FeedMessage], now: Timestamp, stations: &[&str]) -> Ch
         };
         let platforms: Vec<&str> = complex.stop_ids().collect();
         let trains = arrivals::upcoming(feeds, &platforms, now, ARRIVAL_WINDOW, &Filter::default());
-        let name = format!("{} ({stop_id})", complex.name);
+        let name = format!("{} ({stop_id})", code(&complex.name));
         let minutes = ARRIVAL_WINDOW.as_mins();
         if trains.is_empty() {
             check.fail(format!("{name}: no trains in the next {minutes} minutes"));
@@ -253,7 +254,7 @@ fn busy_stations(feeds: &[FeedMessage], now: Timestamp, stations: &[&str]) -> Ch
                     1 => "1 train".to_owned(),
                     n => format!("{n} trains"),
                 },
-                routes.join(" ")
+                code(&routes.join(" "))
             ));
         }
     }
@@ -368,7 +369,11 @@ fn service_alerts(download: Result<Vec<u8>, String>) -> Check {
     };
     let parsed = match subway::alerts::parse(&json) {
         Ok(alerts) => alerts,
-        Err(error) => return Check::failed(ALERTS, format!("doesn't parse ({error})")),
+        Err(error) => {
+            let mut check = Check::new(ALERTS, Status::Failed);
+            check.lines.push(format!("doesn't parse ({error})"));
+            return check;
+        }
     };
     // Parsing succeeded, so this is JSON in the feed's shape.
     let feed: Value = serde_json::from_slice(&json).unwrap_or_default();
@@ -413,7 +418,8 @@ fn static_gtfs(feed_version: &str, refreshes: &[Refresh]) -> Check {
         if changed { Status::Drift } else { Status::Ok },
     );
     check.lines.push(format!(
-        "The MTA's current schedule is feed_version {feed_version}."
+        "The MTA's current schedule is feed_version {}.",
+        code(feed_version)
     ));
     if changed {
         check
@@ -518,11 +524,50 @@ fn render(checks: &[Check], now: Timestamp) -> String {
             let _ = writeln!(out, "- {line}");
         }
         if !check.details.is_empty() {
-            // The data comes from the MTA: keep it out of Markdown's way.
-            let _ = writeln!(out, "\n```text\n{}```", check.details);
+            let _ = writeln!(out, "\n{}", code_block(&check.details));
         }
     }
     out
+}
+
+// The report becomes a GitHub issue, and holds text from the MTA and data.ny.gov:
+// station names, routes, versions, error messages. Shown as code, none of it can
+// become a link, a mention, HTML or formatting, or end its code early and do so after.
+
+/// The length of the longest run of backticks in `text`.
+fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// `text` as inline code, on one line: control characters, line breaks among them,
+/// become spaces, and the code's delimiters are longer than any run of backticks in
+/// it.
+fn code(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.is_empty() {
+        return "` `".to_owned();
+    }
+    let fence = "`".repeat(longest_backtick_run(&text) + 1);
+    // Markdown takes off one space at each end if both have one, so this keeps a
+    // backtick at either end apart from the delimiter, and spaces at the ends as
+    // they are.
+    let pad = if text.starts_with(['`', ' ']) || text.ends_with(['`', ' ']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// `text` as a block of preformatted text, fenced with more backticks than any run in
+/// it, so no line of it can end the block.
+fn code_block(text: &str) -> String {
+    let fence = "`".repeat((longest_backtick_run(text) + 1).max(3));
+    let newline = if text.ends_with('\n') { "" } else { "\n" };
+    format!("{fence}text\n{text}{newline}{fence}")
 }
 
 #[cfg(test)]
@@ -576,7 +621,7 @@ mod tests {
         let (check, messages) = trip_feeds(downloads);
         assert_eq!(check.status, Status::Failed);
         assert_eq!(messages.len(), 1);
-        assert_eq!(check.lines[1], "gtfs-l (L): couldn't download it");
+        assert_eq!(check.lines[1], "gtfs-l (L): `couldn't download it`");
         assert_eq!(
             check.lines[2],
             "gtfs-nqrw (N Q R W): doesn't parse (bad data)"
@@ -593,6 +638,15 @@ mod tests {
         assert_eq!(check.lines, ["gtfs-si (SIR): no trips with stop times"]);
     }
 
+    /// A feed without a header timestamp, an empty download among them, doesn't parse.
+    #[test]
+    fn feed_without_timestamp() {
+        let (check, messages) = trip_feeds([(&FEEDS[7], Ok(Vec::new()))]);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(check.lines, ["gtfs-si (SIR): doesn't parse (bad data)"]);
+        assert_eq!(messages.len(), 0);
+    }
+
     /// Stations with trains in the feeds pass; one without fails the check, by name.
     #[test]
     fn busy_station_check() {
@@ -600,8 +654,10 @@ mod tests {
         let now = fixture_now(&feeds);
         let check = busy_stations(&feeds, now, &["127", "635"]);
         assert_eq!(check.status, Status::Ok, "{check:?}");
+        // Station names and routes come from the data, so they're shown as code.
         assert!(
-            check.lines[0].starts_with("Times Sq-42 St (127): "),
+            check.lines[0].starts_with("`Times Sq-42 St` (127): ")
+                && check.lines[0].ends_with("`)"),
             "{check:?}"
         );
 
@@ -610,7 +666,7 @@ mod tests {
         assert_eq!(check.status, Status::Failed);
         assert_eq!(
             check.lines[1],
-            "New Dorp (S22): no trains in the next 60 minutes"
+            "`New Dorp` (S22): no trains in the next 60 minutes"
         );
 
         assert_eq!(busy_stations(&[], now, &["127"]).status, Status::Failed);
@@ -677,11 +733,14 @@ mod tests {
         let check = service_alerts(Ok(br#"{"entity": [{"id": "1"}]}"#.to_vec()));
         assert_eq!(check.lines, ["the feed has no alerts"]);
         let check = service_alerts(Ok(b"<html>".to_vec()));
-        assert_eq!(check.lines, ["doesn't parse (bad data)"]);
+        assert_eq!(
+            (check.status, check.lines),
+            (Status::Failed, vec!["doesn't parse (bad data)".to_owned()])
+        );
         let check = service_alerts(Err("timed out".to_owned()));
         assert_eq!(
             (check.status, check.lines),
-            (Status::Failed, vec!["timed out".to_owned()])
+            (Status::Failed, vec!["`timed out`".to_owned()])
         );
     }
 
@@ -824,6 +883,61 @@ mod tests {
              ```text\n\
              Line: 1 platforms\n\
              ```\n"
+        );
+    }
+
+    /// Inline code stays on one line, and backticks in it can't end it early.
+    #[test]
+    fn inline_code() {
+        assert_eq!(code("Times Sq-42 St"), "`Times Sq-42 St`");
+        assert_eq!(code("a ``b`` c"), "```a ``b`` c```");
+        assert_eq!(code("`x`"), "`` `x` ``");
+        assert_eq!(code(" x"), "`  x `");
+        assert_eq!(code("one\ntwo\r\n# three"), "`one two  # three`");
+        assert_eq!(code(""), "` `");
+    }
+
+    /// A code block's fence is longer than any run of backticks in it, and it always
+    /// ends on its own line.
+    #[test]
+    fn code_blocks() {
+        assert_eq!(code_block("a\n"), "```text\na\n```");
+        assert_eq!(code_block("a"), "```text\na\n```");
+        assert_eq!(
+            code_block("```\n# not a heading\n````\n"),
+            "`````text\n```\n# not a heading\n````\n`````"
+        );
+    }
+
+    /// Text from the data can't close its code and add Markdown of its own: in a
+    /// finding it stays on one line, all code, and in the details it's inside a fence
+    /// longer than any it holds.
+    #[test]
+    fn hostile_text() {
+        let hostile = "x```\n\n# Pwned\n\n[click](https://example.com) @someone <img src=x>\n```";
+        let mut check = Check::failed(TRIP_FEEDS, hostile);
+        check.lines.push(format!("routes: {}", code(hostile)));
+        check.details = format!("{hostile}\n");
+        let inline =
+            "```` x```  # Pwned  [click](https://example.com) @someone <img src=x> ``` ````";
+        assert_eq!(
+            render(&[check], Timestamp::UNIX_EPOCH),
+            format!(
+                "# Live check: 1 problem\n\
+                 \n\
+                 Checked at 1970-01-01 00:00 (UTC).\n\
+                 \n\
+                 - Trip feeds: FAILED\n\
+                 \n\
+                 ## Trip feeds: FAILED\n\
+                 \n\
+                 - {inline}\n\
+                 - routes: {inline}\n\
+                 \n\
+                 ````text\n\
+                 {hostile}\n\
+                 ````\n"
+            )
         );
     }
 }

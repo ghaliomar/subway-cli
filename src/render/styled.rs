@@ -9,13 +9,43 @@
 //! A span can be **atomic**: wrapping and truncation keep it whole or drop it whole,
 //! and trimming never eats into it. Route badges (` 6 `) are atomic, so their padding
 //! survives at the end of a line and a badge is never split across two lines.
+//!
+//! A span's text never holds control characters other than `\n`, nor bidi controls:
+//! they're dropped when the span is made, and tabs become spaces. The feeds' text is
+//! cleaned when it's parsed ([`alerts::strip_controls`](crate::alerts::strip_controls)),
+//! so this is a second line of defense, for text that reaches the screen some other
+//! way. Styles are written as escape codes only when a text is
+//! [rendered](Text::render), never stored in the text, so nothing legitimate is lost.
 
 use std::fmt::Write as _;
 
 use anstyle::Style;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::ColorMode;
+use crate::alerts::is_bidi_control;
+
+/// Whether `c` could control the terminal rather than show as text: a control
+/// character other than `\n`, which [`wrap`](super::wrap()) reads as a line break, or a
+/// bidi embedding, override or isolate control.
+fn is_unsafe(c: char) -> bool {
+    (c.is_control() && c != '\n') || is_bidi_control(c)
+}
+
+/// `text` without the characters [`is_unsafe`] finds, except tabs, which become
+/// spaces. Text that has none, which is nearly all of it, is returned as it is.
+fn sanitize(text: String) -> String {
+    if !text.contains(is_unsafe) {
+        return text;
+    }
+    text.chars()
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            c if is_unsafe(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
 
 /// How many terminal columns `text` takes up.
 ///
@@ -35,22 +65,50 @@ pub fn display_width(text: &str) -> usize {
 
 /// The longest start of `text`, ending at a character boundary, that fits in `width`
 /// columns.
+///
+/// It takes time in proportion to the length of the prefix: the characters' widths are
+/// added up as they come, rather than each longer prefix being measured again, which
+/// took quadratic time on a long run of zero-width characters.
 pub(crate) fn prefix_within(text: &str, width: usize) -> &str {
-    let mut end = 0;
+    let mut used = 0;
+    let mut end = text.len();
     for (index, c) in text.char_indices() {
-        let next = index + c.len_utf8();
-        if display_width(&text[..next]) > width {
+        used += c.width().unwrap_or(0);
+        if used > width {
+            end = index;
             break;
         }
-        end = next;
     }
-    &text[..end]
+    let prefix = &text[..end];
+    if display_width(prefix) <= width {
+        return prefix;
+    }
+    // A few sequences, such as an emoji followed by U+FE0F, are wider than their
+    // characters added up. In that rare case, look for the longest start that fits by
+    // bisection, which keeps the time within a logarithmic factor.
+    let ends: Vec<usize> = prefix
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([prefix.len()])
+        .collect();
+    // The first `fits` characters fit, and the first `too_wide` don't.
+    let (mut fits, mut too_wide) = (0, ends.len() - 1);
+    while too_wide - fits > 1 {
+        let middle = fits.midpoint(too_wide);
+        if display_width(&prefix[..ends[middle]]) <= width {
+            fits = middle;
+        } else {
+            too_wide = middle;
+        }
+    }
+    &prefix[..ends[fits]]
 }
 
 /// A run of text in one style.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
-    /// The text. It's one line: it shouldn't contain line breaks.
+    /// The text. It's one line: it shouldn't contain line breaks. It has no other
+    /// control characters, nor bidi controls ([`sanitize`]).
     text: String,
     /// How the text looks on a terminal that shows color.
     style: Style,
@@ -61,10 +119,20 @@ pub struct Span {
 impl Span {
     /// A span of `text` in `style`, which wrapping can break at its whitespace and
     /// truncation can cut anywhere.
+    ///
+    /// Control characters other than `\n` and bidi controls are dropped, and tabs
+    /// become spaces, so the text can't control the terminal:
+    ///
+    /// ```
+    /// use subway::render::{Span, Style};
+    ///
+    /// let span = Span::new("Delays\u{1b}]0;title\u{7}\tahead\u{202e}", Style::new());
+    /// assert_eq!(span.text(), "Delays]0;title ahead");
+    /// ```
     #[must_use]
     pub fn new(text: impl Into<String>, style: Style) -> Self {
         Span {
-            text: text.into(),
+            text: sanitize(text.into()),
             style,
             atomic: false,
         }
@@ -72,11 +140,12 @@ impl Span {
 
     /// A span that is kept whole: wrapping never breaks it, even at a space,
     /// truncation drops it rather than cutting it, and trimming leaves its trailing
-    /// spaces alone. Route badges are atomic.
+    /// spaces alone. Route badges are atomic. Control characters are dropped as by
+    /// [`Span::new`].
     #[must_use]
     pub fn atomic(text: impl Into<String>, style: Style) -> Self {
         Span {
-            text: text.into(),
+            text: sanitize(text.into()),
             style,
             atomic: true,
         }
@@ -424,6 +493,42 @@ mod tests {
         assert_eq!(prefix_within("e\u{301}x", 1), "e\u{301}");
     }
 
+    /// A sequence wider than its characters added up, such as an emoji with U+FE0F,
+    /// is never let past the width.
+    #[test]
+    fn prefixes_of_emoji_sequences_fit() {
+        let text = "a❤\u{fe0f}b❤\u{fe0f}";
+        assert_eq!(display_width("❤\u{fe0f}"), 2);
+        assert_eq!(prefix_within(text, 2), "a❤");
+        assert_eq!(prefix_within(text, 3), "a❤\u{fe0f}");
+        assert_eq!(prefix_within(text, 4), "a❤\u{fe0f}b");
+        assert_eq!(prefix_within(text, 5), "a❤\u{fe0f}b❤");
+        assert_eq!(prefix_within(text, 6), text);
+        for width in 0..8 {
+            assert!(display_width(prefix_within(text, width)) <= width);
+            let mut cell = Text::from(text);
+            cell.fit(width);
+            assert_eq!(cell.width(), width);
+        }
+    }
+
+    /// BRD-4: finding the part of a long run of zero-width characters that fits takes
+    /// linear time. Measuring each longer prefix again, as an earlier version did,
+    /// took minutes for these 200,000 characters.
+    #[test]
+    fn zero_width_runs_take_linear_time() {
+        let text = "\u{200b}".repeat(200_000) + "abcdef";
+        let start = std::time::Instant::now();
+        assert_eq!(prefix_within(&text, 3), &text[..text.len() - 3]);
+        let mut cut = Text::from(text.as_str());
+        cut.truncate(4);
+        assert_eq!(cut.width(), 4);
+        let lines = super::super::wrap(&Text::from(text.as_str()), 2, None);
+        assert_eq!(lines.len(), 3);
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs() < 5, "took {elapsed:?}");
+    }
+
     /// BRD-4: padding counts columns, not bytes or characters.
     #[test]
     fn pads_by_display_width() {
@@ -554,6 +659,33 @@ mod tests {
         joined.append(text);
         assert_eq!(joined.plain(), "xab 4 c 5  6 ");
         assert_eq!(joined.spans().len(), 6);
+    }
+
+    /// ALR-2, BRD-9: however a span is made, its text has no control characters but
+    /// `\n` and no bidi controls, so the only escape codes in rendered text are those
+    /// of its styles.
+    #[test]
+    fn spans_drop_control_characters() {
+        let hostile = "a\u{1b}[2J\u{7}\u{8}\u{7f}\u{9b}31m\u{85}\u{202a}\u{2069}\r\0\tb\nc";
+        let clean = "a[2J31m b\nc";
+        let bold = Style::new().bold();
+        assert_eq!(Span::new(hostile, bold).text(), clean);
+        assert_eq!(Span::atomic(hostile, bold).text(), clean);
+        assert_eq!(Text::from(hostile).plain(), clean);
+        assert_eq!(Text::from(hostile.to_owned()).plain(), clean);
+        assert_eq!(Text::styled(hostile, bold).plain(), clean);
+        let mut text = Text::new();
+        text.push(hostile, bold).push(hostile, bold);
+        assert_eq!(text.plain(), format!("{clean}{clean}"));
+        assert_eq!(
+            text.render(ColorMode::TrueColor),
+            format!("\u{1b}[1m{clean}{clean}\u{1b}[0m")
+        );
+        // Everything else is kept as it is, without copying.
+        let fine = "↑ Manhattan · 東京 e\u{301} \u{200b}\n".to_owned();
+        let pointer = fine.as_ptr();
+        let span = Span::new(fine, bold);
+        assert_eq!(span.text().as_ptr(), pointer);
     }
 
     /// OUT-2: with color, each styled span is wrapped in its codes and a reset; plain
