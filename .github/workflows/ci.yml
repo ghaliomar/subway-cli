@@ -14,7 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The release workflow runs this workflow too, on pull requests as well as on
+  # tags, and there github.workflow is the caller's name ("Release"). So its
+  # copy and this workflow's own run for the same pull request are in
+  # different groups, and never cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
   # Superseded pull request runs are cancelled; runs on main always finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
