@@ -26,6 +26,8 @@
 # - No template expansion in scripts: the tag, and values from dist's plan, reach
 #   them through environment variables. Installing dist and the musl build
 #   tools, which ran commands taken from the plan, are written out instead.
+# - No container support in the build jobs: dist runs these targets on GitHub's
+#   own runners, so its container line and container-only step were unused.
 #
 # To regenerate it, for example after upgrading dist: first copy the action
 # pins below (Dependabot may have updated them) into github-action-commits in
@@ -158,7 +160,6 @@ jobs:
     # Hand edit: read-only.
     permissions:
       contents: read # to check out the repository
-    container: ${{ matrix.container && matrix.container.image || null }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
@@ -170,13 +171,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Install Rust non-interactively if not already installed
-        if: ${{ matrix.container }}
-        run: |
-          if ! command -v cargo > /dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          fi
+      # Hand edit: dist's container line and the step that installed Rust in a
+      # container are gone; no target here builds in one.
       - name: "Install the current stable Rust"
         run: "rustup update stable --no-self-update && rustup default stable"
         shell: "bash"
