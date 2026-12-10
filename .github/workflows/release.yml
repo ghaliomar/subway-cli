@@ -28,6 +28,8 @@
 #   tools, which ran commands taken from the plan, are written out instead.
 # - No container support in the build jobs: dist runs these targets on GitHub's
 #   own runners, so its container line and container-only step were unused.
+# - Secrets: the publish job gets the two tokens it uses, by name, and the
+#   other custom jobs none, instead of `secrets: inherit` for all of them.
 #
 # To regenerate it, for example after upgrading dist: first copy the action
 # pins below (Dependabot may have updated them) into github-action-commits in
@@ -124,13 +126,13 @@ jobs:
 
   custom-ci:
     uses: $/.github/workflows/ci.yml
-    secrets: inherit
+    # Hand edit: no secrets (dist had `secrets: inherit`).
     permissions:
       "contents": "read"
 
   custom-tag-on-main:
     uses: $/.github/workflows/tag-on-main.yml
-    secrets: inherit
+    # Hand edit: no secrets (dist had `secrets: inherit`).
     permissions:
       "contents": "read"
 
@@ -299,7 +301,7 @@ jobs:
     uses: $/.github/workflows/release-approval.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
-    secrets: inherit
+    # Hand edit: no secrets (dist had `secrets: inherit`).
   # Determines if we should publish/announce
   host:
     needs:
@@ -396,7 +398,12 @@ jobs:
     uses: $/.github/workflows/publish.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
-    secrets: inherit
+    # Hand edit: only the two tokens publish.yml uses (dist had `secrets:
+    # inherit`). They exist only in the release environment, where publish.yml's
+    # job runs; a called workflow still needs its caller to pass them.
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     # publish jobs get escalated permissions
     permissions:
       "contents": "read"
