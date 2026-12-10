@@ -398,8 +398,7 @@ mod tests {
     }
 
     /// ALR-LINE, BRD-9: route tokens become padded badges, `[6X]` an express badge,
-    /// adjacent badges are one space apart, and unknown tokens stay as written. From
-    /// the Python `test_route_text_draws_padded_badges`.
+    /// adjacent badges are one space apart, and unknown tokens stay as written.
     #[test]
     fn route_text_draws_padded_badges() {
         let text = route_text(

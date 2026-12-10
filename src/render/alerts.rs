@@ -259,13 +259,13 @@ mod tests {
     use crate::alerts::{Period, Scope};
     use crate::render::{Span, display_width};
 
-    /// The Python tests' "now": 2026-11-14 08:00 in New York.
+    /// The tests' "now": 2026-11-14 08:00 in New York.
     fn now() -> Timestamp {
         "2026-11-14T08:00:00-05:00".parse().unwrap()
     }
 
     /// An alert of `kind` with `header`, on the R, that started an hour ago and is
-    /// shown an hour before it starts: the Python tests' `alert()`.
+    /// shown an hour before it starts.
     fn alert(kind: &str, header: &str) -> Alert {
         Alert {
             id: "id".to_owned(),
@@ -297,15 +297,14 @@ mod tests {
         lines.iter().map(Text::plain).collect()
     }
 
-    /// The long planned-work header of the Python tests.
+    /// A long planned-work header.
     const LONG: &str = "In Manhattan, downtown [4] local and [6] skip 116 St, 110 St, 103 St, \
                         96 St, 77 St, 68 St and 51 St while we replace tracks, so plan ahead \
                         and allow extra travel time";
 
     /// ALR-LINE: a long alert at 60 columns starts with its dim mark and label, padded
-    /// to 9 columns, wraps under the label and is cut at two lines with `…`. The label
-    /// part of the Python `test_alert_line_wraps_with_hanging_indent_and_cap`; the
-    /// wrapping part is in `wrap.rs`.
+    /// to 9 columns, wraps under the label and is cut at two lines with `…`. The
+    /// wrapping on its own is tested in `wrap.rs`.
     #[test]
     fn alert_line_wraps_with_hanging_indent_and_cap() {
         let lines = alert_line(&alert("Planned - Stops Skipped", LONG), now(), 60);
@@ -364,8 +363,7 @@ mod tests {
     }
 
     /// ALR-LINE, TIME-1: an alert that hasn't started yet says when it starts, in New
-    /// York time, and is dim even if it's urgent. From the Python
-    /// `test_upcoming_alert_says_when`.
+    /// York time, and is dim even if it's urgent.
     #[test]
     fn upcoming_alert_says_when() {
         let reroute = starting_in(alert("Planned - Reroute", "Reroute"), 45);
@@ -419,7 +417,7 @@ mod tests {
     }
 
     /// ALR-LINE: an alert under way with another period starting within its lead time
-    /// says when that one starts, as the Python version's `_when` did, rather than its
+    /// says when that one starts, as the Python version did, rather than its
     /// "when" text; its text isn't dimmed, since it's under way.
     #[test]
     fn under_way_with_a_period_starting_soon() {
@@ -459,8 +457,7 @@ mod tests {
     }
 
     /// ALR-LINE: in details mode nothing is cut, and when it applies and the description
-    /// follow on lines of their own, under the label. From the Python
-    /// `test_alert_details_are_uncapped`.
+    /// follow on lines of their own, under the label.
     #[test]
     fn alert_details_are_uncapped() {
         let mut planned = alert("Planned - Stops Skipped", LONG);
@@ -491,7 +488,7 @@ mod tests {
     }
 
     /// BRD-10: groups without alerts are left out, and a list with no alerts at all
-    /// says so. From the Python `test_alert_list`.
+    /// says so.
     #[test]
     fn alert_list_skips_empty_groups() {
         let delays = alert("Delays", "Downtown [R] trains are delayed");
