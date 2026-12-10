@@ -51,7 +51,8 @@ needs no account or token, and uploads nothing.
 
 CI runs the tests on Linux, macOS and Windows, and once more with the minimum Rust
 version (`cargo +1.100 test --workspace --all-features --locked`, with the version
-read from `rust-version`). A final job, `CI passed`, succeeds only if every other job
+read from `rust-version`). It also runs clippy and the tests without `--all-features`,
+as users build `subway`. A final job, `CI passed`, succeeds only if every other job
 did; it's the check branch protection requires.
 
 A few things the checks enforce that are worth knowing up front:
