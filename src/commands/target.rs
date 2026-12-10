@@ -61,19 +61,32 @@ pub fn find_target(query: &str, filters: &Filters, stderr: &mut Sink) -> Result<
 
 /// [`find_target`], with the `favorites` read from the config file, or why they
 /// couldn't be.
+///
+/// When favorites were skipped and no station matches, the error says `query` may
+/// have been meant as a favorite, rather than only suggesting a stop ID or a search.
 fn target_among(
     query: &str,
     filters: &Filters,
     favorites: Result<Favorites, ConfigError>,
     stderr: &mut Sink,
 ) -> Result<Target, CliError> {
-    let favorites = favorites.unwrap_or_else(|error| {
-        // Not wrapped, so the path can be copied whole. Nothing more can be done if
-        // stderr is broken, and the board can still be shown.
-        let _ = stderr.line(&skipping_favorites(&error));
-        Favorites::new()
-    });
-    resolve_target(query, filters, &favorites)
+    let (favorites, skipped) = match favorites {
+        Ok(favorites) => (favorites, false),
+        Err(error) => {
+            // Not wrapped, so the path can be copied whole. Nothing more can be done
+            // if stderr is broken, and the board can still be shown.
+            let _ = stderr.line(&skipping_favorites(&error));
+            (Favorites::new(), true)
+        }
+    };
+    let mut result = resolve_target(query, filters, &favorites);
+    if let Err(CliError::NoStation {
+        favorites_skipped, ..
+    }) = &mut result
+    {
+        *favorites_skipped = skipped;
+    }
+    result
 }
 
 /// The [note] that favorites are skipped because of `error` (CFG-3), in the words
@@ -95,6 +108,7 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
         Resolution::NotFound => Err(CliError::NoStation {
             query: query.to_owned(),
             favorite: None,
+            favorites_skipped: false,
         }),
         Resolution::Ambiguous(stations) => Err(CliError::AmbiguousStation {
             query: query.to_owned(),
@@ -134,6 +148,7 @@ pub fn resolve_target(
         CliError::NoStation { query, .. } => CliError::NoStation {
             query,
             favorite: Some(key),
+            favorites_skipped: false,
         },
         error => error,
     })?;
@@ -270,7 +285,7 @@ mod tests {
         let error = resolve_station("xyzzy").unwrap_err();
         assert!(matches!(
             error,
-            CliError::NoStation { query, favorite: None } if query == "xyzzy"
+            CliError::NoStation { query, favorite: None, favorites_skipped: false } if query == "xyzzy"
         ));
     }
 
@@ -286,7 +301,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                CliError::NoStation { query, favorite: Some(name) }
+                CliError::NoStation { query, favorite: Some(name), .. }
                     if query == "Z99" && name == "gone"
             ),
             "{error:?}"
@@ -342,6 +357,33 @@ mod tests {
             assert_eq!(target.unwrap().station.name, "Bedford Av");
             assert_eq!(stderr, expected);
         }
+    }
+
+    /// CLI-9, CFG-3: when favorites were skipped, a query that matches no station may
+    /// have been meant as one, and the error says so; otherwise it doesn't.
+    #[test]
+    fn unknown_station_without_favorites() {
+        let error = ConfigError::NoLocation { variables: "HOME" };
+        let (result, _) = among("home", Err(error));
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::NoStation { query, favorite: None, favorites_skipped: true })
+                    if query == "home"
+            ),
+            "{result:?}"
+        );
+        let (result, _) = among("home", Ok(Favorites::new()));
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::NoStation {
+                    favorites_skipped: false,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
     }
 
     /// CLI-8: favorites that were read are used, without a note.

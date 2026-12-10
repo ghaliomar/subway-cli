@@ -379,9 +379,29 @@ fn malformed_error(sandbox: &Sandbox) -> String {
 }
 
 /// The note that [`MALFORMED`] in `sandbox` is skipped.
-#[cfg(feature = "test-hooks")]
 fn malformed_note(sandbox: &Sandbox) -> String {
     format!("Note: {}. Skipping favorites.\n", malformed_error(sandbox))
+}
+
+/// CLI-9, CFG-3, OUT-5: with favorites skipped, a query that matches no station may
+/// have been meant as a favorite, so after the note about the config file, the error
+/// points back to it before suggesting a stop ID or a search. It still exits 1.
+#[test]
+fn unknown_station_with_malformed_config() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    let expected = format!(
+        "{}No station matches home. If it's a favorite, see the note above; otherwise try \
+         a\nstop ID, or `subway search <words>`.\n",
+        malformed_note(&sandbox)
+    );
+    for args in [&["home"][..], &["alerts", "home"]] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(expected.clone());
+    }
 }
 
 /// CFG-3, OUT-1, OUT-5: a broken config file doesn't stop a board or a station's
