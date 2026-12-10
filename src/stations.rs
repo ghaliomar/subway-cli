@@ -40,8 +40,13 @@
 //! Each platform carries the sign text for both [railroad directions](crate::direction)
 //! ([`Platform::label`]), such as "Manhattan" and "Canarsie - Rockaway Parkway" at
 //! Bedford Av. That text is what riders recognize, so it's what the board shows.
+//!
+//! The MTA's own labels are often generic ("Uptown", "Outbound"), so the labels come
+//! from a hand-maintained table, `data/direction-labels.tsv`, also compiled in
+//! ([`parse_label_table`]). A platform the table doesn't list keeps the labels in the
+//! station list.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use crate::direction::Direction;
@@ -49,8 +54,16 @@ use crate::direction::Direction;
 /// The MTA "Subway Stations" dataset, one row per platform (STN-1).
 const STATIONS_CSV: &str = include_str!("../data/stations.csv");
 
-/// All complexes, built from [`STATIONS_CSV`] the first time they're needed.
-static COMPLEXES: LazyLock<Vec<Complex>> = LazyLock::new(|| load_complexes(STATIONS_CSV));
+/// The hand-maintained direction labels, by stop ID (STN-1).
+const DIRECTION_LABELS_TSV: &str = include_str!("../data/direction-labels.tsv");
+
+/// All complexes, built from [`STATIONS_CSV`] and [`DIRECTION_LABELS_TSV`] the first
+/// time they're needed.
+static COMPLEXES: LazyLock<Vec<Complex>> = LazyLock::new(|| {
+    let labels = parse_label_table(DIRECTION_LABELS_TSV)
+        .unwrap_or_else(|error| panic!("data/direction-labels.tsv: {error}"));
+    load_complexes(STATIONS_CSV, &labels)
+});
 
 /// One platform: a row of the station list, identified by its GTFS stop ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,13 +492,111 @@ fn borough_name(code: &str) -> &str {
     }
 }
 
-/// Builds the complexes from the station list's CSV text (STN-1, STN-2).
+/// One platform's sign labels, from the direction label table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Labels {
+    /// Sign text for trains going railroad north. May be empty.
+    pub north: String,
+    /// Sign text for trains going railroad south. May be empty.
+    pub south: String,
+}
+
+/// The direction label table: each listed platform's [`Labels`], by GTFS stop ID.
+pub type LabelTable = BTreeMap<String, Labels>;
+
+/// The column names on the direction label table's header row.
+pub const LABEL_TABLE_COLUMNS: [&str; 3] = ["stop_id", "north_label", "south_label"];
+
+/// A line of the direction label table that couldn't be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("line {line}: {reason}")]
+pub struct LabelTableError {
+    /// The line number, counting from 1.
+    pub line: usize,
+    /// What's wrong with it.
+    pub reason: String,
+}
+
+/// Reads the direction label table, `data/direction-labels.tsv` (STN-1).
+///
+/// The table is maintained by hand, because the MTA's own labels are often generic.
+/// It's tab-separated text:
+///
+/// - Lines starting with `#` are comments; blank lines are skipped.
+/// - The first other line is the header, [`LABEL_TABLE_COLUMNS`].
+/// - Then one line per platform: stop ID, north label, south label. A label may be
+///   empty, but each line has all three fields. Labels are trimmed.
+///
+/// ```
+/// use subway::stations::parse_label_table;
+///
+/// let table = parse_label_table(
+///     "# Comment\nstop_id\tnorth_label\tsouth_label\nL08\tManhattan\tCanarsie\nR01\t\tManhattan\n",
+/// )
+/// .unwrap();
+/// assert_eq!(table["L08"].north, "Manhattan");
+/// assert_eq!(table["R01"].north, "");
+/// ```
+///
+/// # Errors
+///
+/// If the header is missing or wrong, a line doesn't have three fields, a stop ID is
+/// empty or has spaces around it, or a stop ID is listed twice.
+pub fn parse_label_table(text: &str) -> Result<LabelTable, LabelTableError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i + 1, line))
+        .filter(|(_, line)| !line.starts_with('#') && !line.trim().is_empty());
+    let error = |line: usize, reason: String| LabelTableError { line, reason };
+
+    let expected = LABEL_TABLE_COLUMNS.join("\t");
+    match lines.next() {
+        Some((_, header)) if header == expected => {}
+        Some((n, header)) => {
+            return Err(error(
+                n,
+                format!("expected the header {expected:?}, found {header:?}"),
+            ));
+        }
+        None => return Err(error(1, format!("there's no header {expected:?}"))),
+    }
+
+    let mut table = LabelTable::new();
+    for (n, line) in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [stop_id, north, south] = fields[..] else {
+            return Err(error(
+                n,
+                format!(
+                    "expected 3 tab-separated fields, found {}: {line:?}",
+                    fields.len()
+                ),
+            ));
+        };
+        if stop_id.is_empty() || stop_id.trim() != stop_id {
+            return Err(error(n, format!("bad stop ID {stop_id:?}")));
+        }
+        let labels = Labels {
+            north: north.trim().to_owned(),
+            south: south.trim().to_owned(),
+        };
+        if table.insert(stop_id.to_owned(), labels).is_some() {
+            return Err(error(n, format!("stop {stop_id} is listed twice")));
+        }
+    }
+    Ok(table)
+}
+
+/// Builds the complexes from the station list's CSV text (STN-1, STN-2). A platform's
+/// labels come from `labels` if it lists the platform, and from the CSV otherwise.
 ///
 /// # Panics
 ///
 /// If the CSV lacks a column the code needs, or a row has fewer fields than the header.
 /// The data is compiled in and loaded by the tests, so this can't happen in a release.
-fn load_complexes(csv: &str) -> Vec<Complex> {
+fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
     let mut records = parse_csv(csv).into_iter();
     let header = records.next().expect("stations.csv has a header row");
     let column = |name: &str| {
@@ -510,13 +621,17 @@ fn load_complexes(csv: &str) -> Vec<Complex> {
     let mut groups: Vec<(String, String, Vec<Platform>)> = Vec::new();
     let mut group_of: HashMap<String, usize> = HashMap::new();
     for row in records {
+        let (north_label, south_label) = match labels.get(&row[stop_id]) {
+            Some(listed) => (listed.north.clone(), listed.south.clone()),
+            None => (row[north].trim().to_owned(), row[south].trim().to_owned()),
+        };
         let platform = Platform {
             stop_id: row[stop_id].clone(),
             name: row[stop_name].clone(),
             line: row[line].clone(),
             routes: row[routes].split_whitespace().map(String::from).collect(),
-            north_label: row[north].trim().to_owned(),
-            south_label: row[south].trim().to_owned(),
+            north_label,
+            south_label,
         };
         let index = *group_of.entry(row[complex_id].clone()).or_insert_with(|| {
             groups.push((row[complex_id].clone(), row[borough].clone(), Vec::new()));
@@ -947,7 +1062,7 @@ mod tests {
                    North Direction Label,South Direction Label\r\n\
                    \r\n\
                    1,X01,Test Line,A St,Q,A B, Up ,\r\n";
-        let complexes = load_complexes(csv);
+        let complexes = load_complexes(csv, &LabelTable::new());
         assert_eq!(complexes.len(), 1);
         let p = &complexes[0].platforms[0];
         assert_eq!(p.stop_id, "X01");
@@ -962,6 +1077,101 @@ mod tests {
         assert_eq!(
             parse_csv_line(r#"a,"b, c","say ""hi""",,"#),
             ["a", "b, c", r#"say "hi""#, "", ""]
+        );
+    }
+
+    /// A label table with these lines after its header.
+    fn label_table(rows: &str) -> Result<LabelTable, LabelTableError> {
+        parse_label_table(&format!(
+            "# A comment\nstop_id\tnorth_label\tsouth_label\n{rows}"
+        ))
+    }
+
+    /// STN-1: the label table skips comments and blank lines, keeps empty labels, trims
+    /// labels, and accepts CRLF endings.
+    #[test]
+    fn label_table_format() {
+        let table =
+            label_table("L08\tManhattan\t Canarsie \r\n\n# Another\nR01\t\tManhattan\n").unwrap();
+        assert_eq!(table.len(), 2);
+        assert_eq!(
+            table["L08"],
+            Labels {
+                north: "Manhattan".to_owned(),
+                south: "Canarsie".to_owned()
+            }
+        );
+        assert_eq!(table["R01"].north, "");
+        assert_eq!(table["R01"].south, "Manhattan");
+        assert_eq!(label_table("").unwrap(), LabelTable::new());
+    }
+
+    /// STN-1: a malformed label table is an error that names the line.
+    #[test]
+    fn label_table_errors() {
+        let reason = |result: Result<LabelTable, LabelTableError>| result.unwrap_err().to_string();
+        assert_eq!(
+            reason(label_table("L08\tManhattan\n")),
+            "line 3: expected 3 tab-separated fields, found 2: \"L08\\tManhattan\""
+        );
+        assert_eq!(
+            reason(label_table("L08\ta\tb\tc\n")),
+            "line 3: expected 3 tab-separated fields, found 4: \"L08\\ta\\tb\\tc\""
+        );
+        assert_eq!(
+            reason(label_table("L08\ta\tb\nL08\ta\tb\n")),
+            "line 4: stop L08 is listed twice"
+        );
+        assert_eq!(reason(label_table("\ta\tb\n")), "line 3: bad stop ID \"\"");
+        assert_eq!(
+            reason(label_table(" L08\ta\tb\n")),
+            "line 3: bad stop ID \" L08\""
+        );
+        assert!(
+            reason(parse_label_table("# Only a comment\nL08\ta\tb\n"))
+                .starts_with("line 2: expected the header")
+        );
+        assert!(reason(parse_label_table("")).starts_with("line 1: there's no header"));
+    }
+
+    /// STN-1: the bundled label table reads, and lists every platform.
+    #[test]
+    fn bundled_label_table_covers_every_platform() {
+        let table = parse_label_table(DIRECTION_LABELS_TSV).unwrap();
+        for complex in complexes() {
+            for stop_id in complex.stop_ids() {
+                assert!(table.contains_key(stop_id), "{stop_id}");
+            }
+        }
+        assert_eq!(table.len(), 496);
+    }
+
+    /// STN-1: a platform's labels come from the label table; a platform it doesn't list
+    /// keeps the labels in the station list.
+    #[test]
+    fn labels_from_table() {
+        let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                   North Direction Label,South Direction Label\n\
+                   1,X01,Test Line,A St,Q,A,Uptown,Downtown\n\
+                   1,X02,Test Line,A St,Q,B,Uptown,Downtown\n";
+        let table = label_table("X01\t\tCanarsie\n").unwrap();
+        let complexes = load_complexes(csv, &table);
+        let [listed, unlisted] = &complexes[0].platforms[..] else {
+            panic!("two platforms");
+        };
+        assert_eq!(
+            (
+                listed.label(Direction::North),
+                listed.label(Direction::South)
+            ),
+            ("", "Canarsie")
+        );
+        assert_eq!(
+            (
+                unlisted.label(Direction::North),
+                unlisted.label(Direction::South)
+            ),
+            ("Uptown", "Downtown")
         );
     }
 }
