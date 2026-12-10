@@ -1,0 +1,8 @@
+$ subway union sq -l L
+exit: 0
+columns: 120
+--- stdout ---
+14 St-Union Sq   L                                                                                      updated 11:23:55
+↑ 8 Av                                                        ↓ Brooklyn                                                
+   L   8 Av                     2   6  10  18  23                L   Canarsie-Rockaway Pkwy now   4   9  13  18  22  27 
+--- stderr ---

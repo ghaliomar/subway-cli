@@ -1,0 +1,8 @@
+$ subway bedford av
+exit: 0
+columns: 120
+--- stdout ---
+Bedford Av                                                                                              updated 11:23:55
+↑ Manhattan                                                   ↓ Canarsie - Rockaway Parkway                             
+   L   8 Av                   now   3  11  16  23  26            L   Canarsie-Rockaway Pkwy   1   6  10  15  19  24  28 
+--- stderr ---

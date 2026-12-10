@@ -1,0 +1,31 @@
+$ subway union sq
+exit: 0
+columns: 80
+--- stdout ---
+14 St-Union Sq                                                  updated 11:23:55
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   4   Woodlawn                 now   7  15  25
+   6   Pelham Bay Park          now   9  17  25
+   N   Astoria-Ditmars Blvd     now  11  19
+   L   8 Av                       2   6  10  18  23
+   Q   96 St                      3   6  15  23  29
+   R   Forest Hills-71 Av         4  10  29
+   5   Eastchester-Dyre Av       18
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
+   4   Crown Hts-Utica Av       now  18  28
+   6   Brooklyn Bridge-City Ha…   1  10  18  24
+   Q   Coney Island-Stillwell …   3  11  21  29
+   N   Coney Island-Stillwell …   6  15  28
+   R   Bay Ridge-95 St            7  20
+   5   Bowling Green             12
+
+⚠ Delays    Downtown  E   F   R  trains are running with delays while we conduct
+            track maintenance in Queens.
+• Reduced    5  runs every 20 minutes · Nov 14 - 15, Sat and Sun, days and
+            evenings
+• Reduced    6  runs every 8 minutes · Nov 14 - 15, Nov 21 - 22, Nov 28 - 29,
+            Dec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings
+  + 6 more alerts on these lines · subway alerts union sq
+--- stderr ---
