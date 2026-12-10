@@ -6,6 +6,7 @@
 //! Cargo.
 
 mod completions;
+mod http;
 mod man;
 mod refresh_data;
 
