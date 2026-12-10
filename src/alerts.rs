@@ -253,21 +253,24 @@ impl Alert {
     }
 }
 
-/// Removes icon placeholders such as `[shuttle bus icon]` and collapses runs of
-/// whitespace, line breaks included, into single spaces (ALR-2).
+/// Removes control characters and icon placeholders such as `[shuttle bus icon]`, and
+/// collapses runs of whitespace, line breaks included, into single spaces (ALR-2).
 ///
 /// The MTA's text marks routes as `[6]`, which is kept, and pictures as `[… icon]`,
-/// which can't be shown in a terminal.
+/// which can't be shown in a terminal. Control characters could do worse than not
+/// show: the feed is untrusted, and an escape sequence in it could retitle the
+/// terminal, write to the clipboard or clear the screen ([`strip_controls`]).
 ///
 /// ```
 /// use subway::alerts::clean;
 ///
 /// assert_eq!(clean("[shuttle bus icon] Free  shuttle\nbuses"), "Free shuttle buses");
 /// assert_eq!(clean("Take the [4][5][6]"), "Take the [4][5][6]");
+/// assert_eq!(clean("Delays\u{1b}[2J\tahead"), "Delays[2J ahead");
 /// ```
 #[must_use]
 pub fn clean(text: &str) -> String {
-    collapse(&strip_icons(text))
+    collapse(&strip_icons(&strip_controls(text)))
 }
 
 /// Like [`clean`], but keeps each non-empty line as a paragraph, separated by `\n`
@@ -283,8 +286,8 @@ pub fn clean(text: &str) -> String {
 /// ```
 #[must_use]
 pub fn clean_paragraphs(text: &str) -> String {
-    strip_icons(text)
-        .split(is_line_break)
+    strip_icons(&strip_controls(text))
+        .split('\n')
         .map(collapse)
         .filter(|paragraph| !paragraph.is_empty())
         .collect::<Vec<_>>()
@@ -294,6 +297,41 @@ pub fn clean_paragraphs(text: &str) -> String {
 /// Joins the words of `text` with single spaces.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Removes the characters of `text` that could control the terminal rather than show
+/// as text (ALR-2): every control character (C0, DEL and C1, including U+009B, the
+/// one-character escape sequence introducer) and the bidirectional embedding, override
+/// and isolate controls (U+202A to U+202E, U+2066 to U+2069), which can make text
+/// display in another order than it reads.
+///
+/// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
+/// and words; so does U+001F, which Python's `str.split` counted as whitespace.
+/// Everything else listed is dropped, so what's left of an escape sequence (`]0;title`,
+/// `[2J`) shows as harmless text.
+///
+/// ```
+/// use subway::alerts::strip_controls;
+///
+/// assert_eq!(strip_controls("a\u{1b}]0;x\u{7}b\r\nc\td"), "a]0;xb\n\nc d");
+/// assert_eq!(strip_controls("\u{9b}31m\u{202e}red"), "31mred");
+/// ```
+#[must_use]
+pub fn strip_controls(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            c if is_line_break(c) => Some('\n'),
+            '\t' | '\u{1f}' => Some(' '),
+            c if c.is_control() || is_bidi_control(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Whether `c` is a bidirectional embedding, override or isolate control: LRE, RLE,
+/// PDF, LRO, RLO, LRI, RLI, FSI or PDI.
+pub(crate) fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
@@ -631,7 +669,7 @@ impl AlertCache {
 mod raw {
     use serde::Deserialize;
 
-    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name};
+    use super::{Period, Scope, Timestamp, clean, clean_paragraphs, route_name, strip_controls};
     use crate::direction::Direction;
 
     /// The whole feed.
@@ -745,6 +783,13 @@ mod raw {
         })
     }
 
+    /// The alert type without control characters ([`strip_controls`]), on one line
+    /// (ALR-2). It isn't otherwise cleaned, as in the Python version: the
+    /// classification compares it with the kinds it knows (ALR-3).
+    fn clean_kind(kind: &str) -> String {
+        strip_controls(kind).replace('\n', " ")
+    }
+
     /// The English text, or the first translation's if there's no English (ALR-2).
     fn english(translated: Option<&Translated>) -> &str {
         let translations = translated
@@ -792,8 +837,8 @@ mod raw {
             super::Alert {
                 id,
                 kind: mercury
-                    .and_then(|m| m.alert_type.clone())
-                    .unwrap_or_else(|| "Alert".to_owned()),
+                    .and_then(|m| m.alert_type.as_deref())
+                    .map_or_else(|| "Alert".to_owned(), clean_kind),
                 header: clean(english(self.header_text.as_ref())),
                 description: clean_paragraphs(english(self.description_text.as_ref())),
                 when: clean(english(
@@ -977,6 +1022,80 @@ mod tests {
             "One two\nthree\nfour"
         );
         assert_eq!(clean_paragraphs(" \n "), "");
+    }
+
+    /// Escape sequences and other control characters a hostile feed could send: OSC 0
+    /// (window title), OSC 52 (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen),
+    /// BEL, backspace, DEL, the one-character CSI U+009B and bidi overrides.
+    const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJm\u{1b}\\\
+        \u{1b}]8;;https://evil.example\u{1b}\\link\u{1b}]8;;\u{1b}\\\
+        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}";
+
+    /// Whether `text` has a character that could control the terminal.
+    fn has_controls(text: &str) -> bool {
+        text.chars()
+            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c))
+    }
+
+    /// ALR-2: control characters and bidi controls are dropped from all the text,
+    /// whatever their kind; line breaks and tabs still separate paragraphs and words.
+    #[test]
+    fn strip_control_characters() {
+        assert_eq!(
+            strip_controls(HOSTILE),
+            "]0;pwned]52;c;cm0gLXJm\\]8;;https://evil.example\\link]8;;\\[2Jx31m"
+        );
+        for c in ('\0'..='\u{10ffff}').filter(|&c| c.is_control() || is_bidi_control(c)) {
+            let stripped = strip_controls(&format!("a{c}b"));
+            assert!(
+                ["ab", "a b", "a\nb"].contains(&stripped.as_str()),
+                "{c:?} gave {stripped:?}"
+            );
+        }
+        assert_eq!(strip_controls("a\tb\u{1f}c\u{b}d\u{85}e"), "a b c\nd\ne");
+        assert_eq!(clean("a\u{1c}b\u{1f}c"), "a b c");
+        assert_eq!(clean_paragraphs("one\u{1e}two\r\nthree"), "one\ntwo\nthree");
+        // Ordinary text is left alone.
+        let text = "Délais [6] · 東京 — e\u{301} \u{200b}";
+        assert_eq!(strip_controls(text), text);
+    }
+
+    /// ALR-2, ALR-3: a hostile feed's header, description, "when" and kind come out
+    /// without control characters, and the kind is stripped before it's shortened to a
+    /// label, so no sequence is cut in half.
+    #[test]
+    fn parse_strips_control_characters() {
+        let translated =
+            |text: &str| serde_json::json!({"translation": [{"text": text, "language": "en"}]});
+        let alert = parse_one(&serde_json::json!({
+            "header_text": translated(&format!("Delays {HOSTILE} on the [6]")),
+            "description_text": translated(&format!("First{HOSTILE}\nSecond\tline")),
+            "transit_realtime.mercury_alert": {
+                "alert_type": "\u{1b}[31mDe\u{9b}lays\u{202e}",
+                "human_readable_active_period": translated(&format!("Weekends{HOSTILE}")),
+            },
+        }));
+        for text in [&alert.header, &alert.description, &alert.when, &alert.kind] {
+            assert!(!has_controls(text), "{text:?}");
+        }
+        assert!(
+            alert.header.ends_with("x31m on the [6]"),
+            "{}",
+            alert.header
+        );
+        assert!(
+            alert.description.ends_with("31m\nSecond line"),
+            "{}",
+            alert.description
+        );
+        assert_eq!(alert.kind, "[31mDelays");
+        assert_eq!(alert.label(), "[31mDelay");
+
+        let alert = parse_one(&serde_json::json!({
+            "transit_realtime.mercury_alert": { "alert_type": "Station\tNotice\u{7}" },
+        }));
+        assert_eq!(alert.kind, "Station Notice");
+        assert_eq!(alert.label(), "Notice");
     }
 
     /// ALR-2: missing fields take their defaults.
