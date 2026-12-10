@@ -75,6 +75,10 @@ const NORTH: usize = 6;
 /// The position of the south label in [`COLUMNS`].
 const SOUTH: usize = 7;
 
+/// The positions in [`COLUMNS`] of the columns taken from data.ny.gov: all but the
+/// labels.
+pub const DATA_COLUMNS: [usize; 6] = [0, 1, 2, 3, 4, 5];
+
 /// data.ny.gov's column that orders the rows.
 const STATION_ID: &str = "Station ID";
 
@@ -358,9 +362,9 @@ fn label_lines(labels: &LabelTable) -> Table {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Comparison {
     /// How many platforms the old list has.
-    old_count: usize,
+    pub old_count: usize,
     /// How many platforms the new list has.
-    new_count: usize,
+    pub new_count: usize,
     /// Stop IDs only in the new list.
     added: Vec<String>,
     /// Stop IDs only in the old list.
@@ -431,12 +435,29 @@ pub fn compare(old: &[Row], new: &[Row], columns: &[usize]) -> Comparison {
 }
 
 impl Comparison {
+    /// Whether the lists agree.
+    pub fn is_unchanged(&self) -> bool {
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.changed == 0
+            && self.reordered.is_none()
+    }
+
     /// A one-line summary of the counts.
     pub fn headline(&self) -> String {
         format!(
-            "{} platforms (was {}): {} added, {} removed, {} changed, {}",
+            "{} platforms (was {}): {}",
             self.new_count,
             self.old_count,
+            self.counts()
+        )
+    }
+
+    /// The numbers of added, removed and changed platforms, and whether the order
+    /// changed.
+    pub fn counts(&self) -> String {
+        format!(
+            "{} added, {} removed, {} changed, {}",
             self.added.len(),
             self.removed.len(),
             self.changed,
@@ -555,6 +576,27 @@ impl Refresh {
         Ok(())
     }
 
+    /// How data.ny.gov's columns (not the labels) differ between the station list and
+    /// the current one.
+    pub fn data_changes(&self) -> Comparison {
+        compare(&self.current, &self.merged.rows, &DATA_COLUMNS)
+    }
+
+    /// Whether data.ny.gov's labels differ from the snapshot.
+    pub fn labels_changed(&self) -> bool {
+        self.published != self.snapshot
+    }
+
+    /// How data.ny.gov's labels differ from the snapshot, as [`summarize_changes`]
+    /// writes it.
+    pub fn label_changes(&self) -> String {
+        summarize_changes(
+            UPSTREAM_LABELS,
+            &label_lines(&self.snapshot),
+            &label_lines(&self.published),
+        )
+    }
+
     /// A summary of what a refresh changes, listing at most `examples` of each kind.
     pub fn summary(&self, examples: usize) -> String {
         let all: Vec<usize> = (0..COLUMNS.len()).collect();
@@ -563,11 +605,7 @@ impl Refresh {
         for line in list.details(examples).lines() {
             let _ = writeln!(out, "  {line}");
         }
-        out.push_str(&summarize_changes(
-            UPSTREAM_LABELS,
-            &label_lines(&self.snapshot),
-            &label_lines(&self.published),
-        ));
+        out.push_str(&self.label_changes());
         out
     }
 }
@@ -788,7 +826,7 @@ mod tests {
             row("A", "A Street", "1", "Up"),
             row("D", "D St", "1", "Up"),
         ];
-        let data = compare(&old, &new, &[0, 1, 2, 3, 4, 5]);
+        let data = compare(&old, &new, &DATA_COLUMNS);
         assert_eq!(
             data.headline(),
             "3 platforms (was 3): 1 added, 1 removed, 2 changed, order changed"
@@ -801,6 +839,15 @@ mod tests {
              Daytime Routes: 1 platforms\n  B: \"1 2\" → \"2 1\"\n\
              Stop Name: 1 platforms\n  A: \"A St\" → \"A Street\"\n"
         );
+        assert!(!data.is_unchanged());
+
+        // A change in a column that isn't compared doesn't count.
+        let mut relabeled = old.clone();
+        relabeled[1][NORTH] = "Uptown".to_owned();
+        assert!(compare(&old, &relabeled, &DATA_COLUMNS).is_unchanged());
+        let all: Vec<usize> = (0..COLUMNS.len()).collect();
+        assert_eq!(compare(&old, &relabeled, &all).changed, 1);
+        assert!(compare(&old, &old, &all).is_unchanged());
     }
 
     /// The details list at most the number of examples asked for.
@@ -812,7 +859,7 @@ mod tests {
         let new: Vec<Row> = (0..8)
             .map(|i| row(&format!("S{i}"), "St", "2", "Up"))
             .collect();
-        let details = compare(&old, &new, &[5]).details(5);
+        let details = compare(&old, &new, &DATA_COLUMNS).details(5);
         assert_eq!(details.lines().count(), 1 + 5 + 1, "{details}");
         assert!(details.ends_with("  … and 3 more\n"), "{details}");
     }
@@ -867,6 +914,11 @@ mod tests {
              data/station-labels-upstream.tsv: 1 entries (was 0): 1 added, 0 removed, 0 changed\n\
              \x20 + R01\tLast Stop\tManhattan\n"
         );
+
+        // Refreshing again finds nothing to change.
+        let again = super::refresh(load(Some(&csv)).unwrap(), root).unwrap();
+        assert!(again.data_changes().is_unchanged());
+        assert!(!again.labels_changed());
     }
 
     /// STN-1: the bundled station list reads, and its labels are the label table's, so
