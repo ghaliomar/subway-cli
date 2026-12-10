@@ -26,10 +26,11 @@ targets = [
 ]
 
 installers = ["shell", "powershell", "homebrew"]
-# The shell and PowerShell installers put `subway` in Cargo's bin directory
-# (~/.cargo/bin), and add it to PATH if needed. No self-updater: updates come
+# The shell and PowerShell installers put `subway` in ~/.local/bin
+# (%USERPROFILE%\.local\bin on Windows), not Cargo's ~/.cargo/bin: most users
+# don't have Rust. They add it to PATH if needed. No self-updater: updates come
 # from running the installer again, or from Homebrew.
-install-path = "CARGO_HOME"
+install-path = "~/.local/bin"
 install-updater = false
 # The formula `subway-cli`, for `brew install ghaliomar/tap/subway-cli`.
 tap = "ghaliomar/homebrew-tap"
@@ -65,9 +66,9 @@ plan-jobs = ["./ci", "./tag-on-main"]
 # Once every build has succeeded: the maintainer's approval, in the protected
 # `release` environment (release-approval.yml). The GitHub Release waits for it.
 global-artifacts-jobs = ["./release-approval"]
-# Once the GitHub Release exists, for full releases only: the Homebrew tap, then
-# crates.io (publish.yml). It replaces dist's own Homebrew job, so that the tap's
-# token is read only in the `release` environment.
+# Once the GitHub Release exists: the Homebrew tap, then crates.io (publish.yml),
+# or, for a pre-release, a rehearsal that publishes nothing. It replaces dist's own
+# Homebrew job, so that the tap's token is read only in the `release` environment.
 publish-jobs = ["./publish"]
 
 # What each of those jobs may do with the workflow's token: nothing, unless listed.

@@ -1,18 +1,28 @@
 # Run by the release workflow (release.yml) once the GitHub Release exists:
-# pushes dist's Homebrew formula to the tap, then publishes the crate to
-# crates.io. crates.io comes last because its versions can't be deleted, only
-# yanked: a failure anywhere earlier never reaches it.
+# pushes dist's Homebrew formula to the tap, with the man page and completions
+# added (.github/patch-formula.rb), then publishes the crate to crates.io.
+# crates.io comes last because its versions can't be deleted, only yanked: a
+# failure anywhere earlier never reaches it.
 #
-# Full releases only. dist's job condition skips this for pre-releases (tags
-# such as v0.1.0-rc.1), and this workflow checks again: Homebrew has only one
-# version of a formula, so `brew install` must only ever get real releases.
+# Pre-releases (tags such as v0.1.0-rc.1) run the same job as a rehearsal that
+# publishes nothing: Homebrew has only one version of a formula, so `brew
+# install` must only ever get real releases, and crates.io versions are
+# permanent. The rehearsal goes through the same approval and gets the same
+# tokens, checks they're set, proves the tap token can push (`git push
+# --dry-run`), patches the formula and reads crates.io's index. So a
+# pre-release tests the token handoff before the real release does. The tap
+# push and `cargo publish` have explicit conditions, and a last step checks
+# that a rehearsal pushed and published nothing.
 #
 # The two tokens are secrets of the `release` environment, which needs the
-# maintainer's approval. Each is passed only to the one step that uses it.
+# maintainer's approval. Each is passed only to the steps that use it.
 #
-# If the job fails after the GitHub Release exists, fix the cause and re-run
-# this job; don't re-tag. Both steps can run again safely: an unchanged formula
-# isn't pushed again, and a version already on crates.io is left alone.
+# If the job fails after the GitHub Release exists, don't re-tag. Re-running a
+# failed job runs the tagged commit's workflow files, not main's. So a problem
+# outside the workflow (an expired token, a network failure) is fixed by fixing
+# it and re-running this job, but a fix to the workflow itself needs a new
+# version. Re-runs are safe: an unchanged formula isn't pushed again, and a
+# version already on crates.io is left alone.
 name: Publish
 
 on:
@@ -36,7 +46,6 @@ permissions:
 jobs:
   publish:
     name: Homebrew tap, then crates.io
-    if: ${{ !fromJson(inputs.plan).announcement_is_prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -45,15 +54,25 @@ jobs:
     env:
       TAG: ${{ fromJson(inputs.plan).announcement_tag }}
     steps:
-      - name: Refuse a pre-release
+      # The switch between publishing and rehearsing. Publishing needs both the
+      # tag and dist's plan to say this is a full release; anything else, or a
+      # disagreement, rehearses.
+      - name: Publish, or rehearse a pre-release
+        id: mode
+        env:
+          PRERELEASE: ${{ fromJson(inputs.plan).announcement_is_prerelease }}
         run: |
-          # A version with a pre-release part, such as v0.1.0-rc.1.
           case "$TAG" in
-            *-*)
-              echo "::error::$TAG is a pre-release; it must not reach Homebrew or crates.io"
-              exit 1
-              ;;
+            *-*) tag_is_prerelease=true ;;  # Such as v0.1.0-rc.1.
+            *) tag_is_prerelease=false ;;
           esac
+          if [ "$tag_is_prerelease" = false ] && [ "$PRERELEASE" = false ]; then
+            echo "Publishing $TAG to the Homebrew tap and crates.io."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$TAG is a pre-release: rehearsing, nothing will be published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # A secret that isn't set reaches the job as an empty string. Find out now,
       # before anything is published, rather than halfway through.
@@ -99,6 +118,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: gh release download "$TAG" --pattern subway-cli.rb --dir formula
 
+      # dist's formula installs only the binary. .github/patch-formula.rb adds
+      # the man page (subway.1, at the archive's root) and completions generated
+      # by `subway completions bash|zsh|fish` to its `def install`, and fails if
+      # dist's formula doesn't look as expected. `ruby -c` checks the result
+      # parses.
+      - name: Add the man page and completions to the formula
+        run: |
+          ruby subway-cli/.github/patch-formula.rb formula/subway-cli.rb
+          ruby -c formula/subway-cli.rb
+          cat formula/subway-cli.rb
+
       # The tap is public: reading it needs no token.
       - name: Check out the tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,11 +138,37 @@ jobs:
           path: tap
           persist-credentials: false
 
-      - name: Push the formula to the tap
+      # Rehearsal only: everything the real push does, but `git push --dry-run`,
+      # which needs the token's write access to the tap and sends nothing.
+      - name: Rehearse the tap push
+        if: steps.mode.outputs.publish != 'true'
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         working-directory: tap
         run: |
+          mkdir -p Formula
+          cp ../formula/subway-cli.rb Formula/subway-cli.rb
+          git add Formula/subway-cli.rb
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet --allow-empty -m "Rehearsal for subway-cli ${TAG#v}; never pushed"
+          auth="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git push --dry-run origin HEAD:main
+          echo "The tap token can push to the tap; nothing was pushed."
+
+      - name: Push the formula to the tap
+        id: push
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        working-directory: tap
+        run: |
+          # The step's condition already excludes pre-releases; check again.
+          case "$TAG" in *-*) echo "::error::refusing to push a pre-release"; exit 1 ;; esac
           mkdir -p Formula
           cp ../formula/subway-cli.rb Formula/subway-cli.rb
           git add Formula/subway-cli.rb
@@ -132,6 +188,7 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git push origin HEAD:main
 
+      # Runs in both modes: it only reads crates.io's public index.
       - name: Check whether crates.io already has this version
         id: crates-io
         run: |
@@ -155,9 +212,47 @@ jobs:
           fi
           echo "published=$published" >> "$GITHUB_OUTPUT"
 
+      # --no-verify: verifying would build the packaged crate here, running every
+      # dependency's build script while CARGO_REGISTRY_TOKEN is in the
+      # environment. This run's CI already built the packaged crate on its own
+      # (the Package job in custom-ci, `cargo publish --dry-run`), from this
+      # same commit, before anything was built for the release.
       - name: Publish to crates.io
-        if: steps.crates-io.outputs.published == 'false'
+        id: cargo-publish
+        if: steps.mode.outputs.publish == 'true' && steps.crates-io.outputs.published == 'false'
         working-directory: subway-cli
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked --package subway-cli
+        run: |
+          # The step's condition already excludes pre-releases; check again.
+          case "$TAG" in *-*) echo "::error::refusing to publish a pre-release"; exit 1 ;; esac
+          cargo publish --locked --no-verify --package subway-cli
+
+      # Rehearsal only: the two publishing steps were skipped, the tap's main
+      # branch is where it was, and crates.io doesn't have this version.
+      - name: Check that the rehearsal published nothing
+        if: steps.mode.outputs.publish != 'true'
+        env:
+          PUSH: ${{ steps.push.outcome }}
+          CARGO_PUBLISH: ${{ steps.cargo-publish.outcome }}
+          CRATES_IO_HAD_IT: ${{ steps.crates-io.outputs.published }}
+        run: |
+          failed=0
+          if [ "$PUSH" != skipped ] || [ "$CARGO_PUBLISH" != skipped ]; then
+            echo "::error::a publishing step ran in a rehearsal (tap push: $PUSH, cargo publish: $CARGO_PUBLISH)"
+            failed=1
+          fi
+          checked_out="$(git -C tap rev-parse HEAD~1)"
+          remote="$(git -C tap ls-remote origin refs/heads/main | cut -f1)"
+          if [ "$remote" != "$checked_out" ]; then
+            echo "::error::the tap's main is $remote, not $checked_out as when it was checked out"
+            failed=1
+          fi
+          if [ "$CRATES_IO_HAD_IT" != false ]; then
+            echo "::error::crates.io's index has ${TAG#v}"
+            failed=1
+          fi
+          if [ "$failed" = 0 ]; then
+            echo "Rehearsal complete: nothing was pushed or published."
+          fi
+          exit "$failed"

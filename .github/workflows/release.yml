@@ -30,6 +30,8 @@
 #   own runners, so its container line and container-only step were unused.
 # - Secrets: the publish job gets the two tokens it uses, by name, and the
 #   other custom jobs none, instead of `secrets: inherit` for all of them.
+# - The publish job runs for pre-releases too, as a rehearsal that publishes
+#   nothing (publish.yml), instead of being skipped.
 # - A version comment after each action's pinned SHA (dist writes the SHA from
 #   github-action-commits, without one), as in the other workflows. Dependabot
 #   updates the SHAs and comments here.
@@ -397,7 +399,10 @@ jobs:
     needs:
       - plan
       - host
-    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
+    # Hand edit: pre-releases run this job too (dist skipped it for them), as a
+    # rehearsal that publishes nothing, so a pre-release tests the approval and
+    # the token handoff. publish.yml decides between publishing and rehearsing.
+    # With no condition here, it runs only if plan and host succeeded.
     uses: $/.github/workflows/publish.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
