@@ -749,7 +749,7 @@ fn feed_failure() {
 }
 
 /// ARR-2, BRD-11, OUT-5: when no feed loads, there's no board: a message on stderr,
-/// and exit 1. Watch mode stops the same way, as in the Python version.
+/// and exit 1. Watch mode stops the same way when no feed has loaded yet.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn every_feed_fails() {
@@ -881,58 +881,125 @@ fn alerts_unavailable() {
         .stderr("Couldn't load service alerts (bad data). Try again in a moment.\n");
 }
 
+/// `subway` running in watch mode, with its output read as it comes.
+#[cfg(all(unix, feature = "test-hooks"))]
+struct Watching {
+    /// The process.
+    child: std::process::Child,
+    /// The chunks of stdout, as they're read.
+    chunks: std::sync::mpsc::Receiver<Vec<u8>>,
+    /// Everything read from stdout so far.
+    output: Vec<u8>,
+}
+
+#[cfg(all(unix, feature = "test-hooks"))]
+impl Watching {
+    /// Starts `subway` with `args` in `sandbox`, with stdout and stderr piped.
+    fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
+        use std::io::Read as _;
+        use std::process::Stdio;
+
+        let mut child = sandbox
+            .command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (sender, chunks) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = stdout.read(&mut buffer) {
+                if sender.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Watching {
+            child,
+            chunks,
+            output: Vec::new(),
+        }
+    }
+
+    /// Waits until stdout so far is at least `len` bytes long and ends with `end`, for
+    /// at most a minute.
+    fn wait_for(&mut self, len: usize, end: &str) {
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.output.len() < len || !self.output.ends_with(end.as_bytes()) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let chunk = self
+                .chunks
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("waiting for {end:?}, got {:?}", text(&self.output)));
+            self.output.extend(chunk);
+        }
+    }
+
+    /// Sends Ctrl-C (SIGINT), and returns the exit code, all of stdout, and stderr.
+    fn interrupt(mut self) -> (Option<i32>, String, String) {
+        use std::io::Read as _;
+
+        let killed = std::process::Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let status = self.child.wait().unwrap();
+        self.output.extend(self.chunks.iter().flatten());
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        (status.code(), text(&self.output), stderr)
+    }
+}
+
 /// BRD-11, OUT-5: watch mode draws the board until Ctrl-C, then exits 0 without a
 /// message. Output that isn't a terminal gets each board in full, with no control
 /// codes; within the 10-second interval, there's just the first.
 #[cfg(all(unix, feature = "test-hooks"))]
 #[test]
 fn watch_until_ctrl_c() {
-    use std::io::Read as _;
-    use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
     let sandbox = Sandbox::new();
     let once = sandbox.run(&["bedford av"]).success();
     let board = text(&once.get_output().stdout);
-    let mut child = sandbox
-        .command(&["bedford av", "--watch", "--interval", "10"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    // Read the output as it comes, until the first board is all there.
-    let mut stdout = child.stdout.take().unwrap();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buffer = [0; 4096];
-        while let Ok(read @ 1..) = stdout.read(&mut buffer) {
-            if sender.send(buffer[..read].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut output = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while output.len() < board.len() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        output.extend(receiver.recv_timeout(left).expect("the first board"));
-    }
-
-    let killed = std::process::Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    let status = child.wait().unwrap();
-    output.extend(receiver.iter().flatten());
-    let mut stderr = String::new();
-    child.stderr.unwrap().read_to_string(&mut stderr).unwrap();
-
-    assert_eq!(status.code(), Some(0), "{stderr}");
+    let mut watching = Watching::start(&sandbox, &["bedford av", "--watch", "--interval", "10"]);
+    watching.wait_for(board.len(), "\n");
+    let (code, output, stderr) = watching.interrupt();
+    assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stderr, "");
-    assert_eq!(text(&output), board);
+    assert_eq!(output, board);
+}
+
+/// BRD-11, ARR-2: when no feed can be reached on a refresh, watch mode keeps going:
+/// the next board is drawn from the last feeds that loaded, with a warning that the
+/// feeds are being retried. The feeds fail here by being replaced with files that
+/// aren't feeds after the first board.
+#[cfg(all(unix, feature = "test-hooks"))]
+#[test]
+fn watch_survives_an_outage() {
+    let fixtures = Fixtures::feeds();
+    let sandbox = fixtures.sandbox();
+    let args = ["bedford av", "--no-alerts", "--watch", "--interval", "10"];
+    let once = sandbox.run(&args[..2]).success();
+    let board = text(&once.get_output().stdout);
+    let mut watching = Watching::start(&sandbox, &args);
+    watching.wait_for(board.len(), "\n");
+    for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    let warning = "⚠ Couldn't reach the MTA's realtime feeds; retrying every 10 s\n";
+    watching.wait_for(0, warning);
+    let (code, output, stderr) = watching.interrupt();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(output, format!("{board}\n{board}{warning}"));
 }
 
 /// CLI-7: `completions` prints a script for each shell it knows.

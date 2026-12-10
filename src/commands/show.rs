@@ -18,8 +18,14 @@
 //! the cursor visible. On a terminal, it's caught on a thread of its own, which
 //! waits for a board being drawn to be finished, so the last board is never left half
 //! drawn; it doesn't wait for feeds being fetched, which can take up to their 10
-//! second timeout. If no feed loads, watching ends as a single board would, with
-//! exit code 1.
+//! second timeout.
+//!
+//! A refresh where no feed loads doesn't end watching: the board is drawn again from
+//! the last feeds that loaded, with the minutes counted from the current time, so
+//! trains that have left drop off, and a warning says the feeds are being retried.
+//! As that data ages, the board also says how old it is (ARR-7). Only if no feed has
+//! loaded since watching began does it end, as a single board would, with exit
+//! code 1 (ARR-2).
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,6 +41,7 @@ use crate::cli::ShowArgs;
 use crate::feeds::{FeedSet, FetchError};
 use crate::render::{Board, ColorMode, Text};
 use crate::term::Screen;
+use crate::time::Timestamp;
 
 /// Shows the board for the station or favorite in `args`.
 ///
@@ -52,12 +59,15 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         window_minutes: args.window,
         hint: &args.alerts_hint(),
     };
-    let mut alerts = args.show_alerts().then(AlertCache::new);
-    if args.watch {
-        let interval = Duration::from_secs(args.interval);
-        return Err(watch(&request, interval, alerts, &mut output.stdout));
+    let mut sources = Sources {
+        alerts: args.show_alerts().then(AlertCache::new),
+        feeds: None,
+        interval: args.watch.then(|| Duration::from_secs(args.interval)),
+    };
+    if let Some(interval) = sources.interval {
+        return Err(watch(&request, interval, sources, &mut output.stdout));
     }
-    for line in request.board(alerts.as_mut(), output.stdout.width())? {
+    for line in request.board(&mut sources, output.stdout.width())? {
         output.stdout.line(&line)?;
     }
     Ok(())
@@ -70,12 +80,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
 /// the time, and written straight to the process's stdout, so the control codes reach
 /// the terminal even when colors are off. Anywhere else, they're written to `stdout`
 /// one after the other, laid out for its width.
-fn watch(
-    request: &Request,
-    interval: Duration,
-    alerts: Option<AlertCache>,
-    stdout: &mut Sink,
-) -> CliError {
+fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut Sink) -> CliError {
     let mode = stdout.mode();
     let Some(stream) = stdout.stream().filter(|stream| stream.is_terminal()) else {
         if let Err(error) = ctrlc::set_handler(|| std::process::exit(0)) {
@@ -83,7 +88,7 @@ fn watch(
         }
         let width = stdout.width();
         let screen = Mutex::new(Screen::new(stdout, false));
-        return redraw(request, interval, alerts, &screen, mode, || (width, None));
+        return redraw(request, interval, sources, &screen, mode, || (width, None));
     };
     let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
     let on_interrupt = Arc::clone(&screen);
@@ -95,7 +100,7 @@ fn watch(
         return CliError::Interrupt(error);
     }
     let size = || (stream.width(), stream.height());
-    let error = redraw(request, interval, alerts, &screen, mode, size);
+    let error = redraw(request, interval, sources, &screen, mode, size);
     // Restore the cursor before the message about what went wrong.
     let _ = lock(&screen).finish();
     error
@@ -109,14 +114,14 @@ fn watch(
 fn redraw<W: Write>(
     request: &Request,
     interval: Duration,
-    mut alerts: Option<AlertCache>,
+    mut sources: Sources,
     screen: &Mutex<Screen<W>>,
     mode: ColorMode,
     size: impl Fn() -> (usize, Option<usize>),
 ) -> CliError {
     loop {
         let (width, height) = size();
-        let lines = match request.board(alerts.as_mut(), width) {
+        let lines = match request.board(&mut sources, width) {
             Ok(lines) => lines,
             Err(error) => return error,
         };
@@ -144,23 +149,60 @@ struct Request<'a> {
     hint: &'a str,
 }
 
+/// What boards are drawn from, kept from one board to the next in watch mode.
+struct Sources {
+    /// The service alerts, fetched only when due for a refresh, with the last good
+    /// copy kept if a fetch fails (ALR-8); `None` with `--no-alerts`.
+    alerts: Option<AlertCache>,
+    /// The last trip feeds of which at least one loaded, if any have.
+    feeds: Option<FeedSet>,
+    /// How often watch mode refreshes the board; `None` for a single board.
+    interval: Option<Duration>,
+}
+
 impl Request<'_> {
-    /// Fetches the trip feeds and, if there's a cache to keep them in, the alerts, both
-    /// at once, and draws the board `width` columns wide (CLI-11).
-    ///
-    /// The alerts come through `alerts`, which fetches them only when its copy is due
-    /// for a refresh, and keeps the last good copy if a fetch fails (ALR-8). `None`
-    /// means `--no-alerts`.
+    /// Fetches the trip feeds and, if `sources` keeps alerts, the alerts, both at once,
+    /// and draws the board `width` columns wide (CLI-11).
     ///
     /// # Errors
     ///
-    /// [`CliError::FeedsUnavailable`] if every trip feed failed (ARR-2).
-    fn board(&self, alerts: Option<&mut AlertCache>, width: usize) -> Result<Vec<Text>, CliError> {
-        let (feeds, alerts) = fetch(alerts);
-        if feeds.all_failed() {
+    /// [`draw`](Request::draw)'s.
+    fn board(&self, sources: &mut Sources, width: usize) -> Result<Vec<Text>, CliError> {
+        let (feeds, alerts) = fetch(sources.alerts.as_mut());
+        self.draw(sources, feeds, alerts, source::now(), width)
+    }
+
+    /// Draws the board `width` columns wide at `now`, from the trip feeds just
+    /// `fetched` and the `alerts`, if they're shown: the alerts, or why there are none.
+    ///
+    /// If no feed was fetched in watch mode, the trains are from the last feeds in
+    /// `sources` that loaded, counted from `now`, and a warning says the feeds are
+    /// being retried (BRD-11). Otherwise the fetched feeds replace them.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::FeedsUnavailable`] if no feed was fetched and there are none from
+    /// before, or it's a single board (ARR-2).
+    fn draw(
+        &self,
+        sources: &mut Sources,
+        fetched: FeedSet,
+        alerts: Option<Result<Vec<Alert>, FetchError>>,
+        now: Timestamp,
+        width: usize,
+    ) -> Result<Vec<Text>, CliError> {
+        let retrying_every = if fetched.all_failed() {
+            match sources.interval {
+                Some(interval) if sources.feeds.is_some() => Some(interval.as_secs()),
+                _ => return Err(CliError::FeedsUnavailable),
+            }
+        } else {
+            sources.feeds = Some(fetched);
+            None
+        };
+        let Some(feeds) = &sources.feeds else {
             return Err(CliError::FeedsUnavailable);
-        }
-        let now = source::now();
+        };
         let target = self.target;
         let station = target.station;
         let platforms: Vec<&str> = station.stop_ids().collect();
@@ -168,12 +210,17 @@ impl Request<'_> {
         let arrivals = upcoming(feeds.messages(), &platforms, now, window, &target.filter());
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
-        // ALR-8).
-        let mut failures: Vec<String> = feeds
-            .failures
-            .iter()
-            .map(|(source, error)| format!("{} ({error})", source.lines))
-            .collect();
+        // ALR-8). When none could be reached, the warning about retrying says so, and
+        // the failures of the last feeds that loaded are out of date.
+        let mut failures: Vec<String> = if retrying_every.is_some() {
+            Vec::new()
+        } else {
+            feeds
+                .failures
+                .iter()
+                .map(|(source, error)| format!("{} ({error})", source.lines))
+                .collect()
+        };
         let alerts = match alerts {
             Some(Ok(alerts)) => Some(alerts),
             Some(Err(error)) => {
@@ -195,6 +242,7 @@ impl Request<'_> {
             direction: target.direction,
             window_minutes: self.window_minutes,
             stale_minutes: stale_minutes(feeds.messages(), now),
+            retrying_every,
             failures: &failures,
             alerts: relevant.as_ref(),
             hint: self.hint,
@@ -229,4 +277,154 @@ fn fetch(cache: Option<&mut AlertCache>) -> (FeedSet, Option<Result<Vec<Alert>, 
         });
         (feeds, alerts)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feeds::FEEDS;
+    use crate::stations::complex_for_stop;
+
+    /// "Now" for the saved feeds: the newest feed's timestamp, 11:23:55 in New York.
+    fn snapshot_now() -> Timestamp {
+        Timestamp::from_second(1_794_673_435).unwrap()
+    }
+
+    /// The saved L feed, loaded, and every other feed left out.
+    fn l_feed() -> FeedSet {
+        let bytes = include_bytes!("../../tests/fixtures/gtfs-l.pb").to_vec();
+        FeedSet::from_responses([(&FEEDS[6], Ok(bytes))])
+    }
+
+    /// Every feed failed.
+    fn outage() -> FeedSet {
+        FeedSet::from_responses(
+            FEEDS
+                .iter()
+                .map(|source| (source, Err(FetchError::TimedOut))),
+        )
+    }
+
+    /// No alerts, and no saved feeds yet; refreshing every `interval` seconds in watch
+    /// mode, or a single board.
+    fn sources_for(interval: Option<u64>) -> Sources {
+        Sources {
+            alerts: None,
+            feeds: None,
+            interval: interval.map(Duration::from_secs),
+        }
+    }
+
+    /// Bedford Av, both directions, all lines.
+    fn bedford() -> Target {
+        Target {
+            station: complex_for_stop("L08").unwrap(),
+            lines: Vec::new(),
+            direction: None,
+        }
+    }
+
+    /// The board's lines as plain text.
+    fn plain(lines: &[Text]) -> Vec<String> {
+        lines.iter().map(Text::plain).collect()
+    }
+
+    /// BRD-11, ARR-2, ARR-7: in watch mode, a refresh where no feed loads draws the
+    /// board from the last feeds that did, counted from the current time, with a
+    /// warning; a refresh that loads clears it.
+    #[test]
+    fn watch_survives_an_outage() {
+        let target = bedford();
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let first = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
+        assert_eq!(
+            plain(&first)[2],
+            "   L   8 Av                   now   3  11  16  23  26"
+        );
+
+        // Five minutes on, the feeds can't be reached: the same trains, five minutes
+        // closer, without those that have left, the data's age, and the retrying.
+        let later = now + SignedDuration::from_mins(5);
+        let down = request
+            .draw(&mut sources, outage(), None, later, 80)
+            .unwrap();
+        // The same feeds, loaded fresh at that time.
+        let mut fresh_sources = sources_for(Some(30));
+        let fresh = request
+            .draw(&mut fresh_sources, l_feed(), None, later, 80)
+            .unwrap();
+        assert_eq!(plain(&down)[..6], plain(&fresh)[..6]);
+        assert_eq!(
+            plain(&down)[2],
+            "   L   8 Av                     6  11  18  21  26"
+        );
+        assert_eq!(
+            plain(&down)[6..],
+            [
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+            ]
+        );
+
+        // Back again: no more warnings.
+        let back = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
+        assert_eq!(plain(&back), plain(&first));
+    }
+
+    /// ARR-2: with nothing ever loaded, or for a single board, no feed loading is an
+    /// error.
+    #[test]
+    fn outage_without_earlier_feeds() {
+        let target = bedford();
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let now = snapshot_now();
+        for interval in [Some(30), None] {
+            let result = request.draw(&mut sources_for(interval), outage(), None, now, 80);
+            assert!(
+                matches!(result, Err(CliError::FeedsUnavailable)),
+                "{interval:?}"
+            );
+        }
+        // A single board never keeps feeds from before, but if it had some, no feed
+        // loading would still be an error, not a board from old data.
+        let mut single = sources_for(None);
+        single.feeds = Some(l_feed());
+        let result = request.draw(&mut single, outage(), None, now, 80);
+        assert!(matches!(result, Err(CliError::FeedsUnavailable)));
+    }
+
+    /// BRD-7, ALR-8: during an outage, alerts that fail are still named.
+    #[test]
+    fn outage_and_alerts_failure() {
+        let target = bedford();
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let mut sources = sources_for(Some(45));
+        let now = snapshot_now();
+        request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
+        let alerts = Some(Err(FetchError::NoConnection));
+        let lines = request
+            .draw(&mut sources, outage(), alerts, now, 80)
+            .unwrap();
+        assert_eq!(
+            plain(&lines)[lines.len() - 2..],
+            [
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 45 s",
+                "⚠ Couldn't load service alerts (no connection)",
+            ]
+        );
+    }
 }

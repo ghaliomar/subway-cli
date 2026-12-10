@@ -19,7 +19,9 @@ versions may change the command-line interface.
   shows the rest.
 - `subway <station> --watch` keeps the board up to date, redrawing it every 30
   seconds, or every `--interval` seconds, until Ctrl-C, which leaves the last
-  board on the screen. Service alerts are refreshed every few minutes. When the
+  board on the screen. Service alerts are refreshed every few minutes. If the
+  MTA's feeds can't be reached for a while, the board keeps counting down from
+  the last data that loaded, says how old it is, and keeps retrying. When the
   output isn't a terminal, each new board is printed after the last.
 - `subway alerts` shows service alerts in full, with when they apply and their
   details: for a station or favorite (`subway alerts 86 st lex`), grouped into

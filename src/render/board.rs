@@ -111,6 +111,7 @@ const MAX_ALERTS: usize = 4;
 ///     direction: None,
 ///     window_minutes: 30,
 ///     stale_minutes: None,
+///     retrying_every: None,
 ///     failures: &[],
 ///     alerts: None,
 ///     hint: "subway alerts bedford av",
@@ -148,6 +149,10 @@ pub struct Board<'a> {
     /// How old the data is, in whole minutes, if it's old enough to warn about
     /// ([`stale_minutes`](crate::arrivals::stale_minutes)).
     pub stale_minutes: Option<i64>,
+    /// Set in watch mode when no feed loaded on this refresh, so the trains are from
+    /// the last feeds that did: how many seconds until the next try. It gets a
+    /// warning: "Couldn't reach the MTA's realtime feeds; retrying every 30 s".
+    pub retrying_every: Option<u64>,
     /// The sources that couldn't be loaded, each as what it is and why, such as
     /// `1 2 3 4 5 6 7 S (timed out)` or `service alerts (no connection)`. Each gets a
     /// warning: "Couldn't load …".
@@ -257,13 +262,17 @@ impl Board<'_> {
         lines
     }
 
-    /// Warnings in yellow under the trains (BRD-7): that the data is old, then each
+    /// Warnings in yellow under the trains (BRD-7): that the data is old, then that
+    /// no feed could be reached on this refresh, in watch mode (BRD-11), then each
     /// source that couldn't be loaded. A warning too long for the line wraps under its
     /// text.
     fn warnings(&self, width: usize) -> Vec<Text> {
         let stale = self
             .stale_minutes
             .map(|minutes| format!("Data is {minutes} min old; times may be off"));
+        let retrying = self.retrying_every.map(|seconds| {
+            format!("Couldn't reach the MTA's realtime feeds; retrying every {seconds} s")
+        });
         let failed = self
             .failures
             .iter()
@@ -271,6 +280,7 @@ impl Board<'_> {
         let mark = Text::styled("⚠ ", yellow());
         stale
             .into_iter()
+            .chain(retrying)
             .chain(failed)
             .flat_map(|warning| wrap_hanging(&mark, &Text::styled(warning, yellow()), width, None))
             .collect()
@@ -542,6 +552,7 @@ mod tests {
             direction: None,
             window_minutes: 30,
             stale_minutes: None,
+            retrying_every: None,
             failures: &[],
             alerts: None,
             hint: "",
@@ -815,8 +826,9 @@ mod tests {
         );
     }
 
-    /// BRD-7: old data and each source that failed get a yellow warning under the
-    /// trains, in that order, wrapping under their text when they're too long.
+    /// BRD-7, BRD-11: old data, feeds unreachable in watch mode, and each source that
+    /// failed get a yellow warning under the trains, in that order, wrapping under
+    /// their text when they're too long.
     #[test]
     fn warnings() {
         let failures = [
@@ -848,6 +860,18 @@ mod tests {
                     .all(|s| s.text().trim().is_empty() || s.style() == yellow())
             );
         }
+        // In watch mode, when no feed could be reached, that comes after the data's
+        // age and before the other failures (BRD-11).
+        bedford.retrying_every = Some(30);
+        assert_eq!(
+            bedford.draw(80).iter().map(Text::plain).collect::<Vec<_>>()[3..],
+            [
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+                "⚠ Couldn't load 1 2 3 4 5 6 7 S (timed out)",
+                "⚠ Couldn't load service alerts (no connection)",
+            ]
+        );
         // With no trains at all, the warnings follow the "No trains" line.
         let mut canarsie = board("L29", &[]);
         canarsie.direction = Some(Direction::South);
