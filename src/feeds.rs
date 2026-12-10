@@ -196,11 +196,20 @@ impl FeedSet {
 
 /// Decodes a GTFS-realtime feed.
 ///
+/// The MTA's feeds always say when they were generated, so a message without a header
+/// timestamp isn't taken for one. Protocol buffer decoding doesn't enforce required
+/// fields, and without this check an empty response would decode to a feed with no
+/// trains, and show a board with no trains and no warning.
+///
 /// # Errors
 ///
-/// [`FetchError::BadData`] if the bytes aren't a feed.
+/// [`FetchError::BadData`] if the bytes aren't a feed, or have no header timestamp.
 pub fn parse(bytes: &[u8]) -> Result<FeedMessage, FetchError> {
-    FeedMessage::decode(bytes).map_err(|_| FetchError::BadData)
+    let message = FeedMessage::decode(bytes).map_err(|_| FetchError::BadData)?;
+    if message.header.timestamp.is_none() {
+        return Err(FetchError::BadData);
+    }
+    Ok(message)
 }
 
 /// Fetches all eight feeds in parallel (ARR-1).
@@ -363,6 +372,33 @@ mod tests {
         assert_eq!(source("gtfs-si").lines, "SIR");
     }
 
+    /// The saved feeds parse.
+    #[test]
+    fn fixtures_parse() {
+        for bytes in [
+            &include_bytes!("../tests/fixtures/gtfs.pb")[..],
+            &include_bytes!("../tests/fixtures/gtfs-l.pb")[..],
+            &include_bytes!("../tests/fixtures/gtfs-nqrw.pb")[..],
+        ] {
+            let feed = parse(bytes).unwrap();
+            assert!(feed.header.timestamp.is_some());
+            assert_ne!(feed.entity.len(), 0);
+        }
+    }
+
+    /// An empty response, or a feed without a header timestamp, is bad data rather
+    /// than a feed with no trains. A header with a timestamp is enough, though.
+    #[test]
+    fn feed_without_timestamp() {
+        assert_eq!(parse(b""), Err(FetchError::BadData));
+        // A header with only its version, "2.0", then an empty entity.
+        let untimed = b"\x0a\x05\x0a\x032.0\x12\x03\x0a\x011";
+        assert_eq!(parse(untimed), Err(FetchError::BadData));
+        // The same header with timestamp 1.
+        let timed = b"\x0a\x07\x0a\x032.0\x18\x01";
+        assert_eq!(parse(timed).unwrap().header.timestamp, Some(1));
+    }
+
     /// ARR-2: feeds that load and feeds that fail are kept apart, in order, and a body
     /// that isn't a feed is bad data.
     #[test]
@@ -378,6 +414,7 @@ mod tests {
                 Ok(include_bytes!("../tests/fixtures/gtfs-l.pb").to_vec()),
             ),
             (source("gtfs-g"), Ok(b"<html>busy</html>".to_vec())),
+            (source("gtfs-si"), Ok(Vec::new())),
         ]);
         let loaded: Vec<&str> = set.feeds.iter().map(|feed| feed.source.name).collect();
         assert_eq!(loaded, ["gtfs", "gtfs-l"]);
@@ -385,7 +422,8 @@ mod tests {
             set.failures,
             [
                 (source("gtfs-ace"), FetchError::TimedOut),
-                (source("gtfs-g"), FetchError::BadData)
+                (source("gtfs-g"), FetchError::BadData),
+                (source("gtfs-si"), FetchError::BadData),
             ]
         );
         assert_eq!(set.messages().count(), 2);

@@ -209,9 +209,8 @@ fn trip_feeds<'a>(
             .filter_map(|entity| entity.trip_update.as_ref())
             .filter(|trip| !trip.stop_time_update.is_empty())
             .count();
-        if message.header.timestamp.is_none() {
-            check.fail(format!("{name}: no header timestamp"));
-        } else if trips == 0 {
+        // Parsing has checked the header timestamp (ARR-7).
+        if trips == 0 {
             check.fail(format!("{name}: no trips with stop times"));
         } else {
             check.lines.push(format!("{name}: {trips} trips"));
@@ -591,6 +590,15 @@ mod tests {
         let (check, _) = trip_feeds([(&FEEDS[7], Ok(empty))]);
         assert_eq!(check.status, Status::Failed);
         assert_eq!(check.lines, ["gtfs-si (SIR): no trips with stop times"]);
+    }
+
+    /// A feed without a header timestamp, an empty download among them, doesn't parse.
+    #[test]
+    fn feed_without_timestamp() {
+        let (check, messages) = trip_feeds([(&FEEDS[7], Ok(Vec::new()))]);
+        assert_eq!(check.status, Status::Failed);
+        assert_eq!(check.lines, ["gtfs-si (SIR): doesn't parse (bad data)"]);
+        assert_eq!(messages.len(), 0);
     }
 
     /// Stations with trains in the feeds pass; one without fails the check, by name.
