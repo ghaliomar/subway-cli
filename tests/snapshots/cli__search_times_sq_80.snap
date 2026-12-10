@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway search times sq at 80 columns
+---
+Stop ID  Station                     Lines                            Borough
+R16      Times Sq-42 St               N   Q   R   W   A   C   E   1   Manhattan
+                                      2   3   7   S 
+214      West Farms Sq-E Tremont Av   2   5                           Bronx

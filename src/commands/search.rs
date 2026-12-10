@@ -1,6 +1,6 @@
 //! `subway search`: stations matching some words, with their stop IDs (CLI-15).
 
-use super::table::{Table, badges};
+use super::table::{Fit, Table, badges};
 use super::{CliError, Output};
 use crate::cli::SearchArgs;
 use crate::render::{Style, Text};
@@ -21,7 +21,12 @@ pub fn run(args: &SearchArgs, output: &mut Output) -> Result<(), CliError> {
     if results.is_empty() {
         return Err(CliError::NoSearchResults);
     }
-    let mut table = Table::new(["Stop ID", "Station", "Lines", "Borough"]);
+    let mut table = Table::new([
+        ("Stop ID", Fit::Keep),
+        ("Station", Fit::Wrap),
+        ("Lines", Fit::Wrap),
+        ("Borough", Fit::Keep),
+    ]);
     for found in results {
         let station = found.complex;
         table.push(vec![
@@ -31,7 +36,7 @@ pub fn run(args: &SearchArgs, output: &mut Output) -> Result<(), CliError> {
             Text::styled(station.borough.as_str(), Style::new().dimmed()),
         ]);
     }
-    for line in table.lines() {
+    for line in table.lines(output.stdout.width()) {
         output.stdout.line(&line)?;
     }
     Ok(())
