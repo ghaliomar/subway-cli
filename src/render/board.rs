@@ -651,6 +651,32 @@ mod tests {
         );
     }
 
+    /// BRD-1, BRD-12: however narrow the terminal, even too narrow for the name to fit
+    /// beside the time, a plain space separates the name, or a badge, from `updated`.
+    #[test]
+    fn header_keeps_a_space_before_updated() {
+        let filter = ["E".to_owned(), "J".to_owned(), "Z".to_owned()];
+        for (stop_id, lines) in [("G06", &filter[..]), ("G06", &[]), ("L08", &[])] {
+            let mut header_board = board(stop_id, &[]);
+            header_board.lines = lines;
+            for width in 1..=60 {
+                let first = &header_board.draw(width)[0];
+                let spans = first.spans();
+                let [.., before, updated] = spans else {
+                    panic!("{width}: {spans:?}");
+                };
+                assert_eq!(updated.text(), "updated 08:00:00", "{width}");
+                assert!(
+                    !before.is_atomic()
+                        && before.style() == Style::new()
+                        && before.text().ends_with(' '),
+                    "{stop_id} at {width}: {:?}",
+                    first.plain()
+                );
+            }
+        }
+    }
+
     /// BRD-4, BRD-5: a row with more trains than fit ends in `…`, and nothing goes past
     /// the edge.
     #[test]
