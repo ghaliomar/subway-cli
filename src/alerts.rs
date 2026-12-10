@@ -844,7 +844,7 @@ mod tests {
     }
 
     /// An alert of `kind` with `header`, under way from an hour ago to an hour from now,
-    /// with an hour's lead: the Python tests' `make`.
+    /// with an hour's lead.
     fn make(kind: &str, header: &str, scopes: &[Scope]) -> Alert {
         Alert {
             id: format!("{kind}:{header}"),
@@ -882,8 +882,7 @@ mod tests {
     // --- parsing (ALR-2) -----------------------------------------------------------
 
     /// ALR-2, ALR-3, ARR-3: every field, with English preferred over `en-html`, text
-    /// cleaned, feed route IDs mapped and direction IDs read. Ported from
-    /// `test_parse_fields`.
+    /// cleaned, feed route IDs mapped and direction IDs read.
     #[test]
     fn parse_fields() {
         let alert = parse_one(&serde_json::json!({
@@ -928,8 +927,8 @@ mod tests {
         );
     }
 
-    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses.
-    /// Ported from `test_clean`.
+    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses, in
+    /// the cases the earlier Python implementation was tested with.
     #[test]
     fn clean_python_cases() {
         let cases = [
@@ -1097,7 +1096,7 @@ mod tests {
 
     // --- classification (ALR-3) ----------------------------------------------------
 
-    /// ALR-3: urgency and labels. Ported from `test_kinds`.
+    /// ALR-3: urgency and labels.
     #[test]
     fn kinds() {
         let cases = [
@@ -1191,8 +1190,7 @@ mod tests {
 
     // --- timing (ALR-4) ------------------------------------------------------------
 
-    /// ALR-4: active, upcoming within the lead time, and visible. Ported from
-    /// `test_active_and_upcoming`.
+    /// ALR-4: active, upcoming within the lead time, and visible.
     #[test]
     fn active_and_upcoming() {
         let now = now();
@@ -1285,7 +1283,7 @@ mod tests {
     /// Index of a reroute at 86 St in five hours, in [`all`].
     const FUTURE_HERE: usize = 5;
 
-    /// The Python tests' alerts for relevance.
+    /// The alerts the relevance tests choose from, indexed by the constants above.
     fn all() -> Vec<Alert> {
         let south = Some(Direction::South);
         vec![
@@ -1315,7 +1313,7 @@ mod tests {
     }
 
     /// ALR-5: the three groups, flags only for service changes, and urgent alerts first
-    /// on the board. Ported from `test_relevant_groups`.
+    /// on the board.
     #[test]
     fn relevant_groups() {
         let all = all();
@@ -1337,8 +1335,7 @@ mod tests {
         assert!(!rel.here.contains(&&all[FUTURE_HERE]));
     }
 
-    /// ALR-5: alerts for the other direction are left out. Ported from
-    /// `test_relevant_respects_direction`.
+    /// ALR-5: alerts for the other direction are left out.
     #[test]
     fn relevant_respects_direction() {
         let all = all();
@@ -1348,8 +1345,7 @@ mod tests {
         assert!(rel.flagged_directions.is_empty());
     }
 
-    /// ALR-5: alerts for other lines are left out, even at the station. Ported from
-    /// `test_relevant_respects_lines`.
+    /// ALR-5: alerts for other lines are left out, even at the station.
     #[test]
     fn relevant_respects_lines() {
         let all = all();
@@ -1357,8 +1353,7 @@ mod tests {
         assert!(rel.here.is_empty() && rel.line.is_empty() && rel.elsewhere.is_empty());
     }
 
-    /// ALR-5: a service change at the station with no direction flags both. Ported
-    /// from `test_station_wide_service_change_flags_both_directions`.
+    /// ALR-5: a service change at the station with no direction flags both.
     #[test]
     fn station_wide_service_change_flags_both_directions() {
         let suspended = [make(
@@ -1502,7 +1497,7 @@ mod tests {
 
     // --- disruptions (ALR-7) -------------------------------------------------------
 
-    /// ALR-7: only urgent alerts under way. Ported from `test_disruptions`.
+    /// ALR-7: only urgent alerts under way.
     #[test]
     fn disruptions_rule() {
         let all = all();
@@ -1525,8 +1520,7 @@ mod tests {
         vec![make("Delays", "line delay", &[route("6")])]
     }
 
-    /// ALR-8: a second call within the interval doesn't fetch again. Ported from
-    /// `test_source_caches`.
+    /// ALR-8: a second call within the interval doesn't fetch again.
     #[test]
     fn cache_caches() {
         let start = Instant::now();
@@ -1555,8 +1549,7 @@ mod tests {
         );
     }
 
-    /// ALR-8: a failed fetch keeps the last good copy and says why. Ported from
-    /// `test_source_keeps_last_good_copy`.
+    /// ALR-8: a failed fetch keeps the last good copy and says why.
     #[test]
     fn cache_keeps_last_good_copy() {
         let start = Instant::now();
@@ -1580,7 +1573,6 @@ mod tests {
     }
 
     /// ALR-8: when no fetch has ever succeeded, there are no alerts, only the reason.
-    /// Ported from `test_source_first_failure`.
     #[test]
     fn cache_first_failure() {
         let mut cache = AlertCache::new();
