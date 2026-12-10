@@ -1,0 +1,46 @@
+---
+source: tests/cli.rs
+description: subway fav list at 20 columns
+---
+Nam  Sta  Lin  Direc
+e    tio  es   tion
+     n
+gra  Wes   2   ↓
+ndm  t     5   Manha
+as   Far       ttan
+pla  ms
+ce   Sq-
+in   E
+the  Tre
+bro  mon
+nx   t
+     Av
+hom  Bed  all  ↑
+e    for       Manha
+     d         ttan
+     Av
+tim  Tim   N   ↑
+es   es    Q   Uptow
+squ  Sq-   R   n &
+are  42    W   Queen
+eve  St    A   s ·
+ryt        C   Uptow
+hin        E   n -
+g          1   Queen
+           2   s ·
+           3   Uptow
+           7   n &
+           S   The
+               Bronx
+               ·
+               Queen
+               s
+wor  Ful   J   both
+k    ton   Z 
+     St    A 
+           C 
+           2 
+           3 
+           4 
+           5 
+<config path>

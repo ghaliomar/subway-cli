@@ -4,7 +4,7 @@
 //! direction; see [`config`] for the file they're kept in.
 
 use super::output::note;
-use super::table::{Table, badges};
+use super::table::{Fit, Table, badges};
 use super::target::resolve_station;
 use super::{CliError, Output};
 use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
@@ -44,7 +44,12 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
         output.stdout.wrapped(&hint)?;
         return Ok(());
     }
-    let mut table = Table::new(["Name", "Station", "Lines", "Direction"]);
+    let mut table = Table::new([
+        ("Name", Fit::Wrap),
+        ("Station", Fit::Wrap),
+        ("Lines", Fit::Wrap),
+        ("Direction", Fit::Keep),
+    ]);
     for (name, favorite) in &favorites {
         let station = if favorite.name.is_empty() {
             &favorite.station
@@ -72,9 +77,10 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
             Text::from(direction),
         ]);
     }
-    for line in table.lines() {
+    for line in table.lines(output.stdout.width()) {
         output.stdout.line(&line)?;
     }
+    // Not wrapped with the table, so the path can be copied whole.
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
     output.stdout.line(&path)?;
     Ok(())

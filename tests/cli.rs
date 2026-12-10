@@ -587,6 +587,57 @@ Q04      86 St     Q           Manhattan
         .stderr("");
 }
 
+/// The widths the fitted tables are snapshotted at: the usual terminal, two narrower
+/// ones, and one far too narrow for a four-column table.
+const TABLE_WIDTHS: [usize; 4] = [80, 60, 40, 20];
+
+/// Runs `subway` with `args` in `sandbox` at `width` columns, and checks it succeeds
+/// and prints nothing on stderr. Returns stdout.
+fn run_at(sandbox: &Sandbox, args: &[&str], width: usize) -> String {
+    let output = sandbox
+        .command(args)
+        .env("COLUMNS", width.to_string())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(text(&output.stderr), "");
+    text(&output.stdout)
+}
+
+/// Checks that every line of `text` fits in `width` columns.
+fn assert_fits(text: &str, width: usize) {
+    for line in text.lines() {
+        assert!(
+            subway::render::display_width(line) <= width,
+            "wider than {width}: {line:?}"
+        );
+    }
+}
+
+/// CLI-15, OUT-3: a table too wide for the terminal wraps its cells within their
+/// columns: the lines between badges, then the names between words, keeping the stop
+/// ID and borough whole as long as that's enough. Times Sq-42 St has twelve lines;
+/// Fulton St's results have long names too.
+#[test]
+fn search_tables_fit_the_width() {
+    let sandbox = Sandbox::new();
+    for (name, args) in [
+        ("times_sq", &["search", "times", "sq"][..]),
+        ("fulton", &["search", "fulton"]),
+    ] {
+        for width in TABLE_WIDTHS {
+            let stdout = run_at(&sandbox, args, width);
+            assert_fits(&stdout, width);
+            insta::with_settings!({
+                description => format!("subway {} at {width} columns", args.join(" ")),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(format!("search_{name}_{width}"), stdout);
+            });
+        }
+    }
+}
+
 /// CLI-15, OUT-5: no results exits 1 with a message on stderr.
 #[test]
 fn search_without_results() {
@@ -851,6 +902,64 @@ gym   bedford av  all    ↑ Northbound
         path.display()
     );
     sandbox.run(&["fav", "list"]).success().stdout(expected);
+}
+
+/// Favorites with long names, stations with many lines and long names, and a
+/// direction with several labels, for `fav list` at narrow widths.
+const LONG_FAVORITES: &str = r#"
+[favorites."times square everything"]
+station = "R16"
+name = "Times Sq-42 St"
+lines = ["N", "Q", "R", "W", "A", "C", "E", "1", "2", "3", "7", "S"]
+direction = "N"
+
+[favorites."grandmas place in the bronx"]
+station = "214"
+name = "West Farms Sq-E Tremont Av"
+lines = ["2", "5"]
+direction = "S"
+
+[favorites.work]
+station = "M22"
+name = "Fulton St"
+lines = ["J", "Z", "A", "C", "2", "3", "4", "5"]
+
+[favorites.home]
+station = "L08"
+name = "Bedford Av"
+direction = "N"
+"#;
+
+/// `fav list`'s output with the config file's path, its last line, replaced by
+/// `<config path>`: the path is in a temporary directory, so it changes from run to
+/// run. Checks that the path is on that one line, whatever the width, so it can be
+/// copied whole.
+fn without_path(stdout: &str, path: &Path) -> String {
+    let table = stdout
+        .strip_suffix(&format!("{}\n", path.display()))
+        .unwrap_or_else(|| panic!("no {} on its own at the end of {stdout}", path.display()));
+    assert!(table.is_empty() || table.ends_with('\n'), "{stdout}");
+    format!("{table}<config path>\n")
+}
+
+/// CLI-18, OUT-3: a favorites table too wide for the terminal wraps its cells within
+/// their columns: the names, stations and lines first, and the direction too when
+/// it's wider than all of them. The config file's path after it isn't wrapped.
+#[test]
+fn fav_list_fits_the_width() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(LONG_FAVORITES);
+    for width in TABLE_WIDTHS {
+        let stdout = run_at(&sandbox, &["fav", "list"], width);
+        let table = without_path(&stdout, &sandbox.config_path());
+        assert_fits(&table, width);
+        insta::with_settings!({
+            description => format!("subway fav list at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("fav_list_{width}"), table);
+        });
+    }
 }
 
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its

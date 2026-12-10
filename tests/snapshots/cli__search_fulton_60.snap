@@ -1,0 +1,16 @@
+---
+source: tests/cli.rs
+description: subway search fulton at 60 columns
+---
+Stop ID  Station              Lines                Borough
+M22      Fulton St             J   Z   A   C   2   Manhattan
+                               3   4   5 
+G36      Fulton St             G                   Brooklyn
+A44      Clinton-Washington    C                   Brooklyn
+         Avs
+A28      34 St-Penn Station    A   C   E           Manhattan
+S01      Franklin Av           S   C               Brooklyn
+A47      Kingston-Throop Avs   C                   Brooklyn
+R16      Times Sq-42 St        N   Q   R   W   A   Manhattan
+                               C   E   1   2   3 
+                               7   S

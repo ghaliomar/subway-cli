@@ -1,0 +1,29 @@
+---
+source: tests/cli.rs
+description: subway search times sq at 20 columns
+---
+Stop  Sta  Lin  Boro
+ID    tio  es   ugh
+      n
+R16   Tim   N   Manh
+      es    Q   atta
+      Sq-   R   n
+      42    W 
+      St    A 
+            C 
+            E 
+            1 
+            2 
+            3 
+            7 
+            S 
+214   Wes   2   Bron
+      t     5   x
+      Far
+      ms
+      Sq-
+      E
+      Tre
+      mon
+      t
+      Av

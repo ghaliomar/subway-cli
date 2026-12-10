@@ -1,0 +1,24 @@
+---
+source: tests/cli.rs
+description: subway fav list at 40 columns
+---
+Name        Station  Lines    Direction
+grandmas    West      2   5   ↓
+place in    Farms             Manhattan
+the bronx   Sq-E
+            Tremont
+            Av
+home        Bedford  all      ↑
+            Av                Manhattan
+times       Times     N   Q   ↑ Uptown &
+square      Sq-42     R   W   Queens ·
+everything  St        A   C   Uptown -
+                      E   1   Queens ·
+                      2   3   Uptown &
+                      7   S   The Bronx
+                              · Queens
+work        Fulton    J   Z   both
+            St        A   C 
+                      2   3 
+                      4   5 
+<config path>

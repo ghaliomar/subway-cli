@@ -10,7 +10,7 @@
 //! the first line and indents the others under it, and [`wrap_hanging`] does both.
 
 use super::styled::prefix_within;
-use super::{Span, Style, Text};
+use super::{Span, Style, Text, display_width};
 
 /// Wraps `text` into lines at most `width` columns wide, breaking only at whitespace
 /// and never inside a badge (ALR-LINE).
@@ -55,6 +55,39 @@ pub fn wrap(text: &Text, width: usize, max_lines: Option<usize>) -> Vec<Text> {
         }
     }
     lines
+}
+
+/// The narrowest `text` can be [wrapped](wrap()) to without splitting a word: the
+/// width of its widest word, a badge counting as part of any word it touches. 0 if
+/// there's no word.
+///
+/// Tables wrap a column this far before they resort to splitting words.
+pub(crate) fn widest_word(text: &Text) -> usize {
+    paragraphs(text)
+        .iter()
+        .flat_map(|paragraph| words(paragraph))
+        .map(|word| word.width())
+        .max()
+        .unwrap_or(0)
+}
+
+/// The narrowest `text` can be [wrapped](wrap()) to with no line wider: the width of
+/// its widest badge or character. 0 for empty text.
+pub(crate) fn widest_part(text: &Text) -> usize {
+    text.spans()
+        .iter()
+        .map(|span| {
+            if span.is_atomic() {
+                return span.width();
+            }
+            span.text()
+                .chars()
+                .map(|c| display_width(c.encode_utf8(&mut [0; 4])))
+                .max()
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The text's spans split into paragraphs at each `\n`, which isn't kept.
@@ -561,5 +594,21 @@ mod tests {
         );
         assert!(lines[1].starts_with(&" ".repeat(12)) && lines[1].ends_with('…'));
         assert!(lines.iter().all(|line| display_width(line) <= 60));
+    }
+
+    /// The widest word counts a badge as part of the word it touches, and the widest
+    /// part is the widest badge or character: the two limits on how narrow a table
+    /// column can wrap.
+    #[test]
+    fn widest_word_and_part() {
+        let text = route_text("Times Sq-42 St [N][Q][R] ab[SIR]cd", Style::new());
+        assert_eq!(widest_word(&text), "ab SIR cd".len());
+        assert_eq!(widest_part(&text), " SIR ".len());
+        let text = Text::from("Clinton-Washington Avs\n東京");
+        assert_eq!(widest_word(&text), "Clinton-Washington".len());
+        assert_eq!(widest_part(&text), 2);
+        assert_eq!(widest_word(&Text::new()), 0);
+        assert_eq!(widest_part(&Text::new()), 0);
+        assert_eq!(widest_word(&Text::from("   ")), 0);
     }
 }
