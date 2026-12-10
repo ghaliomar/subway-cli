@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::target::{Target, load_favorites, resolve_target};
+use super::target::{Target, find_target};
 use super::{CliError, Output, Sink, source};
 use crate::alerts::{Alert, AlertCache, board_routes, relevant};
 use crate::arrivals::{stale_minutes, upcoming};
@@ -54,13 +54,12 @@ use crate::time::Timestamp;
 ///
 /// # Errors
 ///
-/// [`CliError::Config`] if the favorites can't be read, the station errors of
-/// [`resolve_target`], [`CliError::FeedsUnavailable`] if no trip feed loads, and
-/// [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`]; it never ends
-/// with `Ok`, since Ctrl-C ends the process.
+/// The station errors of [`find_target`], [`CliError::FeedsUnavailable`] if no trip
+/// feed loads, and [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`];
+/// it never ends with `Ok`, since Ctrl-C ends the process. A config file that can't be
+/// read isn't an error: the board is shown after a note on stderr (CFG-3).
 pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
-    let favorites = load_favorites()?;
-    let target = resolve_target(&args.query(), &args.filters, &favorites)?;
+    let target = find_target(&args.query(), &args.filters, &mut output.stderr)?;
     let request = Request {
         target: &target,
         window_minutes: args.window,

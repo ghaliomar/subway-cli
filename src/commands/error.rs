@@ -62,7 +62,9 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
-    /// The config file couldn't be found, read, written or parsed (CFG-3).
+    /// The config file couldn't be found, read, written or parsed (CFG-3). Only
+    /// `subway fav` fails with it: `show` and `alerts` go on without favorites, after
+    /// a note with the same message.
     Config(ConfigError),
     /// None of the MTA's trip feeds could be loaded, so there's no board to show
     /// (ARR-2). Each feed that failed comes with why, so the message can say what

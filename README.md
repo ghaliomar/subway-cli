@@ -229,7 +229,9 @@ direction = "N"                  # N/up/uptown or S/down/downtown; leave it out 
 ```
 
 `subway fav add` and `subway fav rm` rewrite the file, which drops any comments you've
-added. If the file isn't valid TOML, `subway` says where the problem is and stops.
+added. If the file isn't valid TOML, or can't be read, `subway` says where the problem
+is. Showing a station's trains or alerts then carries on without favorites, while
+`subway fav` stops, so it never overwrites a file it couldn't read.
 
 If you used the earlier Python version of `subway`, your favorites carry over: it's
 the same file in the same format.
@@ -284,7 +286,7 @@ formula. From a clone of this repository, you can build it with
 | Code | Meaning |
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
-| 1 | No station matched, the MTA couldn't be reached, the config file couldn't be read or written, or a favorite's name is taken by a command |
+| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, or a favorite's name is taken by a command |
 | 2 | A usage error, or a station name that matches several stations |
 
 ## Data sources and attribution
