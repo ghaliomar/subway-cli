@@ -33,16 +33,19 @@
 //! clear it or reorder its text.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::ser::Formatter;
 
 use crate::alerts::{self, is_bidi_control};
 use crate::arrivals;
+use crate::config::{self, Favorites};
+use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::headsigns;
 use crate::render;
-use crate::stations::{Complex, Match};
+use crate::stations::{Complex, Match, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
 
 /// The version of the JSON format, the `schema` field of every object.
@@ -221,15 +224,15 @@ impl<'a> Board<'a> {
             .collect();
         let alerts = board.alerts.map(|relevant| {
             [
-                ("here", &relevant.here),
-                ("line", &relevant.line),
-                ("elsewhere", &relevant.elsewhere),
+                (Group::Here, &relevant.here),
+                (Group::Line, &relevant.line),
+                (Group::Elsewhere, &relevant.elsewhere),
             ]
             .into_iter()
             .flat_map(|(group, alerts)| {
                 alerts
                     .iter()
-                    .map(move |alert| Alert::new(alert, group, now))
+                    .map(move |alert| Alert::new(alert, Some(group), now))
             })
             .collect()
         });
@@ -304,7 +307,8 @@ impl<'a> Arrival<'a> {
     }
 }
 
-/// A service alert, as the board lists it (BRD-8).
+/// A service alert, as the board lists it (BRD-8), with what `subway alerts` adds:
+/// when it applies, in the MTA's words, and its details.
 #[derive(Debug, Serialize)]
 struct Alert<'a> {
     /// The MTA's kind of alert, such as "Delays" or "Planned - Stops Skipped".
@@ -312,9 +316,9 @@ struct Alert<'a> {
     /// Whether it's about something going wrong (ALR-3), such as delays, rather than
     /// planned work or a notice.
     urgent: bool,
-    /// How it relates to the board (ALR-5): `here` at the station, `line` along a whole
-    /// line, or `elsewhere` on the lines.
-    group: &'static str,
+    /// How it relates to the station or lines (ALR-5), or `None` in the system-wide
+    /// disruptions, which aren't grouped.
+    group: Option<Group>,
     /// The lines it names.
     routes: Vec<&'a str>,
     /// Its one-line summary.
@@ -323,11 +327,18 @@ struct Alert<'a> {
     /// ([`upcoming_start`](alerts::Alert::upcoming_start)), as the board's "from 12:01
     /// PM" ([`rfc3339`]); `None` if it's under way.
     starts: Option<String>,
+    /// The MTA's own words for when it applies, such as "Weekends, 9:45 PM Fri to 5 AM
+    /// Mon", if it gives any. The text shows them only for alerts that aren't urgent
+    /// and don't start soon; the JSON has them whenever there are some.
+    when: Option<&'a str>,
+    /// Its details, as paragraphs separated by `\n`, if it has any: what `subway
+    /// alerts` shows under it.
+    description: Option<&'a str>,
 }
 
 impl<'a> Alert<'a> {
     /// The JSON for `alert`, in `group`, at `now`.
-    fn new(alert: &'a alerts::Alert, group: &'static str, now: Timestamp) -> Self {
+    fn new(alert: &'a alerts::Alert, group: Option<Group>, now: Timestamp) -> Self {
         let starts = if alert.active(now) {
             None
         } else {
@@ -340,8 +351,180 @@ impl<'a> Alert<'a> {
             routes: alert.routes(),
             header: &alert.header,
             starts,
+            when: Some(alert.when.as_str()).filter(|when| !when.is_empty()),
+            description: Some(alert.description.as_str())
+                .filter(|description| !description.is_empty()),
         }
     }
+}
+
+/// How an alert relates to the station or lines it's listed for (ALR-5), as
+/// [`relevant`](alerts::relevant) groups them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    /// It names the station: `here`.
+    Here,
+    /// It covers a whole line: `line`.
+    Line,
+    /// It's about other stops on the lines: `elsewhere`.
+    Elsewhere,
+}
+
+/// What `subway alerts --json` prints: the alerts in full (CLI-13), as the text list
+/// shows them, in the same order, with what its title says they're for.
+#[derive(Debug, Serialize)]
+pub struct AlertList<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// The station the alerts are for, or `None` for lines or the whole system.
+    station: Option<Station<'a>>,
+    /// The routes the alerts are for, as riders name them, or `None` for the whole
+    /// system.
+    lines: Option<Vec<&'a str>>,
+    /// The one direction the alerts are for, `N` or `S`, or `None` for both.
+    direction: Option<&'static str>,
+    /// When the list is for: alerts are listed if they're under way then or start
+    /// soon after ([`rfc3339`]).
+    updated: String,
+    /// The alerts, group by group as the text lists them.
+    alerts: Vec<Alert<'a>>,
+    /// What's wrong, or may be.
+    warnings: Notes<'a>,
+}
+
+impl<'a> AlertList<'a> {
+    /// The JSON for the alerts `groups`, each with its group, or `None` when they
+    /// aren't grouped, for `station`, `routes` and `direction`, at `now`, with the
+    /// `notes` written to stderr.
+    #[must_use]
+    pub fn new(
+        station: Option<&'a Complex>,
+        routes: Option<Vec<&'a str>>,
+        direction: Option<Direction>,
+        now: Timestamp,
+        groups: &[(Option<Group>, &[&'a alerts::Alert])],
+        notes: &'a [String],
+    ) -> Self {
+        AlertList {
+            schema: SCHEMA,
+            station: station.map(Station::new),
+            lines: routes,
+            direction: direction.map(Direction::letter),
+            updated: rfc3339(now),
+            alerts: groups
+                .iter()
+                .flat_map(|&(group, alerts)| {
+                    alerts
+                        .iter()
+                        .map(move |alert| Alert::new(alert, group, now))
+                })
+                .collect(),
+            warnings: Notes { notes },
+        }
+    }
+}
+
+/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, and
+/// where the config file is.
+#[derive(Debug, Serialize)]
+pub struct FavoriteList<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// The config file's path, whether or not the file exists yet. A path that isn't
+    /// valid Unicode has `�` for what isn't.
+    config_file: String,
+    /// The favorites, sorted by name.
+    favorites: Vec<Favorite<'a>>,
+    /// What's wrong, or may be.
+    warnings: Notes<'a>,
+}
+
+impl<'a> FavoriteList<'a> {
+    /// The JSON for the `favorites` in the config file at `path`, with the `notes`
+    /// written to stderr.
+    #[must_use]
+    pub fn new(path: &Path, favorites: &'a Favorites, notes: &'a [String]) -> Self {
+        FavoriteList {
+            schema: SCHEMA,
+            config_file: path.display().to_string(),
+            favorites: favorites
+                .iter()
+                .map(|(name, favorite)| Favorite::new(name, favorite))
+                .collect(),
+            warnings: Notes { notes },
+        }
+    }
+}
+
+/// A favorite (CFG-2): a station, with the lines and direction to show there.
+#[derive(Debug, Serialize)]
+struct Favorite<'a> {
+    /// Its name, in lowercase, as `subway <name>` uses it.
+    name: &'a str,
+    /// Its station.
+    station: FavoriteStation<'a>,
+    /// The lines it shows, those of its saved lines that are subway lines
+    /// ([`known_lines`](config::Favorite::known_lines)), as `-l` takes them; empty for
+    /// every line.
+    lines: Vec<String>,
+    /// Its saved lines that aren't subway lines and are left out
+    /// ([`unknown_lines`](config::Favorite::unknown_lines)), which a note warns about.
+    unknown_lines: Vec<String>,
+    /// The one direction it shows, `N` or `S`, or `None` for both.
+    direction: Option<&'static str>,
+}
+
+impl<'a> Favorite<'a> {
+    /// The JSON for `favorite`, saved as `name`.
+    fn new(name: &'a str, favorite: &'a config::Favorite) -> Self {
+        Favorite {
+            name,
+            station: FavoriteStation::new(favorite),
+            lines: favorite.known_lines(),
+            unknown_lines: favorite.unknown_lines(),
+            direction: favorite.direction.map(Direction::letter),
+        }
+    }
+}
+
+/// A favorite's station, as the config file saves it. The list doesn't look the
+/// station up by name, as `subway fav list` doesn't, so a name that's ambiguous or no
+/// longer matches can't get in its way.
+#[derive(Debug, Serialize)]
+struct FavoriteStation<'a> {
+    /// The station's name: the one saved with the favorite, or if there's none, the
+    /// name of the station its stop ID names, or if it has no stop ID `subway` knows,
+    /// the station as the file gives it, which a hand-edited file may give by name.
+    name: &'a str,
+    /// The stop ID the favorite is saved with, in capitals, if `subway` knows it;
+    /// otherwise `None`, as for a station given by name.
+    stop_id: Option<String>,
+}
+
+impl<'a> FavoriteStation<'a> {
+    /// The station of `favorite`.
+    fn new(favorite: &'a config::Favorite) -> Self {
+        let known = complex_for_stop(&favorite.station);
+        let name = if !favorite.name.is_empty() {
+            &favorite.name
+        } else if let Some(station) = known {
+            &station.name
+        } else {
+            &favorite.station
+        };
+        FavoriteStation {
+            name,
+            stop_id: known.map(|_| favorite.station.to_uppercase()),
+        }
+    }
+}
+
+/// What the text output warns about on stderr, for output that has no other warnings.
+#[derive(Debug, Serialize)]
+struct Notes<'a> {
+    /// The notes written to stderr, without their "Note:".
+    notes: &'a [String],
 }
 
 /// What the text output warns about, under the board or on stderr.
@@ -484,7 +667,8 @@ mod tests {
     /// CLI-11, BRD-3, BRD-5, ARR-6, ALR-4: a board has each direction it shows, with
     /// its label, whether the board flags it with ⚠, and its trains, whose minutes are
     /// rounded down; a direction with none has the next train after the window instead.
-    /// Alerts go in their groups, with when they start if they haven't yet, and the
+    /// Alerts go in their groups, with when they start if they haven't yet, when they
+    /// apply in the MTA's words and their details, each `null` if empty, and the
     /// warnings say how old the data is, what failed and what notes were written.
     #[test]
     fn board() {
@@ -502,7 +686,7 @@ mod tests {
             id: "1".to_owned(),
             kind: "Delays".to_owned(),
             header: "[L] trains are delayed".to_owned(),
-            description: "Not shown.".to_owned(),
+            description: "Allow extra time.\nOr walk.".to_owned(),
             when: String::new(),
             periods: Vec::new(),
             lead: jiff::SignedDuration::ZERO,
@@ -516,6 +700,8 @@ mod tests {
             id: "2".to_owned(),
             kind: "Planned - Reroute".to_owned(),
             header: "[L] reroute".to_owned(),
+            description: String::new(),
+            when: "Sat and Sun, all day".to_owned(),
             periods: vec![alerts::Period {
                 start: Timestamp::from_second(1_794_675_660).unwrap(),
                 end: None,
@@ -549,8 +735,8 @@ mod tests {
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
                 r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52}"#,
                 r#"}],"#,
-                r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null},"#,
-                r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00"}],"#,
+                r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
+                r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
                 r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
                 r#""notes":["Skipping favorites."]}}"#,
             )
@@ -592,13 +778,13 @@ mod tests {
             scopes: Vec::new(),
         };
         assert!(alert.active(now()) && alert.upcoming_start(now()).is_some());
-        let json = line(&Alert::new(&alert, "line", now()));
-        assert!(json.ends_with(r#","starts":null}"#), "{json}");
+        let json = line(&Alert::new(&alert, Some(Group::Line), now()));
+        assert!(json.contains(r#","starts":null,"#), "{json}");
 
         alert.periods.remove(0);
-        let json = line(&Alert::new(&alert, "line", now()));
+        let json = line(&Alert::new(&alert, Some(Group::Line), now()));
         assert!(
-            json.ends_with(r#","starts":"2026-11-14T12:23:55-05:00"}"#),
+            json.contains(r#","starts":"2026-11-14T12:23:55-05:00","#),
             "{json}"
         );
     }
@@ -658,6 +844,105 @@ mod tests {
                 ("line", "line", true),
                 ("elsewhere", "elsewhere", false)
             ]
+        );
+    }
+
+    /// CLI-13, ALR-5, ALR-7: an alert list says which station, lines and direction it's
+    /// for, `null` when it isn't for one, and lists its alerts group by group, in
+    /// order; the system-wide disruptions have no group. The notes are its only
+    /// warnings.
+    #[test]
+    fn alert_list() {
+        let alert = |kind: &str, header: &str| alerts::Alert {
+            id: header.to_owned(),
+            kind: kind.to_owned(),
+            header: header.to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let (here, line_wide) = (alert("Station Notice", "a"), alert("Delays", "b"));
+        let station = complex_for_stop("L08").unwrap();
+        let notes = ["Skipping favorites.".to_owned()];
+        let list = AlertList::new(
+            Some(station),
+            Some(vec!["L"]),
+            Some(crate::direction::Direction::North),
+            now(),
+            &[
+                (Some(Group::Here), &[&here][..]),
+                (Some(Group::Line), &[&line_wide]),
+                (Some(Group::Elsewhere), &[]),
+            ],
+            &notes,
+        );
+        assert_eq!(
+            line(&list),
+            concat!(
+                r#"{"schema":1,"#,
+                r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","#,
+                r#""alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":[],"header":"a","starts":null,"when":null,"description":null},"#,
+                r#"{"kind":"Delays","urgent":true,"group":"line","routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
+                r#""warnings":{"notes":["Skipping favorites."]}}"#,
+            )
+        );
+
+        let list = AlertList::new(None, None, None, now(), &[(None, &[&line_wide])], &[]);
+        assert_eq!(
+            line(&list),
+            concat!(
+                r#"{"schema":1,"station":null,"lines":null,"direction":null,"#,
+                r#""updated":"2026-11-14T11:23:55-05:00","#,
+                r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
+                r#""warnings":{"notes":[]}}"#,
+            )
+        );
+    }
+
+    /// CLI-18, CFG-2: a favorite list has the config file's path and each favorite by
+    /// name, with its station's name and stop ID, the lines it shows apart from those
+    /// that don't exist, and its direction. Text from the file, which anyone could have
+    /// edited, is escaped like the feeds'.
+    #[test]
+    fn favorite_list() {
+        let favorites = Favorites::from([
+            (
+                "home".to_owned(),
+                config::Favorite {
+                    station: "l08".to_owned(),
+                    name: String::new(),
+                    lines: vec!["L".to_owned(), "ZZ".to_owned()],
+                    direction: Some(crate::direction::Direction::North),
+                },
+            ),
+            (
+                "x\u{1b}]0;x\u{7}".to_owned(),
+                config::Favorite {
+                    station: "bedford\u{9b}2J".to_owned(),
+                    ..config::Favorite::default()
+                },
+            ),
+        ]);
+        let notes = ["Favorite \"home\" names ZZ.".to_owned()];
+        let list = FavoriteList::new(Path::new("config.toml"), &favorites, &notes);
+        assert_eq!(
+            line(&list),
+            concat!(
+                r#"{"schema":1,"config_file":"config.toml","favorites":["#,
+                r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"},"#,
+                r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null},"#,
+                r#""lines":[],"unknown_lines":[],"direction":null}],"#,
+                r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
+            )
+        );
+        let empty = Favorites::new();
+        assert_eq!(
+            line(&FavoriteList::new(Path::new("c.toml"), &empty, &[])),
+            r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
         );
     }
 

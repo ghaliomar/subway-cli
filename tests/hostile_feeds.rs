@@ -242,6 +242,61 @@ fn json_output_has_no_control_characters() {
     }
 }
 
+/// ALR-2: `subway alerts --json`, for the whole system, a station and lines, is one
+/// valid JSON object, with no control character or bidi control in the output itself.
+/// Every piece of alert text has them removed, as in the text list: the header, the
+/// "when", the kind and the description, which keeps only its line breaks between
+/// paragraphs, escaped as `\n`. Route IDs that aren't routes are left out.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_has_no_control_characters() {
+    let fixtures = hostile_fixtures();
+    let config = tempfile::tempdir().unwrap();
+    // The urgent alert is a disruption; the planned work isn't.
+    for (args, expected) in [
+        (&["alerts", "--json"][..], 1),
+        (&["alerts", "union", "sq", "--json"], 2),
+        (&["alerts", "-l", "6", "--json"], 2),
+    ] {
+        let what = format!("subway {}", args.join(" "));
+        let output = subway(fixtures.path(), config.path(), args, 80);
+        assert!(output.status.success(), "{what}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{what}");
+        assert_clean(&output.stdout, false, &what);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.matches('\n').count(), 1, "{what}: {stdout}");
+
+        let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let alerts = json["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), expected, "{what}: {json}");
+        for alert in alerts {
+            assert_eq!(alert["routes"], serde_json::json!(["6"]), "{what}: {json}");
+            for field in ["kind", "header", "when", "description"] {
+                let text = alert[field].as_str().unwrap();
+                let allowed = if field == "description" { "\n" } else { "" };
+                assert!(
+                    !text.contains(|c: char| {
+                        (c.is_control() && !allowed.contains(c))
+                            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    }),
+                    "{what}: {field} {text:?}"
+                );
+            }
+            assert!(
+                alert["header"].as_str().unwrap().contains("]0;pwned"),
+                "{what}"
+            );
+            assert!(
+                alert["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\nSecond paragraph"),
+                "{what}: {json}"
+            );
+        }
+    }
+}
+
 /// ARR-3: a trip ID is kept only if it's 1 to 64 printable ASCII characters. One a
 /// character longer is `null`, as is a huge one, which would otherwise make the line
 /// of JSON huge, and one with a control character or bidi control in it, which a

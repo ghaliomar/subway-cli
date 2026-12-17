@@ -434,8 +434,8 @@ fn malformed_config() {
 }
 
 /// CFG-3, OUT-5: `subway fav` still stops at a broken config file, exiting 1, rather
-/// than overwrite a file it couldn't read, or list favorites it can't see. The file
-/// is left as it was.
+/// than overwrite a file it couldn't read, or list favorites it can't see, as text or
+/// as JSON. The file is left as it was.
 #[test]
 fn fav_with_malformed_config() {
     let sandbox = Sandbox::new();
@@ -445,6 +445,7 @@ fn fav_with_malformed_config() {
         &["fav", "add", "work", "union", "sq"][..],
         &["fav", "rm", "home"],
         &["fav", "list"],
+        &["fav", "list", "--json"],
     ] {
         sandbox
             .run(args)
@@ -964,6 +965,73 @@ fn fav_list_fits_the_width() {
         }, {
             insta::assert_snapshot!(format!("fav_list_{width}"), table);
         });
+    }
+}
+
+/// Favorites for `fav list --json`: saved by `subway`, with a name, lines (the F
+/// express among them) and a direction, and written by hand, with a station given
+/// by name, a stop ID in lowercase without a name, and lines that don't exist.
+const LISTED_FAVORITES: &str = r#"
+[favorites.home]
+station = "L08"
+name = "Bedford Av"
+direction = "N"
+
+[favorites.work]
+station = "R20"
+name = "14 St-Union Sq"
+lines = ["4", "5", "6"]
+
+[favorites.jay]
+station = "R29"
+name = "Jay St-MetroTech"
+lines = ["FX"]
+direction = "S"
+
+[favorites.Gym]
+station = "bedford av"
+lines = ["L", "ZZ"]
+direction = "uptown"
+
+[favorites.odd]
+station = "l03"
+lines = ["QQ"]
+"#;
+
+/// CLI-18, CFG-2: `fav list --json` prints the favorites as one JSON object, sorted by
+/// name, with each one's station, lines and direction, and the config file's path,
+/// with or without favorites. A station given by name has no stop ID. A favorite's
+/// lines that don't exist are listed apart from those it shows, and the notes about
+/// them are in the JSON as well as on stderr.
+#[test]
+fn fav_list_json_snapshots() {
+    let sandbox = Sandbox::new();
+    assert_json_snapshot(&sandbox, "fav_list_empty_json", "fav list --json");
+    sandbox.write_config(LISTED_FAVORITES);
+    assert_json_snapshot(&sandbox, "fav_list_json", "fav list --json");
+}
+
+/// CFG-3, OUT-5: with `--json`, `fav list`'s errors are what they are without it: a
+/// config file that isn't TOML, or that can't be read, here because it's a directory,
+/// is the same message on stderr and exit code, and nothing on stdout.
+#[test]
+fn fav_list_json_errors() {
+    let malformed = Sandbox::new();
+    malformed.write_config(MALFORMED);
+    let unreadable = Sandbox::new();
+    std::fs::create_dir_all(unreadable.config_path()).unwrap();
+    for sandbox in [malformed, unreadable] {
+        let text = sandbox
+            .run(&["fav", "list"])
+            .code(1)
+            .stderr(predicate::str::is_empty().not())
+            .get_output()
+            .clone();
+        sandbox
+            .run(&["fav", "list", "--json"])
+            .code(1)
+            .stdout("")
+            .stderr(String::from_utf8(text.stderr).unwrap());
     }
 }
 
@@ -1722,8 +1790,8 @@ fn json_line(stdout: &[u8]) -> String {
 
 /// Runs `subway` with `command`, split at spaces, in `sandbox`, and checks its exit
 /// code, its JSON on stdout, [indented](indent_json), and stderr against the snapshot
-/// `name`. The JSON must be one valid object on one line, the same whatever the
-/// terminal's width.
+/// `name`, with the config file's path as `<config path>` in both. The JSON must be
+/// one valid object on one line, the same whatever the terminal's width.
 fn assert_json_snapshot(sandbox: &Sandbox, name: &str, command: &str) {
     assert_json_snapshot_with(sandbox, name, command, &[]);
 }
@@ -1750,10 +1818,14 @@ fn assert_json_snapshot_with(sandbox: &Sandbox, name: &str, command: &str, env: 
         );
     }
     let path = sandbox.config_path().display().to_string();
+    // In JSON, the path is a string, escaped as JSON escapes it, backslashes on Windows
+    // included.
+    let json_path = serde_json::to_string(&path).unwrap();
+    let json_path = &json_path[1..json_path.len() - 1];
     let run = format!(
         "exit: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
         output.status.code().unwrap(),
-        indent_json(&json),
+        indent_json(&json).replace(json_path, "<config path>"),
         text(&output.stderr).replace(&path, "<config path>")
     );
     insta::with_settings!({
@@ -1935,6 +2007,94 @@ fn board_json_errors() {
             .code(1)
             .stdout("")
             .stderr("Couldn't load the MTA's realtime feeds (bad data).\n");
+    }
+}
+
+/// CLI-13, BRD-10, ALR-4, ALR-5, ALR-7: `alerts --json` prints the alerts that the
+/// text list shows, in the same order, each in full with its group: for a station, in
+/// its three groups; for lines, line-wide ones, then those elsewhere on them; the
+/// disruptions under way system-wide, which aren't grouped; and none, for a line
+/// without alerts. Lines are named as alerts name them, the F for the F express, and
+/// `-d` gives the direction, for lines alone too. A favorite's lines and direction
+/// apply, and the note that it names
+/// a line that doesn't exist is in the JSON as well as on stderr.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_snapshots() {
+    for (name, command) in [
+        ("alerts_disruptions_json", "alerts --json"),
+        ("alerts_l_e_json", "alerts -l E --json"),
+        ("alerts_86_st_lex_json", "alerts 86 st lex --json"),
+        ("alerts_l_l_json", "alerts --json -l L"),
+        ("alerts_l_fx_d_down_json", "alerts -l FX -d down --json"),
+        ("alerts_jay_st_l_fx_json", "alerts jay st -l FX --json"),
+    ] {
+        assert_json_snapshot(&Sandbox::new(), name, command);
+    }
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"626\"\nname = \"86 St\"\nlines = [\"6\", \"ZZ\"]\n\
+         direction = \"S\"\n",
+    );
+    assert_json_snapshot(&sandbox, "alerts_favorite_json", "alerts home --json");
+}
+
+/// CFG-3: with a broken config file, `alerts <station> --json` lists the same alerts
+/// as without one, and the note that favorites are skipped is in the JSON as well as
+/// on stderr.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_malformed_config() {
+    let args = ["alerts", "union sq", "--json"];
+    let clean = Sandbox::new()
+        .run(&args)
+        .success()
+        .stderr("")
+        .get_output()
+        .clone();
+    let mut expected: serde_json::Value = serde_json::from_str(&json_line(&clean.stdout)).unwrap();
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    let note = malformed_note(&sandbox);
+    expected["warnings"]["notes"] =
+        serde_json::json!([note.strip_prefix("Note: ").unwrap().trim_end()]);
+    let run = sandbox
+        .run(&args)
+        .success()
+        .stderr(note)
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json, expected);
+}
+
+/// OUT-5, CLI-9, CLI-10, CLI-14: with `--json`, `subway alerts`' errors are what they
+/// are without it: the same message on stderr and exit code, and nothing on stdout.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_errors() {
+    let errors: [&[&str]; 4] = [
+        &["alerts", "86 st"],
+        &["alerts", "xyzzy"],
+        &["alerts", "-l", "4", "-d", "x"],
+        &["alerts", "-l", "ZZ"],
+    ];
+    let fixtures = Fixtures::feeds();
+    let unavailable: [&[&str]; 2] = [&["alerts"], &["alerts", "union sq"]];
+    for (sandbox, cases) in [
+        (Sandbox::new(), &errors[..]),
+        (fixtures.sandbox(), &unavailable[..]),
+    ] {
+        for &args in cases {
+            let text = sandbox.run(args).failure().get_output().clone();
+            let mut with_json = args.to_vec();
+            with_json.push("--json");
+            sandbox
+                .run(&with_json)
+                .code(text.status.code().unwrap())
+                .stdout("")
+                .stderr(String::from_utf8(text.stderr).unwrap());
+        }
     }
 }
 

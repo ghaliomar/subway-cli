@@ -10,22 +10,29 @@
 //! - For lines given with `-l` alone, those along the whole lines, then the planned
 //!   work and station changes elsewhere on them.
 //! - With neither, the disruptions under way across the system now.
+//!
+//! With `--json`, the same alerts are printed as [JSON](json::AlertList) instead, in
+//! the same order, each with its group, and with what the title says: the station,
+//! the lines and the direction.
 
 use super::target::find_target;
 use super::{CliError, Output, source};
 use crate::alerts::{Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
 use crate::direction::Direction;
+use crate::json;
 use crate::render::alert_list;
+use crate::stations::Complex;
 
-/// Shows the alerts `args` ask for.
+/// Shows the alerts `args` ask for, or with `--json`, prints them as
+/// [JSON](json::AlertList).
 ///
 /// # Errors
 ///
 /// For a station, the station errors of [`find_target`]; a config file that can't be
-/// read isn't an error, but a note on stderr (CFG-3). Then
-/// [`CliError::AlertsUnavailable`] if the alerts can't be loaded (CLI-14), and
-/// [`CliError::Output`].
+/// read isn't an error, but a note on stderr (CFG-3), which the JSON repeats. Then
+/// [`CliError::AlertsUnavailable`] if the alerts can't be loaded (CLI-14), with
+/// `--json` too, and [`CliError::Output`].
 pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     let target = match args.query() {
         Some(query) => Some(find_target(&query, &args.filters, &mut output.stderr)?),
@@ -33,52 +40,108 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     };
     let alerts = source::service_alerts().map_err(CliError::AlertsUnavailable)?;
     let now = source::now();
+    let lines = args.filters.lines();
 
-    let title;
-    let groups: Vec<(&str, Vec<&Alert>)>;
-    if let Some(target) = target {
+    let list = if let Some(target) = &target {
         let station = target.station;
-        let lines = if target.lines.is_empty() {
+        let routes = line_routes(if target.lines.is_empty() {
             &station.routes
         } else {
             &target.lines
-        };
-        let routes = line_routes(lines);
+        });
         let stop_ids: Vec<&str> = station.stop_ids().collect();
         let found = relevant(&alerts, now, &routes, &stop_ids, target.direction);
         let asked: Vec<String> = line_routes(&target.lines)
             .into_iter()
             .map(str::to_owned)
             .collect();
-        title = station_title(&station.name, &asked, target.direction);
-        groups = vec![
-            ("At this station", found.here),
-            ("Line-wide", found.line),
-            ("Elsewhere on these lines", found.elsewhere),
-        ];
-    } else if !args.filters.lines().is_empty() {
-        let lines = args.filters.lines();
+        List {
+            title: station_title(&station.name, &asked, target.direction),
+            groups: vec![
+                ("At this station", Some(json::Group::Here), found.here),
+                ("Line-wide", Some(json::Group::Line), found.line),
+                (
+                    "Elsewhere on these lines",
+                    Some(json::Group::Elsewhere),
+                    found.elsewhere,
+                ),
+            ],
+            station: Some(station),
+            routes: Some(routes),
+            direction: target.direction,
+        }
+    } else if !lines.is_empty() {
         let routes = line_routes(&lines);
         let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
         let found = relevant(&alerts, now, &routes, &[], direction);
-        title = format!("Alerts · {}", routes.join(" "));
-        groups = vec![
-            ("Line-wide", found.line),
-            ("Planned work and station changes", found.elsewhere),
-        ];
+        List {
+            title: format!("Alerts · {}", routes.join(" ")),
+            groups: vec![
+                ("Line-wide", Some(json::Group::Line), found.line),
+                (
+                    "Planned work and station changes",
+                    Some(json::Group::Elsewhere),
+                    found.elsewhere,
+                ),
+            ],
+            station: None,
+            routes: Some(routes),
+            direction,
+        }
     } else {
-        title = "Current disruptions".to_owned();
-        groups = vec![("", disruptions(&alerts, now))];
-    }
+        List {
+            title: "Current disruptions".to_owned(),
+            groups: vec![("", None, disruptions(&alerts, now))],
+            station: None,
+            routes: None,
+            direction: None,
+        }
+    };
 
-    let groups: Vec<(&str, &[&Alert])> = groups
+    if args.json {
+        let groups: Vec<(Option<json::Group>, &[&Alert])> = list
+            .groups
+            .iter()
+            .map(|(_, group, alerts)| (*group, alerts.as_slice()))
+            .collect();
+        let notes = target.as_ref().map_or(&[][..], |target| &target.notes);
+        let json = json::AlertList::new(
+            list.station,
+            list.routes,
+            list.direction,
+            now,
+            &groups,
+            notes,
+        );
+        json::write_line(&mut output.stdout, &json)?;
+        return Ok(());
+    }
+    let groups: Vec<(&str, &[&Alert])> = list
+        .groups
         .iter()
-        .map(|(heading, alerts)| (*heading, alerts.as_slice()))
+        .map(|(heading, _, alerts)| (*heading, alerts.as_slice()))
         .collect();
-    for line in alert_list(&title, &groups, now, output.stdout.width()) {
+    for line in alert_list(&list.title, &groups, now, output.stdout.width()) {
         output.stdout.line(&line)?;
     }
     Ok(())
+}
+
+/// One of the three forms of the list: what [`alert_list`] draws, and what the JSON
+/// says it's for.
+struct List<'a> {
+    /// The title over the list.
+    title: String,
+    /// The groups of alerts, in order: each one's heading in the text (empty for none),
+    /// its name in the JSON (`None` for the system-wide disruptions, which aren't
+    /// grouped) and its alerts, in display order.
+    groups: Vec<(&'static str, Option<json::Group>, Vec<&'a Alert>)>,
+    /// The station the alerts are for, if they're for one.
+    station: Option<&'static Complex>,
+    /// The routes the alerts are for, or `None` for every route.
+    routes: Option<Vec<&'a str>>,
+    /// The one direction the alerts are for, or `None` for both.
+    direction: Option<Direction>,
 }
 
 /// The title for a station's alerts (CLI-13): `Alerts · <name>`, then the lines asked

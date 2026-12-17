@@ -1,0 +1,72 @@
+---
+source: tests/cli.rs
+description: "subway fav list --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "config_file": "<config path>",
+  "favorites": [
+    {
+      "name": "gym",
+      "station": {
+        "name": "bedford av",
+        "stop_id": null
+      },
+      "lines": ["L"],
+      "unknown_lines": ["ZZ"],
+      "direction": "N"
+    },
+    {
+      "name": "home",
+      "station": {
+        "name": "Bedford Av",
+        "stop_id": "L08"
+      },
+      "lines": [],
+      "unknown_lines": [],
+      "direction": "N"
+    },
+    {
+      "name": "jay",
+      "station": {
+        "name": "Jay St-MetroTech",
+        "stop_id": "R29"
+      },
+      "lines": ["FX"],
+      "unknown_lines": [],
+      "direction": "S"
+    },
+    {
+      "name": "odd",
+      "station": {
+        "name": "14 St-Union Sq",
+        "stop_id": "L03"
+      },
+      "lines": [],
+      "unknown_lines": ["QQ"],
+      "direction": null
+    },
+    {
+      "name": "work",
+      "station": {
+        "name": "14 St-Union Sq",
+        "stop_id": "R20"
+      },
+      "lines": ["4", "5", "6"],
+      "unknown_lines": [],
+      "direction": null
+    }
+  ],
+  "warnings": {
+    "notes": ["Favorite \"gym\" names ZZ, which isn't a subway line; it's left out. Fix the favorite in the config file (its path is in the JSON's config_file), or save it again with subway fav add.", "Favorite \"odd\" names QQ, which isn't a subway line, so the favorite shows every line. Fix the favorite in the config file (its path is in the JSON's config_file), or save it again with subway fav add."]
+  }
+}
+--- stderr ---
+Note: Favorite "gym" names ZZ, which isn't a subway line; it's left out. Fix the
+favorite in the config file (its path is in the JSON's config_file), or save it
+again with subway fav add.
+Note: Favorite "odd" names QQ, which isn't a subway line, so the favorite shows
+every line. Fix the favorite in the config file (its path is in the JSON's
+config_file), or save it again with subway fav add.

@@ -88,6 +88,7 @@ subway search bedford            # find stations and their stop IDs
 subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
 subway alerts                    # disruptions across the system right now
+subway alerts -l L --json        # alerts for the L, as JSON for scripts
 ```
 
 `subway <station>` is short for `subway show <station>`. `subway --help` lists the
@@ -223,6 +224,7 @@ subway fav add commute bedford av -d up    # ...and/or one direction
 subway home                                # -l and -d on the command line override what's saved
 subway commute -d both                     # e.g. both directions just this once
 subway fav list
+subway fav list --json                     # the same, as JSON for scripts
 subway fav rm work
 ```
 
@@ -274,9 +276,10 @@ With `--json`, watch mode prints a line of JSON for each refresh instead; see
 
 ## JSON output
 
-`--json` makes `subway show` (`subway <station>`) and `subway search` print JSON
-instead of a board or a table, for scripts, status bars and launchers, which can't
-rely on text whose layout changes with the terminal's width:
+`--json` makes `subway show` (`subway <station>`), `subway alerts`, `subway search` and
+`subway fav list` print JSON instead of a board, a list or a table, for scripts,
+status bars and launchers, which can't rely on text whose layout changes with the
+terminal's width:
 
 - The output is one JSON object on one line, without colors, the same whatever the
   terminal's width.
@@ -300,6 +303,9 @@ it, so ignore fields you don't know. Removing or renaming a field, or changing w
 means, raises it, with a note in the [changelog](CHANGELOG.md). A field with no value
 is `null`, never left out.
 
+Times are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), to the second, in New
+York time with New York's offset at that time, such as `2026-11-14T11:24:24-05:00`.
+
 ### Stations
 
 A station is an object with these fields:
@@ -311,15 +317,28 @@ A station is an object with these fields:
 | `lines` | The lines that normally stop there, as riders name them: `["N", "Q", "R", "W", "L", "4", "5", "6"]` |
 | `borough` | Its borough: `"Manhattan"`, `"Brooklyn"`, `"Queens"`, `"Bronx"` or `"Staten Island"` |
 
+### Alerts
+
+An alert, in the `alerts` of `subway show --json` and `subway alerts --json`, is an
+object with these fields:
+
+| Field | Meaning |
+|---|---|
+| `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
+| `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
+| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines. `null` in the disruptions across the system that `subway alerts` lists without a station or lines, which aren't grouped. |
+| `routes` | The lines it names, such as `["E", "F", "R"]` |
+| `header` | Its one-line summary, with lines written as `[6]` |
+| `starts` | When it starts, if it hasn't started yet but starts soon, as the text's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the text still says `from …`. |
+| `when` | The MTA's own words for when it applies, such as `"Nov 14 - 15, Sat and Sun, days and evenings"`, or `null` if it gives none. The text shows them only for alerts that aren't urgent and don't start soon, but they're here whenever the MTA gives them. |
+| `description` | Its details, as `subway alerts` shows them under it, with lines written as `[6]` and paragraphs separated by `\n`, or `null` if it has none |
+
 ### `subway show --json`
 
 ```
 $ subway bedford av -d up --window 4 --json
 {"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
-
-Times are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), to the second, in New
-York time with New York's offset at that time, such as `2026-11-14T11:24:24-05:00`.
 
 | Field | Meaning |
 |---|---|
@@ -349,17 +368,6 @@ A train, in `arrivals` or `next`:
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
 
-An alert, in `alerts`:
-
-| Field | Meaning |
-|---|---|
-| `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
-| `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
-| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines |
-| `routes` | The lines it names, such as `["E", "F", "R"]` |
-| `header` | Its one-line summary, with lines written as `[6]` |
-| `starts` | When it starts, if it hasn't started yet but starts soon, as the board's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the board still says `from …`. |
-
 A failed feed, in `failed_feeds`:
 
 | Field | Meaning |
@@ -374,6 +382,27 @@ with the trains from the last data that did, counted from the new `updated`. Eve
 feed is then in `failed_feeds`, and `stale_minutes` says how old the data is once
 that's over two minutes.
 
+### `subway alerts --json`
+
+```
+$ subway alerts -l E --json
+{"schema":1,"station":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `station` | For a station or favorite, the [station](#stations); otherwise `null` |
+| `lines` | The lines the alerts are for, as alerts name them (`"F"` for both `F` and `FX`): those given with `-l` or saved with the favorite, or else all of the station's. `null` for the disruptions across the system. |
+| `direction` | `"N"` or `"S"`: the one direction the alerts are for, given with `-d` or saved with the favorite. `null` for both, and for the disruptions across the system. |
+| `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after |
+| `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped or that a favorite names a line that doesn't exist |
+
+So `station` is set for a station or favorite, `lines` alone for lines given with
+`-l`, and neither for the disruptions across the system. If the alerts can't be
+loaded, `subway alerts` says why on stderr and exits 1, with `--json` too.
+
 ### `subway search --json`
 
 ```
@@ -385,6 +414,35 @@ $ subway search 86 st lex --json
 |---|---|
 | `schema` | `1` |
 | `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
+
+### `subway fav list --json`
+
+```
+$ subway fav list --json
+{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"lines":[],"unknown_lines":[],"direction":"N"},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20"},"lines":["4","5","6"],"unknown_lines":[],"direction":null}],"warnings":{"notes":[]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `config_file` | Where the config file is, as `subway fav list` shows it under the table, even before the file exists. In a path that isn't valid Unicode, what isn't is replaced by `�`. |
+| `favorites` | The favorites, sorted by name; empty when there are none yet |
+| `favorites[].name` | Its name, in lowercase, as in `subway home` |
+| `favorites[].station` | The station as the config file saves it. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
+| `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
+| `favorites[].station.stop_id` | The stop ID the favorite is saved with, such as `"L08"`, which names the station in any command. `null` when the file gives the station by name, which is only looked up when the favorite is used. |
+| `favorites[].lines` | The lines it shows, as `-l` takes them, such as `["4", "5", "6"]`, or `["FX"]` for the F express. Empty for every line: when it's saved without lines, or none of those saved exists. |
+| `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
+| `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite that names lines that don't exist |
+
+If the config file isn't valid TOML or can't be read, `subway fav list` says so on
+stderr and exits 1, with `--json` too.
+
+Favorites' names, stations and lines come as written in the config file. Like all
+strings in the JSON, they have their control characters escaped, but they aren't
+cleaned as the MTA's text is, so a script that prints the decoded values as they are
+prints whatever the file holds.
 
 ## Colors and width
 

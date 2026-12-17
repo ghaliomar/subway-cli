@@ -9,15 +9,19 @@ versions may change the command-line interface.
 
 ### Added
 
-- `--json` on `subway <station>` and `subway search` prints JSON instead of the board
-  or the table, for scripts, status bars and launchers: one object on one line, the
-  same whatever the terminal's width. A board's JSON has each direction's trains,
-  with their times, minutes and trip IDs, the next train when none is due in the
-  window, the alerts, and what the board and stderr warn about. With `--watch`, it
-  prints one line per refresh (JSON Lines), never redrawn in place. The README
-  documents every field; the format has a `schema` version, raised whenever a field
-  is removed, renamed or changes meaning. Errors are still text on stderr, with the
-  same exit codes.
+- `--json` on `subway <station>`, `subway alerts`, `subway search` and
+  `subway fav list` prints JSON instead of the board, the list or the table, for
+  scripts, status bars and launchers: one object on one line, the same whatever the
+  terminal's width. A board's JSON has each direction's trains, with their times,
+  minutes and trip IDs, the next train when none is due in the window, the alerts in
+  full, and what the board and stderr warn about. `subway alerts --json` has the
+  alerts its list shows, in the same order and groups, each with when it applies and
+  its details, and `subway fav list --json` each favorite's station, lines and
+  direction, with the lines that don't exist apart, and where the config file is.
+  With `--watch`, it prints one line per refresh (JSON Lines), never redrawn in
+  place. The README documents every field; the format has a `schema` version, raised
+  whenever a field is removed, renamed or changes meaning. Errors are still text on
+  stderr, with the same exit codes.
 
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
