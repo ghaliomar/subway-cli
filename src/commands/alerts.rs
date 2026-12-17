@@ -144,8 +144,8 @@ struct List<'a> {
     direction: Option<Direction>,
 }
 
-/// The title for a station's alerts (CLI-13): `Alerts · <name>`, then the lines asked
-/// for in brackets, if any, then the arrow of the one direction asked for, if any.
+/// The title for a station's alerts (CLI-13): `Alerts · `, then what they're for
+/// ([`station_scope`]).
 ///
 /// ```
 /// use subway::commands::alerts::station_title;
@@ -160,16 +160,36 @@ struct List<'a> {
 /// ```
 #[must_use]
 pub fn station_title(name: &str, lines: &[String], direction: Option<Direction>) -> String {
-    let mut title = format!("Alerts · {name}");
+    format!("Alerts · {}", station_scope(name, lines, direction))
+}
+
+/// What a station's alerts are for, as titles say it (CLI-13): the station's name, then
+/// the lines asked for in brackets, if any, then the arrow of the one direction asked
+/// for, if any.
+///
+/// ```
+/// use subway::commands::alerts::station_scope;
+/// use subway::direction::Direction;
+///
+/// assert_eq!(station_scope("86 St", &[], None), "86 St");
+/// let lines = ["4".to_owned(), "6".to_owned()];
+/// assert_eq!(
+///     station_scope("86 St", &lines, Some(Direction::North)),
+///     "86 St (4 6) ↑"
+/// );
+/// ```
+#[must_use]
+pub fn station_scope(name: &str, lines: &[String], direction: Option<Direction>) -> String {
+    let mut scope = name.to_owned();
     if !lines.is_empty() {
-        title.push_str(" (");
-        title.push_str(&lines.join(" "));
-        title.push(')');
+        scope.push_str(" (");
+        scope.push_str(&lines.join(" "));
+        scope.push(')');
     }
     match direction {
-        Some(Direction::North) => title.push_str(" ↑"),
-        Some(Direction::South) => title.push_str(" ↓"),
+        Some(Direction::North) => scope.push_str(" ↑"),
+        Some(Direction::South) => scope.push_str(" ↓"),
         None => {}
     }
-    title
+    scope
 }
