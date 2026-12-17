@@ -1254,6 +1254,46 @@ fn fav_list_json_errors() {
     }
 }
 
+/// CFG-4: a favorite named after a command, as one written by hand can be, is hidden
+/// by it, so whenever favorites are read, a note names it, the command and where to
+/// rename it, on stderr and in the JSON's notes: for a board, a station's alerts and
+/// the list of favorites, which still lists it. The command still runs.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_hidden_by_a_command() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.search]\nstation = \"L08\"\n\n[favorites.home]\nstation = \"635\"\n",
+    );
+    let note = format!(
+        "the favorite \"search\" is hidden by the command \"subway search\"; rename it in {}.",
+        sandbox.config_path().display()
+    );
+    let stderr = format!("Note: {note}\n");
+    for args in [&["home"][..], &["alerts", "home"], &["fav", "list"]] {
+        sandbox.run(args).success().stderr(stderr.clone());
+        let json_args = [args, &["--json"]].concat();
+        let run = sandbox
+            .run(&json_args)
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(
+            json["warnings"]["notes"],
+            serde_json::json!([note]),
+            "{args:?}"
+        );
+    }
+    sandbox.run(&["fav", "list"]).stdout(contains("\nsearch  "));
+    sandbox
+        .run(&["search", "bedford"])
+        .success()
+        .stdout(contains("Bedford Av"))
+        .stderr("");
+}
+
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
 /// lines apply unless `-l` gives others.
 #[cfg(feature = "test-hooks")]

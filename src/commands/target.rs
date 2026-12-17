@@ -12,7 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::arrivals::Filter;
-use crate::cli::{DEFAULT_INTERVAL, DEFAULT_WINDOW, Filters, MAX_WINDOW, MIN_INTERVAL};
+use crate::cli::{
+    DEFAULT_INTERVAL, DEFAULT_WINDOW, Filters, MAX_WINDOW, MIN_INTERVAL, subcommand_names,
+};
 use crate::config::{
     self, Config, ConfigError, Favorite, Favorites, Setting, SettingProblem, Settings,
 };
@@ -100,8 +102,9 @@ pub enum Uses {
 /// If the file can't be found, read or parsed, a note on `stderr` says why and that
 /// what the command uses it for is skipped, and it's as if there were no file
 /// (CFG-3): a broken config file shouldn't keep anyone from a station's trains.
-/// `subway fav` stops instead, since it would overwrite a file it couldn't read. This
-/// runs once, even in watch mode, so the note comes once.
+/// `subway fav` stops instead, since it would overwrite a file it couldn't read.
+/// Otherwise, each favorite hidden by a command gets a note (`hidden_favorite_notes`).
+/// This runs once, even in watch mode, so the notes come once.
 pub fn read_config(uses: Uses, stderr: &mut Sink) -> UserConfig {
     let loaded = config::config_path()
         .and_then(|path| config::load_config(&path).map(|config| (config, path)));
@@ -116,13 +119,23 @@ fn user_config(
     stderr: &mut Sink,
 ) -> UserConfig {
     match loaded {
-        Ok((config, path)) => UserConfig {
-            settings: config.settings(),
-            problems: config.problems().to_vec(),
-            favorites: config.into_favorites(),
-            path,
-            ..UserConfig::default()
-        },
+        Ok((config, path)) => {
+            let mut notes = Vec::new();
+            for note in hidden_favorite_notes(&config, &path) {
+                // Not wrapped, so the path can be copied whole. Nothing more can be
+                // done if stderr is broken, and the board can still be shown.
+                let _ = stderr.line(&note);
+                notes.push(note_message(&note));
+            }
+            UserConfig {
+                settings: config.settings(),
+                problems: config.problems().to_vec(),
+                favorites: config.into_favorites(),
+                path,
+                notes,
+                ..UserConfig::default()
+            }
+        }
         Err(error) => {
             let note = skipping(&error, uses);
             // Not wrapped, so the path can be copied whole. Nothing more can be done
@@ -247,6 +260,38 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShow
         .push("subway fav add", bold)
         .push(".", plain);
     Some(text)
+}
+
+/// The [note]s that favorites in `config` are hidden by commands (CFG-4), one for each
+/// favorite whose name is a command's, in the order of their names, naming it as the
+/// file spells it (`Help` for `help`), and saying to rename it in the config file at
+/// `path`.
+///
+/// Commands always win: `subway search` runs the command, whatever favorite has that
+/// name. `subway fav add` refuses such names ([`config::is_reserved`]), but a
+/// favorite written by hand, or saved before a later release added the command, is
+/// still in the file. The command names come from the command-line definitions
+/// ([`subcommand_names`]), so a new command is covered as soon as it exists.
+///
+/// ```text
+/// Note: the favorite "search" is hidden by the command "subway search"; rename it in
+/// /home/me/.config/subway/config.toml.
+/// ```
+pub(crate) fn hidden_favorite_notes(config: &Config, path: &Path) -> Vec<Text> {
+    let commands = subcommand_names();
+    config
+        .favorites()
+        .keys()
+        .filter(|name| commands.contains(name))
+        .map(|name| {
+            note(&format!(
+                "the favorite \"{}\" is hidden by the command \"subway {name}\"; rename it \
+                 in {}.",
+                config.key(name),
+                path.display()
+            ))
+        })
+        .collect()
 }
 
 /// The [note] that `problem` in the `[settings]` table of the config file at `path`
@@ -669,6 +714,56 @@ mod tests {
             );
             assert_eq!(config.notes, [note]);
         }
+    }
+
+    /// CFG-4: each favorite named after a command, in any of the commands, gets a
+    /// note naming it and the command; no other favorite does.
+    #[test]
+    fn hidden_favorites() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let entries: String = ["search", "home", "completions", "Help", "searches"]
+            .iter()
+            .map(|key| format!("[favorites.{key}]\nstation = \"L08\"\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        std::fs::write(&path, entries).unwrap();
+        let config = config::load_config(&path).unwrap();
+        let notes: Vec<String> = hidden_favorite_notes(&config, &path)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        let note = |key: &str| {
+            format!(
+                "Note: the favorite \"{key}\" is hidden by the command \"subway {}\"; \
+                 rename it in {}.",
+                key.to_lowercase(),
+                path.display()
+            )
+        };
+        assert_eq!(notes, [note("completions"), note("Help"), note("search")]);
+        let others = Config::from(favorites());
+        assert_eq!(hidden_favorite_notes(&others, &path), []);
+    }
+
+    /// CFG-4: reading the config file writes the notes about hidden favorites, each on
+    /// a line of its own, and keeps them for the target.
+    #[test]
+    fn hidden_favorites_when_read() {
+        let mut favorites = favorites();
+        favorites.insert("show".to_owned(), Favorite::default());
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, ColorMode::Off, 20);
+        let config = user_config(loaded(Ok(favorites)), Uses::Favorites, &mut sink);
+        let target = find_target("work", &none(), config, &mut sink).unwrap();
+        drop(sink);
+        let message = "the favorite \"show\" is hidden by the command \"subway show\"; rename \
+                       it in config.toml.";
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            format!("Note: {message}\n")
+        );
+        assert_eq!(target.notes, [message]);
     }
 
     /// CLI-11: each problem in the `[settings]` table gets a note naming the setting

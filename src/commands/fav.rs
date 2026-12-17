@@ -5,7 +5,7 @@
 
 use super::output::{note, note_message};
 use super::table::{Fit, Table, badges};
-use super::target::{PathShown, resolve_station, unknown_lines_note};
+use super::target::{PathShown, hidden_favorite_notes, resolve_station, unknown_lines_note};
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{FavAddArgs, FavCommand, FavListArgs, FavRmArgs};
@@ -30,11 +30,11 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 
 /// Lists the favorites (CLI-18), sorted by name, as a table of name, station, lines
 /// and direction, followed by the config file's path. With no favorites, says how to
-/// add one. A favorite naming lines that don't exist gets a warning on stderr
-/// (CFG-2).
+/// add one. A favorite hidden by a command gets a note on stderr (CFG-4), and so does
+/// one naming lines that don't exist (CFG-2).
 ///
 /// With `--json`, the favorites and the path are printed as
-/// [JSON](json::FavoriteList) instead, with the warnings, which still go to stderr
+/// [JSON](json::FavoriteList) instead, with the notes, which still go to stderr
 /// first. The JSON doesn't put the path above them, so they say it's in the JSON.
 ///
 /// # Errors
@@ -43,9 +43,16 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// too, and [`CliError::Output`].
 pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
-    let favorites = config::load_config(&path)?.into_favorites();
+    let config = config::load_config(&path)?;
+    let hidden = hidden_favorite_notes(&config, &path);
+    let favorites = config.into_favorites();
     if args.json {
         let mut notes = Vec::new();
+        for note in &hidden {
+            // Not wrapped, so the path can be copied whole.
+            output.stderr.line(note)?;
+            notes.push(note_message(note));
+        }
         for (name, favorite) in &favorites {
             if let Some(warning) = unknown_lines_note(name, favorite, PathShown::InJson) {
                 output.stderr.wrapped(&warning)?;
@@ -103,6 +110,10 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     // Not wrapped with the table, so the path can be copied whole.
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
     output.stdout.line(&path)?;
+    for note in &hidden {
+        // Not wrapped, so the path can be copied whole.
+        output.stderr.line(note)?;
+    }
     for (name, favorite) in &favorites {
         if let Some(warning) = unknown_lines_note(name, favorite, PathShown::Above) {
             output.stderr.wrapped(&warning)?;

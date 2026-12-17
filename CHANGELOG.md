@@ -42,6 +42,11 @@ versions may change the command-line interface.
   `--help` names each setting. If the config file isn't valid TOML, the board's note
   says it's skipping settings as well as favorites.
 
+- A favorite named after a command, such as one written by hand or saved before a
+  release added the command, can't be reached, since the command runs instead.
+  Showing a station's trains or alerts, and `subway fav list`, now say so in a note
+  on stderr, and in the JSON's notes, until it's renamed.
+
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
   52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next

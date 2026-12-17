@@ -354,6 +354,13 @@ covers), then the setting, then the built-in default (`ShowArgs::window_minutes`
 the methods beside it). Only `show` reads them, and only `show` notes their problems
 (`commands::target::UserConfig::settings`).
 
+A favorite named after a command can't be reached, since `subway <name>` runs the
+command. `subway fav add` refuses those names (`config::RESERVED_NAMES`, which a test
+keeps equal to the commands), but a file edited by hand, or written before a command
+was added, can still have one, so reading favorites notes each such favorite
+(`commands::target::hidden_favorite_notes`), with the command names taken from the
+`clap` definitions, so a new command is covered as soon as it's added.
+
 Writing always gives the same text for the same favorites (`config::config_to_toml`):
 a two-line header comment, tables sorted by key, fields in a fixed order, and strings
 with JSON's escapes, which keep the file ASCII, except that characters beyond U+FFFF

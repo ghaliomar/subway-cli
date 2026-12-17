@@ -283,7 +283,10 @@ subway fav rm work
 ```
 
 A favorite's name can't be one of `subway`'s commands (`show`, `alerts`, `search`,
-`fav`, `completions`, `help`). `subway fav list` shows where the config file is:
+`fav`, `completions`, `help`), since the command would run instead. A favorite with
+such a name, written by hand or saved before a release added the command, is hidden
+by it: showing a station's trains or alerts, and `subway fav list`, say so in a note
+until it's renamed. `subway fav list` shows where the config file is:
 
 | Platform | Config file |
 |---|---|
@@ -449,7 +452,7 @@ $ subway bedford av -d up --window 4 --json
 | `alerts` | The service alerts for the station and the lines on the board, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the board warns about it; otherwise `null` |
 | `warnings.failed_feeds` | The feeds that couldn't be loaded on this refresh, as described below; empty when all loaded |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite names a line that doesn't exist, or that a [setting](#settings) is left out |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite is hidden by a command or names a line that doesn't exist, or that a [setting](#settings) is left out |
 
 A train, in `arrivals` or `next`:
 
@@ -493,7 +496,7 @@ $ subway alerts -l E --json
 | `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after. With `--upcoming`, those that start after it and within `days` days, but aren't in effect then. |
 | `days` | With `--upcoming`, how many days ahead the list looks, from `1` to `30` (`--days`, `7` by default); `null` without it |
 | `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). With `--upcoming`, the alerts coming up instead, in order of when they next start. |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped or that a favorite names a line that doesn't exist |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, or that a favorite is hidden by a command or names a line that doesn't exist |
 
 So `station` is set for a station or favorite, `lines` alone for lines given with
 `-l`, and neither for the disruptions across the system. If the alerts can't be
@@ -542,7 +545,7 @@ $ subway fav list --json
 | `favorites[].lines` | The lines it shows, as `-l` takes them, such as `["4", "5", "6"]`, or `["FX"]` for the F express. Empty for every line: when it's saved without lines, or none of those saved exists. |
 | `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
-| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite that names lines that don't exist |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then one for each favorite that names lines that don't exist |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
