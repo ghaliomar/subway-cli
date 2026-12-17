@@ -176,14 +176,16 @@ pub struct Board<'a> {
     pub hint: &'a str,
 }
 
-/// One direction's part of the board, before layout.
-struct Section<'a> {
+/// One direction's part of the board, before layout: what [`Board::sections`] gives,
+/// for other ways of showing the board, such as JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section<'a> {
     /// The direction.
-    direction: Direction,
+    pub direction: Direction,
     /// The platform labels for the heading, never empty.
-    labels: Vec<&'a str>,
+    pub labels: Vec<&'a str>,
     /// The trains going that way, soonest first.
-    arrivals: Vec<&'a Arrival>,
+    pub arrivals: Vec<&'a Arrival>,
 }
 
 /// The widths shared by every row on the board (BRD-4), so times line up across both
@@ -298,8 +300,11 @@ impl Board<'_> {
         wanted
     }
 
-    /// The sections to show, north before south (BRD-2, BRD-3).
-    fn sections(&self) -> Vec<Section<'_>> {
+    /// The directions the board shows, north before south, each with its heading's
+    /// labels and its trains (BRD-2, BRD-3). A direction with no labels and no trains,
+    /// the onward side of a terminal, is left out.
+    #[must_use]
+    pub fn sections(&self) -> Vec<Section<'_>> {
         // A line counts as its route here: the F express stops at the F's platforms.
         let lines = self.wanted();
         let wanted: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
@@ -423,16 +428,7 @@ impl Board<'_> {
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
         let none = format!("No trains in the next {} min", self.window_minutes);
-        let next = self
-            .later
-            .iter()
-            .filter(|a| {
-                direction
-                    .or(self.direction)
-                    .is_none_or(|d| a.direction == d)
-            })
-            .min_by_key(|a| a.time);
-        let message = match next {
+        let message = match self.next_after_window(direction) {
             None => none,
             Some(next) => {
                 let until = next.time.duration_since(self.now);
@@ -446,6 +442,21 @@ impl Board<'_> {
             }
         };
         Text::styled(message, Style::new().dimmed())
+    }
+
+    /// The first train after the window going `direction`, or for `None`, the board's
+    /// direction, or either: the one that "No trains in the next 30 min · next in 52
+    /// min" names (BRD-5). `None` if the feeds have none ([`Board::later`]).
+    #[must_use]
+    pub fn next_after_window(&self, direction: Option<Direction>) -> Option<&Arrival> {
+        self.later
+            .iter()
+            .filter(|a| {
+                direction
+                    .or(self.direction)
+                    .is_none_or(|d| a.direction == d)
+            })
+            .min_by_key(|a| a.time)
     }
 
     /// One row: the badge, the destination and the minutes until each train, cut to
