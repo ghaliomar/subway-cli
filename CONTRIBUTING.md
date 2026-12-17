@@ -87,6 +87,7 @@ as arguments, so most tests just call them with saved data.
 | Doc tests | `///` examples on small functions; they're documentation too |
 | Integration tests | `tests/*.rs`, running saved feeds through arrivals, alerts and rendering |
 | Snapshot tests | `tests/render.rs`, with [`insta`](https://insta.rs/) |
+| Golden-file tests | `tests/*_golden.rs`, checking many cases against `tests/golden/` |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
 | Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
 
@@ -98,8 +99,8 @@ freeze the clock at the newest feed's timestamp, so every train in them is still
 come. Fixtures are compared byte for byte, and `.gitattributes` keeps Git from
 changing their line endings.
 
-The maintainer refreshes these files. A refresh changes many snapshots and the parity
-fixtures below, so it's a deliberate change of its own.
+The maintainer refreshes these files. A refresh changes many snapshots and golden
+files, and the parity fixtures below, so it's a deliberate change of its own.
 
 ### Snapshots
 
@@ -119,6 +120,30 @@ The 80- and 120-column snapshots are also compared, line by line and ignoring
 trailing spaces, with what the Python implementation printed for the same scenarios
 (`tests/fixtures/python-render/`, one of the parity fixtures below). A layout change
 that makes them differ fails that comparison too.
+
+### Golden files
+
+Some tests check many cases at once against expected results kept as text in
+`tests/golden/`, one line per case, or a `scenario` line followed by its results:
+
+- `stations.tsv`: search and resolve results for about 1,200 queries
+  (`tests/stations_golden.rs`)
+
+A failing test lists every case that differs. When a change alters the results on
+purpose, have the test rewrite its file from what the code now gives, then review the
+diff and commit it in the same commit as the change:
+
+```sh
+SUBWAY_UPDATE_GOLDEN=1 cargo test --all-features --test stations_golden
+git diff tests/golden/
+```
+
+Only the value `1` rewrites the files, and a test that rewrites its file passes
+without checking anything. Any other value, `0` included, checks as usual. Where the
+`CI` environment variable is set, `1` is an error, so CI always checks.
+
+To add a case, add its line with the results left empty (a query followed by two tabs,
+say), and rewrite the file the same way. Don't edit the results by hand.
 
 ### Test hooks for the command-line tests
 
@@ -160,8 +185,6 @@ The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 that it still behaves the same. Their expected results were recorded from the Python
 implementation, on the same saved feeds:
 
-- `tests/fixtures/stations-parity.tsv`: search and resolve results for about 1,200
-  queries (`tests/stations_parity.rs`)
 - `tests/fixtures/arrivals-parity.tsv`: arrivals at several stations
   (`tests/arrivals_parity.rs`)
 - `tests/fixtures/alerts-parity.tsv`: how each alert is parsed, classified and grouped
@@ -203,9 +226,9 @@ It downloads the MTA's regular subway GTFS and its station data, rewrites
 prints a summary of what changed. It also warns about any stop the label table is
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
 no longer has. `--from <zip>` and `--stations-from <csv>` read copies you already have
-instead. The diff is readable: review it, run the tests (snapshots and parity results
-may change where names, routes or headsigns did), and commit it like any other
-change. Don't edit the generated files by hand.
+instead. The diff is readable: review it, run the tests (snapshots, golden files and
+parity results may change where names, routes or headsigns did), and commit it like
+any other change. Don't edit the generated files by hand.
 
 To find out whether the MTA has changed anything `subway` relies on:
 

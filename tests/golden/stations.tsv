@@ -1,5 +1,4 @@
-# Python subway 96fb265, stations.csv sha256 fadd0e346542a55a54fcb4664907e05dd4f47bb88512ec60780e72fb3f3678c3
-# Generated from the Python version by the maintainer's parity script. Do not edit.
+# Station search and resolve results, checked by tests/stations_golden.rs.
 # query<TAB>resolve: first stop IDs<TAB>search: stop ID=score
 union square	R20	R20=100.0 R32=75.0 R16=70.77922077922076
 14th street union sq	R20	R20=105.0

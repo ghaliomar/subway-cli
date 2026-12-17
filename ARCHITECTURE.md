@@ -297,7 +297,7 @@ Search scores match the Python version's bit for bit, because results within one
 point of the best count as ties, so a last-bit difference could change which station
 a query finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are
 summed with Neumaier's compensated summation, as Python's `sum()` does since 3.12.
-`tests/stations_parity.rs` checks about 1,200 queries.
+`tests/stations_golden.rs` checks about 1,200 queries.
 
 ### The config file on macOS
 
