@@ -405,6 +405,7 @@ mod tests {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),
             direction: None,
+            notes: Vec::new(),
         }
     }
 

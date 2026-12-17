@@ -15,7 +15,7 @@ use crate::direction::Direction;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
-use super::output::note;
+use super::output::{note, note_message};
 use super::{CliError, Sink};
 
 /// A station, with the lines and direction to show there: what `show` and `alerts`
@@ -28,6 +28,9 @@ pub struct Target {
     pub lines: Vec<String>,
     /// Only this direction; `None` for both.
     pub direction: Option<Direction>,
+    /// The notes written to stderr while finding the target ([`find_target`]), as
+    /// plain text without their "Note:", for output that repeats them, such as JSON.
+    pub notes: Vec<String>,
 }
 
 impl Target {
@@ -50,8 +53,8 @@ impl Target {
 /// a broken config file shouldn't keep anyone from a station's trains. If `query` is
 /// a favorite whose lines are used (no `-l` lines) and some aren't subway lines, a
 /// note says so (CFG-2). Either note comes before anything else, and only once, since
-/// this runs once even in watch mode. `subway fav` stops instead, since it would
-/// overwrite a file it couldn't read.
+/// this runs once even in watch mode, and the target keeps it ([`Target::notes`]).
+/// `subway fav` stops instead, since it would overwrite a file it couldn't read.
 ///
 /// # Errors
 ///
@@ -72,12 +75,15 @@ fn target_among(
     favorites: Result<Favorites, ConfigError>,
     stderr: &mut Sink,
 ) -> Result<Target, CliError> {
+    let mut notes = Vec::new();
     let (favorites, skipped) = match favorites {
         Ok(favorites) => (favorites, false),
         Err(error) => {
+            let note = skipping_favorites(&error);
             // Not wrapped, so the path can be copied whole. Nothing more can be done
             // if stderr is broken, and the board can still be shown.
-            let _ = stderr.line(&skipping_favorites(&error));
+            let _ = stderr.line(&note);
+            notes.push(note_message(&note));
             (Favorites::new(), true)
         }
     };
@@ -92,12 +98,14 @@ fn target_among(
         // Nothing more can be done if stderr is broken, and the board can still be
         // shown.
         let _ = stderr.wrapped(&warning);
+        notes.push(note_message(&warning));
     }
-    if let Err(CliError::NoStation {
-        favorites_skipped, ..
-    }) = &mut result
-    {
-        *favorites_skipped = skipped;
+    match &mut result {
+        Ok(target) => target.notes = notes,
+        Err(CliError::NoStation {
+            favorites_skipped, ..
+        }) => *favorites_skipped = skipped,
+        Err(_) => {}
     }
     result
 }
@@ -203,6 +211,7 @@ pub fn resolve_target(
             station: resolve_station(query)?,
             lines,
             direction: direction.flatten(),
+            notes: Vec::new(),
         });
     };
     let station = resolve_station(&favorite.station).map_err(|error| match error {
@@ -221,6 +230,7 @@ pub fn resolve_target(
             lines
         },
         direction: direction.unwrap_or(favorite.direction),
+        notes: Vec::new(),
     })
 }
 
@@ -481,8 +491,11 @@ mod tests {
             ),
         ] {
             let (target, stderr) = among("bedford av", Err(error));
-            assert_eq!(target.unwrap().station.name, "Bedford Av");
+            let target = target.unwrap();
+            assert_eq!(target.station.name, "Bedford Av");
             assert_eq!(stderr, expected);
+            let note = expected.strip_prefix("Note: ").unwrap().trim_end();
+            assert_eq!(target.notes, [note]);
         }
     }
 
@@ -517,8 +530,39 @@ mod tests {
     #[test]
     fn readable_config() {
         let (target, stderr) = among("work", Ok(favorites()));
-        assert_eq!(target.unwrap().lines, ["L"]);
+        let target = target.unwrap();
+        assert_eq!(target.lines, ["L"]);
+        assert_eq!(target.notes, Vec::<String>::new());
         assert_eq!(stderr, "");
+    }
+
+    /// CFG-2: a favorite with lines that aren't subway lines is used after a note on
+    /// stderr, which the target keeps, without "Note:"; with `-l`, its lines aren't
+    /// used, so there's no note.
+    #[test]
+    fn favorite_with_unknown_lines() {
+        let home = Favorite {
+            station: "L08".to_owned(),
+            lines: vec!["L".to_owned(), "ZZ".to_owned()],
+            ..Favorite::default()
+        };
+        let favorites = || Ok(Favorites::from([("home".to_owned(), home.clone())]));
+        let (target, stderr) = among("home", favorites());
+        let target = target.unwrap();
+        assert_eq!(target.lines, ["L"]);
+        let message = "Favorite \"home\" names ZZ, which isn't a subway line; it's left out. \
+                       Fix the favorite in the config file (subway fav list shows where), or \
+                       save it again with subway fav add.";
+        assert_eq!(target.notes, [message]);
+        assert_eq!(stderr.replace('\n', " "), format!("Note: {message} "));
+
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
+        let given = filters(&["4"], None);
+        let target = target_among("home", &given, favorites(), &mut sink).unwrap();
+        drop(sink);
+        assert_eq!(target.notes, Vec::<String>::new());
+        assert_eq!(stderr, b"");
     }
 
     /// CLI-10: several stations match, best first.
