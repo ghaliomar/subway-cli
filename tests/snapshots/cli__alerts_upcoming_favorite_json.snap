@@ -1,0 +1,48 @@
+---
+source: tests/cli.rs
+description: "subway alerts home --upcoming --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Court Sq",
+    "stop_ids": ["F09", "G22", "719"],
+    "lines": ["E", "F", "G", "7"],
+    "borough": "Queens"
+  },
+  "lines": ["G"],
+  "direction": "S",
+  "updated": "2026-11-14T11:23:55-05:00",
+  "days": 7,
+  "alerts": [
+    {
+      "kind": "Planned - Reroute",
+      "urgent": false,
+      "group": null,
+      "routes": [],
+      "header": "At Court Sq",
+      "starts": "2026-11-15T11:23:55-05:00",
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Planned - Reroute",
+      "urgent": false,
+      "group": null,
+      "routes": ["G"],
+      "header": "G south",
+      "starts": "2026-11-16T11:23:55-05:00",
+      "when": null,
+      "description": null
+    }
+  ],
+  "warnings": {
+    "notes": ["Favorite \"home\" names ZZ, which isn't a subway line; it's left out. Fix the favorite in the config file (subway fav list shows where), or save it again with subway fav add."]
+  }
+}
+--- stderr ---
+Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix
+the favorite in the config file (subway fav list shows where), or save it again
+with subway fav add.

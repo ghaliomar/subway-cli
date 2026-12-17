@@ -88,6 +88,7 @@ subway search bedford            # find stations and their stop IDs
 subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
 subway alerts                    # disruptions across the system right now
+subway alerts --upcoming         # alerts starting in the next 7 days, to plan ahead
 subway alerts -l L --json        # alerts for the L, as JSON for scripts
 ```
 
@@ -215,6 +216,58 @@ Current disruptions
             Technical issue
 ```
 
+### Alerts coming up
+
+`subway alerts --upcoming` lists what's coming over the next days instead, such as
+planned weekend work, for planning a trip ahead:
+
+```sh
+subway alerts --upcoming           # across the system, starting in the next 7 days
+subway alerts home --upcoming      # for a station or favorite
+subway alerts -l 2 --upcoming      # for some lines (-d narrows to one direction)
+subway alerts --upcoming --days 3  # 3 days ahead instead of 7 (1 to 30)
+```
+
+```
+$ subway alerts -l 2 --upcoming
+Alerts starting in the next 7 days · 2
+
+Sun Nov 15
+• Planned   In the Bronx, Manhattan-bound  2  skips Jackson Av All trains at 3
+            Av/149 St board from the uptown platform
+            from 4:45 AM · Nov 15, Sunday, 4:45 AM to 10:00 AM
+            For service to this station, take the  2  to 3 Av/149 St and
+            transfer to an uptown  2 .
+            For service from this station, take the  2  to Intervale Av and
+            transfer to a Manhattan-bound  2 .
+            Travel tip:
+            Bx4 bus service is available on Westchester Av at Jackson Av after
+            5:50 AM; transfer to the  2  at 3 Av/149 St.
+            What's happening?
+            Track maintenance
+
+• Reduced    2  runs approximately every 15 minutes
+            from 7:45 AM · Nov 15, Sunday, 7:45 AM to 10:00 AM
+             2  operates on a modified schedule because trains are running on a
+            single track at 3 Av-149 St.
+            What's happening?
+            Track maintenance
+```
+
+- **Which alerts:** every alert with a period starting within the next 7 days that
+  isn't under way already: an alert in effect now is in `subway alerts` instead, even
+  if it happens again later. Without a station or `-l`, that's the whole system,
+  which makes a long list; pipe it to `less`. A station or favorite, or `-l` (with
+  `-d` for one direction), narrows it as it does for `subway alerts`, but a station's
+  alerts aren't grouped.
+- **Order:** by the day each alert next starts, in New York time, then by when it
+  starts that day.
+- **When:** each alert says when it next starts, followed by the MTA's own words for
+  when it applies, which cover the rest of its periods. An alert that recurs, such as
+  every weekend, is listed once, at its next start.
+- **`--days N`** looks from 1 to 30 days ahead instead of 7, to the same time of day
+  in New York. It only goes with `--upcoming`: on its own, it's a usage error.
+
 ## Favorites
 
 ```sh
@@ -326,10 +379,10 @@ object with these fields:
 |---|---|
 | `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
 | `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
-| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines. `null` in the disruptions across the system that `subway alerts` lists without a station or lines, which aren't grouped. |
+| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines. `null` in the lists that aren't grouped: the disruptions across the system that `subway alerts` lists without a station or lines, and the alerts coming up (`--upcoming`). |
 | `routes` | The lines it names, such as `["E", "F", "R"]` |
 | `header` | Its one-line summary, with lines written as `[6]` |
-| `starts` | When it starts, if it hasn't started yet but starts soon, as the text's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the text still says `from …`. |
+| `starts` | When it starts, if it hasn't started yet but starts soon, as the text's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the text still says `from …`. In the alerts coming up (`--upcoming`), when it next starts, never `null`. |
 | `when` | The MTA's own words for when it applies, such as `"Nov 14 - 15, Sat and Sun, days and evenings"`, or `null` if it gives none. The text shows them only for alerts that aren't urgent and don't start soon, but they're here whenever the MTA gives them. |
 | `description` | Its details, as `subway alerts` shows them under it, with lines written as `[6]` and paragraphs separated by `\n`, or `null` if it has none |
 
@@ -386,7 +439,7 @@ that's over two minutes.
 
 ```
 $ subway alerts -l E --json
-{"schema":1,"station":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
+{"schema":1,"station":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -395,13 +448,26 @@ $ subway alerts -l E --json
 | `station` | For a station or favorite, the [station](#stations); otherwise `null` |
 | `lines` | The lines the alerts are for, as alerts name them (`"F"` for both `F` and `FX`): those given with `-l` or saved with the favorite, or else all of the station's. `null` for the disruptions across the system. |
 | `direction` | `"N"` or `"S"`: the one direction the alerts are for, given with `-d` or saved with the favorite. `null` for both, and for the disruptions across the system. |
-| `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after |
-| `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). |
+| `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after. With `--upcoming`, those that start after it and within `days` days, but aren't in effect then. |
+| `days` | With `--upcoming`, how many days ahead the list looks, from `1` to `30` (`--days`, `7` by default); `null` without it |
+| `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). With `--upcoming`, the alerts coming up instead, in order of when they next start. |
 | `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped or that a favorite names a line that doesn't exist |
 
 So `station` is set for a station or favorite, `lines` alone for lines given with
 `-l`, and neither for the disruptions across the system. If the alerts can't be
 loaded, `subway alerts` says why on stderr and exits 1, with `--json` too.
+
+With `--upcoming`, the object is the same, but for the alerts coming up: `days` says
+how many days ahead the list looks, and `alerts` has the alerts the text lists, in
+the same order, each with `starts` set to when it next starts and `group` `null`:
+
+```
+$ subway alerts -l 2 -d up --upcoming --json
+{"schema":1,"station":null,"lines":["2"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":7,"alerts":[{"kind":"Reduced Service","urgent":false,"group":null,"routes":["2"],"header":"[2] runs approximately every 15 minutes","starts":"2026-11-15T07:45:00-05:00","when":"Nov 15, Sunday, 7:45 AM to 10:00 AM","description":"[2] operates on a modified schedule because trains are running on a single track at 3 Av-149 St.\nWhat's happening?\nTrack maintenance"}],"warnings":{"notes":[]}}
+```
+
+`lines` and `direction` are `null` for the alerts coming up across the whole system,
+as for the disruptions.
 
 ### `subway search --json`
 

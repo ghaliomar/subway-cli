@@ -83,12 +83,18 @@ Examples:
     ///
     /// With neither: the disruptions under way across the system now, such as delays
     /// and suspensions.
+    ///
+    /// With --upcoming: the alerts starting in the next 7 days instead, day by day, for
+    /// planning ahead. Across the whole system by default; a station or favorite, or -l
+    /// (with -d for one direction), narrows them in the same way.
     #[command(after_help = "\
 Examples:
   subway alerts                   Disruptions under way everywhere
   subway alerts -l L              Alerts for the L
   subway alerts 86 st lex         Alerts for 86 St on the Lexington Av line
   subway alerts home              Alerts for a favorite's lines and direction
+  subway alerts --upcoming        Alerts starting in the next 7 days, everywhere
+  subway alerts home --upcoming   The same for a favorite's lines and direction
   subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
 
@@ -305,6 +311,25 @@ pub struct AlertsArgs {
     /// Lines and direction to show alerts for.
     #[command(flatten)]
     pub filters: Filters,
+
+    /// List the alerts starting in the coming days instead
+    ///
+    /// Lists every alert with a period starting in the next 7 days (or --days) that
+    /// isn't under way yet, under the day it next starts, in New York time, in order of
+    /// that start. An alert that recurs is listed once, at its next start, with the
+    /// MTA's words for when it applies.
+    #[arg(long = "upcoming")]
+    pub upcoming: bool,
+
+    /// How many days ahead --upcoming looks (1 to 30)
+    #[arg(
+        long = "days",
+        value_name = "DAYS",
+        default_value_t = DEFAULT_DAYS,
+        value_parser = parse_days,
+        requires = "upcoming"
+    )]
+    pub days: u32,
 
     /// Print the alerts as JSON, for scripts
     ///
@@ -526,6 +551,22 @@ const MIN_INTERVAL: u64 = 10;
 /// The longest `--window`, in minutes. The MTA's feeds rarely predict further ahead
 /// than this.
 const MAX_WINDOW: u32 = 90;
+
+/// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
+/// plan the coming weekend whatever the day.
+const DEFAULT_DAYS: u32 = 7;
+
+/// The most days ahead `--days` can look. The MTA posts planned work about two weeks
+/// ahead, so a month covers everything it has published.
+const MAX_DAYS: u32 = 30;
+
+/// Parses a `--days` value: a whole number of days from 1 to [`MAX_DAYS`].
+fn parse_days(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(days) if (1..=MAX_DAYS).contains(&days) => Ok(days),
+        _ => Err(format!("use a whole number of days from 1 to {MAX_DAYS}")),
+    }
+}
 
 /// Parses an `--interval` value: a whole number of seconds, at least
 /// [`MIN_INTERVAL`].
@@ -853,6 +894,42 @@ mod tests {
         };
         assert_eq!(args.query().as_deref(), Some("86 st"));
         assert!(args.json);
+        assert!(!args.upcoming);
+    }
+
+    /// `alerts --upcoming` looks 7 days ahead unless `--days` says otherwise, from 1 to
+    /// 30; `--days` without `--upcoming` is a usage error, since it would do nothing.
+    #[test]
+    fn upcoming_arguments() {
+        let alerts = |args: &[&str]| match parse_args(args).unwrap().command {
+            Command::Alerts(args) => args,
+            _ => panic!("not alerts"),
+        };
+        let args = alerts(&["alerts", "--upcoming"]);
+        assert!(args.upcoming);
+        assert_eq!(args.days, 7);
+        let args = alerts(&["alerts", "home", "--days", "30", "--upcoming", "-l", "L"]);
+        assert!(args.upcoming);
+        assert_eq!(args.days, 30);
+        assert_eq!(args.query().as_deref(), Some("home"));
+        assert_eq!(alerts(&["alerts", "--upcoming", "--days=1"]).days, 1);
+        for days in ["0", "31", "-1", "1.5", "seven", ""] {
+            let days = format!("--days={days}");
+            let error = parse_args(&["alerts", "--upcoming", &days]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{days}"
+            );
+            assert!(error.to_string().contains("from 1 to 30"), "{days}");
+        }
+        let error = parse_args(&["alerts", "--days", "3"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.to_string().contains("--upcoming"));
+        assert!(parse_args(&["show", "x", "--upcoming"]).is_err());
     }
 
     /// CLI-15, CLI-16, CLI-17, CLI-18: the other commands' arguments.

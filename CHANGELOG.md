@@ -23,6 +23,16 @@ versions may change the command-line interface.
   whenever a field is removed, renamed or changes meaning. Errors are still text on
   stderr, with the same exit codes.
 
+- `subway alerts --upcoming` lists the alerts starting in the next 7 days that
+  aren't under way yet, such as planned weekend work, under the day each next
+  starts, in order of that start, each in full. It covers the whole system, or a
+  station or favorite, or the lines given with `-l` (with `-d` for one direction),
+  as `subway alerts` does. An alert that recurs is listed once, at its next start,
+  with the MTA's words for the rest. `--days N` looks from 1 to 30 days ahead
+  instead. With `--json`, the list has the same alerts, each with when it next
+  starts, and how many days ahead it looks, in a new `days` field, which is `null`
+  without `--upcoming`.
+
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
   52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next

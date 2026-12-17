@@ -15,6 +15,7 @@ exit: 0
   "lines": ["F"],
   "direction": null,
   "updated": "2026-11-14T11:23:55-05:00",
+  "days": null,
   "alerts": [
     {
       "kind": "Delays",

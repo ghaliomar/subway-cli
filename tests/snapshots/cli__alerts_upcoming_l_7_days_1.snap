@@ -1,0 +1,9 @@
+---
+source: tests/cli.rs
+description: subway alerts --upcoming -l 7 --days 1 at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 24 hours · 7
+No alerts starting in the next 24 hours.
+--- stderr ---
