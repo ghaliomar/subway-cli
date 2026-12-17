@@ -377,8 +377,9 @@ Examples:
     /// where the config file is.
     #[command(after_help = "\
 Examples:
-  subway fav list")]
-    List,
+  subway fav list
+  subway fav list --json")]
+    List(FavListArgs),
 }
 
 /// The arguments of `fav add`.
@@ -403,6 +404,17 @@ impl FavAddArgs {
     pub fn query(&self) -> String {
         self.station.join(" ")
     }
+}
+
+/// The arguments of `fav list`.
+#[derive(Debug, Clone, Args)]
+pub struct FavListArgs {
+    /// Print the favorites as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. The README
+    /// describes its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
 }
 
 /// The arguments of `fav rm`.
@@ -870,7 +882,9 @@ mod tests {
         let cli = parse_args(&["fav", "rm", "home"]).unwrap();
         assert!(matches!(cli.command, Command::Fav(FavCommand::Rm(args)) if args.name == "home"));
         let cli = parse_args(&["fav", "list"]).unwrap();
-        assert!(matches!(cli.command, Command::Fav(FavCommand::List)));
+        assert!(matches!(cli.command, Command::Fav(FavCommand::List(args)) if !args.json));
+        let cli = parse_args(&["fav", "list", "--json"]).unwrap();
+        assert!(matches!(cli.command, Command::Fav(FavCommand::List(args)) if args.json));
     }
 
     /// CLI-7: `completions` takes one of the shells `clap_complete` supports.

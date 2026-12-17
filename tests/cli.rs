@@ -434,8 +434,8 @@ fn malformed_config() {
 }
 
 /// CFG-3, OUT-5: `subway fav` still stops at a broken config file, exiting 1, rather
-/// than overwrite a file it couldn't read, or list favorites it can't see. The file
-/// is left as it was.
+/// than overwrite a file it couldn't read, or list favorites it can't see, as text or
+/// as JSON. The file is left as it was.
 #[test]
 fn fav_with_malformed_config() {
     let sandbox = Sandbox::new();
@@ -445,6 +445,7 @@ fn fav_with_malformed_config() {
         &["fav", "add", "work", "union", "sq"][..],
         &["fav", "rm", "home"],
         &["fav", "list"],
+        &["fav", "list", "--json"],
     ] {
         sandbox
             .run(args)
@@ -964,6 +965,73 @@ fn fav_list_fits_the_width() {
         }, {
             insta::assert_snapshot!(format!("fav_list_{width}"), table);
         });
+    }
+}
+
+/// Favorites for `fav list --json`: saved by `subway`, with a name, lines (the F
+/// express among them) and a direction, and written by hand, with a station given
+/// by name, a stop ID in lowercase without a name, and lines that don't exist.
+const LISTED_FAVORITES: &str = r#"
+[favorites.home]
+station = "L08"
+name = "Bedford Av"
+direction = "N"
+
+[favorites.work]
+station = "R20"
+name = "14 St-Union Sq"
+lines = ["4", "5", "6"]
+
+[favorites.jay]
+station = "R29"
+name = "Jay St-MetroTech"
+lines = ["FX"]
+direction = "S"
+
+[favorites.Gym]
+station = "bedford av"
+lines = ["L", "ZZ"]
+direction = "uptown"
+
+[favorites.odd]
+station = "l03"
+lines = ["QQ"]
+"#;
+
+/// CLI-18, CFG-2: `fav list --json` prints the favorites as one JSON object, sorted by
+/// name, with each one's station, lines and direction, and the config file's path,
+/// with or without favorites. A station given by name has no stop ID. A favorite's
+/// lines that don't exist are listed apart from those it shows, and the notes about
+/// them are in the JSON as well as on stderr.
+#[test]
+fn fav_list_json_snapshots() {
+    let sandbox = Sandbox::new();
+    assert_json_snapshot(&sandbox, "fav_list_empty_json", "fav list --json");
+    sandbox.write_config(LISTED_FAVORITES);
+    assert_json_snapshot(&sandbox, "fav_list_json", "fav list --json");
+}
+
+/// CFG-3, OUT-5: with `--json`, `fav list`'s errors are what they are without it: a
+/// config file that isn't TOML, or that can't be read, here because it's a directory,
+/// is the same message on stderr and exit code, and nothing on stdout.
+#[test]
+fn fav_list_json_errors() {
+    let malformed = Sandbox::new();
+    malformed.write_config(MALFORMED);
+    let unreadable = Sandbox::new();
+    std::fs::create_dir_all(unreadable.config_path()).unwrap();
+    for sandbox in [malformed, unreadable] {
+        let text = sandbox
+            .run(&["fav", "list"])
+            .code(1)
+            .stderr(predicate::str::is_empty().not())
+            .get_output()
+            .clone();
+        sandbox
+            .run(&["fav", "list", "--json"])
+            .code(1)
+            .stdout("")
+            .stderr(String::from_utf8(text.stderr).unwrap());
     }
 }
 

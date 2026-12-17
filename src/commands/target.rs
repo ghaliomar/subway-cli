@@ -93,7 +93,7 @@ fn target_among(
     if let Some(favorite) = favorites.get(&key)
         && result.is_ok()
         && filters.lines().is_empty()
-        && let Some(warning) = unknown_lines_note(&key, favorite, false)
+        && let Some(warning) = unknown_lines_note(&key, favorite, PathShown::Elsewhere)
     {
         // Nothing more can be done if stderr is broken, and the board can still be
         // shown.
@@ -110,18 +110,28 @@ fn target_among(
     result
 }
 
+/// Where the config file's path is, for a note that asks to fix the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathShown {
+    /// Nowhere in the output: `subway fav list` shows it.
+    Elsewhere,
+    /// Above the note, as `subway fav list` prints it.
+    Above,
+    /// In the JSON's `config_file`, as `subway fav list --json` prints it.
+    InJson,
+}
+
 /// The [note] that the favorite `name` names lines that aren't subway lines, if it
 /// does (CFG-2), what's shown instead (its other lines, [`Favorite::known_lines`], or
-/// every line if it has none) and how to fix it. `subway fav list` prints the config
-/// file's path above its notes, so `listed` says it's there rather than where to find
-/// it.
+/// every line if it has none) and how to fix it, in the config file whose path is
+/// where `path` says.
 ///
 /// ```text
 /// Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix the
 /// favorite in the config file (subway fav list shows where), or save it again with
 /// subway fav add.
 /// ```
-pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, listed: bool) -> Option<Text> {
+pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShown) -> Option<Text> {
     let unknown = favorite.unknown_lines();
     let (last, rest) = unknown.split_last()?;
     let names = if rest.is_empty() {
@@ -144,12 +154,18 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, listed: bool) 
         "Favorite \"{name}\" names {names}, {what}{instead}. Fix the favorite in the \
          config file"
     ));
-    if listed {
-        text.push(" above", plain);
-    } else {
-        text.push(" (", plain)
-            .push("subway fav list", bold)
-            .push(" shows where)", plain);
+    match path {
+        PathShown::Elsewhere => {
+            text.push(" (", plain)
+                .push("subway fav list", bold)
+                .push(" shows where)", plain);
+        }
+        PathShown::Above => {
+            text.push(" above", plain);
+        }
+        PathShown::InJson => {
+            text.push(" (its path is in the JSON's config_file)", plain);
+        }
     }
     text.push(", or save it again with ", plain)
         .push("subway fav add", bold)
@@ -245,7 +261,8 @@ mod tests {
     use crate::render::ColorMode;
 
     /// CFG-2: the note about a favorite's unknown lines names them all, says what's
-    /// shown instead, and how to fix it; there's none without unknown lines.
+    /// shown instead, and how to fix it, pointing to the config file's path wherever
+    /// the output has it; there's none without unknown lines.
     #[test]
     fn unknown_lines_notes() {
         let with = |lines: &[&str]| Favorite {
@@ -254,8 +271,8 @@ mod tests {
             lines: lines.iter().map(|&line| line.to_owned()).collect(),
             direction: None,
         };
-        let note = |lines: &[&str], listed| {
-            unknown_lines_note("home", &with(lines), listed).map(|text| text.plain())
+        let note = |lines: &[&str], path| {
+            unknown_lines_note("home", &with(lines), path).map(|text| text.plain())
         };
         let fix = "Fix the favorite in the config file (subway fav list shows where), or \
                    save it again with subway fav add.";
@@ -283,24 +300,32 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                note(lines, false).as_deref(),
+                note(lines, PathShown::Elsewhere).as_deref(),
                 Some(format!("Note: Favorite \"home\" {says} {fix}").as_str()),
                 "{lines:?}"
             );
         }
         assert_eq!(
-            note(&["ZZ"], true).as_deref(),
+            note(&["ZZ"], PathShown::Above).as_deref(),
             Some(
                 "Note: Favorite \"home\" names ZZ, which isn't a subway line, so the favorite \
                  shows every line. Fix the favorite in the config file above, or save it \
                  again with subway fav add."
             )
         );
-        assert_eq!(note(&["F", "FX"], false), None);
-        assert_eq!(note(&[], false), None);
+        assert_eq!(
+            note(&["ZZ"], PathShown::InJson).as_deref(),
+            Some(
+                "Note: Favorite \"home\" names ZZ, which isn't a subway line, so the favorite \
+                 shows every line. Fix the favorite in the config file (its path is in the \
+                 JSON's config_file), or save it again with subway fav add."
+            )
+        );
+        assert_eq!(note(&["F", "FX"], PathShown::Elsewhere), None);
+        assert_eq!(note(&[], PathShown::Elsewhere), None);
 
         // The commands are bold, as in other hints; the rest isn't.
-        let text = unknown_lines_note("home", &with(&["ZZ"]), false).unwrap();
+        let text = unknown_lines_note("home", &with(&["ZZ"]), PathShown::Elsewhere).unwrap();
         let bold: Vec<&str> = text
             .spans()
             .iter()

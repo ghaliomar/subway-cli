@@ -224,6 +224,7 @@ subway fav add commute bedford av -d up    # ...and/or one direction
 subway home                                # -l and -d on the command line override what's saved
 subway commute -d both                     # e.g. both directions just this once
 subway fav list
+subway fav list --json                     # the same, as JSON for scripts
 subway fav rm work
 ```
 
@@ -275,9 +276,10 @@ With `--json`, watch mode prints a line of JSON for each refresh instead; see
 
 ## JSON output
 
-`--json` makes `subway show` (`subway <station>`), `subway alerts` and `subway search`
-print JSON instead of a board, a list or a table, for scripts, status bars and
-launchers, which can't rely on text whose layout changes with the terminal's width:
+`--json` makes `subway show` (`subway <station>`), `subway alerts`, `subway search` and
+`subway fav list` print JSON instead of a board, a list or a table, for scripts,
+status bars and launchers, which can't rely on text whose layout changes with the
+terminal's width:
 
 - The output is one JSON object on one line, without colors, the same whatever the
   terminal's width.
@@ -412,6 +414,35 @@ $ subway search 86 st lex --json
 |---|---|
 | `schema` | `1` |
 | `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
+
+### `subway fav list --json`
+
+```
+$ subway fav list --json
+{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"lines":[],"unknown_lines":[],"direction":"N"},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20"},"lines":["4","5","6"],"unknown_lines":[],"direction":null}],"warnings":{"notes":[]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `config_file` | Where the config file is, as `subway fav list` shows it under the table, even before the file exists. In a path that isn't valid Unicode, what isn't is replaced by `�`. |
+| `favorites` | The favorites, sorted by name; empty when there are none yet |
+| `favorites[].name` | Its name, in lowercase, as in `subway home` |
+| `favorites[].station` | The station as the config file saves it. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
+| `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
+| `favorites[].station.stop_id` | The stop ID the favorite is saved with, such as `"L08"`, which names the station in any command. `null` when the file gives the station by name, which is only looked up when the favorite is used. |
+| `favorites[].lines` | The lines it shows, as `-l` takes them, such as `["4", "5", "6"]`, or `["FX"]` for the F express. Empty for every line: when it's saved without lines, or none of those saved exists. |
+| `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
+| `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite that names lines that don't exist |
+
+If the config file isn't valid TOML or can't be read, `subway fav list` says so on
+stderr and exits 1, with `--json` too.
+
+Favorites' names, stations and lines come as written in the config file. Like all
+strings in the JSON, they have their control characters escaped, but they aren't
+cleaned as the MTA's text is, so a script that prints the decoded values as they are
+prints whatever the file holds.
 
 ## Colors and width
 

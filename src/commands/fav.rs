@@ -3,14 +3,15 @@
 //! A favorite is a short name for a station, optionally with some lines and one
 //! direction; see [`config`] for the file they're kept in.
 
-use super::output::note;
+use super::output::{note, note_message};
 use super::table::{Fit, Table, badges};
-use super::target::{resolve_station, unknown_lines_note};
+use super::target::{PathShown, resolve_station, unknown_lines_note};
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
-use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
+use crate::cli::{FavAddArgs, FavCommand, FavListArgs, FavRmArgs};
 use crate::config::{self, Favorite};
 use crate::direction::Direction;
+use crate::json;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex};
 
@@ -23,7 +24,7 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
     match command {
         FavCommand::Add(args) => add(args, output),
         FavCommand::Rm(args) => remove(args, output),
-        FavCommand::List => list(output),
+        FavCommand::List(args) => list(args, output),
     }
 }
 
@@ -32,13 +33,29 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// add one. A favorite naming lines that don't exist gets a warning on stderr
 /// (CFG-2).
 ///
+/// With `--json`, the favorites and the path are printed as
+/// [JSON](json::FavoriteList) instead, with the warnings, which still go to stderr
+/// first. The JSON doesn't put the path above them, so they say it's in the JSON.
+///
 /// # Errors
 ///
-/// [`CliError::Config`] if the config file can't be found or read, and
-/// [`CliError::Output`].
-pub fn list(output: &mut Output) -> Result<(), CliError> {
+/// [`CliError::Config`] if the config file can't be found or read, with `--json`
+/// too, and [`CliError::Output`].
+pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let favorites = config::load_favorites(&path)?;
+    if args.json {
+        let mut notes = Vec::new();
+        for (name, favorite) in &favorites {
+            if let Some(warning) = unknown_lines_note(name, favorite, PathShown::InJson) {
+                output.stderr.wrapped(&warning)?;
+                notes.push(note_message(&warning));
+            }
+        }
+        let list = json::FavoriteList::new(&path, &favorites, &notes);
+        json::write_line(&mut output.stdout, &list)?;
+        return Ok(());
+    }
     if favorites.is_empty() {
         let mut hint = Text::from("No favorites yet. Add one with ");
         hint.push("subway fav add home bedford av", Style::new().bold())
@@ -87,7 +104,7 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
     output.stdout.line(&path)?;
     for (name, favorite) in &favorites {
-        if let Some(warning) = unknown_lines_note(name, favorite, true) {
+        if let Some(warning) = unknown_lines_note(name, favorite, PathShown::Above) {
             output.stderr.wrapped(&warning)?;
         }
     }

@@ -33,17 +33,19 @@
 //! clear it or reorder its text.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::ser::Formatter;
 
 use crate::alerts::{self, is_bidi_control};
 use crate::arrivals;
+use crate::config::{self, Favorites};
 use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::headsigns;
 use crate::render;
-use crate::stations::{Complex, Match};
+use crate::stations::{Complex, Match, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
 
 /// The version of the JSON format, the `schema` field of every object.
@@ -419,6 +421,101 @@ impl<'a> AlertList<'a> {
                 })
                 .collect(),
             warnings: Notes { notes },
+        }
+    }
+}
+
+/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, and
+/// where the config file is.
+#[derive(Debug, Serialize)]
+pub struct FavoriteList<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// The config file's path, whether or not the file exists yet. A path that isn't
+    /// valid Unicode has `�` for what isn't.
+    config_file: String,
+    /// The favorites, sorted by name.
+    favorites: Vec<Favorite<'a>>,
+    /// What's wrong, or may be.
+    warnings: Notes<'a>,
+}
+
+impl<'a> FavoriteList<'a> {
+    /// The JSON for the `favorites` in the config file at `path`, with the `notes`
+    /// written to stderr.
+    #[must_use]
+    pub fn new(path: &Path, favorites: &'a Favorites, notes: &'a [String]) -> Self {
+        FavoriteList {
+            schema: SCHEMA,
+            config_file: path.display().to_string(),
+            favorites: favorites
+                .iter()
+                .map(|(name, favorite)| Favorite::new(name, favorite))
+                .collect(),
+            warnings: Notes { notes },
+        }
+    }
+}
+
+/// A favorite (CFG-2): a station, with the lines and direction to show there.
+#[derive(Debug, Serialize)]
+struct Favorite<'a> {
+    /// Its name, in lowercase, as `subway <name>` uses it.
+    name: &'a str,
+    /// Its station.
+    station: FavoriteStation<'a>,
+    /// The lines it shows, those of its saved lines that are subway lines
+    /// ([`known_lines`](config::Favorite::known_lines)), as `-l` takes them; empty for
+    /// every line.
+    lines: Vec<String>,
+    /// Its saved lines that aren't subway lines and are left out
+    /// ([`unknown_lines`](config::Favorite::unknown_lines)), which a note warns about.
+    unknown_lines: Vec<String>,
+    /// The one direction it shows, `N` or `S`, or `None` for both.
+    direction: Option<&'static str>,
+}
+
+impl<'a> Favorite<'a> {
+    /// The JSON for `favorite`, saved as `name`.
+    fn new(name: &'a str, favorite: &'a config::Favorite) -> Self {
+        Favorite {
+            name,
+            station: FavoriteStation::new(favorite),
+            lines: favorite.known_lines(),
+            unknown_lines: favorite.unknown_lines(),
+            direction: favorite.direction.map(Direction::letter),
+        }
+    }
+}
+
+/// A favorite's station, as the config file saves it. The list doesn't look the
+/// station up by name, as `subway fav list` doesn't, so a name that's ambiguous or no
+/// longer matches can't get in its way.
+#[derive(Debug, Serialize)]
+struct FavoriteStation<'a> {
+    /// The station's name: the one saved with the favorite, or if there's none, the
+    /// name of the station its stop ID names, or if it has no stop ID `subway` knows,
+    /// the station as the file gives it, which a hand-edited file may give by name.
+    name: &'a str,
+    /// The stop ID the favorite is saved with, in capitals, if `subway` knows it;
+    /// otherwise `None`, as for a station given by name.
+    stop_id: Option<String>,
+}
+
+impl<'a> FavoriteStation<'a> {
+    /// The station of `favorite`.
+    fn new(favorite: &'a config::Favorite) -> Self {
+        let known = complex_for_stop(&favorite.station);
+        let name = if !favorite.name.is_empty() {
+            &favorite.name
+        } else if let Some(station) = known {
+            &station.name
+        } else {
+            &favorite.station
+        };
+        FavoriteStation {
+            name,
+            stop_id: known.map(|_| favorite.station.to_uppercase()),
         }
     }
 }
@@ -802,6 +899,50 @@ mod tests {
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
             )
+        );
+    }
+
+    /// CLI-18, CFG-2: a favorite list has the config file's path and each favorite by
+    /// name, with its station's name and stop ID, the lines it shows apart from those
+    /// that don't exist, and its direction. Text from the file, which anyone could have
+    /// edited, is escaped like the feeds'.
+    #[test]
+    fn favorite_list() {
+        let favorites = Favorites::from([
+            (
+                "home".to_owned(),
+                config::Favorite {
+                    station: "l08".to_owned(),
+                    name: String::new(),
+                    lines: vec!["L".to_owned(), "ZZ".to_owned()],
+                    direction: Some(crate::direction::Direction::North),
+                },
+            ),
+            (
+                "x\u{1b}]0;x\u{7}".to_owned(),
+                config::Favorite {
+                    station: "bedford\u{9b}2J".to_owned(),
+                    ..config::Favorite::default()
+                },
+            ),
+        ]);
+        let notes = ["Favorite \"home\" names ZZ.".to_owned()];
+        let list = FavoriteList::new(Path::new("config.toml"), &favorites, &notes);
+        assert_eq!(
+            line(&list),
+            concat!(
+                r#"{"schema":1,"config_file":"config.toml","favorites":["#,
+                r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"},"#,
+                r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null},"#,
+                r#""lines":[],"unknown_lines":[],"direction":null}],"#,
+                r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
+            )
+        );
+        let empty = Favorites::new();
+        assert_eq!(
+            line(&FavoriteList::new(Path::new("c.toml"), &empty, &[])),
+            r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
         );
     }
 
