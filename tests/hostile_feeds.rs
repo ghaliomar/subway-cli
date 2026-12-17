@@ -253,6 +253,7 @@ fn colored_output_has_no_control_characters() {
         lines: &[],
         direction: None,
         window_minutes: 30,
+        later: &[],
         stale_minutes: None,
         retrying_every: None,
         failures: &[],

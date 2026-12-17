@@ -7,6 +7,13 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Added
+
+- When no train is due within the window, the board says when the next one is, if
+  the feeds have one in the next three hours: `No trains in the next 30 min · next in
+  52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next
+  train they let through, such as the next F express with `-l FX`.
+
 ### Changed
 
 - `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage

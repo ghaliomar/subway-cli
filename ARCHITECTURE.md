@@ -110,8 +110,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
 4. **The core.** `arrivals::upcoming` finds each train's next stop at the station's
-   platforms and its time; `headsigns` says where it's going. `alerts::relevant` sorts
-   the alerts into those at the station, along its lines and elsewhere on them.
+   platforms and its time; `headsigns` says where it's going. When a direction has
+   none in the window, `arrivals::first_after` finds the next one, for "next in 52
+   min". `alerts::relevant` sorts the alerts into those at the station, along its lines
+   and elsewhere on them.
 5. **Layout.** `render::Board` turns all of that, plus the current time and the
    terminal's width, into lines of styled text. Nothing in `render` knows whether it's
    writing to a terminal.

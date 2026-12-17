@@ -317,6 +317,35 @@ pub fn upcoming<'a>(
     arrivals
 }
 
+/// How far ahead [`first_after`] looks. Predictions further out are rare, mostly
+/// scheduled trips the MTA may still drop, and from an untrusted feed they could be
+/// anything, so the board doesn't name them.
+pub const NEXT_HORIZON: SignedDuration = SignedDuration::from_hours(3);
+
+/// The first train in each direction due after `window` from `now`, but no more than
+/// [`NEXT_HORIZON`] from now, among those [`upcoming`] gives: what the board names
+/// when no train is due sooner, "next in 52 min" (BRD-5). North before south; empty if
+/// the feeds have none.
+#[must_use]
+pub fn first_after<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedMessage>,
+    platforms: &[&str],
+    now: Timestamp,
+    window: SignedDuration,
+    filter: &Filter,
+) -> Vec<Arrival> {
+    let mut later: Vec<Arrival> = Vec::new();
+    for arrival in upcoming(feeds, platforms, now, NEXT_HORIZON, filter) {
+        if arrival.time.duration_since(now) > window
+            && !later.iter().any(|a| a.direction == arrival.direction)
+        {
+            later.push(arrival);
+        }
+    }
+    later.sort_by_key(|a| a.direction != Direction::North);
+    later
+}
+
 /// Where and when a trip first stops at one of `platforms`, if it does and boarding is
 /// possible there (ARR-4).
 ///
@@ -601,6 +630,81 @@ mod tests {
             direction: None,
         };
         assert_eq!(upcoming([&gs], &["902"], at(0), WINDOW, &filter).len(), 1);
+    }
+
+    /// ARR-4, BRD-5: past the window, the first train each way, north first, with the
+    /// filter applied; none when the feeds have nothing later.
+    #[test]
+    fn first_trains_after_the_window() {
+        let trips = feed(vec![
+            trip("a_6..S", "6", vec![stop("635S", 600), stop("640S", 4000)]),
+            trip("b_6..S", "6", vec![stop("635S", 2400), stop("640S", 4000)]),
+            trip("c_6..S", "6", vec![stop("635S", 3000), stop("640S", 4000)]),
+            trip("d_4..N", "4", vec![stop("635N", 2000), stop("640N", 4000)]),
+            trip("e_6..N", "6", vec![stop("635N", 2700), stop("640N", 4000)]),
+        ]);
+        let later = |lines: &[&str]| -> Vec<(String, Direction, i64)> {
+            let filter = Filter {
+                lines: lines.iter().map(|&line| line.to_owned()).collect(),
+                direction: None,
+            };
+            first_after([&trips], &["635"], at(0), WINDOW, &filter)
+                .into_iter()
+                .map(|a| (a.route, a.direction, a.time.duration_since(at(0)).as_secs()))
+                .collect()
+        };
+        assert_eq!(
+            later(&[]),
+            [
+                ("4".to_owned(), Direction::North, 2000),
+                ("6".to_owned(), Direction::South, 2400),
+            ]
+        );
+        assert_eq!(
+            later(&["6"]),
+            [
+                ("6".to_owned(), Direction::North, 2700),
+                ("6".to_owned(), Direction::South, 2400),
+            ]
+        );
+        assert_eq!(later(&["L"]), []);
+
+        // A train due just as the window ends is in it, not after it.
+        let edge = feed(vec![
+            trip("a_6..S", "6", vec![stop("635S", 1800), stop("640S", 4000)]),
+            trip("b_6..S", "6", vec![stop("635S", 1801), stop("640S", 4000)]),
+        ]);
+        let after = first_after([&edge], &["635"], at(0), WINDOW, &Filter::default());
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(after[0].time, at(1801));
+    }
+
+    /// ARR-4, BRD-5: the next train is looked for only up to `NEXT_HORIZON` ahead: a
+    /// prediction further out is left out, however a feed gives it.
+    #[test]
+    fn first_after_stops_at_the_horizon() {
+        let horizon = NEXT_HORIZON.as_secs();
+        let trips = feed(vec![
+            trip(
+                "a_6..S",
+                "6",
+                vec![stop("635S", horizon), stop("640S", horizon + 60)],
+            ),
+            trip(
+                "b_6..N",
+                "6",
+                vec![stop("635N", horizon + 1), stop("629N", horizon + 60)],
+            ),
+            trip(
+                "c_6..N",
+                "6",
+                vec![stop("635N", 9 * 86_400), stop("629N", 9 * 86_400 + 60)],
+            ),
+        ]);
+        let later = first_after([&trips], &["635"], at(0), WINDOW, &Filter::default());
+        assert_eq!(later.len(), 1, "{later:?}");
+        assert_eq!(later[0].direction, Direction::South);
+        assert_eq!(NEXT_HORIZON, SignedDuration::from_hours(3));
     }
 
     /// ARR-4, CLI-5: an express line, "6X", matches only the 6 express, and "6" next

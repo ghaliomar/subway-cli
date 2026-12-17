@@ -130,6 +130,11 @@ aren't shown. A terminal 120 or more columns wide shows the two directions side 
 A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
 express in Brooklyn. `-l 6` shows every 6, express or not; `-l 6X` only the express.
 
+When no train is due in the window, the board says when the next one is, if the MTA's
+data has one in the next three hours: `No trains in the next 30 min · next in 52 min`,
+or past an hour, `· next at 5:22 PM`. It's the next train `-l` and `-d` let through, so
+with `-l FX`, the next F express.
+
 The `updated` clock, like every time `subway` shows, is New York time, whatever your
 computer's time zone. If the MTA's data is more than two minutes old, or some of its
 feeds couldn't be loaded, the board says so in yellow under the trains, and shows

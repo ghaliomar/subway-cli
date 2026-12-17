@@ -283,6 +283,52 @@ fn express_line_alerts_are_the_routes() {
     }
 }
 
+/// BRD-5: with no F express in the window, each direction says when the next F
+/// express is due, not the next F: with a one-minute window, an F local is due
+/// sooner each way.
+#[test]
+fn next_express_after_the_window() {
+    let board = |args: &[&str]| {
+        let mut args = [&["jay st", "--window", "1", "--no-alerts"][..], args].concat();
+        args.retain(|arg| !arg.is_empty());
+        let (stdout, stderr) = run(&args, 80);
+        assert_eq!(stderr, "");
+        stdout
+            .lines()
+            .skip(1)
+            .map(str::trim_end)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        board(&[]),
+        [
+            "↑ Manhattan",
+            "  No trains in the next 1 min · next in 4 min",
+            "",
+            "↓ Bay Ridge - 95 St · Euclid - Lefferts - Rockaways - Coney Island",
+            "  No trains in the next 1 min · next in 2 min",
+        ]
+    );
+    assert_eq!(
+        board(&["-l", "FX"]),
+        [
+            "↑ Manhattan",
+            "  No trains in the next 1 min · next in 13 min",
+            "",
+            "↓ Euclid - Lefferts - Rockaways - Coney Island",
+            "  No trains in the next 1 min · next in 5 min",
+        ]
+    );
+    assert_eq!(
+        board(&["-l", "FX", "-d", "s"]),
+        [
+            "↓ Euclid - Lefferts - Rockaways - Coney Island",
+            "  No trains in the next 1 min · next in 5 min",
+        ]
+    );
+}
+
 /// `text` with each run of whitespace as one space, so wrapped text can be matched.
 fn unwrapped(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

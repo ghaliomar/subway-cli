@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 use jiff::{SignedDuration, Timestamp};
 use subway::alerts::{Alert, board_routes, disruptions, parse, relevant};
-use subway::arrivals::{Arrival, Filter, stale_minutes, upcoming};
+use subway::arrivals::{Arrival, Filter, first_after, stale_minutes, upcoming};
 use subway::direction::Direction;
 use subway::feeds;
 use subway::gtfs_rt::FeedMessage;
@@ -139,8 +139,9 @@ impl Scenario {
         hint.join(" ")
     }
 
-    /// The arrivals from `feeds` at `now`.
-    fn arrivals(&self, feeds: &[FeedMessage], now: Timestamp) -> Vec<Arrival> {
+    /// The arrivals from `feeds` at `now`, and the first train each way after the
+    /// window, as `subway show` finds them.
+    fn arrivals(&self, feeds: &[FeedMessage], now: Timestamp) -> (Vec<Arrival>, Vec<Arrival>) {
         let station = self.station();
         let platforms: Vec<&str> = station.stop_ids().collect();
         let filter = Filter {
@@ -148,7 +149,10 @@ impl Scenario {
             direction: self.parsed_direction(),
         };
         let window = SignedDuration::from_mins(WINDOW.into());
-        upcoming(feeds, &platforms, now, window, &filter)
+        (
+            upcoming(feeds, &platforms, now, window, &filter),
+            first_after(feeds, &platforms, now, window, &filter),
+        )
     }
 
     /// The board at each of `widths`, from all the fixture feeds and alerts at the
@@ -156,7 +160,7 @@ impl Scenario {
     fn draw_at(&self, widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         let feeds = feeds(&[]);
         let now = snapshot_now();
-        let arrivals = self.arrivals(&feeds, now);
+        let (arrivals, later) = self.arrivals(&feeds, now);
         let station = self.station();
         let routes = board_routes(&self.lines, &station.routes, &arrivals);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
@@ -175,6 +179,7 @@ impl Scenario {
             lines: &self.lines,
             direction: self.parsed_direction(),
             window_minutes: WINDOW,
+            later: &later,
             stale_minutes: stale_minutes(&feeds, now),
             retrying_every: None,
             failures: &[],
@@ -259,7 +264,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
     let feeds = feeds(&["gtfs-nqrw.pb"]);
     let now = snapshot_now() + SignedDuration::from_secs(5 * 60 + 20);
     let scenario = Scenario::new("635", "union sq");
-    let arrivals = scenario.arrivals(&feeds, now);
+    let (arrivals, later) = scenario.arrivals(&feeds, now);
     let failures = [
         "N Q R W (timed out)".to_owned(),
         "service alerts (no connection)".to_owned(),
@@ -273,6 +278,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         lines: &[],
         direction: None,
         window_minutes: WINDOW,
+        later: &later,
         stale_minutes: stale,
         retrying_every: None,
         failures: &failures,
