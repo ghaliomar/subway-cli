@@ -285,26 +285,27 @@ included, is ignored. If more fields are needed, add them the same way.
 
 Search forgives typos with the *Indel* similarity ratio: `100 × (1 − distance /
 (len(a) + len(b)))`, where the distance counts single-character insertions and
-deletions (no substitutions, unlike Levenshtein). It's the formula of the Python
-library rapidfuzz's `fuzz.ratio`, which the earlier Python version of this tool used.
+deletions (no substitutions, unlike Levenshtein). It's the formula of the rapidfuzz
+library's `fuzz.ratio`.
 
 The `rapidfuzz` Rust crate has the right formula, but its latest release dates from
 2023, and in that release its batch comparator returns a different ratio than its
 single-pair one. Station words are short, so a plain longest-common-subsequence table
 is fast enough: `fuzzy::ratio` is about twenty lines with no dependency.
 
-Search scores match the Python version's bit for bit, because results within one
-point of the best count as ties, so a last-bit difference could change which station
-a query finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are
-summed with Neumaier's compensated summation, as Python's `sum()` does since 3.12.
-`tests/stations_golden.rs` checks about 1,200 queries.
+Search scores are pinned down to the last bit, because results within one point of
+the best count as ties, so a last-bit difference could change which station a query
+finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are summed
+with Neumaier's compensated summation (`stations::neumaier_sum`); changing either may
+change what a borderline query finds. `tests/stations_golden.rs` checks about 1,200
+queries, comparing scores bit for bit.
 
 ### The config file on macOS
 
 On macOS and Linux the config file is `$XDG_CONFIG_HOME/subway/config.toml`, or
 `~/.config/subway/config.toml`. On macOS that's deliberate: the `dirs` crate and many
-tools use `~/Library/Application Support`, but the earlier Python version used
-`~/.config`, and its users' files must keep working. On Windows the file is
+tools use `~/Library/Application Support`, but `subway` has used `~/.config` since
+0.1.0, and its users' files must keep working. On Windows the file is
 `%APPDATA%\subway\config.toml`.
 
 The path rules are pure functions of the environment's values, compiled and tested on
@@ -319,8 +320,13 @@ stops at that error (or at a file it can't read), since it would otherwise overw
 the file.
 Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
 without favorites (`commands::target::find_target`), so a broken file never keeps
-anyone from a board. Writing produces the same layout the Python version wrote, byte
-for byte.
+anyone from a board. Writing always gives the same text for the same favorites
+(`config::favorites_to_toml`): tables sorted by name, fields in a fixed order, and
+strings with JSON's escapes, which keep them ASCII (only the header comment isn't),
+except that characters beyond U+FFFF get TOML's 8-digit escape.
+`tests/fixtures/config/` holds files `subway` must keep reading, and writing, exactly
+as they are, but for `emoji.toml`: its JSON surrogate-pair escapes aren't valid TOML,
+so it must be reported as malformed.
 
 ### Colors: the 256-color fallback and the badge table
 
@@ -330,8 +336,9 @@ gets them as they are. Anything else gets the 256-color palette, because some
 terminals, older versions of macOS Terminal.app among them, show 24-bit colors
 wrongly.
 
-- **Text colors** map to the palette exactly as the Python library Rich did, which
-  the earlier version used, so the output looks the same.
+- **Text colors** map to the nearest palette color as the Rich library chooses it,
+  step for step (`render::color`): greys to black, white or the grey ramp, other colors
+  to the 6×6×6 color cube.
 - **Badge backgrounds** use a fixed table instead (`render::badge`). Rich's mapping
   turns the 1 2 3's red and the B D F M's orange into the same palette color, so those
   badges couldn't be told apart. The table holds, for each distinct official line
