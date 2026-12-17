@@ -146,6 +146,20 @@ impl Favorite {
 /// the order they're listed and written in.
 pub type Favorites = BTreeMap<String, Favorite>;
 
+/// What the config file holds ([`load_config`]), and what [`save_config`] writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    /// The favorites.
+    pub favorites: Favorites,
+}
+
+impl From<Favorites> for Config {
+    /// A config file holding only `favorites`.
+    fn from(favorites: Favorites) -> Self {
+        Config { favorites }
+    }
+}
+
 /// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
 pub const RESERVED_NAMES: [&str; 6] = ["show", "alerts", "search", "fav", "help", "completions"];
 
@@ -162,7 +176,7 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name.to_lowercase().as_str())
 }
 
-/// Reads the favorites in the config file at `path` (CFG-2, CFG-3).
+/// Reads the config file at `path` (CFG-2, CFG-3).
 ///
 /// A missing file means no favorites yet.
 ///
@@ -170,11 +184,11 @@ pub fn is_reserved(name: &str) -> bool {
 ///
 /// [`ConfigError::Read`] if the file can't be read, and [`ConfigError::Malformed`] if
 /// it isn't valid TOML.
-pub fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
+pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Favorites::new());
+            return Ok(Config::default());
         }
         Err(source) => {
             return Err(ConfigError::Read {
@@ -192,11 +206,12 @@ pub fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
             message: "invalid UTF-8".to_owned(),
         }
     })?;
-    parse_favorites(&text).map_err(|error| ConfigError::Malformed {
+    let favorites = parse_favorites(&text).map_err(|error| ConfigError::Malformed {
         path: path.to_owned(),
         position: error.span().map(|span| line_and_column(&text, span.start)),
         message: error.message().to_owned(),
-    })
+    })?;
+    Ok(Config { favorites })
 }
 
 /// Reads favorites from the text of a config file. See the [module docs](self) for
@@ -250,7 +265,7 @@ pub struct ConfigLock {
 /// process that holds it, so that changes made by reading the favorites and writing
 /// them back can't overlap (CFG-5). Without it, two `subway fav add` run at the same
 /// time could each read the file before the other wrote it, and one favorite would be
-/// lost. Hold the lock from reading the favorites until they're saved.
+/// lost. Hold the lock from reading the file until it's saved.
 ///
 /// The lock is taken on a file of its own next to the config file, `config.toml.lock`,
 /// since the config file itself is replaced on every save. The lock file is created if
@@ -289,11 +304,11 @@ pub fn lock(path: &Path) -> Result<ConfigLock, ConfigError> {
 /// The comment at the top of a written config file (CFG-5).
 const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add/rm`.";
 
-/// Writes `favorites` to the config file at `path`, creating its directory if needed
+/// Writes `config` to the config file at `path`, creating its directory if needed
 /// (CFG-5).
 ///
-/// The whole file is rewritten from the favorites alone ([`favorites_to_toml`]), so
-/// comments added by hand are lost. The new file is written next to the old one and
+/// The whole file is rewritten from `config` alone ([`config_to_toml`]), so comments
+/// added by hand are lost. The new file is written next to the old one and
 /// replaces it only once it's complete, so a write that fails partway, on a full disk
 /// say, leaves the old file as it was rather than a truncated one that every command
 /// would then fail to read. A config file that's a symbolic link, as in many dotfile
@@ -304,8 +319,8 @@ const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add
 ///
 /// [`ConfigError::Write`] if the directory or the file can't be written, including
 /// when the file is read-only.
-pub fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
-    let text = favorites_to_toml(favorites);
+pub fn save_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    let text = config_to_toml(config);
     write_atomically(path, |file| file.write_all(text.as_bytes())).map_err(|source| {
         ConfigError::Write {
             path: path.to_owned(),
@@ -420,7 +435,7 @@ fn sync_parent(path: &Path) {
     let _ = path;
 }
 
-/// The text of a config file holding `favorites` (CFG-5).
+/// The text of the config file for `config` (CFG-5).
 ///
 /// The layout is fixed, so the same favorites always give the same text: a header
 /// comment and a blank line, then a table per favorite, sorted by name, with fields in
@@ -428,20 +443,20 @@ fn sync_parent(path: &Path) {
 /// after each.
 ///
 /// ```
-/// use subway::config::{favorites_to_toml, Favorite, Favorites};
+/// use subway::config::{config_to_toml, Config, Favorite, Favorites};
 ///
 /// let work = Favorite { station: "635".into(), ..Favorite::default() };
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
-///     favorites_to_toml(&favorites),
+///     config_to_toml(&Config::from(favorites)),
 ///     "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
 ///      [favorites.\"work\"]\nstation = \"635\"\n",
 /// );
 /// ```
 #[must_use]
-pub fn favorites_to_toml(favorites: &Favorites) -> String {
+pub fn config_to_toml(config: &Config) -> String {
     let mut lines = vec![HEADER.to_owned(), String::new()];
-    for (key, favorite) in favorites {
+    for (key, favorite) in &config.favorites {
         lines.push(format!("[favorites.{}]", toml_string(key)));
         lines.push(format!("station = {}", toml_string(&favorite.station)));
         if !favorite.name.is_empty() {
@@ -559,6 +574,21 @@ fn windows_config_path(appdata: Option<OsString>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The favorites in the config file at `path`.
+    fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
+        load_config(path).map(|config| config.favorites)
+    }
+
+    /// Writes a config file holding only `favorites` at `path`.
+    fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
+        save_config(path, &Config::from(favorites.clone()))
+    }
+
+    /// The text of a config file holding only `favorites`.
+    fn favorites_to_toml(favorites: &Favorites) -> String {
+        config_to_toml(&Config::from(favorites.clone()))
+    }
 
     /// Writes `text` to a config file in a new temporary directory and loads it. The
     /// directory is returned too, so it lives as long as the caller needs the path.

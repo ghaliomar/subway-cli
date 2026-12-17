@@ -60,7 +60,9 @@ impl Target {
 ///
 /// [`resolve_target`]'s.
 pub fn find_target(query: &str, filters: &Filters, stderr: &mut Sink) -> Result<Target, CliError> {
-    let favorites = config::config_path().and_then(|path| config::load_favorites(&path));
+    let favorites = config::config_path()
+        .and_then(|path| config::load_config(&path))
+        .map(|config| config.favorites);
     target_among(query, filters, favorites, stderr)
 }
 

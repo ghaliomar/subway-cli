@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use subway::config::{ConfigError, Favorite, Favorites, favorites_to_toml, load_favorites};
+use subway::config::{Config, ConfigError, Favorite, Favorites, config_to_toml, load_config};
 use subway::direction::Direction;
 
 /// The config file for `case`.
@@ -113,8 +113,8 @@ fn emoji_favorites() -> Favorites {
 fn files_read_as_their_favorites() {
     for (case, expected) in cases() {
         assert_eq!(
-            load_favorites(&fixture(case)).unwrap(),
-            expected,
+            load_config(&fixture(case)).unwrap(),
+            Config::from(expected),
             "case {case}"
         );
     }
@@ -125,7 +125,11 @@ fn files_read_as_their_favorites() {
 fn writes_the_same_text() {
     for (case, favorites) in cases() {
         let text = std::fs::read_to_string(fixture(case)).unwrap();
-        assert_eq!(favorites_to_toml(&favorites), text, "case {case}");
+        assert_eq!(
+            config_to_toml(&Config::from(favorites)),
+            text,
+            "case {case}"
+        );
     }
 }
 
@@ -135,14 +139,14 @@ fn writes_the_same_text() {
 /// in the file is the same.
 #[test]
 fn surrogate_pairs_are_malformed() {
-    let result = load_favorites(&fixture("emoji"));
+    let result = load_config(&fixture("emoji"));
     assert!(
         matches!(result, Err(ConfigError::Malformed { .. })),
         "{result:?}"
     );
 
     let text = std::fs::read_to_string(fixture("emoji")).unwrap();
-    let written = favorites_to_toml(&emoji_favorites());
+    let written = config_to_toml(&Config::from(emoji_favorites()));
     // The surrogate pair for U+1F687, and TOML's escape for it.
     let (surrogates, toml_escape) = (concat!(r"\u", "d83d", r"\u", "de87"), r"\U0001f687");
     assert!(text.contains(surrogates), "{text}");

@@ -344,7 +344,7 @@ the file.
 Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
 without favorites (`commands::target::find_target`), so a broken file never keeps
 anyone from a board. Writing always gives the same text for the same favorites
-(`config::favorites_to_toml`): tables sorted by name, fields in a fixed order, and
+(`config::config_to_toml`): tables sorted by name, fields in a fixed order, and
 strings with JSON's escapes, which keep them ASCII (only the header comment isn't),
 except that characters beyond U+FFFF get TOML's 8-digit escape.
 `tests/fixtures/config/` holds files `subway` must keep reading, and writing, exactly

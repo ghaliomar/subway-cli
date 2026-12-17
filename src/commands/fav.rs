@@ -43,7 +43,7 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// too, and [`CliError::Output`].
 pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
-    let favorites = config::load_favorites(&path)?;
+    let favorites = config::load_config(&path)?.favorites;
     if args.json {
         let mut notes = Vec::new();
         for (name, favorite) in &favorites {
@@ -126,13 +126,13 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let key = name.to_lowercase();
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
-    let mut favorites = config::load_favorites(&path)?;
-    if favorites.remove(&key).is_none() {
+    let mut config = config::load_config(&path)?;
+    if config.favorites.remove(&key).is_none() {
         return Err(CliError::NoFavorite {
             name: name.to_owned(),
         });
     }
-    config::save_favorites(&path, &favorites)?;
+    config::save_config(&path, &config)?;
     drop(lock);
     let mut removed = Text::from("Removed ");
     removed
@@ -186,8 +186,8 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
-    let mut favorites = config::load_favorites(&path)?;
-    favorites.insert(
+    let mut config = config::load_config(&path)?;
+    config.favorites.insert(
         key.clone(),
         Favorite {
             station: station.first_stop_id().to_owned(),
@@ -196,7 +196,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
             direction,
         },
     );
-    config::save_favorites(&path, &favorites)?;
+    config::save_config(&path, &config)?;
     drop(lock);
 
     let mut saved = Text::from("Saved ");
