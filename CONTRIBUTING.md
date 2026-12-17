@@ -130,8 +130,12 @@ Some tests check many cases at once against expected results kept as text in
   (`tests/stations_golden.rs`)
 - `arrivals.tsv`: arrivals at several stations, with line, direction and window
   filters (`tests/arrivals_golden.rs`)
+- `alerts.tsv` and `alert-relevance.tsv`: how each alert is parsed, classified and
+  timed, and which alerts concern a station or lines (`tests/alerts_golden.rs`)
 
-A failing test lists every case that differs. When a change alters the results on
+A failing test lists every case that differs. The alert tests first check that their
+file has as many lines as they produce, and stop there if it doesn't, as when
+`alerts.json` has gained or lost an alert. When a change alters the results on
 purpose, have the test rewrite its file from what the code now gives, then review the
 diff and commit it in the same commit as the change:
 
@@ -145,8 +149,10 @@ without checking anything. Any other value, `0` included, checks as usual. Where
 `CI` environment variable is set, `1` is an error, so CI always checks.
 
 To add a case, add what it asks with the results left empty (in `stations.tsv`, a
-query followed by two tabs; in `arrivals.tsv`, a `scenario` line), and rewrite the
-file the same way. Don't edit the results by hand.
+query followed by two tabs; in `arrivals.tsv` and `alert-relevance.tsv`, a
+`scenario` line), and rewrite the file the same way. `alerts.tsv` has a line for each
+alert in `tests/fixtures/alerts.json`, so its cases come from the fixture, not from
+lines added by hand. Don't edit the results by hand.
 
 ### Test hooks for the command-line tests
 
@@ -188,8 +194,6 @@ The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 that it still behaves the same. Their expected results were recorded from the Python
 implementation, on the same saved feeds:
 
-- `tests/fixtures/alerts-parity.tsv`: how each alert is parsed, classified and grouped
-  (`tests/alerts_parity.rs`)
 - `tests/fixtures/config/`: config files as the Python implementation wrote them
   (`tests/config_parity.rs`)
 - `tests/fixtures/python-render/` and `tests/fixtures/python-cli/`: boards, alert lists

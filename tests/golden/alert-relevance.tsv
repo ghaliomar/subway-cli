@@ -1,0 +1,207 @@
+# Which alerts concern a station or lines, checked by tests/alerts_golden.rs.
+# scenario<TAB>name<TAB>stop IDs<TAB>routes<TAB>direction, then its groups of alert IDs
+scenario	union sq	635 L03 R20	N Q R W L 4 5 6	both
+here	
+line	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35570 lmm:planned_work:35386 lmm:planned_work:36012 lmm:planned_work:35557 lmm:planned_work:35520 lmm:planned_work:29949
+flagged	
+board	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+scenario	union sq -l L	635 L03 R20	L	both
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	union sq -l 4,5,6	635 L03 R20	4 5 6	both
+here	
+line	lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35386 lmm:planned_work:36012 lmm:planned_work:35520 lmm:planned_work:29949
+flagged	
+board	lmm:planned_work:35411 lmm:planned_work:35366
+scenario	union sq -d N	635 L03 R20	N Q R W L 4 5 6	N
+here	
+line	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35570 lmm:planned_work:35557 lmm:planned_work:29949
+flagged	
+board	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+scenario	union sq -d S	635 L03 R20	N Q R W L 4 5 6	S
+here	
+line	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35386 lmm:planned_work:36012 lmm:planned_work:35520
+flagged	
+board	lmm:alert:276374:26 lmm:planned_work:35411 lmm:planned_work:35366
+scenario	86 st lex	626	4 5 6	both
+here	lmm:planned_work:35386 lmm:planned_work:36012
+line	lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35520 lmm:planned_work:29949
+flagged	S
+board	lmm:planned_work:35386 lmm:planned_work:36012 lmm:planned_work:35411 lmm:planned_work:35366
+scenario	86 st lex -l 6	626	6	both
+here	lmm:planned_work:35386 lmm:planned_work:36012
+line	lmm:planned_work:35366
+elsewhere	
+flagged	S
+board	lmm:planned_work:35386 lmm:planned_work:36012 lmm:planned_work:35366
+scenario	86 st lex -l 4 -d S	626	4	S
+here	lmm:planned_work:35386 lmm:planned_work:36012
+line	
+elsewhere	
+flagged	S
+board	lmm:planned_work:35386 lmm:planned_work:36012
+scenario	86 st lex -d N	626	4 5 6	N
+here	
+line	lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:29949
+flagged	
+board	lmm:planned_work:35411 lmm:planned_work:35366
+scenario	bedford av	L08	L	both
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	bedford av -d N	L08	L	N
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	times sq	127 725 902 A27 R16	N Q R W A C E 1 2 3 7 S	both
+here	lmm:planned_work:36427 lmm:planned_work:35562 lmm:planned_work:35560
+line	lmm:alert:276374:26 lmm:alert:276378:26 lmm:planned_work:35540 lmm:planned_work:35539 lmm:planned_work:35414
+elsewhere	lmm:planned_work:36589 lmm:planned_work:35778 lmm:planned_work:35728 lmm:planned_work:35561 lmm:planned_work:35124 lmm:planned_work:35570 lmm:planned_work:35542 lmm:planned_work:35548 lmm:planned_work:31498 lmm:planned_work:35557 lmm:planned_work:33366
+flagged	N S
+board	lmm:alert:276374:26 lmm:alert:276378:26 lmm:planned_work:36427 lmm:planned_work:35562 lmm:planned_work:35560 lmm:planned_work:35540 lmm:planned_work:35539 lmm:planned_work:35414
+scenario	times sq -l 7	127 725 902 A27 R16	7	both
+here	
+line	lmm:alert:276378:26
+elsewhere	lmm:planned_work:35778 lmm:planned_work:31498
+flagged	
+board	lmm:alert:276378:26
+scenario	times sq -l S -d N	127 725 902 A27 R16	S	N
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	grand central	631 723 901	4 5 6 7 S	both
+here	lmm:planned_work:35386
+line	lmm:alert:276378:26 lmm:planned_work:35411 lmm:planned_work:35366
+elsewhere	lmm:planned_work:35778 lmm:planned_work:36012 lmm:planned_work:31498 lmm:planned_work:35520 lmm:planned_work:29949
+flagged	S
+board	lmm:alert:276378:26 lmm:planned_work:35386 lmm:planned_work:35411 lmm:planned_work:35366
+scenario	flushing-main st	701	7	both
+here	lmm:planned_work:35778
+line	lmm:alert:276378:26
+elsewhere	lmm:planned_work:31498
+flagged	N S
+board	lmm:alert:276378:26 lmm:planned_work:35778
+scenario	myrtle-wyckoff avs	M10	M	both
+here	lmm:planned_work:35572 lmm:planned_work:35704
+line	
+elsewhere	lmm:planned_work:36460 lmm:planned_work:35705
+flagged	N S
+board	lmm:planned_work:35572 lmm:planned_work:35704
+scenario	myrtle-wyckoff avs -l L	M10	L	both
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	5 av/53 st	F12	E F	both
+here	lmm:planned_work:33366
+line	lmm:alert:276374:26 lmm:alert:276377:26
+elsewhere	lmm:planned_work:35559
+flagged	
+board	lmm:alert:276374:26 lmm:alert:276377:26 lmm:planned_work:33366
+scenario	st george	S31	SIR	both
+here	lmm:planned_work:36434
+line	
+elsewhere	lmm:planned_work:36566 lmm:planned_work:35011
+flagged	
+board	lmm:planned_work:36434
+scenario	116 st-columbia	117	1	both
+here	lmm:planned_work:36589 lmm:planned_work:35124
+line	lmm:planned_work:35540
+elsewhere	lmm:planned_work:35542
+flagged	S
+board	lmm:planned_work:36589 lmm:planned_work:35124 lmm:planned_work:35540
+scenario	116 st-columbia -d N	117	1	N
+here	
+line	lmm:planned_work:35540
+elsewhere	
+flagged	
+board	lmm:planned_work:35540
+scenario	coney island	D43	D F N Q	both
+here	
+line	lmm:alert:276374:26 lmm:alert:276377:26
+elsewhere	lmm:planned_work:35567 lmm:planned_work:35559 lmm:planned_work:33366
+flagged	
+board	lmm:alert:276374:26 lmm:alert:276377:26
+scenario	van cortlandt	101	1	both
+here	
+line	lmm:planned_work:35540
+elsewhere	lmm:planned_work:36589 lmm:planned_work:35124 lmm:planned_work:35542
+flagged	
+board	lmm:planned_work:35540
+scenario	far rockaway	H11	A	both
+here	
+line	
+elsewhere	lmm:planned_work:36427 lmm:planned_work:35562 lmm:planned_work:35728 lmm:planned_work:35561
+flagged	
+board	
+scenario	-l 6		6	both
+here	
+line	lmm:planned_work:35366
+elsewhere	lmm:planned_work:35386 lmm:planned_work:36012
+flagged	
+board	lmm:planned_work:35366
+scenario	-l 7		7	both
+here	
+line	lmm:alert:276378:26
+elsewhere	lmm:planned_work:35778 lmm:planned_work:31498
+flagged	
+board	lmm:alert:276378:26
+scenario	-l L		L	both
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	-l A,C,E		A C E	both
+here	
+line	lmm:alert:276374:26 lmm:planned_work:35414
+elsewhere	lmm:planned_work:36427 lmm:planned_work:35562 lmm:planned_work:35728 lmm:planned_work:35561 lmm:planned_work:35560 lmm:planned_work:35548 lmm:planned_work:33366
+flagged	
+board	lmm:alert:276374:26 lmm:planned_work:35414
+scenario	-l 4 -d S		4	S
+here	
+line	
+elsewhere	lmm:planned_work:35386 lmm:planned_work:36012
+flagged	
+board	
+scenario	-l N,Q,R,W -d N		N Q R W	N
+here	
+line	lmm:alert:276374:26
+elsewhere	lmm:planned_work:35570 lmm:planned_work:35557
+flagged	
+board	lmm:alert:276374:26
+scenario	-l S		S	both
+here	
+line	
+elsewhere	
+flagged	
+board	
+scenario	-l SIR		SIR	both
+here	
+line	
+elsewhere	lmm:planned_work:36434 lmm:planned_work:36566 lmm:planned_work:35011
+flagged	
+board	
+scenario	no routes	635 L03 R20		both
+here	
+line	
+elsewhere	
+flagged	
+board	
+disruptions	lmm:alert:276374:26 lmm:alert:276377:26 lmm:alert:276378:26 lmm:planned_work:36589

@@ -45,8 +45,8 @@ fn snapshot_is_far_from_the_caps() {
     }
 }
 
-/// ALR-2: the fixture has every kind of field the spec relies on, so the parity test
-/// covers them: descriptions, "when" text, lead times, stops and directions.
+/// ALR-2: the fixture has every kind of field the spec relies on, so the golden-file
+/// test covers them: descriptions, "when" text, lead times, stops and directions.
 #[test]
 fn snapshot_covers_every_field() {
     let alerts = snapshot_alerts();
