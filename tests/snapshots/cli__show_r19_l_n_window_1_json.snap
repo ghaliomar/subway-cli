@@ -1,0 +1,40 @@
+---
+source: tests/cli.rs
+description: "subway R19 -l N --window 1 --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "23 St",
+    "stop_ids": ["R19"],
+    "lines": ["R", "W"],
+    "borough": "Manhattan"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Uptown & Queens",
+      "service_change": false,
+      "arrivals": [],
+      "next": {
+        "line": "N",
+        "express": false,
+        "headsign": "Astoria-Ditmars Blvd",
+        "stop_id": "R19N",
+        "trip_id": "062900_N..N34R",
+        "time": "2026-11-14T11:26:19-05:00",
+        "minutes": 2
+      }
+    }
+  ],
+  "alerts": [],
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

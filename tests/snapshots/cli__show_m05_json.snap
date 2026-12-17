@@ -1,0 +1,72 @@
+---
+source: tests/cli.rs
+description: "subway M05 --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Forest Av",
+    "stop_ids": ["M05"],
+    "lines": ["M"],
+    "borough": "Queens"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Manhattan",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    },
+    {
+      "direction": "S",
+      "label": "Metropolitan Av",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    }
+  ],
+  "alerts": [
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "here",
+      "routes": ["M"],
+      "header": "In Queens, all [M] trains at Fresh Pond Rd, Forest Av and Seneca Av board from the Metropolitan Av-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00"
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "In Brooklyn, transfer across the platform at Myrtle-Wyckoff Avs to continue your [M] trip",
+      "starts": null
+    },
+    {
+      "kind": "Planned - Part Suspended",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "No [M] between Myrtle Av (Broadway) and Delancey St-Essex St All trains at Myrtle Av (Broadway) board from the Manhattan-bound platform",
+      "starts": null
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "In Brooklyn, all [M] trains at Central Av and Knickerbocker Av board from the Manhattan-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00"
+    }
+  ],
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

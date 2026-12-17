@@ -79,6 +79,23 @@ pub fn weekday_time(time: Timestamp) -> String {
         .to_string()
 }
 
+/// The New York date and time as RFC 3339, to the second, with New York's offset at
+/// that time: `2026-11-14T11:23:55-05:00`, for JSON output. A fraction of a second is
+/// dropped, as [`clock`] drops it.
+///
+/// ```
+/// use subway::time::{rfc3339, Timestamp};
+///
+/// let now = Timestamp::from_second(1_794_673_435).unwrap(); // 2026-11-14 16:23:55 UTC
+/// assert_eq!(rfc3339(now), "2026-11-14T11:23:55-05:00");
+/// ```
+#[must_use]
+pub fn rfc3339(time: Timestamp) -> String {
+    time.to_zoned_datetime(new_york().clone())
+        .strftime("%Y-%m-%dT%H:%M:%S%:z")
+        .to_string()
+}
+
 /// Whether two instants fall on the same calendar day in New York.
 #[must_use]
 pub fn same_day(a: Timestamp, b: Timestamp) -> bool {
@@ -115,6 +132,18 @@ mod tests {
         assert_eq!(clock(second), "01:30:00");
         assert_eq!(time_of_day(second), "1:30 AM");
         assert_eq!(clock(at(1_793_516_400)), "02:00:00");
+    }
+
+    /// TIME-1: RFC 3339 times carry the offset New York has at that time, before and
+    /// after each change, and drop fractions of a second.
+    #[test]
+    fn rfc3339_offsets() {
+        assert_eq!(rfc3339(at(1_772_953_199)), "2026-03-08T01:59:59-05:00");
+        assert_eq!(rfc3339(at(1_772_953_200)), "2026-03-08T03:00:00-04:00");
+        assert_eq!(rfc3339(at(1_793_511_000)), "2026-11-01T01:30:00-04:00");
+        assert_eq!(rfc3339(at(1_793_514_600)), "2026-11-01T01:30:00-05:00");
+        let later = at(1_794_673_435) + jiff::SignedDuration::from_millis(999);
+        assert_eq!(rfc3339(later), "2026-11-14T11:23:55-05:00");
     }
 
     /// TIME-1: 12-hour times have no leading zero, and midnight is 12 AM.

@@ -1,0 +1,40 @@
+---
+source: tests/cli.rs
+description: "subway R19 -l N --window 1 -d S --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "23 St",
+    "stop_ids": ["R19"],
+    "lines": ["R", "W"],
+    "borough": "Manhattan"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "S",
+      "label": "Downtown & Brooklyn",
+      "service_change": false,
+      "arrivals": [],
+      "next": {
+        "line": "N",
+        "express": false,
+        "headsign": "Coney Island-Stillwell Av",
+        "stop_id": "R19S",
+        "trip_id": "066000_N..S36R",
+        "time": "2026-11-14T11:28:49-05:00",
+        "minutes": 4
+      }
+    }
+  ],
+  "alerts": [],
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

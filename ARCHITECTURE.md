@@ -123,6 +123,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    writing to a terminal.
 6. **Output.** `term` decides, separately for stdout and stderr, whether to use color
    and how many colors, and how wide the output is. The command writes the lines.
+   With `--json`, the command builds `json::Board` from the same `render::Board`
+   instead, so the JSON has what the board shows, ⚠ flags and warnings included, and
+   prints it on one line. It lists every alert rather than the board's first four,
+   and leaves out the text saying when they apply.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches

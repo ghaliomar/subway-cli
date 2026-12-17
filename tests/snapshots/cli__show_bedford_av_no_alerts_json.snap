@@ -1,0 +1,158 @@
+---
+source: tests/cli.rs
+description: "subway --json bedford av --no-alerts, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Bedford Av",
+    "stop_ids": ["L08"],
+    "lines": ["L"],
+    "borough": "Brooklyn"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Manhattan",
+      "service_change": false,
+      "arrivals": [
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "065600_L..N",
+          "time": "2026-11-14T11:24:24-05:00",
+          "minutes": 0
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "066200_L..N",
+          "time": "2026-11-14T11:27:40-05:00",
+          "minutes": 3
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "066800_L..N",
+          "time": "2026-11-14T11:35:38-05:00",
+          "minutes": 11
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "067400_L..N",
+          "time": "2026-11-14T11:40:42-05:00",
+          "minutes": 16
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "067850_L..N",
+          "time": "2026-11-14T11:47:33-05:00",
+          "minutes": 23
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "8 Av",
+          "stop_id": "L08N",
+          "trip_id": "068300_L..N",
+          "time": "2026-11-14T11:50:42-05:00",
+          "minutes": 26
+        }
+      ],
+      "next": null
+    },
+    {
+      "direction": "S",
+      "label": "Canarsie - Rockaway Parkway",
+      "service_change": false,
+      "arrivals": [
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "067700_L..S",
+          "time": "2026-11-14T11:25:25-05:00",
+          "minutes": 1
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "068150_L..S",
+          "time": "2026-11-14T11:29:57-05:00",
+          "minutes": 6
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "068600_L..S",
+          "time": "2026-11-14T11:34:45-05:00",
+          "minutes": 10
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "069050_L..S",
+          "time": "2026-11-14T11:39:15-05:00",
+          "minutes": 15
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "069500_L..S",
+          "time": "2026-11-14T11:43:45-05:00",
+          "minutes": 19
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "069950_L..S",
+          "time": "2026-11-14T11:48:15-05:00",
+          "minutes": 24
+        },
+        {
+          "line": "L",
+          "express": false,
+          "headsign": "Canarsie-Rockaway Pkwy",
+          "stop_id": "L08S",
+          "trip_id": "070400_L..S",
+          "time": "2026-11-14T11:52:45-05:00",
+          "minutes": 28
+        }
+      ],
+      "next": null
+    }
+  ],
+  "alerts": null,
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

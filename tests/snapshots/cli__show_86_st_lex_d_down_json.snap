@@ -1,0 +1,155 @@
+---
+source: tests/cli.rs
+description: "subway 86 st lex -d down --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "86 St",
+    "stop_ids": ["626"],
+    "lines": ["4", "5", "6"],
+    "borough": "Manhattan"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "S",
+      "label": "Downtown & Brooklyn",
+      "service_change": true,
+      "arrivals": [
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "626S",
+          "trip_id": "064850_6..S01X035",
+          "time": "2026-11-14T11:24:50-05:00",
+          "minutes": 0
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Crown Hts-Utica Av",
+          "stop_id": "626S",
+          "trip_id": "065550_4..S06R",
+          "time": "2026-11-14T11:27:24-05:00",
+          "minutes": 3
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "626S",
+          "trip_id": "065650_6..S01X035",
+          "time": "2026-11-14T11:31:15-05:00",
+          "minutes": 7
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Crown Hts-Utica Av",
+          "stop_id": "626S",
+          "trip_id": "066350_4..S06R",
+          "time": "2026-11-14T11:37:02-05:00",
+          "minutes": 13
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "626S",
+          "trip_id": "066450_6..S01X035",
+          "time": "2026-11-14T11:40:19-05:00",
+          "minutes": 16
+        },
+        {
+          "line": "5",
+          "express": false,
+          "headsign": "Bowling Green",
+          "stop_id": "626S",
+          "trip_id": "066200_5..S08X050",
+          "time": "2026-11-14T11:41:58-05:00",
+          "minutes": 18
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Crown Hts-Utica Av",
+          "stop_id": "626S",
+          "trip_id": "067150_4..S06R",
+          "time": "2026-11-14T11:42:53-05:00",
+          "minutes": 18
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "626S",
+          "trip_id": "067250_6..S01X035",
+          "time": "2026-11-14T11:46:47-05:00",
+          "minutes": 22
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Crown Hts-Utica Av",
+          "stop_id": "626S",
+          "trip_id": "067950_4..S06R",
+          "time": "2026-11-14T11:49:57-05:00",
+          "minutes": 26
+        }
+      ],
+      "next": null
+    }
+  ],
+  "alerts": [
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "here",
+      "routes": ["4", "6"],
+      "header": "In Manhattan, downtown [4] local and [6] skip 116 St, 110 St, 103 St, 96 St, 77 St, 68 St and 51 St",
+      "starts": null
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "here",
+      "routes": ["4", "5", "6"],
+      "header": "In Manhattan, downtown [4][5][6] skip 86 St",
+      "starts": null
+    },
+    {
+      "kind": "Reduced Service",
+      "urgent": false,
+      "group": "line",
+      "routes": ["5"],
+      "header": "[5] runs every 20 minutes",
+      "starts": null
+    },
+    {
+      "kind": "Reduced Service",
+      "urgent": false,
+      "group": "line",
+      "routes": ["6"],
+      "header": "[6] runs every 8 minutes",
+      "starts": null
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["5"],
+      "header": "In the Bronx, Manhattan-bound [5] skips Baychester Av, Gun Hill Rd and Morris Park",
+      "starts": null
+    }
+  ],
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---
