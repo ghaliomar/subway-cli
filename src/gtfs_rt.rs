@@ -110,7 +110,7 @@ mod tests {
     }
 
     /// ARR-8: the fixtures decode, with the header timestamps and entity counts that
-    /// Python's protobuf library reads from them.
+    /// Google's own protobuf library reads from them.
     #[test]
     fn decodes_fixtures() {
         for (bytes, timestamp, entities, trip_updates) in [

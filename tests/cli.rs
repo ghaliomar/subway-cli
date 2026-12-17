@@ -23,8 +23,8 @@ fn fixtures() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
 }
 
-/// "Now" for the saved feeds, in Unix seconds: the newest feed's timestamp, as in the
-/// Python version's tests, so their trains are still to come.
+/// "Now" for the saved feeds, in Unix seconds: the newest feed's timestamp, so their
+/// trains are still to come.
 fn snapshot_now() -> u64 {
     ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"]
         .iter()
@@ -110,7 +110,7 @@ fn text(stream: &[u8]) -> String {
     String::from_utf8(stream.to_vec()).unwrap()
 }
 
-/// CLI-3: no arguments prints the help to stdout, exiting 2 as the Python version did.
+/// CLI-3: no arguments prints the help to stdout, exiting 2 as a usage error.
 /// So does `subway fav` without a subcommand, with `fav`'s help.
 #[test]
 fn help_without_arguments() {

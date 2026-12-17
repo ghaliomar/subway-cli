@@ -95,7 +95,7 @@ mod tests {
     }
 
     /// TIME-1: around the spring change (2026-03-08), clocks jump from 1:59:59 EST to
-    /// 3:00 EDT. Expected strings come from Python's `zoneinfo`.
+    /// 3:00 EDT. Expected strings are New York clock times from the tz database.
     #[test]
     fn spring_forward() {
         assert_eq!(clock(at(1_772_953_199)), "01:59:59");
@@ -105,7 +105,8 @@ mod tests {
     }
 
     /// TIME-1: around the fall change (2026-11-01), 1:30 AM happens twice, first in
-    /// EDT, then an hour later in EST. Expected strings come from Python's `zoneinfo`.
+    /// EDT, then an hour later in EST. Expected strings are New York clock times from
+    /// the tz database.
     #[test]
     fn fall_back() {
         let (first, second) = (at(1_793_511_000), at(1_793_514_600));

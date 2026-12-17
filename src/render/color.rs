@@ -4,8 +4,8 @@
 //! [`term`](crate::term) decides the mode for each stream, and
 //! [`Text::render`](super::Text::render) writes the text accordingly. Colors are
 //! 24-bit; on a terminal that doesn't say it shows 24-bit color, each becomes the
-//! nearest color of the standard 256-color palette, chosen exactly as Rich (which the
-//! Python version used) chose it. Badges are the exception: their backgrounds come
+//! nearest color of the standard 256-color palette, chosen exactly as the Rich library
+//! chooses it ([`nearest_ansi256`]). Badges are the exception: their backgrounds come
 //! from a fixed table of palette colors, so that every line's color stays distinct
 //! (BRD-9).
 
@@ -81,13 +81,14 @@ impl ColorMode {
 ///   level there: the cube's levels are 0, 95, 135, 175, 215 and 255, so below 95 a
 ///   component is scaled by 95 and above it by 40.
 ///
-/// Rounding is to the nearest whole number, ties to even, as Python's `round` does,
-/// and the arithmetic is done in the same order with the same 64-bit floats, so even
-/// the colors exactly between two palette colors map as they did in Python.
+/// Rounding is to the nearest whole number, ties to even, and the arithmetic is done
+/// in Rich's order with the same 64-bit floats, so even the colors exactly between two
+/// palette colors map as they do in Rich.
 pub(super) fn nearest_ansi256(color: RgbColor) -> Ansi256Color {
     let RgbColor(red, green, blue) = color;
     let [r, g, b] = [red, green, blue].map(|component| f64::from(component) / 255.0);
-    // Python's colorsys.rgb_to_hls, for the lightness and saturation only.
+    // The RGB to HLS conversion Rich uses (colorsys), for the lightness and saturation
+    // only.
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     #[expect(clippy::manual_midpoint, reason = "the same arithmetic as colorsys")]
@@ -122,8 +123,8 @@ pub(super) fn nearest_ansi256(color: RgbColor) -> Ansi256Color {
     Ansi256Color(16 + 36 * level(red) + 6 * level(green) + level(blue))
 }
 
-/// `value` rounded to a whole number, ties to even, as Python's `round` does. Only
-/// used for values between 0 and 25.
+/// `value` rounded to a whole number, ties to even, as Rich rounds. Only used for
+/// values between 0 and 25.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

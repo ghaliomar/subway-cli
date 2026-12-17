@@ -69,7 +69,7 @@ fn body(alert: &Alert, now: Timestamp) -> Text {
 ///
 /// - a period starts within the alert's lead time: `from 9:45 PM` if it starts today,
 ///   `from Sat 9:45 PM` otherwise, in New York time. This holds even if another period
-///   is under way, as in the Python version;
+///   is under way, which the rider can see is happening already;
 /// - otherwise, if it's urgent: nothing. It's happening now, which is what matters;
 /// - otherwise: the MTA's own words, such as "Nov 14 - 15, Sat and Sun", if it gave
 ///   any.
@@ -417,8 +417,8 @@ mod tests {
     }
 
     /// ALR-LINE: an alert under way with another period starting within its lead time
-    /// says when that one starts, as the Python version did, rather than its
-    /// "when" text; its text isn't dimmed, since it's under way.
+    /// says when that one starts, rather than its "when" text; its text isn't dimmed,
+    /// since it's under way.
     #[test]
     fn under_way_with_a_period_starting_soon() {
         for (kind, start) in [

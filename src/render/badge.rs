@@ -241,8 +241,8 @@ mod tests {
         }
     }
 
-    /// BRD-9: badges are bold, padded, and in the official colors, which are the
-    /// Python version's table.
+    /// BRD-9: badges are bold, padded, and in the official colors: each line's MTA
+    /// color, with the text color the MTA uses on it.
     #[test]
     fn badges_use_official_colors() {
         for (routes, bg, fg) in [
@@ -297,8 +297,8 @@ mod tests {
 
     /// BRD-9: in 256-color mode, badges whose official colors differ get different
     /// palette colors, and badges that share an official color share a palette color.
-    /// Rich's nearest-color mapping (OUT-2a), which the Python version used, gave the
-    /// 1 2 3's red and the B D F M's orange the same color, 202.
+    /// The nearest-color mapping used for text (OUT-2a) gives the 1 2 3's red and the
+    /// B D F M's orange the same color, 202.
     #[test]
     fn badge_colors_in_256_colors_are_distinct() {
         let red = RgbColor(0xEE, 0x35, 0x2E);

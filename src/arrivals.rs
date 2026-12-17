@@ -565,7 +565,7 @@ mod tests {
     }
 
     /// ARR-4: a stop ID whose last letter isn't N or S matches the platform but gives
-    /// no arrival, as the Python version's direction filter dropped it.
+    /// no arrival: without a direction, it belongs on neither side of the board.
     #[test]
     fn unknown_direction_letter() {
         let feed = feed(vec![trip(
@@ -857,8 +857,7 @@ mod tests {
         assert_eq!(arrival(60).minutes(half_second_later), 0);
     }
 
-    /// ARR-3: route names and express flags, in the cases the earlier Python
-    /// implementation was tested with.
+    /// ARR-3: route names and express flags.
     #[test]
     fn route_name_examples() {
         for (route_id, expected) in [

@@ -10,8 +10,8 @@ use subway::direction::Direction;
 use subway::gtfs_rt::FeedMessage;
 use subway::stations::complex_for_stop;
 
-/// The fixture feeds, sorted by file name, the order the earlier Python
-/// implementation read them in.
+/// The fixture feeds, sorted by file name. The order matters: arrivals at the same
+/// time keep their feeds' order.
 fn feeds() -> Vec<FeedMessage> {
     [
         &include_bytes!("fixtures/gtfs-l.pb")[..],
