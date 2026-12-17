@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use super::{Output, Sink};
 use crate::config::ConfigError;
 use crate::feeds::{FeedSource, FetchError};
-use crate::render::{Style, Text};
+use crate::render::{Style, Text, terminal_safe};
 use crate::stations::Complex;
 
 /// The exit code for a command that couldn't do what was asked: something wasn't
@@ -281,8 +281,10 @@ pub fn report_usage(error: &clap::Error, output: &mut Output) -> ExitCode {
         &mut output.stdout
     };
     // The text is already styled; the sink strips the styles if its stream gets no
-    // colors.
-    let written = write!(sink, "{}", error.render().ansi()).and_then(|()| sink.flush());
+    // colors. clap repeats values as they were typed, so anything else that could
+    // control the terminal is taken out first (OUT-7).
+    let text = terminal_safe(&error.render().ansi().to_string());
+    let written = write!(sink, "{text}").and_then(|()| sink.flush());
     let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE));
     match written {
         // Nothing more can be done if stderr is broken.

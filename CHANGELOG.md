@@ -7,6 +7,14 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Security
+
+- Usage errors no longer repeat control characters, escape sequences or bidi controls
+  from the arguments: `clap` echoes a bad value or an unknown argument as typed, so
+  `-d`, `--interval` or `--window` with an escape sequence in its value, or a
+  mistyped option with one in it, could retitle or clear the terminal, or reorder the
+  text.
+
 ## [0.1.0] - 2026-12-10
 
 The first release of `subway`, NYC Subway arrivals and service alerts in your

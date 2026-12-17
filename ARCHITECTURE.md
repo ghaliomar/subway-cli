@@ -224,11 +224,15 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
+- Usage errors are rendered by `clap`, not `Span`, and repeat arguments as typed,
+  which a script may have taken from anywhere. `commands::error::report_usage`
+  passes them through `render::terminal_safe`, which keeps only their styles (SGR
+  codes) and line breaks.
 - Nothing is quadratic in the size of the input: de-duplication uses hash sets, and
   measuring how much of a text fits doesn't measure it again for each character.
 
 `tests/hostile_feeds.rs` checks the output of the commands on feeds built to attack
-the terminal.
+the terminal, and their usage errors on arguments built to attack it.
 
 ### Time
 
