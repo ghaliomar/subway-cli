@@ -97,6 +97,7 @@ const MAX_ALERTS: usize = 4;
 ///     headsign,
 ///     platform: "L08".to_owned(),
 ///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
+///     trip_id: None,
 /// };
 /// let arrivals = [
 ///     train(Direction::North, "8 Av", 0),
@@ -595,6 +596,7 @@ mod tests {
             headsign,
             platform: platform.to_owned(),
             time: now() + SignedDuration::from_secs(minutes * 60 + 10),
+            trip_id: None,
         }
     }
 
