@@ -41,7 +41,7 @@ use std::collections::HashSet;
 use super::alerts::{alert_line, yellow};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
-use crate::arrivals::Arrival;
+use crate::arrivals::{Arrival, line_names, line_route, route_name};
 use crate::direction::Direction;
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock};
@@ -139,8 +139,9 @@ pub struct Board<'a> {
     /// The time the board is for: the minutes count from here, and the header says
     /// "updated" at this time.
     pub now: Timestamp,
-    /// The routes asked for with `-l`, in any case; empty for all. They're shown as
-    /// badges in the header, and only platforms serving them count for the labels.
+    /// The lines asked for with `-l` ([`line_name`](crate::arrivals::line_name)), in any
+    /// case; empty for all. They're shown as badges in the header, `FX` as the F
+    /// express's, and only platforms serving their routes count for the labels.
     pub lines: &'a [String],
     /// The one direction asked for, or `None` for both.
     pub direction: Option<Direction>,
@@ -286,17 +287,19 @@ impl Board<'_> {
             .collect()
     }
 
-    /// The `-l` routes, uppercased, sorted and without duplicates.
+    /// The `-l` lines, as [`line_name`](crate::arrivals::line_name) gives them, sorted
+    /// and without duplicates.
     fn wanted(&self) -> Vec<String> {
-        let mut wanted: Vec<String> = self.lines.iter().map(|l| l.to_uppercase()).collect();
+        let mut wanted = line_names(self.lines.iter().map(String::as_str));
         wanted.sort();
-        wanted.dedup();
         wanted
     }
 
     /// The sections to show, north before south (BRD-2, BRD-3).
     fn sections(&self) -> Vec<Section<'_>> {
-        let wanted = self.wanted();
+        // A line counts as its route here: the F express stops at the F's platforms.
+        let lines = self.wanted();
+        let wanted: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
         let with_trains: HashSet<&str> =
             self.arrivals.iter().map(|a| a.platform.as_str()).collect();
         // With a line filter, only platforms serving those lines count, plus any where
@@ -307,7 +310,7 @@ impl Board<'_> {
             .iter()
             .filter(|p| {
                 wanted.is_empty()
-                    || p.routes.iter().any(|r| wanted.contains(r))
+                    || p.routes.iter().any(|r| wanted.contains(&r.as_str()))
                     || with_trains.contains(p.stop_id.as_str())
             })
             .collect();
@@ -354,9 +357,10 @@ impl Board<'_> {
     /// beside the time.
     fn header(&self, width: usize) -> Vec<Text> {
         let mut title = Text::styled(self.station.name.as_str(), Style::new().bold());
-        for (index, route) in self.wanted().iter().enumerate() {
+        for (index, line) in self.wanted().iter().enumerate() {
             title.push(if index == 0 { "  " } else { " " }, Style::new());
-            title.push_span(badge(route, false));
+            let (route, express) = route_name(line);
+            title.push_span(badge(route, express));
         }
         let updated = Text::styled(
             format!("updated {}", clock(self.now)),
@@ -631,6 +635,29 @@ mod tests {
         assert_eq!(
             badges,
             [badge("N", false), badge("Q", false), badge("R", false)]
+        );
+    }
+
+    /// BRD-1, BRD-3, CLI-5: lines in any case, express lines included, are named as on
+    /// the command line: `fx` is the F express's badge, and only the F's platforms
+    /// count for the labels, as for `F`.
+    #[test]
+    fn express_line_in_any_case() {
+        let lines = ["fx".to_owned(), "FX".to_owned()];
+        let mut jay = board("A41", &[]);
+        jay.lines = &lines;
+        let drawn = plain(&jay, 80);
+        assert!(drawn[0].starts_with("Jay St-MetroTech   F◆ "), "{drawn:?}");
+        assert_eq!(drawn[0].matches('◆').count(), 1, "{drawn:?}");
+        assert_eq!(
+            drawn[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min",
+                "",
+                "↓ Euclid - Lefferts - Rockaways - Coney Island",
+                "  No trains in the next 30 min",
+            ]
         );
     }
 

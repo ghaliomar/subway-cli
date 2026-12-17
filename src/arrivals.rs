@@ -6,6 +6,14 @@
 //! shuttle is `GS`, and the 6 express is `6X`. [`route_name`] maps them to the names
 //! on signs and maps (ARR-3).
 //!
+//! # Lines
+//!
+//! What a rider asks for with `-l`, or saves in a favorite, is a *line*: a route, such
+//! as `F` for every F train, or a route's express, such as `FX` for the F express
+//! only. [`line_name`] names a line as typed, and [`line_matches`] says whether a
+//! train is one of its. Alerts and platforms are by route, so for them a line counts
+//! as its route ([`line_route`]).
+//!
 //! # Arrivals at a station
 //!
 //! Each trip update lists the stops still ahead of one train. [`upcoming`] looks for
@@ -27,6 +35,8 @@
 //! Each feed says when it was generated. If the MTA stops updating a feed, its
 //! predictions go stale without any error, so the board warns when the oldest feed is
 //! more than two minutes old ([`stale_minutes`], ARR-7).
+
+use std::collections::HashSet;
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -65,6 +75,90 @@ pub fn route_name(route_id: &str) -> (&str, bool) {
         Some(route) if route.chars().count() == 1 => (route, true),
         _ => (route_id, false),
     }
+}
+
+/// A line as a user typed it (`-l`, or a favorite's `lines`), as riders name it:
+/// ASCII-uppercased, with a feed route ID's name mapped by [`route_name`] (CLI-5). An
+/// express keeps its `X`, since `-l 6X` asks for the 6 express only
+/// ([`Filter::lines`]); `gs` is the S and `si` the SIR, as the board names them.
+///
+/// Only ASCII letters are uppercased, so `ß` stays itself rather than becoming `SS`,
+/// a name of the SIR.
+///
+/// Every function here that takes a line takes it as this gives it, except
+/// [`upcoming`], whose [`Filter`] takes lines in any case.
+///
+/// ```
+/// use subway::arrivals::line_name;
+///
+/// assert_eq!(line_name("fx"), "FX");
+/// assert_eq!(line_name("6"), "6");
+/// assert_eq!(line_name("gs"), "S");
+/// assert_eq!(line_name("si"), "SIR");
+/// assert_eq!(line_name("sir"), "SIR");
+/// assert_eq!(line_name("ß"), "ß");
+/// ```
+#[must_use]
+pub fn line_name(line: &str) -> String {
+    match route_name(&line.to_ascii_uppercase()) {
+        (route, true) => format!("{route}X"),
+        (route, false) => route.to_owned(),
+    }
+}
+
+/// Lines as typed, `-l` values or a favorite's `lines` (CLI-5, CFG-2): each value can
+/// hold several, separated by commas or whitespace, and each is named as [`line_name`]
+/// names it. Empty items and repeats are dropped; the rest keep their first places.
+///
+/// ```
+/// use subway::arrivals::line_names;
+///
+/// assert_eq!(line_names(["f", "FX,F", " gs  s ", ",,"]), ["F", "FX", "S"]);
+/// ```
+#[must_use]
+pub fn line_names<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .flat_map(|value| value.split(|c: char| c == ',' || c.is_whitespace()))
+        .filter(|line| !line.is_empty())
+        .map(line_name)
+        .filter(|line| seen.insert(line.clone()))
+        .collect()
+}
+
+/// The route a line names, express or not, with the line as [`line_name`] gives it:
+/// the F for both `F` and `FX`. Alerts, platforms and stations are by route, so a line
+/// counts as its route for them.
+///
+/// ```
+/// use subway::arrivals::line_route;
+///
+/// assert_eq!(line_route("FX"), "F");
+/// assert_eq!(line_route("F"), "F");
+/// assert_eq!(line_route("SIR"), "SIR");
+/// ```
+#[must_use]
+pub fn line_route(line: &str) -> &str {
+    route_name(line).0
+}
+
+/// Whether a train on `route`, an express or not, is one of `line`'s, with `line` as
+/// [`line_name`] gives it: `F` is every F train, `FX` only the F expresses.
+///
+/// ```
+/// use subway::arrivals::line_matches;
+///
+/// assert!(line_matches("F", "F", false));
+/// assert!(line_matches("F", "F", true));
+/// assert!(line_matches("FX", "F", true));
+/// assert!(!line_matches("FX", "F", false));
+/// assert!(!line_matches("G", "F", false));
+/// ```
+#[must_use]
+pub fn line_matches(line: &str, route: &str, express: bool) -> bool {
+    let (wanted, express_only) = route_name(line);
+    wanted == route && (express || !express_only)
 }
 
 /// The longest route name a feed may give, in characters ([`feed_route`]). The
@@ -133,8 +227,8 @@ impl Arrival {
 /// Which trains to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
-    /// Only these routes, as riders name them, in any case; empty for all. "6" also
-    /// matches the 6 express.
+    /// Only these lines ([`line_name`]), in any case; empty for all. "6" also matches
+    /// the 6 express, and "6X" matches only the 6 express ([`line_matches`]).
     pub lines: Vec<String>,
     /// Only this direction; `None` for both.
     pub direction: Option<Direction>,
@@ -154,11 +248,7 @@ pub fn upcoming<'a>(
     window: SignedDuration,
     filter: &Filter,
 ) -> Vec<Arrival> {
-    let lines: Vec<String> = filter
-        .lines
-        .iter()
-        .map(|line| line.to_uppercase())
-        .collect();
+    let lines = line_names(filter.lines.iter().map(String::as_str));
     let mut arrivals: Vec<Arrival> = feeds
         .into_iter()
         .flat_map(|feed| &feed.entity)
@@ -166,7 +256,7 @@ pub fn upcoming<'a>(
         .filter_map(|trip| {
             let (route, express) = feed_route(trip.trip.route_id.as_deref().unwrap_or(""))
                 .unwrap_or((UNKNOWN_ROUTE, false));
-            if !lines.is_empty() && !lines.iter().any(|line| line == route) {
+            if !lines.is_empty() && !lines.iter().any(|line| line_matches(line, route, express)) {
                 return None;
             }
             let (platform, direction, time) = first_stop_at(trip, platforms)?;
@@ -483,6 +573,32 @@ mod tests {
         assert_eq!(upcoming([&gs], &["902"], at(0), WINDOW, &filter).len(), 1);
     }
 
+    /// ARR-4, CLI-5: an express line, "6X", matches only the 6 express, and "6" next
+    /// to it still matches every 6.
+    #[test]
+    fn express_line_filter() {
+        let mixed = feed(vec![
+            trip("a_6X..S", "6X", vec![stop("635S", 60), stop("640S", 900)]),
+            trip("b_6..S", "6", vec![stop("635S", 120), stop("640S", 900)]),
+            trip("c_4..S", "4", vec![stop("635S", 180), stop("640S", 900)]),
+        ]);
+        let trains = |lines: &[&str]| -> Vec<(String, bool)> {
+            let filter = Filter {
+                lines: lines.iter().map(|&line| line.to_owned()).collect(),
+                direction: None,
+            };
+            at_635(&mixed, &filter)
+                .into_iter()
+                .map(|a| (a.route, a.express))
+                .collect()
+        };
+        let express = || ("6".to_owned(), true);
+        let local = || ("6".to_owned(), false);
+        assert_eq!(trains(&["6x"]), [express()]);
+        assert_eq!(trains(&["6X", "6"]), [express(), local()]);
+        assert_eq!(trains(&["6"]), [express(), local()]);
+    }
+
     /// ARR-3: only route names of 1 to 4 ASCII letters and digits, after mapping, are
     /// taken from a feed.
     #[test]
@@ -496,6 +612,7 @@ mod tests {
             ("ABCDE", None),
             ("", None),
             ("X", Some(("X", false))),
+            ("fx", Some(("fx", false))),
             ("\u{1b}X", None),
             ("6\u{1b}[2J", None),
             ("6 ", None),

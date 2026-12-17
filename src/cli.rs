@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
+use crate::arrivals::line_names;
 use crate::direction::{self, Direction};
 
 /// NYC Subway arrivals and service alerts in your terminal.
@@ -148,7 +149,9 @@ pub struct Filters {
     /// Only these lines (repeat, or comma-separate: -l 4,5,6)
     ///
     /// Lines are routes as riders name them, in any case: 4, L, S for the shuttles,
-    /// SIR for the Staten Island Railway. -l 6 includes the 6 express.
+    /// SIR for the Staten Island Railway. -l 6 includes the 6 express; -l 6X (also 7X,
+    /// FX) shows only the express. Alerts don't tell a route's express from its local,
+    /// so for alerts, -l 6X means the 6.
     #[arg(short = 'l', long = "line", value_name = "LINES")]
     pub lines: Vec<String>,
 
@@ -168,8 +171,8 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// The lines given with `-l`, one route per item, uppercased (CLI-5). Empty if
-    /// `-l` wasn't given.
+    /// The lines given with `-l`, one per item, as [`parse_lines`] gives them (CLI-5).
+    /// Empty if `-l` wasn't given.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         parse_lines(&self.lines)
@@ -402,23 +405,20 @@ pub fn parse_direction(value: &str) -> Result<DirectionArg, String> {
     })
 }
 
-/// Splits `-l` values into routes (CLI-5): each value can hold several, separated by
-/// commas or spaces, and each is uppercased. Empty items are dropped.
+/// Splits `-l` values into lines (CLI-5), as [`line_names`] does: each value can hold
+/// several, separated by commas or whitespace, and each is named as riders name it, so
+/// `gs` is the S and `fx` is `FX`, the F express. Empty items and repeats are dropped.
 ///
 /// ```
 /// use subway::cli::parse_lines;
 ///
 /// let values = ["4,5".to_owned(), "q w".to_owned(), "l".to_owned()];
 /// assert_eq!(parse_lines(&values), ["4", "5", "Q", "W", "L"]);
+/// assert_eq!(parse_lines(&["fx,gs,s".to_owned()]), ["FX", "S"]);
 /// ```
 #[must_use]
 pub fn parse_lines(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .flat_map(|value| value.split(|c: char| c == ',' || c.is_whitespace()))
-        .filter(|line| !line.is_empty())
-        .map(str::to_uppercase)
-        .collect()
+    line_names(values.iter().map(String::as_str))
 }
 
 /// The shortest `--interval`, in seconds: refreshing more often wouldn't show
@@ -606,6 +606,22 @@ mod tests {
         );
         assert_eq!(show(&["x"]).filters.lines(), Vec::<String>::new());
         assert_eq!(parse_lines(&[" 6 ,\tsir ".to_owned()]), ["6", "SIR"]);
+    }
+
+    /// CLI-5: feed route IDs are the routes riders know, but an express stays one, and
+    /// a line named twice is kept once.
+    #[test]
+    fn lines_by_feed_id() {
+        assert_eq!(show(&["x", "-l", "fx"]).filters.lines(), ["FX"]);
+        assert_eq!(show(&["x", "-l", "6X,7x"]).filters.lines(), ["6X", "7X"]);
+        assert_eq!(
+            show(&["x", "-l", "gs,fs,h,si"]).filters.lines(),
+            ["S", "SIR"]
+        );
+        assert_eq!(
+            show(&["x", "-l", "f,fx", "-l", "F,FX"]).filters.lines(),
+            ["F", "FX"]
+        );
     }
 
     /// CLI-6: `-d` takes the direction words in any case; anything else is a usage

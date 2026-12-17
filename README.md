@@ -79,6 +79,7 @@ it, and `cargo uninstall subway-cli` to remove it.
 ```sh
 subway union sq                  # the next trains at a station; no quotes needed
 subway union sq -l L             # only some lines (-l 4,5,6 or -l 4 -l 5)
+subway jay st -l FX              # only the F express (6X and 7X work the same way)
 subway union sq -d up            # one direction: N/up or S/down (also uptown/downtown)
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway times sq --window 15      # look 15 minutes ahead instead of 30
@@ -89,6 +90,10 @@ subway alerts                    # disruptions across the system right now
 
 `subway <station>` is short for `subway show <station>`. `subway --help` lists the
 commands, and `subway help <command>` explains each one.
+
+Lines are routes as riders name them, plus `6X`, `7X` and `FX` for an express alone.
+Alerts don't tell a route's express from its local, so `subway alerts -l FX` is the
+F's alerts.
 
 Station names are matched loosely: `14th street`, `union square` and `unoin sq` all
 find 14 St-Union Sq. If a name matches several stations (there are six called 86 St),
@@ -120,6 +125,9 @@ Each row is one line and destination, soonest first, with the minutes until each
 running across; `now` means it's due within the minute. `…` at the end of a row means
 more trains didn't fit the terminal's width. Trains that end their trip at the station
 aren't shown. A terminal 120 or more columns wide shows the two directions side by side.
+
+A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
+express in Brooklyn. `-l 6` shows every 6, express or not; `-l 6X` only the express.
 
 The `updated` clock, like every time `subway` shows, is New York time, whatever your
 computer's time zone. If the MTA's data is more than two minutes old, or some of its
@@ -228,6 +236,8 @@ name = "Bedford Av"
 lines = ["L"]
 direction = "N"                  # N/up/uptown or S/down/downtown; leave it out for both
 ```
+
+`lines` takes what `-l` takes, `FX` for the F express included.
 
 `subway fav add` and `subway fav rm` rewrite the file, which drops any comments you've
 added. If the file isn't valid TOML, or can't be read, `subway` says where the problem

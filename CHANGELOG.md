@@ -7,6 +7,23 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Changed
+
+- Lines named twice count once, with `-l` (`-l 6,6`) and in a favorite
+  (`["F", "f"]`).
+
+### Fixed
+
+- `-l FX` now shows the F express in Brooklyn and nothing else, under an `F◆`
+  badge; it showed no trains under a grey `FX` badge. `-l 6X` and `-l 7X` do the
+  same for the 6 and 7 expresses, and `-l F` still includes the F express. Alerts
+  don't tell a route's express from its local, so `subway alerts -l FX` lists the
+  F's. Favorites take express lines too.
+- `-l` and favorites take the feed's names for the shuttles and the Staten Island
+  Railway: `GS`, `FS` and `H` are the S, and `SI` and `SS` are the SIR.
+- A favorite's `lines` entries are read as `-l` values are, so `["4 5"]` is the 4
+  and the 5, and `[" 4"]` the 4; both showed no trains.
+
 ### Security
 
 - Usage errors no longer repeat control characters, escape sequences or bidi controls

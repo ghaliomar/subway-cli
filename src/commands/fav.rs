@@ -7,6 +7,7 @@ use super::output::note;
 use super::table::{Fit, Table, badges};
 use super::target::resolve_station;
 use super::{CliError, Output};
+use crate::arrivals::{line_route, route_name};
 use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
 use crate::config::{self, Favorite};
 use crate::direction::Direction;
@@ -148,10 +149,10 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let lines = args.filters.lines();
     let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
 
-    let elsewhere: Vec<&str> = lines
+    let elsewhere: Vec<String> = lines
         .iter()
-        .filter(|line| !station.routes.contains(line))
-        .map(String::as_str)
+        .filter(|line| !station.routes.iter().any(|r| r == line_route(line)))
+        .map(|line| line_label(line))
         .collect();
     if !elsewhere.is_empty() {
         output
@@ -178,7 +179,8 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     saved.push(key, Style::new().bold());
     saved.push(format!(" → {}", station.name), Style::new());
     if !lines.is_empty() {
-        saved.push(format!(" ({})", lines.join(" ")), Style::new());
+        let labels: Vec<String> = lines.iter().map(|line| line_label(line)).collect();
+        saved.push(format!(" ({})", labels.join(" ")), Style::new());
     }
     if let Some(direction) = direction {
         saved.push(
@@ -193,8 +195,16 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
+/// A line as the board's badge names it, in plain text: `F◆` for `FX`, the F express.
+fn line_label(line: &str) -> String {
+    match route_name(line) {
+        (route, true) => format!("{route}◆"),
+        (route, false) => route.to_owned(),
+    }
+}
+
 /// The [note] that `lines` don't normally stop at `station` (CLI-16).
-fn elsewhere_note(lines: &[&str], station: &Complex) -> Text {
+fn elsewhere_note(lines: &[String], station: &Complex) -> Text {
     note(&format!(
         "{} doesn't normally stop at {} ({}). Saving anyway.",
         lines.join(", "),
@@ -214,7 +224,11 @@ fn direction_label(station: Option<&Complex>, direction: Direction, lines: &[Str
     let platforms = station.map_or(&[][..], |station| &station.platforms);
     let mut labels: Vec<&str> = Vec::new();
     for platform in platforms {
-        let serves = lines.is_empty() || platform.routes.iter().any(|r| lines.contains(r));
+        let serves = lines.is_empty()
+            || platform
+                .routes
+                .iter()
+                .any(|r| lines.iter().any(|line| line_route(line) == r));
         let label = platform.label(direction);
         if serves && !label.is_empty() && !labels.contains(&label) {
             labels.push(label);
@@ -247,7 +261,7 @@ mod tests {
     #[test]
     fn elsewhere_note_in_color() {
         let union_sq = complex_for_stop("635").unwrap();
-        let note = elsewhere_note(&["7", "G"], union_sq);
+        let note = elsewhere_note(&["7".to_owned(), "G".to_owned()], union_sq);
         let text =
             " 7, G doesn't normally stop at 14 St-Union Sq (N Q R W L 4 5 6). Saving anyway.";
         for mode in [ColorMode::TrueColor, ColorMode::Ansi256] {
