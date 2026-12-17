@@ -199,6 +199,33 @@ fn cli_output_has_no_control_characters() {
     assert_eq!(board.matches(" ? ").count(), 4, "{board}");
 }
 
+/// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
+/// hostile unknown option, as `clap` does, but with every control character and bidi
+/// control gone, from both its copy and the list of unknown lines.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn usage_errors_have_no_control_characters() {
+    let fixtures = hostile_fixtures();
+    let config = tempfile::tempdir().unwrap();
+    // An argument can't hold a NUL; everything else can.
+    let hostile = HOSTILE.replace('\0', "");
+    let option = format!("--{hostile}");
+    let lines = format!("f,{hostile}");
+    for (args, what) in [
+        (&["union sq", "-d", &hostile][..], "subway union sq -d"),
+        (&["union sq", &option], "subway union sq --<hostile>"),
+        (&["union sq", "-l", &lines], "subway union sq -l"),
+        (&["alerts", "-l", &hostile], "subway alerts -l"),
+    ] {
+        let output = subway(fixtures.path(), config.path(), args, 80);
+        assert_eq!(output.status.code(), Some(2), "{what}: {output:?}");
+        assert_eq!(output.stdout, b"", "{what}");
+        assert_clean(&output.stderr, false, what);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("]0;pwned"), "{what}: {stderr}");
+    }
+}
+
 /// ALR-2, ARR-3, BRD-9, ALR-LINE, OUT-2a: the same three views, drawn in color
 /// through the library as the commands draw them: the only escape codes are the
 /// styles'.
@@ -226,6 +253,7 @@ fn colored_output_has_no_control_characters() {
         lines: &[],
         direction: None,
         window_minutes: 30,
+        later: &[],
         stale_minutes: None,
         retrying_every: None,
         failures: &[],

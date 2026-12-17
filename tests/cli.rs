@@ -299,7 +299,7 @@ fn direction_and_line_filters() {
 }
 
 /// CLI-11, BRD-5: the window bounds the trains shown, and a section without any says
-/// so.
+/// so, and when the next train that way is due.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn window() {
@@ -307,7 +307,10 @@ fn window() {
         .success()
         .stderr("");
     let board = text(&assert.get_output().stdout);
-    assert!(board.contains("  No trains in the next 1 min\n"), "{board}");
+    assert!(
+        board.contains("  No trains in the next 1 min · next in 2 min\n"),
+        "{board}"
+    );
 }
 
 /// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to

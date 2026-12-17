@@ -47,6 +47,40 @@ fn sanitize(text: String) -> String {
         .collect()
 }
 
+/// `text`, already styled with escape codes, as `clap` renders a usage error, with
+/// nothing that could control the terminal but its styles (OUT-7): Select Graphic
+/// Rendition codes, `ESC [ … m`, stay, and so do line breaks; tabs become spaces, as
+/// in a [`Span`]; every other character [`is_unsafe`] finds goes, escape sequences'
+/// ESC included. `clap` repeats a bad value as it was typed, and arguments can come
+/// from a script, so `-l $'\e]0;title\a'` mustn't retitle the terminal.
+///
+/// A typed value's own SGR codes stay too: they can only restyle text, and `clap`
+/// resets the style right after the value.
+pub(crate) fn terminal_safe(text: &str) -> String {
+    let mut safe = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '\u{1b}'
+            && let Some(parameters) = rest[1..].strip_prefix('[')
+            && let Some(end) = parameters.find(|c: char| !(c.is_ascii_digit() || c == ';'))
+            && parameters[end..].starts_with('m')
+        {
+            // ESC, [, the parameters and m.
+            let length = 2 + end + 1;
+            safe.push_str(&rest[..length]);
+            rest = &rest[length..];
+            continue;
+        }
+        match c {
+            '\t' => safe.push(' '),
+            c if is_unsafe(c) => {}
+            c => safe.push(c),
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    safe
+}
+
 /// How many terminal columns `text` takes up.
 ///
 /// Characters that Unicode calls "ambiguous" (`↑ ↓ • … ◆ ·`, among others) count as one
@@ -470,6 +504,18 @@ impl FromIterator<Span> for Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OUT-7: a usage error keeps `clap`'s styles and line breaks, turns tabs into
+    /// spaces, and loses every other control character, escape sequence and bidi
+    /// control a typed value brought.
+    #[test]
+    fn usage_errors_are_terminal_safe() {
+        let styled =
+            "\u{1b}[1m\u{1b}[31merror:\u{1b}[0m bad '\u{1b}[1;33mx\u{1b}[0m'\n\nmore\u{1b}[m";
+        assert_eq!(terminal_safe(styled), styled);
+        let hostile = "a\u{1b}]0;title\u{7}b\u{1b}[2Jc\u{9b}2Jd\u{202e}e\u{1}\u{7f}\rf\tg\u{1b}";
+        assert_eq!(terminal_safe(hostile), "a]0;titleb[2Jc2Jdef g");
+    }
 
     /// OUT-4: every glyph the board uses is one column wide, so padding with them lines
     /// up (BRD-4).

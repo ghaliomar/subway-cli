@@ -70,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::arrivals::{Arrival, feed_route};
+use crate::arrivals::{Arrival, feed_route, line_route};
 use crate::direction::Direction;
 use crate::feeds::{self, FetchError};
 
@@ -575,25 +575,41 @@ pub fn relevant<'a>(
     result
 }
 
-/// The routes whose alerts the board shows (ALR-6): the lines asked for, if any.
-/// Otherwise the station's routes plus the route of every train on the board, so a
-/// service rerouted through the station brings its alerts along. No duplicates.
+/// The routes of `lines`, as [`line_name`](crate::arrivals::line_name) gives them,
+/// without duplicates, in their first places (ALR-5): the F for both `F` and `FX`.
+/// Alerts don't tell a route's express from its local, so an express line's alerts
+/// are its route's.
+///
+/// ```
+/// use subway::alerts::line_routes;
+///
+/// let lines = ["FX".to_owned(), "F".to_owned(), "6X".to_owned()];
+/// assert_eq!(line_routes(&lines), ["F", "6"]);
+/// ```
+#[must_use]
+pub fn line_routes(lines: &[String]) -> Vec<&str> {
+    unique(lines.iter().map(|line| line_route(line)))
+}
+
+/// The routes whose alerts the board shows (ALR-6): those of the lines asked for, if
+/// any ([`line_routes`]). Otherwise the station's routes plus the route of every train
+/// on the board, so a service rerouted through the station brings its alerts along.
+/// No duplicates.
 #[must_use]
 pub fn board_routes<'a>(
     lines: &'a [String],
     station_routes: &'a [String],
     arrivals: &'a [Arrival],
 ) -> Vec<&'a str> {
-    let all: Vec<&str> = if lines.is_empty() {
+    if !lines.is_empty() {
+        return line_routes(lines);
+    }
+    unique(
         station_routes
             .iter()
             .map(String::as_str)
-            .chain(arrivals.iter().map(|a| a.route.as_str()))
-            .collect()
-    } else {
-        lines.iter().map(String::as_str).collect()
-    };
-    unique(all)
+            .chain(arrivals.iter().map(|a| a.route.as_str())),
+    )
 }
 
 /// The items of `items` without duplicates, in their first places, in linear time.

@@ -59,7 +59,7 @@ src/
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, route names, stale data
+├── arrivals.rs       upcoming trains at a station, route and line names, stale data
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, refresh cache
 ├── time.rs           New York time for everything shown
@@ -110,8 +110,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
 4. **The core.** `arrivals::upcoming` finds each train's next stop at the station's
-   platforms and its time; `headsigns` says where it's going. `alerts::relevant` sorts
-   the alerts into those at the station, along its lines and elsewhere on them.
+   platforms and its time; `headsigns` says where it's going. When a direction has
+   none in the window, `arrivals::first_after` finds the next one, for "next in 52
+   min". `alerts::relevant` sorts the alerts into those at the station, along its lines
+   and elsewhere on them.
 5. **Layout.** `render::Board` turns all of that, plus the current time and the
    terminal's width, into lines of styled text. Nothing in `render` knows whether it's
    writing to a terminal.
@@ -224,11 +226,15 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
+- Usage errors are rendered by `clap`, not `Span`, and repeat arguments as typed,
+  which a script may have taken from anywhere. `commands::error::report_usage`
+  passes them through `render::terminal_safe`, which keeps only their styles (SGR
+  codes) and line breaks.
 - Nothing is quadratic in the size of the input: de-duplication uses hash sets, and
   measuring how much of a text fits doesn't measure it again for each character.
 
 `tests/hostile_feeds.rs` checks the output of the commands on feeds built to attack
-the terminal.
+the terminal, and their usage errors on arguments built to attack it.
 
 ### Time
 
@@ -306,9 +312,11 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 `unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
-station is skipped, an unknown direction means both, and only a file that isn't TOML
-at all is an error, which says where the problem is. Only `subway fav` stops at that
-error (or at a file it can't read), since it would otherwise overwrite the file.
+station is skipped, an unknown direction means both, a line that doesn't exist is left
+out with a warning when the favorite is used and in `subway fav list`, and only a file
+that isn't TOML at all is an error, which says where the problem is. Only `subway fav`
+stops at that error (or at a file it can't read), since it would otherwise overwrite
+the file.
 Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
 without favorites (`commands::target::find_target`), so a broken file never keeps
 anyone from a board. Writing produces the same layout the Python version wrote, byte

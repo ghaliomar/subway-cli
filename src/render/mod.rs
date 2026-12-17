@@ -21,6 +21,7 @@ pub use anstyle::Style;
 pub use badge::{badge, is_known_route, route_text};
 pub use board::{Board, SIDE_BY_SIDE_WIDTH};
 pub use color::ColorMode;
+pub(crate) use styled::terminal_safe;
 pub use styled::{Span, Text, display_width};
 pub use wrap::{hang, wrap, wrap_hanging};
 pub(crate) use wrap::{widest_part, widest_word};

@@ -159,6 +159,32 @@ pub fn complexes() -> &'static [Complex] {
     &COMPLEXES
 }
 
+/// Every route that stops at some station, as riders name them, in the order riders
+/// list them: numbers, then letters, then the SIR.
+///
+/// ```
+/// use subway::stations::routes;
+///
+/// assert_eq!(routes().first(), Some(&"1"));
+/// assert_eq!(routes().last(), Some(&"SIR"));
+/// assert!(routes().contains(&"S"));
+/// ```
+#[must_use]
+pub fn routes() -> &'static [&'static str] {
+    &ROUTES
+}
+
+/// [`routes`], gathered from the stations the first time they're needed.
+static ROUTES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut routes: Vec<&'static str> = complexes()
+        .iter()
+        .flat_map(|complex| complex.routes.iter().map(String::as_str))
+        .collect();
+    routes.sort_by_key(|route| (route.len(), *route));
+    routes.dedup();
+    routes
+});
+
 /// The complex with a platform whose stop ID is `stop_id`, ignoring case.
 #[must_use]
 pub fn complex_for_stop(stop_id: &str) -> Option<&'static Complex> {

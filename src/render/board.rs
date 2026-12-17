@@ -41,10 +41,10 @@ use std::collections::HashSet;
 use super::alerts::{alert_line, yellow};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
-use crate::arrivals::Arrival;
+use crate::arrivals::{Arrival, line_names, line_route, route_name};
 use crate::direction::Direction;
 use crate::stations::Complex;
-use crate::time::{Timestamp, clock};
+use crate::time::{Timestamp, clock, time_of_day};
 
 /// The narrowest terminal that shows the two directions side by side (BRD-6). Two
 /// columns of 58 fit a full row of times.
@@ -110,6 +110,7 @@ const MAX_ALERTS: usize = 4;
 ///     lines: &[],
 ///     direction: None,
 ///     window_minutes: 30,
+///     later: &[],
 ///     stale_minutes: None,
 ///     retrying_every: None,
 ///     failures: &[],
@@ -139,13 +140,18 @@ pub struct Board<'a> {
     /// The time the board is for: the minutes count from here, and the header says
     /// "updated" at this time.
     pub now: Timestamp,
-    /// The routes asked for with `-l`, in any case; empty for all. They're shown as
-    /// badges in the header, and only platforms serving them count for the labels.
+    /// The lines asked for with `-l` ([`line_name`](crate::arrivals::line_name)), in any
+    /// case; empty for all. They're shown as badges in the header, `FX` as the F
+    /// express's, and only platforms serving their routes count for the labels.
     pub lines: &'a [String],
     /// The one direction asked for, or `None` for both.
     pub direction: Option<Direction>,
     /// How many minutes ahead the arrivals go, for "No trains in the next 30 min".
     pub window_minutes: u32,
+    /// The first train in each direction after the window, if the feeds have one
+    /// ([`first_after`](crate::arrivals::first_after)), for "next in 52 min" when no
+    /// train is due sooner that way.
+    pub later: &'a [Arrival],
     /// How old the data is, in whole minutes, if it's old enough to warn about
     /// ([`stale_minutes`](crate::arrivals::stale_minutes)).
     pub stale_minutes: Option<i64>,
@@ -211,10 +217,7 @@ impl Board<'_> {
             .map(|section| self.section(section, columns, column_width))
             .collect();
         match drawn.as_slice() {
-            [] => lines.push(Text::styled(
-                format!("No trains in the next {} min", self.window_minutes),
-                Style::new().dimmed(),
-            )),
+            [] => lines.extend(wrap(&self.no_trains(None), width, None)),
             [left, right] if side_by_side => {
                 lines.extend(beside(left, right, column_width + COLUMN_GAP));
             }
@@ -286,17 +289,19 @@ impl Board<'_> {
             .collect()
     }
 
-    /// The `-l` routes, uppercased, sorted and without duplicates.
+    /// The `-l` lines, as [`line_name`](crate::arrivals::line_name) gives them, sorted
+    /// and without duplicates.
     fn wanted(&self) -> Vec<String> {
-        let mut wanted: Vec<String> = self.lines.iter().map(|l| l.to_uppercase()).collect();
+        let mut wanted = line_names(self.lines.iter().map(String::as_str));
         wanted.sort();
-        wanted.dedup();
         wanted
     }
 
     /// The sections to show, north before south (BRD-2, BRD-3).
     fn sections(&self) -> Vec<Section<'_>> {
-        let wanted = self.wanted();
+        // A line counts as its route here: the F express stops at the F's platforms.
+        let lines = self.wanted();
+        let wanted: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
         let with_trains: HashSet<&str> =
             self.arrivals.iter().map(|a| a.platform.as_str()).collect();
         // With a line filter, only platforms serving those lines count, plus any where
@@ -307,7 +312,7 @@ impl Board<'_> {
             .iter()
             .filter(|p| {
                 wanted.is_empty()
-                    || p.routes.iter().any(|r| wanted.contains(r))
+                    || p.routes.iter().any(|r| wanted.contains(&r.as_str()))
                     || with_trains.contains(p.stop_id.as_str())
             })
             .collect();
@@ -354,9 +359,10 @@ impl Board<'_> {
     /// beside the time.
     fn header(&self, width: usize) -> Vec<Text> {
         let mut title = Text::styled(self.station.name.as_str(), Style::new().bold());
-        for (index, route) in self.wanted().iter().enumerate() {
+        for (index, line) in self.wanted().iter().enumerate() {
             title.push(if index == 0 { "  " } else { " " }, Style::new());
-            title.push_span(badge(route, false));
+            let (route, express) = route_name(line);
+            title.push_span(badge(route, express));
         }
         let updated = Text::styled(
             format!("updated {}", clock(self.now)),
@@ -389,10 +395,9 @@ impl Board<'_> {
         }
         let mut lines = wrap_hanging(&Text::styled(arrow, bold), &heading, width, None);
         if section.arrivals.is_empty() {
-            lines.push(Text::styled(
-                format!("  No trains in the next {} min", self.window_minutes),
-                Style::new().dimmed(),
-            ));
+            let indent = Text::styled("  ", Style::new().dimmed());
+            let message = self.no_trains(Some(section.direction));
+            lines.extend(wrap_hanging(&indent, &message, width, None));
             return lines;
         }
         lines.extend(
@@ -401,6 +406,45 @@ impl Board<'_> {
                 .map(|trains| self.row(&trains, columns, width)),
         );
         lines
+    }
+
+    /// "No trains in the next 30 min", dim, then when the next train going `direction`
+    /// (for `None`, the board's direction, or either) is due, if the feeds have one
+    /// (BRD-5): "· next in 52 min" up to an hour away, then its clock time, "· next at
+    /// 5:22 PM". [`first_after`] looks only a few hours ahead, so a time without a date
+    /// is never ambiguous, even past midnight.
+    ///
+    /// The minutes are rounded up, and so is the clock time, while the rows' minutes
+    /// are rounded down ([`Arrival::minutes`]): the train is past the window, and
+    /// rounding down could put it inside, "No trains in the next 30 min · next in 30
+    /// min", or with a 90-minute window at 8:00:30, "· next at 9:30 AM".
+    ///
+    /// [`first_after`]: crate::arrivals::first_after
+    fn no_trains(&self, direction: Option<Direction>) -> Text {
+        let none = format!("No trains in the next {} min", self.window_minutes);
+        let next = self
+            .later
+            .iter()
+            .filter(|a| {
+                direction
+                    .or(self.direction)
+                    .is_none_or(|d| a.direction == d)
+            })
+            .min_by_key(|a| a.time);
+        let message = match next {
+            None => none,
+            Some(next) => {
+                let until = next.time.duration_since(self.now);
+                let seconds = until.as_secs() + i64::from(until.subsec_nanos() > 0);
+                let minutes = (seconds + 59) / 60;
+                if minutes <= 60 {
+                    format!("{none} · next in {minutes} min")
+                } else {
+                    format!("{none} · next at {}", time_of_day(minute_up(next.time)))
+                }
+            }
+        };
+        Text::styled(message, Style::new().dimmed())
     }
 
     /// One row: the badge, the destination and the minutes until each train, cut to
@@ -496,6 +540,16 @@ fn rows<'a>(arrivals: &[&'a Arrival]) -> Vec<Vec<&'a Arrival>> {
     rows
 }
 
+/// `time` rounded up to a whole minute, as [`Board::no_trains`] names it. Time zones'
+/// offsets are whole minutes, so a whole minute is whole on any clock.
+fn minute_up(time: Timestamp) -> Timestamp {
+    let seconds = time.as_second();
+    if seconds.rem_euclid(60) == 0 && time.subsec_nanosecond() == 0 {
+        return time;
+    }
+    Timestamp::from_second(seconds.div_euclid(60) * 60 + 60).unwrap_or(time)
+}
+
 /// Two columns of lines side by side, the right one starting `offset` columns in
 /// (BRD-6). The shorter column is padded with blank lines.
 fn beside(left: &[Text], right: &[Text], offset: usize) -> Vec<Text> {
@@ -558,6 +612,7 @@ mod tests {
             lines: &[],
             direction: None,
             window_minutes: 30,
+            later: &[],
             stale_minutes: None,
             retrying_every: None,
             failures: &[],
@@ -631,6 +686,29 @@ mod tests {
         assert_eq!(
             badges,
             [badge("N", false), badge("Q", false), badge("R", false)]
+        );
+    }
+
+    /// BRD-1, BRD-3, CLI-5: lines in any case, express lines included, are named as on
+    /// the command line: `fx` is the F express's badge, and only the F's platforms
+    /// count for the labels, as for `F`.
+    #[test]
+    fn express_line_in_any_case() {
+        let lines = ["fx".to_owned(), "FX".to_owned()];
+        let mut jay = board("A41", &[]);
+        jay.lines = &lines;
+        let drawn = plain(&jay, 80);
+        assert!(drawn[0].starts_with("Jay St-MetroTech   F◆ "), "{drawn:?}");
+        assert_eq!(drawn[0].matches('◆').count(), 1, "{drawn:?}");
+        assert_eq!(
+            drawn[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min",
+                "",
+                "↓ Euclid - Lefferts - Rockaways - Coney Island",
+                "  No trains in the next 30 min",
+            ]
         );
     }
 
@@ -843,6 +921,108 @@ mod tests {
         assert_eq!(empty[2].spans()[0].style(), Style::new().dimmed());
     }
 
+    /// BRD-5: a direction without trains in the window says when its next one is due,
+    /// if the feeds know: in minutes, rounded up, up to an hour; at a clock time after
+    /// that.
+    #[test]
+    fn next_train_after_the_window() {
+        let later = [
+            l_train(Direction::North, "8 Av", 52),
+            l_train(Direction::South, "Canarsie", 75),
+        ];
+        let mut bedford = board("L08", &[]);
+        bedford.later = &later;
+        assert_eq!(
+            plain(&bedford, 80)[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min · next in 53 min",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "  No trains in the next 30 min · next at 9:16 AM",
+            ]
+        );
+
+        // An hour away, rounded up, is still in minutes; a second more is a clock
+        // time, rounded up to the minute too. Fractions of a second round up as well,
+        // so a train just past the window is never "next" within it.
+        for (seconds, nanos, next) in [
+            (30 * 60, 300_000_000, "next in 31 min"),
+            (59 * 60 + 1, 0, "next in 60 min"),
+            (60 * 60, 0, "next in 60 min"),
+            (60 * 60, 1, "next at 9:01 AM"),
+            (60 * 60 + 59, 0, "next at 9:01 AM"),
+            (61 * 60, 0, "next at 9:01 AM"),
+        ] {
+            let mut train = l_train(Direction::North, "8 Av", 0);
+            train.time = now() + SignedDuration::new(seconds, nanos);
+            let later = [train];
+            let mut north = board("L08", &[]);
+            north.direction = Some(Direction::North);
+            north.later = &later;
+            assert_eq!(
+                plain(&north, 80)[2],
+                format!("  No trains in the next 30 min · {next}"),
+                "{seconds} s {nanos} ns"
+            );
+        }
+
+        // With a 90-minute window, a train a second past it isn't "next at" a time
+        // inside it.
+        let mut train = l_train(Direction::North, "8 Av", 0);
+        train.time = now() + SignedDuration::from_secs(90 * 60 + 1);
+        let later = [train];
+        let mut long = board("L08", &[]);
+        long.direction = Some(Direction::North);
+        long.window_minutes = 90;
+        long.later = &later;
+        assert_eq!(
+            plain(&long, 80)[2],
+            "  No trains in the next 90 min · next at 9:31 AM"
+        );
+    }
+
+    /// BRD-5: only an empty direction names its next train, and only its own.
+    #[test]
+    fn next_train_only_where_none_is_due() {
+        let arrivals = [l_train(Direction::North, "8 Av", 4)];
+        let later = [l_train(Direction::North, "8 Av", 40)];
+        let mut bedford = board("L08", &arrivals);
+        bedford.later = &later;
+        assert_eq!(
+            plain(&bedford, 80)[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av   4",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "  No trains in the next 30 min",
+            ]
+        );
+    }
+
+    /// BRD-5: on a narrow terminal the message wraps under its indent, and stays dim.
+    #[test]
+    fn next_train_wraps() {
+        let later = [l_train(Direction::North, "8 Av", 40)];
+        let mut canarsie = board("L29", &[]);
+        canarsie.later = &later;
+        assert_eq!(
+            plain(&canarsie, 40)[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min · next in",
+                "  41 min",
+            ]
+        );
+        let lines = canarsie.draw(40);
+        for line in &lines[2..] {
+            for span in line.spans().iter().filter(|s| !s.text().trim().is_empty()) {
+                assert_eq!(span.style(), Style::new().dimmed(), "{:?}", line.plain());
+            }
+        }
+    }
+
     /// BRD-3, STN-9: a terminal whose onward direction is labeled `Last Stop`, as the
     /// MTA's data.ny.gov data labels it, still shows only the departing side.
     #[test]
@@ -886,6 +1066,29 @@ mod tests {
         canarsie.direction = Some(Direction::South);
         canarsie.window_minutes = 10;
         assert_eq!(plain(&canarsie, 60)[1..], ["No trains in the next 10 min"]);
+    }
+
+    /// BRD-5: with no direction left, the board still names the next train going the
+    /// way asked for, and wraps without an indent.
+    #[test]
+    fn no_sections_next_train() {
+        let later = [
+            l_train(Direction::South, "Canarsie", 20),
+            l_train(Direction::North, "8 Av", 15),
+        ];
+        let mut canarsie = board("L29", &[]);
+        canarsie.direction = Some(Direction::South);
+        canarsie.window_minutes = 10;
+        canarsie.later = &later;
+        assert_eq!(
+            plain(&canarsie, 60)[1..],
+            ["No trains in the next 10 min · next in 21 min"]
+        );
+        let narrow = plain(&canarsie, 30);
+        assert_eq!(
+            narrow[narrow.len() - 2..],
+            ["No trains in the next 10 min ·", "next in 21 min"]
+        );
     }
 
     /// BRD-2, BRD-3: with `-l`, only the platforms serving those lines give labels, plus

@@ -43,7 +43,7 @@ use jiff::SignedDuration;
 use super::target::{Target, find_target};
 use super::{CliError, Output, Sink, source};
 use crate::alerts::{Alert, AlertCache, board_routes, relevant};
-use crate::arrivals::{stale_minutes, upcoming};
+use crate::arrivals::{first_after, stale_minutes, upcoming};
 use crate::cli::ShowArgs;
 use crate::feeds::{FeedSet, FetchError};
 use crate::render::{Board, ColorMode, Text};
@@ -288,7 +288,9 @@ impl Request<'_> {
         let station = target.station;
         let platforms: Vec<&str> = station.stop_ids().collect();
         let window = SignedDuration::from_mins(self.window_minutes.into());
-        let arrivals = upcoming(feeds.messages(), &platforms, now, window, &target.filter());
+        let filter = target.filter();
+        let arrivals = upcoming(feeds.messages(), &platforms, now, window, &filter);
+        let later = first_after(feeds.messages(), &platforms, now, window, &filter);
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
         // ALR-8). When none could be reached, the warning about retrying says so, and
@@ -322,6 +324,7 @@ impl Request<'_> {
             lines: &target.lines,
             direction: target.direction,
             window_minutes: self.window_minutes,
+            later: &later,
             stale_minutes: stale_minutes(feeds.messages(), now),
             retrying_every,
             failures: &failures,

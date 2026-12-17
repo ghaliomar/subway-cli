@@ -26,9 +26,11 @@
 //! ```
 //!
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
-//! favorite without a `station` is skipped, an unknown direction means both, and other
-//! values of the wrong type are ignored. Only a file that isn't TOML at all is an error
-//! ([`ConfigError::Malformed`]), and it says where the problem is.
+//! favorite without a `station` is skipped, an unknown direction means both, a line
+//! that doesn't exist is left out with a warning where the favorite is used
+//! ([`Favorite::known_lines`]), and other values of the wrong type are ignored. Only a
+//! file that isn't TOML at all is an error ([`ConfigError::Malformed`]), and it says
+//! where the problem is.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -38,6 +40,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::arrivals::{is_line, line_names};
 use crate::direction::{self, Direction};
 
 /// The config directory's name, inside the user's config directory.
@@ -112,10 +115,30 @@ pub struct Favorite {
     pub station: String,
     /// The station's name, for people reading the file. Empty if not given.
     pub name: String,
-    /// Only show these routes, uppercased. Empty means all.
+    /// Only show these lines, as [`line_name`](crate::arrivals::line_name) gives them,
+    /// without repeats: `F` for every F, `FX` for the F express only. Empty means all.
+    /// The file may name lines that don't exist ([`Favorite::unknown_lines`]): edited
+    /// by hand, or saved by 0.1.0, which didn't check `-l`.
     pub lines: Vec<String>,
     /// Only show this direction. `None` means both.
     pub direction: Option<Direction>,
+}
+
+impl Favorite {
+    /// The favorite's lines that are subway lines ([`is_line`]), the ones it shows
+    /// (CFG-2). A typo shouldn't lose the favorite, so the others are left out, with a
+    /// warning where the favorite is used; if none is left, it shows all lines.
+    #[must_use]
+    pub fn known_lines(&self) -> Vec<String> {
+        self.lines.iter().filter(|l| is_line(l)).cloned().collect()
+    }
+
+    /// The favorite's lines that aren't subway lines ([`is_line`]), such as a typo in
+    /// a hand-edited file, for the warning (CFG-2).
+    #[must_use]
+    pub fn unknown_lines(&self) -> Vec<String> {
+        self.lines.iter().filter(|l| !is_line(l)).cloned().collect()
+    }
 }
 
 /// Favorites by name. Names are lowercase, and a `BTreeMap` keeps them sorted, which is
@@ -205,7 +228,7 @@ fn parse_favorites(text: &str) -> Result<Favorites, toml::de::Error> {
         let favorite = Favorite {
             station: station.clone(),
             name: entry.get("name").and_then(text_of).unwrap_or_default(),
-            lines: lines.iter().map(|line| line.to_uppercase()).collect(),
+            lines: line_names(lines.iter().map(String::as_str)),
             direction,
         };
         favorites.insert(key.to_lowercase(), favorite);
@@ -580,6 +603,24 @@ mod tests {
         assert_eq!(favorites, Favorites::from([("gym".to_owned(), expected)]));
     }
 
+    /// CFG-2, CLI-5: a favorite's lines are split, trimmed and emptied out as `-l`'s
+    /// are, and named twice count once.
+    #[test]
+    fn hand_edited_line_lists() {
+        let favorites = load_ok(
+            "[favorites.a]\nstation = \"x\"\nlines = [\"\", \" 4\", \"4 5\", \"6,6x\", \"f\", \"F\"]\n",
+        );
+        assert_eq!(favorites["a"].lines, ["4", "5", "6", "6X", "F"]);
+    }
+
+    /// CFG-2, CLI-5: lines given as feed route IDs are named as with `-l`: the S for
+    /// `GS`, and the F express for `fx`.
+    #[test]
+    fn hand_edited_feed_ids() {
+        let favorites = load_ok("[favorites.a]\nstation = \"jay st\"\nlines = [\"fx\", \"GS\"]\n");
+        assert_eq!(favorites["a"].lines, ["FX", "S"]);
+    }
+
     /// CFG-2, CLI-6: directions use the command line's words, and an unknown one means
     /// both rather than losing the favorite.
     #[test]
@@ -879,15 +920,21 @@ mod tests {
         assert_eq!(toml_string("🚇"), r#""\U0001f687""#);
     }
 
-    /// CFG-2, CFG-5: any string survives writing and reading back.
+    /// CFG-2, CFG-5: any string survives writing and reading back. A line can't hold
+    /// whitespace or commas, which separate lines (CLI-5), so its awkward string is
+    /// the rest.
     #[test]
     fn escapes_round_trip() {
         let awkward = "q\"b\\ \u{0}\u{1}\u{7f}\u{8}\u{c}\n\r\t é — 東 🚇 \u{10ffff}";
+        let line: String = awkward
+            .chars()
+            .filter(|&c| !c.is_whitespace() && c != ',')
+            .collect();
         let favorites = Favorites::from([(
             awkward.to_lowercase(),
             Favorite {
                 name: awkward.to_owned(),
-                lines: vec![awkward.to_uppercase()],
+                lines: vec![line.to_ascii_uppercase()],
                 ..at(awkward)
             },
         )]);

@@ -12,7 +12,9 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
+use crate::arrivals::{EXPRESS_ROUTES, is_line, line_names};
 use crate::direction::{self, Direction};
+use crate::stations::routes;
 
 /// NYC Subway arrivals and service alerts in your terminal.
 ///
@@ -148,8 +150,15 @@ pub struct Filters {
     /// Only these lines (repeat, or comma-separate: -l 4,5,6)
     ///
     /// Lines are routes as riders name them, in any case: 4, L, S for the shuttles,
-    /// SIR for the Staten Island Railway. -l 6 includes the 6 express.
-    #[arg(short = 'l', long = "line", value_name = "LINES")]
+    /// SIR for the Staten Island Railway. -l 6 includes the 6 express; -l 6X (also 7X,
+    /// FX) shows only the express. Alerts don't tell a route's express from its local,
+    /// so for alerts, -l 6X means the 6.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINES",
+        value_parser = check_lines
+    )]
     pub lines: Vec<String>,
 
     /// Only one direction: N/up or S/down (or both)
@@ -168,8 +177,8 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// The lines given with `-l`, one route per item, uppercased (CLI-5). Empty if
-    /// `-l` wasn't given.
+    /// The lines given with `-l`, one per item, as [`parse_lines`] gives them (CLI-5).
+    /// Empty if `-l` wasn't given.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         parse_lines(&self.lines)
@@ -402,23 +411,71 @@ pub fn parse_direction(value: &str) -> Result<DirectionArg, String> {
     })
 }
 
-/// Splits `-l` values into routes (CLI-5): each value can hold several, separated by
-/// commas or spaces, and each is uppercased. Empty items are dropped.
+/// Splits `-l` values into lines (CLI-5), as [`line_names`] does: each value can hold
+/// several, separated by commas or whitespace, and each is named as riders name it, so
+/// `gs` is the S and `fx` is `FX`, the F express. Empty items and repeats are dropped.
 ///
 /// ```
 /// use subway::cli::parse_lines;
 ///
 /// let values = ["4,5".to_owned(), "q w".to_owned(), "l".to_owned()];
 /// assert_eq!(parse_lines(&values), ["4", "5", "Q", "W", "L"]);
+/// assert_eq!(parse_lines(&["fx,gs,s".to_owned()]), ["FX", "S"]);
 /// ```
 #[must_use]
 pub fn parse_lines(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .flat_map(|value| value.split(|c: char| c == ',' || c.is_whitespace()))
-        .filter(|line| !line.is_empty())
-        .map(str::to_uppercase)
-        .collect()
+    line_names(values.iter().map(String::as_str))
+}
+
+/// Checks a `-l` value (CLI-5), for `clap`: every line in it must be a subway line
+/// ([`is_line`]). One that isn't is a usage error, which `clap` reports with
+/// [`unknown_lines_message`]. The value is kept as given; [`parse_lines`] splits it.
+///
+/// ```
+/// use subway::cli::check_lines;
+///
+/// assert_eq!(check_lines("4, fx").unwrap(), "4, fx");
+/// assert!(check_lines("4,ax").unwrap_err().starts_with("AX isn't a line;"));
+/// ```
+///
+/// # Errors
+///
+/// [`unknown_lines_message`], for the lines that aren't subway lines.
+pub fn check_lines(value: &str) -> Result<String, String> {
+    let unknown: Vec<String> = line_names([value])
+        .into_iter()
+        .filter(|line| !is_line(line))
+        .collect();
+    if unknown.is_empty() {
+        Ok(value.to_owned())
+    } else {
+        Err(unknown_lines_message(&unknown))
+    }
+}
+
+/// Says that `lines` aren't subway lines, and which are (CLI-5), as `clap` ends its
+/// "invalid value" error: "AX isn't a line; use 1 2 3 … SIR, or 6X 7X FX for an
+/// express only".
+///
+/// ```
+/// use subway::cli::unknown_lines_message;
+///
+/// let message = unknown_lines_message(&["AX".to_owned(), "QQ".to_owned()]);
+/// assert!(message.starts_with("AX, QQ aren't lines; use 1 2 3 4 5 6 7 A "));
+/// assert!(message.ends_with(" W Z SIR, or 6X 7X FX for an express only"));
+/// ```
+#[must_use]
+pub fn unknown_lines_message(lines: &[String]) -> String {
+    let expresses: Vec<String> = EXPRESS_ROUTES.iter().map(|r| format!("{r}X")).collect();
+    let what = match lines {
+        [line] => format!("{line} isn't a line"),
+        _ => format!("{} aren't lines", lines.join(", ")),
+    };
+    format!(
+        "{what}; use {}, or {} for an express only",
+        routes().join(" "),
+        expresses.join(" ")
+    )
 }
 
 /// The shortest `--interval`, in seconds: refreshing more often wouldn't show
@@ -606,6 +663,60 @@ mod tests {
         );
         assert_eq!(show(&["x"]).filters.lines(), Vec::<String>::new());
         assert_eq!(parse_lines(&[" 6 ,\tsir ".to_owned()]), ["6", "SIR"]);
+    }
+
+    /// CLI-5: feed route IDs are the routes riders know, but an express stays one, and
+    /// a line named twice is kept once.
+    #[test]
+    fn lines_by_feed_id() {
+        assert_eq!(show(&["x", "-l", "fx"]).filters.lines(), ["FX"]);
+        assert_eq!(show(&["x", "-l", "6X,7x"]).filters.lines(), ["6X", "7X"]);
+        assert_eq!(
+            show(&["x", "-l", "gs,fs,h,si"]).filters.lines(),
+            ["S", "SIR"]
+        );
+        assert_eq!(
+            show(&["x", "-l", "f,fx", "-l", "F,FX"]).filters.lines(),
+            ["F", "FX"]
+        );
+    }
+
+    /// CLI-5: a line that isn't a subway line is a usage error naming it and the lines
+    /// there are, whatever command takes `-l` and wherever it is in the value: an
+    /// express of a route without one, a made-up route, a typo, a non-ASCII letter.
+    #[test]
+    fn unknown_lines_are_usage_errors() {
+        for (args, named) in [
+            (&["x", "-l", "4,ax"][..], "AX isn't a line;"),
+            (&["x", "-l", "1x"], "1X isn't a line;"),
+            (&["x", "-l", "SX"], "SX isn't a line;"),
+            (&["x", "-l", "T"], "T isn't a line;"),
+            (&["x", "-l", "ß"], "ß isn't a line;"),
+            (&["x", "-l", "L", "-l", "x foo"], "X, FOO aren't lines;"),
+            (&["alerts", "-l", "qq"], "QQ isn't a line;"),
+            (
+                &["fav", "add", "home", "x", "-l", "6,7,zz"],
+                "ZZ isn't a line;",
+            ),
+        ] {
+            let error = parse_args(args).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            assert_eq!(error.exit_code(), 2, "{args:?}");
+            let message = error.to_string();
+            assert!(message.contains(named), "{message}");
+            assert!(
+                message.contains(
+                    "; use 1 2 3 4 5 6 7 A B C D E F G J L M N Q R S W Z SIR, \
+                     or 6X 7X FX for an express only"
+                ),
+                "{message}"
+            );
+        }
+        // Empty items, as before, are no lines rather than unknown ones.
+        assert_eq!(
+            show(&["x", "-l", ",, "]).filters.lines(),
+            Vec::<String>::new()
+        );
     }
 
     /// CLI-6: `-d` takes the direction words in any case; anything else is a usage

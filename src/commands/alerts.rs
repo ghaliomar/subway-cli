@@ -13,7 +13,7 @@
 
 use super::target::find_target;
 use super::{CliError, Output, source};
-use crate::alerts::{Alert, disruptions, relevant};
+use crate::alerts::{Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
 use crate::direction::Direction;
 use crate::render::alert_list;
@@ -43,10 +43,14 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
         } else {
             &target.lines
         };
-        let routes: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let routes = line_routes(lines);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
         let found = relevant(&alerts, now, &routes, &stop_ids, target.direction);
-        title = station_title(&station.name, &target.lines, target.direction);
+        let asked: Vec<String> = line_routes(&target.lines)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        title = station_title(&station.name, &asked, target.direction);
         groups = vec![
             ("At this station", found.here),
             ("Line-wide", found.line),
@@ -54,10 +58,10 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
         ];
     } else if !args.filters.lines().is_empty() {
         let lines = args.filters.lines();
-        let routes: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let routes = line_routes(&lines);
         let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
         let found = relevant(&alerts, now, &routes, &[], direction);
-        title = format!("Alerts · {}", lines.join(" "));
+        title = format!("Alerts · {}", routes.join(" "));
         groups = vec![
             ("Line-wide", found.line),
             ("Planned work and station changes", found.elsewhere),

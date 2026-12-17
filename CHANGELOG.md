@@ -7,6 +7,43 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Added
+
+- When no train is due within the window, the board says when the next one is, if
+  the feeds have one in the next three hours: `No trains in the next 30 min · next in
+  52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next
+  train they let through, such as the next F express with `-l FX`.
+
+### Changed
+
+- `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
+  error (exit 2) that lists the lines there are; it used to show no trains. A
+  favorite that already names such a line (by hand, or saved by 0.1.0) still works:
+  the line is left out, with a warning when the favorite is used and in `subway fav
+  list`, and a favorite left with no real line shows every line.
+- Lines named twice count once, with `-l` (`-l 6,6`) and in a favorite
+  (`["F", "f"]`).
+
+### Fixed
+
+- `-l FX` now shows the F express in Brooklyn and nothing else, under an `F◆`
+  badge; it showed no trains under a grey `FX` badge. `-l 6X` and `-l 7X` do the
+  same for the 6 and 7 expresses, and `-l F` still includes the F express. Alerts
+  don't tell a route's express from its local, so `subway alerts -l FX` lists the
+  F's. Favorites take express lines too.
+- `-l` and favorites take the feed's names for the shuttles and the Staten Island
+  Railway: `GS`, `FS` and `H` are the S, and `SI` and `SS` are the SIR.
+- A favorite's `lines` entries are read as `-l` values are, so `["4 5"]` is the 4
+  and the 5, and `[" 4"]` the 4; both showed no trains.
+
+### Security
+
+- Usage errors no longer repeat control characters, escape sequences or bidi controls
+  from the arguments: `clap` echoes a bad value or an unknown argument as typed, so
+  `-d`, `--interval` or `--window` with an escape sequence in its value, or a
+  mistyped option with one in it, could retitle or clear the terminal, or reorder the
+  text. The new check on `-l` is covered too.
+
 ## [0.1.0] - 2026-12-10
 
 The first release of `subway`, NYC Subway arrivals and service alerts in your
