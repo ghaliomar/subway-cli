@@ -860,7 +860,7 @@ mod tests {
     /// ARR-3: route names and express flags, in the cases the earlier Python
     /// implementation was tested with.
     #[test]
-    fn route_names_python_cases() {
+    fn route_name_examples() {
         for (route_id, expected) in [
             ("6", ("6", false)),
             ("6X", ("6", true)),

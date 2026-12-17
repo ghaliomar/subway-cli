@@ -368,7 +368,7 @@ fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
         reason = "a query has far fewer than 2^52 words"
     )]
     let count = words.len() as f64;
-    python_sum(words.iter().map(|w| word_score(w, candidates))) / count
+    neumaier_sum(words.iter().map(|w| word_score(w, candidates))) / count
 }
 
 /// Adds floats the way Python's `sum()` does since 3.12: with Neumaier's compensated
@@ -377,7 +377,7 @@ fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
 /// Plain left-to-right addition can differ from it in the last bit, and search scores
 /// must equal the Python version's exactly: ties, and the one-point margin used to
 /// resolve a query, compare them.
-fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+fn neumaier_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut sum = 0.0_f64;
     let mut compensation = 0.0_f64;
     for x in values {
@@ -921,13 +921,13 @@ mod tests {
     /// STN-7: scores are summed like Python's `sum()`. Python gives
     /// `sum([0.1, 0.2, 0.3]) == 0.6`, where plain addition gives 0.6000000000000001.
     #[test]
-    fn sum_matches_python() {
-        assert_eq!(python_sum([0.1, 0.2, 0.3]), 0.6);
+    fn sum_is_compensated() {
+        assert_eq!(neumaier_sum([0.1, 0.2, 0.3]), 0.6);
         assert_eq!(
-            python_sum([100.0, 95.0, 85.714_285_714_285_72]),
+            neumaier_sum([100.0, 95.0, 85.714_285_714_285_72]),
             280.714_285_714_285_7
         );
-        assert_eq!(python_sum([]), 0.0);
+        assert_eq!(neumaier_sum([]), 0.0);
     }
 
     /// STN-7: a complex's word score is the mean over the query's words.
@@ -940,7 +940,7 @@ mod tests {
 
     /// STN-7: results and scores for a few queries, as printed by Python.
     #[test]
-    fn search_ranks_like_python() {
+    fn search_scores() {
         assert_eq!(
             search_results("union sq"),
             [
@@ -1072,7 +1072,7 @@ mod tests {
     /// STN-4: the normalization cases the earlier Python implementation was tested
     /// with.
     #[test]
-    fn normalize_python_cases() {
+    fn normalize_examples() {
         for (raw, expected) in [
             ("14th Street", "14 st"),
             ("Union Square", "union sq"),

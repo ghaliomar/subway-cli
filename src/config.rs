@@ -833,7 +833,7 @@ mod tests {
 
     /// Favorites for the round-trip and layout tests: the ones the earlier Python
     /// implementation was tested with, so its layout can be compared.
-    fn python_round_trip_favorites() -> Favorites {
+    fn round_trip_favorites() -> Favorites {
         Favorites::from([
             (
                 "home".to_owned(),
@@ -867,7 +867,7 @@ mod tests {
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let favorites = python_round_trip_favorites();
+        let favorites = round_trip_favorites();
         save_favorites(&path, &favorites).unwrap();
         assert_eq!(load_favorites(&path).unwrap(), favorites);
     }
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn written_text() {
         assert_eq!(
-            favorites_to_toml(&python_round_trip_favorites()),
+            favorites_to_toml(&round_trip_favorites()),
             "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
              \n\
              [favorites.\"home\"]\n\

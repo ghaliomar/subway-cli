@@ -1115,7 +1115,7 @@ mod tests {
     /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses, in
     /// the cases the earlier Python implementation was tested with.
     #[test]
-    fn clean_python_cases() {
+    fn clean_examples() {
         let cases = [
             (
                 "[shuttle bus icon] Free shuttle buses",
