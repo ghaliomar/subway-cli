@@ -1,24 +1,20 @@
-//! Config files are compatible with the Python version of `subway`.
+//! Config files `subway` must read: `fixtures/config/<case>.toml`, written for the
+//! favorites in [`cases`].
 //!
-//! People upgrading from the Python version keep their config file, and the Rust
-//! version rewrites it when favorites change. `fixtures/config/<case>.toml` are files the
-//! Python version wrote for the favorites in [`cases`]. These tests check that the Rust
-//! version reads each as the same favorites, and writes exactly the same text for them.
+//! People upgrading keep their config file, and 0.1.0 users have files like these.
+//! These tests check that `subway` reads each as its favorites, and writes exactly the
+//! same text for them, so `subway fav add` and `subway fav rm` keep the file's layout.
 //!
-//! The other direction, the Python version reading files the Rust version wrote, is
-//! checked when the maintainer refreshes the fixtures from the earlier Python
-//! implementation: [`write_rust_configs`] writes the Rust version's files for that.
-//!
-//! One known difference: the Python version wrote characters beyond U+FFFF, such as
-//! emoji, as JSON surrogate pairs, which TOML forbids, so it couldn't read those files
-//! back itself. See [`emoji_differs_from_python`].
+//! One file can't be read: `emoji.toml` writes characters beyond U+FFFF, such as
+//! emoji, as JSON surrogate pairs, which TOML forbids. See
+//! [`surrogate_pairs_are_malformed`].
 
 use std::path::{Path, PathBuf};
 
 use subway::config::{ConfigError, Favorite, Favorites, favorites_to_toml, load_favorites};
 use subway::direction::Direction;
 
-/// The fixture written by the Python version for `case`.
+/// The config file for `case`.
 fn fixture(case: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/config")
@@ -43,8 +39,8 @@ fn favorites<const N: usize>(entries: [(&str, Favorite); N]) -> Favorites {
         .collect()
 }
 
-/// The made-up favorites of each fixture, the same as in the generating script.
-/// "emoji" is left out: it's the known difference.
+/// The made-up favorites of each config file. "emoji" is left out: it can't be read
+/// ([`surrogate_pairs_are_malformed`]).
 fn cases() -> Vec<(&'static str, Favorites)> {
     use Direction::{North, South};
     vec![
@@ -112,9 +108,9 @@ fn emoji_favorites() -> Favorites {
     favorites([("🚇", favorite("L08", "Train 🚇", &["L"], None))])
 }
 
-/// CFG-2: files the Python version wrote read as the favorites it was given.
+/// CFG-2: each config file reads as its favorites.
 #[test]
-fn python_files_read_the_same() {
+fn files_read_as_their_favorites() {
     for (case, expected) in cases() {
         assert_eq!(
             load_favorites(&fixture(case)).unwrap(),
@@ -124,46 +120,31 @@ fn python_files_read_the_same() {
     }
 }
 
-/// CFG-5: for the same favorites, the Rust version writes exactly the Python version's
-/// text.
+/// CFG-5: for the same favorites, `subway` writes exactly the config file's text.
 #[test]
-fn rust_writes_the_same_text() {
+fn writes_the_same_text() {
     for (case, favorites) in cases() {
-        let python_text = std::fs::read_to_string(fixture(case)).unwrap();
-        assert_eq!(favorites_to_toml(&favorites), python_text, "case {case}");
+        let text = std::fs::read_to_string(fixture(case)).unwrap();
+        assert_eq!(favorites_to_toml(&favorites), text, "case {case}");
     }
 }
 
-/// CFG-5: the one known difference. The Python version escaped emoji as surrogate
-/// pairs, which TOML forbids, so neither version can read that file. The Rust version
-/// writes TOML's 8-digit escape instead, which both read correctly. Everything else in
-/// the file is the same.
+/// CFG-3, CFG-5: a file with emoji escaped as JSON surrogate pairs isn't valid TOML,
+/// so it's reported as malformed rather than read. For the same favorites, `subway`
+/// writes TOML's 8-digit escape instead, which reads back correctly; everything else
+/// in the file is the same.
 #[test]
-fn emoji_differs_from_python() {
+fn surrogate_pairs_are_malformed() {
     let result = load_favorites(&fixture("emoji"));
     assert!(
         matches!(result, Err(ConfigError::Malformed { .. })),
         "{result:?}"
     );
 
-    let python_text = std::fs::read_to_string(fixture("emoji")).unwrap();
-    let rust_text = favorites_to_toml(&emoji_favorites());
-    // Python's surrogate pair for U+1F687, and TOML's escape for it.
+    let text = std::fs::read_to_string(fixture("emoji")).unwrap();
+    let written = favorites_to_toml(&emoji_favorites());
+    // The surrogate pair for U+1F687, and TOML's escape for it.
     let (surrogates, toml_escape) = (concat!(r"\u", "d83d", r"\u", "de87"), r"\U0001f687");
-    assert!(python_text.contains(surrogates), "{python_text}");
-    assert_eq!(rust_text, python_text.replace(surrogates, toml_escape));
-}
-
-/// Writes the Rust version's file for every case, including "emoji", into the
-/// directory named by `SUBWAY_PARITY_DIR`, for the generating script to read with the
-/// Python version. Ignored unless run by name; it writes nowhere else.
-#[test]
-#[ignore = "run by the config parity script"]
-fn write_rust_configs() {
-    let dir = std::env::var_os("SUBWAY_PARITY_DIR").expect("SUBWAY_PARITY_DIR is set");
-    let dir = PathBuf::from(dir);
-    let all = cases().into_iter().chain([("emoji", emoji_favorites())]);
-    for (case, favorites) in all {
-        subway::config::save_favorites(&dir.join(format!("{case}.toml")), &favorites).unwrap();
-    }
+    assert!(text.contains(surrogates), "{text}");
+    assert_eq!(written, text.replace(surrogates, toml_escape));
 }

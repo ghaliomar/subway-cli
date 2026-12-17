@@ -102,6 +102,14 @@ changing their line endings.
 The maintainer refreshes these files. A refresh changes many snapshots and golden
 files, and the parity fixtures below, so it's a deliberate change of its own.
 
+`tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
+users have files like them. `tests/config_files.rs` checks that each reads as the
+favorites it was written for, and that `subway` writes exactly the same text for them.
+`emoji.toml` is the exception: its emoji are escaped as JSON surrogate pairs, which
+TOML forbids, so `subway` must report it as malformed, and writes TOML's 8-digit
+escape for the same favorites instead. Don't change these files to make a test pass:
+a file that no longer reads the same is a file some user can no longer read.
+
 ### Snapshots
 
 `tests/render.rs` draws the fixture boards and alert lists at several widths and
@@ -194,8 +202,6 @@ The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 that it still behaves the same. Their expected results were recorded from the Python
 implementation, on the same saved feeds:
 
-- `tests/fixtures/config/`: config files as the Python implementation wrote them
-  (`tests/config_parity.rs`)
 - `tests/fixtures/python-render/` and `tests/fixtures/python-cli/`: boards, alert lists
   and command output (`tests/render.rs`, `tests/cli_parity.rs`)
 
