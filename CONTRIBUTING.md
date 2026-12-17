@@ -128,6 +128,8 @@ Some tests check many cases at once against expected results kept as text in
 
 - `stations.tsv`: search and resolve results for about 1,200 queries
   (`tests/stations_golden.rs`)
+- `arrivals.tsv`: arrivals at several stations, with line, direction and window
+  filters (`tests/arrivals_golden.rs`)
 
 A failing test lists every case that differs. When a change alters the results on
 purpose, have the test rewrite its file from what the code now gives, then review the
@@ -142,8 +144,9 @@ Only the value `1` rewrites the files, and a test that rewrites its file passes
 without checking anything. Any other value, `0` included, checks as usual. Where the
 `CI` environment variable is set, `1` is an error, so CI always checks.
 
-To add a case, add its line with the results left empty (a query followed by two tabs,
-say), and rewrite the file the same way. Don't edit the results by hand.
+To add a case, add what it asks with the results left empty (in `stations.tsv`, a
+query followed by two tabs; in `arrivals.tsv`, a `scenario` line), and rewrite the
+file the same way. Don't edit the results by hand.
 
 ### Test hooks for the command-line tests
 
@@ -185,8 +188,6 @@ The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 that it still behaves the same. Their expected results were recorded from the Python
 implementation, on the same saved feeds:
 
-- `tests/fixtures/arrivals-parity.tsv`: arrivals at several stations
-  (`tests/arrivals_parity.rs`)
 - `tests/fixtures/alerts-parity.tsv`: how each alert is parsed, classified and grouped
   (`tests/alerts_parity.rs`)
 - `tests/fixtures/config/`: config files as the Python implementation wrote them
