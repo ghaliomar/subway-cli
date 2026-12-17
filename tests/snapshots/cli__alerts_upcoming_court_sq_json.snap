@@ -1,0 +1,45 @@
+---
+source: tests/cli.rs
+description: "subway alerts court sq --upcoming --days 3 --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Court Sq",
+    "stop_ids": ["F09", "G22", "719"],
+    "lines": ["E", "F", "G", "7"],
+    "borough": "Queens"
+  },
+  "lines": ["E", "F", "G", "7"],
+  "direction": null,
+  "updated": "2026-11-14T11:23:55-05:00",
+  "days": 3,
+  "alerts": [
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["E", "F"],
+      "header": "In Queens, Jamaica-bound [E][F] local skips 36 St, Steinway St, 46 St, Northern Blvd and 65 St",
+      "starts": "2026-11-14T22:00:00-05:00",
+      "when": "Nov 13 - 16, Fri to Mon, Overnight",
+      "description": "For service to these stations, take the [E] to Jackson Hts-Roosevelt Av and transfer to a local Manhattan-bound [E] or [F].\nFor service from these stations, take the [E] to Queens Plaza or the [F] to 21 St-Queensbridge and transfer to a Jamaica-bound local train.\nSchedule reminder: [E][F] does not serve these local stations days and evenings.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Planned - Express to Local",
+      "urgent": false,
+      "group": null,
+      "routes": ["7"],
+      "header": "In Queens, all Manhattan-bound [7][7X] local/express trains stop at 74 St-Broadway",
+      "starts": "2026-11-16T06:15:00-05:00",
+      "when": "Through Spring 2027",
+      "description": "Flushing-bound [7X] express trains skip 74 St-Broadway.\nFlushing-bound [7] local trains will continue to stop at 74 St-Broadway.\nFor service to 74 St-Broadway and/or transfer to Jackson Hts-Roosevelt Av [E][F][M][R], transfer at Woodside-61 St to a Flushing-bound [7] local.\nAdditional travel alternatives:\nFor service to this station, take the [7X] to Junction Blvd and transfer to a Manhattan-bound [7][7X].\nWhat's happening?\nWe're making structural improvements"
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---

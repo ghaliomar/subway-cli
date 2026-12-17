@@ -64,7 +64,8 @@ src/
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
 ├── arrivals.rs       upcoming trains at a station, route and line names, stale data
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
-├── alerts.rs         service alerts: parsing, classification, relevance, refresh cache
+├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
+│                     up, refresh cache
 ├── time.rs           New York time for everything shown
 ├── config.rs         the config file: where it is, reading and writing favorites
 ├── json.rs           `--json` output: its own types, built from the core's
@@ -75,7 +76,7 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
-    └── alerts.rs     alert lines under the board, and the full alert list
+    └── alerts.rs     alert lines under the board, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
 tests/                integration and command-line tests, fixtures, insta snapshots
@@ -221,6 +222,12 @@ The board shows up to four alerts from *here* and *line*, two lines each, and sa
 many more there are; `subway alerts` shows everything in full. Its `--json` builds
 `json::AlertList` from the same groups, so the JSON lists the same alerts in the same
 order, each with its group.
+
+`subway alerts --upcoming` looks ahead instead: `alerts::upcoming` keeps the alerts
+with a period starting within the next days that aren't under way now, each at its
+next start, and in order of it. For a station or lines, it keeps those `relevant`
+would put in any group, through the same scope matching, but doesn't group them, so
+`render::upcoming_list` lists them under the New York day they start on.
 
 ### Feed text is untrusted
 

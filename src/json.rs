@@ -316,8 +316,8 @@ struct Alert<'a> {
     /// Whether it's about something going wrong (ALR-3), such as delays, rather than
     /// planned work or a notice.
     urgent: bool,
-    /// How it relates to the station or lines (ALR-5), or `None` in the system-wide
-    /// disruptions, which aren't grouped.
+    /// How it relates to the station or lines (ALR-5), or `None` in the lists that
+    /// aren't grouped: the system-wide disruptions and the alerts coming up.
     group: Option<Group>,
     /// The lines it names.
     routes: Vec<&'a str>,
@@ -325,7 +325,8 @@ struct Alert<'a> {
     header: &'a str,
     /// When it starts, if it isn't under way yet but starts soon
     /// ([`upcoming_start`](alerts::Alert::upcoming_start)), as the board's "from 12:01
-    /// PM" ([`rfc3339`]); `None` if it's under way.
+    /// PM" ([`rfc3339`]); `None` if it's under way. In the alerts coming up, when it
+    /// next starts ([`next_start`](alerts::Alert::next_start)), always set.
     starts: Option<String>,
     /// The MTA's own words for when it applies, such as "Weekends, 9:45 PM Fri to 5 AM
     /// Mon", if it gives any. The text shows them only for alerts that aren't urgent
@@ -342,15 +343,20 @@ impl<'a> Alert<'a> {
         let starts = if alert.active(now) {
             None
         } else {
-            alert.upcoming_start(now).map(rfc3339)
+            alert.upcoming_start(now)
         };
+        Alert::starting(alert, group, starts)
+    }
+
+    /// The JSON for `alert`, in `group`, starting at `starts`, if given.
+    fn starting(alert: &'a alerts::Alert, group: Option<Group>, starts: Option<Timestamp>) -> Self {
         Alert {
             kind: &alert.kind,
             urgent: alert.urgent(),
             group,
             routes: alert.routes(),
             header: &alert.header,
-            starts,
+            starts: starts.map(rfc3339),
             when: Some(alert.when.as_str()).filter(|when| !when.is_empty()),
             description: Some(alert.description.as_str())
                 .filter(|description| !description.is_empty()),
@@ -372,7 +378,8 @@ pub enum Group {
 }
 
 /// What `subway alerts --json` prints: the alerts in full (CLI-13), as the text list
-/// shows them, in the same order, with what its title says they're for.
+/// shows them, in the same order, with what its title says they're for. With
+/// `--upcoming`, the alerts coming up instead ([`AlertList::upcoming`]).
 #[derive(Debug, Serialize)]
 pub struct AlertList<'a> {
     /// [`SCHEMA`].
@@ -385,9 +392,14 @@ pub struct AlertList<'a> {
     /// The one direction the alerts are for, `N` or `S`, or `None` for both.
     direction: Option<&'static str>,
     /// When the list is for: alerts are listed if they're under way then or start
-    /// soon after ([`rfc3339`]).
+    /// soon after ([`rfc3339`]). In the alerts coming up, if they start after it, by
+    /// [`days`](AlertList::days) later.
     updated: String,
-    /// The alerts, group by group as the text lists them.
+    /// For the alerts coming up, how many days ahead the list looks; `None` for the
+    /// alerts in effect.
+    days: Option<u32>,
+    /// The alerts, group by group as the text lists them, or for the alerts coming up,
+    /// in order of their next start, without groups.
     alerts: Vec<Alert<'a>>,
     /// What's wrong, or may be.
     warnings: Notes<'a>,
@@ -412,6 +424,7 @@ impl<'a> AlertList<'a> {
             lines: routes,
             direction: direction.map(Direction::letter),
             updated: rfc3339(now),
+            days: None,
             alerts: groups
                 .iter()
                 .flat_map(|&(group, alerts)| {
@@ -421,6 +434,30 @@ impl<'a> AlertList<'a> {
                 })
                 .collect(),
             warnings: Notes { notes },
+        }
+    }
+
+    /// The JSON for the alerts coming up within `days` of `now`, `upcoming`, as
+    /// [`upcoming`](alerts::upcoming) gives them, for `station`, `routes` and
+    /// `direction`, with the `notes` written to stderr. They aren't grouped, and each
+    /// starts at its next start.
+    #[must_use]
+    pub fn upcoming(
+        station: Option<&'a Complex>,
+        routes: Option<Vec<&'a str>>,
+        direction: Option<Direction>,
+        now: Timestamp,
+        days: u32,
+        upcoming: &[alerts::Upcoming<'a>],
+        notes: &'a [String],
+    ) -> Self {
+        AlertList {
+            days: Some(days),
+            alerts: upcoming
+                .iter()
+                .map(|item| Alert::starting(item.alert, None, Some(item.start)))
+                .collect(),
+            ..AlertList::new(station, routes, direction, now, &[], notes)
         }
     }
 }
@@ -883,7 +920,7 @@ mod tests {
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
-                r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","#,
+                r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":[],"header":"a","starts":null,"when":null,"description":null},"#,
                 r#"{"kind":"Delays","urgent":true,"group":"line","routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":["Skipping favorites."]}}"#,
@@ -895,11 +932,48 @@ mod tests {
             line(&list),
             concat!(
                 r#"{"schema":1,"station":null,"lines":null,"direction":null,"#,
-                r#""updated":"2026-11-14T11:23:55-05:00","#,
+                r#""updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
             )
         );
+    }
+
+    /// The alerts coming up have how many days ahead the list looks, and each alert
+    /// its next start, even one far beyond its lead time, without a group.
+    #[test]
+    fn upcoming_alert_list() {
+        let start = now() + jiff::SignedDuration::from_hours(72);
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Planned - Reroute".to_owned(),
+            header: "[L] reroute".to_owned(),
+            description: String::new(),
+            when: "Weekends".to_owned(),
+            periods: vec![alerts::Period { start, end: None }],
+            lead: jiff::SignedDuration::ZERO,
+            scopes: vec![alerts::Scope {
+                route: Some("L".to_owned()),
+                stop_id: None,
+                direction: None,
+            }],
+        };
+        let upcoming = [alerts::Upcoming {
+            start,
+            alert: &alert,
+        }];
+        let list = AlertList::upcoming(None, Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
+        assert_eq!(
+            line(&list),
+            concat!(
+                r#"{"schema":1,"station":null,"lines":["L"],"direction":null,"#,
+                r#""updated":"2026-11-14T11:23:55-05:00","days":7,"#,
+                r#""alerts":[{"kind":"Planned - Reroute","urgent":false,"group":null,"routes":["L"],"header":"[L] reroute","starts":"2026-11-17T11:23:55-05:00","when":"Weekends","description":null}],"#,
+                r#""warnings":{"notes":[]}}"#,
+            )
+        );
+        let list = AlertList::upcoming(None, None, None, now(), 1, &[], &[]);
+        assert!(line(&list).contains(r#""days":1,"alerts":[],"#));
     }
 
     /// CLI-18, CFG-2: a favorite list has the config file's path and each favorite by

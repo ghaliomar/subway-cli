@@ -1,0 +1,153 @@
+---
+source: tests/cli.rs
+description: subway alerts --upcoming at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 7 days
+
+Sat Nov 14
+• Boarding  In Brooklyn, all  M  trains at Central Av and Knickerbocker Av board
+            from the Manhattan-bound platform
+            from 12:01 PM · Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon
+            5:00 AM
+            Please listen carefully to announcements and check the destination
+            displayed on the train before boarding.
+            Note: No  M  between Myrtle Av (Broadway) and Delancey St-Essex St
+            during this time.
+            What's happening?
+            We're replacing tracks
+
+• Boarding  In Queens, all  M  trains at Fresh Pond Rd, Forest Av and Seneca Av
+            board from the Metropolitan Av-bound platform
+            from 12:01 PM · Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon
+            5:00 AM
+            Please listen carefully to announcements and check the destination
+            displayed on the train before boarding.
+            What's happening?
+            We're replacing tracks
+
+• Planned   In Manhattan, uptown  A  local skips 72 St, 81 St-Museum of Natural
+            History, 86 St, 96 St, 103 St, Cathedral Pkwy-110 St and 116 St
+            from 10:00 PM · Nov 13 - 16, Fri to Mon, Overnight
+            For service to these stations, take the  A  to 125 St and transfer
+            to a downtown  A .
+            For service from these stations, take the  A  to 59 St-Columbus
+            Circle and transfer to an uptown  A .
+            Schedule reminder:  A  skips these stations days and evenings.
+            What's happening?
+            Track maintenance
+
+• Planned   In Queens, Jamaica-bound  E   F  local skips 36 St, Steinway St, 46
+            St, Northern Blvd and 65 St
+            from 10:00 PM · Nov 13 - 16, Fri to Mon, Overnight
+            For service to these stations, take the  E  to Jackson Hts-Roosevelt
+            Av and transfer to a local Manhattan-bound  E  or  F .
+            For service from these stations, take the  E  to Queens Plaza or the
+             F  to 21 St-Queensbridge and transfer to a Jamaica-bound local
+            train.
+            Schedule reminder:  E   F  does not serve these local stations days
+            and evenings.
+            What's happening?
+            Track maintenance
+
+• Planned   In Brooklyn, Manhattan-bound  N  local skips 53 St, 45 St, 25 St,
+            Prospect Av, 4 Av-9 St and Union St
+            from 10:15 PM · Nov 13 - 16, Fri to Mon, Overnight
+            For service to 53 St and 45 St, take the  N  to 36 St and transfer
+            to a Coney Island-bound  N  or Bay Ridge-bound  R .
+            For service from these stations, take the  N  or  R  to 59 St and
+            transfer to a Manhattan-bound  N .
+            For service to 25 St, Prospect Av, 4 Av-9 St and Union St, take the
+             N  to Atlantic Av-Barclays Ctr and transfer to a local Coney
+            Island-bound  D   N  or Bay Ridge-bound  R .
+            For service from these stations, take the  D   N  or  R  to 36 St
+            and transfer to a Manhattan-bound  N .
+            Schedule reminder:  N  skips these stations days and evenings.
+            What's happening?
+            We're replacing tracks
+
+• Planned   In Brooklyn, Manhattan-bound  D  local skips 25 St, Prospect Av, 4
+            Av-9 St and Union St
+            from 11:00 PM · Nov 13 - 16 and Nov 20 - 23, Fri to Mon, Overnight
+            For service to these stations, take the  D  to Atlantic Av-Barclays
+            Ctr and transfer to a local Coney Island-bound  D  or  N  or Bay
+            Ridge-bound  R .
+            For service from these stations, take the  D   N  or  R  to 36 St
+            and transfer to a Manhattan-bound  D .
+            Schedule reminder:  D  skips these stations days and evenings.
+            What's happening?
+            We're replacing tracks
+
+Sun Nov 15
+• Planned   In the Bronx, Manhattan-bound  2  skips Jackson Av All trains at 3
+            Av/149 St board from the uptown platform
+            from 4:45 AM · Nov 15, Sunday, 4:45 AM to 10:00 AM
+            For service to this station, take the  2  to 3 Av/149 St and
+            transfer to an uptown  2 .
+            For service from this station, take the  2  to Intervale Av and
+            transfer to a Manhattan-bound  2 .
+            Travel tip:
+            Bx4 bus service is available on Westchester Av at Jackson Av after
+            5:50 AM; transfer to the  2  at 3 Av/149 St.
+            What's happening?
+            Track maintenance
+
+• Boarding  All  SIR  trains from Grasmere and Clifton board from the
+            Tottenville-bound platform
+            from 7:00 AM · Nov 15, Sunday, 7:00 AM to 7:00 PM
+            What's happening?
+            Scheduled maintenance
+
+• Planned   No  5  between E 180 St, Bronx and Bowling Green, Manhattan
+            from 7:45 AM · Nov 15, Sunday, 7:45 AM to 10:00 AM
+             5  service runs between Eastchester-Dyre Av and E 180 St.
+            For service between E 180 St and 149 St-Hostos, take the  2 .
+            For service between 149 St-Hostos and Bowling Green, take the  4 .
+            Transfer between trains at E 180 St |  2   5  and/or 149 St-Hostos |
+             2   4 .
+            Note: Bronx-bound  5  service from Bowling Green begins at
+            approximately 11 AM.
+            What's happening?
+            Track maintenance
+
+• Reduced    2  runs approximately every 15 minutes
+            from 7:45 AM · Nov 15, Sunday, 7:45 AM to 10:00 AM
+             2  operates on a modified schedule because trains are running on a
+            single track at 3 Av-149 St.
+            What's happening?
+            Track maintenance
+
+Mon Nov 16
+⚠ Delays    Fallen leaves may slow  SIR  service
+            from 5:00 AM · Through mid-December
+            When crushed by train wheels, fallen leaves leave a slippery residue
+            on the rails. To ensure a safe operation, trains may run at a
+            reduced speed or run slower than usual while entering or leaving
+            stations, resulting in a longer ride; please allow additional travel
+            time.
+
+• Planned   In Queens, all Manhattan-bound  7   7◆  local/express trains stop at
+            74 St-Broadway
+            from 6:15 AM · Through Spring 2027
+            Flushing-bound  7◆  express trains skip 74 St-Broadway.
+            Flushing-bound  7  local trains will continue to stop at 74
+            St-Broadway.
+            For service to 74 St-Broadway and/or transfer to Jackson
+            Hts-Roosevelt Av  E   F   M   R , transfer at Woodside-61 St to a
+            Flushing-bound  7  local.
+            Additional travel alternatives:
+            For service to this station, take the  7◆  to Junction Blvd and
+            transfer to a Manhattan-bound  7   7◆ .
+            What's happening?
+            We're making structural improvements
+
+Wed Nov 18
+• Boarding  In Queens, all  7  trains at Hunters Point Av and Vernon
+            Blvd-Jackson Av board from the Flushing-bound platform
+            from 1:30 AM · Every Wed, Fri and Sat, 1:30 AM to 5 AM
+            Note: Some nights, this boarding change will be suspended or begin
+            later because of other work along the  7  line.
+            What's happening?
+            Track maintenance, testing and inspections in the Steinway Tunnel.
+--- stderr ---

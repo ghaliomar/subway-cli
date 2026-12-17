@@ -11,21 +11,27 @@
 //!   work and station changes elsewhere on them.
 //! - With neither, the disruptions under way across the system now.
 //!
+//! With `--upcoming`, it lists the alerts starting in the next days instead
+//! ([`alerts::upcoming`]), under the day they next start, in order of that start: those
+//! for the station, favorite or lines, without the station's groups, or with neither,
+//! every one across the system.
+//!
 //! With `--json`, the same alerts are printed as [JSON](json::AlertList) instead, in
 //! the same order, each with its group, and with what the title says: the station,
 //! the lines and the direction.
 
-use super::target::find_target;
+use super::target::{Target, find_target};
 use super::{CliError, Output, source};
-use crate::alerts::{Alert, disruptions, line_routes, relevant};
+use crate::alerts::{self, Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
 use crate::direction::Direction;
 use crate::json;
-use crate::render::alert_list;
+use crate::render::{alert_list, upcoming_list};
 use crate::stations::Complex;
+use crate::time::{Timestamp, days_later};
 
-/// Shows the alerts `args` ask for, or with `--json`, prints them as
-/// [JSON](json::AlertList).
+/// Shows the alerts `args` ask for, those in effect or with `--upcoming`, those coming
+/// up, or with `--json`, prints them as [JSON](json::AlertList).
 ///
 /// # Errors
 ///
@@ -41,14 +47,13 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     let alerts = source::service_alerts().map_err(CliError::AlertsUnavailable)?;
     let now = source::now();
     let lines = args.filters.lines();
+    if args.upcoming {
+        return run_upcoming(args, target.as_ref(), &alerts, now, &lines, output);
+    }
 
     let list = if let Some(target) = &target {
         let station = target.station;
-        let routes = line_routes(if target.lines.is_empty() {
-            &station.routes
-        } else {
-            &target.lines
-        });
+        let routes = target_routes(target);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
         let found = relevant(&alerts, now, &routes, &stop_ids, target.direction);
         let asked: Vec<String> = line_routes(&target.lines)
@@ -125,6 +130,76 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
         output.stdout.line(&line)?;
     }
     Ok(())
+}
+
+/// Shows the alerts starting after `now` and within `args.days` days, but not under way
+/// at `now` (`--upcoming`), for `target`, or else the `lines` given, or else the whole
+/// system, or prints them as [JSON](json::AlertList::upcoming) with `--json`.
+fn run_upcoming(
+    args: &AlertsArgs,
+    target: Option<&Target>,
+    all: &[Alert],
+    now: Timestamp,
+    lines: &[String],
+    output: &mut Output,
+) -> Result<(), CliError> {
+    let until = days_later(now, args.days);
+    let horizon = if args.days == 1 {
+        "the next 24 hours".to_owned()
+    } else {
+        format!("the next {} days", args.days)
+    };
+    let heading = format!("Alerts starting in {horizon}");
+    let (title, station, routes, direction, found) = if let Some(target) = target {
+        let station = target.station;
+        let routes = target_routes(target);
+        let stop_ids: Vec<&str> = station.stop_ids().collect();
+        let found = alerts::upcoming(all, now, until, Some(&routes), &stop_ids, target.direction);
+        let asked: Vec<String> = line_routes(&target.lines)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let scope = station_scope(&station.name, &asked, target.direction);
+        (
+            format!("{heading} · {scope}"),
+            Some(station),
+            Some(routes),
+            target.direction,
+            found,
+        )
+    } else if !lines.is_empty() {
+        let routes = line_routes(lines);
+        let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
+        let found = alerts::upcoming(all, now, until, Some(&routes), &[], direction);
+        let title = format!("{heading} · {}", routes.join(" "));
+        (title, None, Some(routes), direction, found)
+    } else {
+        let found = alerts::upcoming(all, now, until, None, &[], None);
+        (heading, None, None, None, found)
+    };
+
+    if args.json {
+        let notes = target.map_or(&[][..], |target| &target.notes);
+        let json =
+            json::AlertList::upcoming(station, routes, direction, now, args.days, &found, notes);
+        json::write_line(&mut output.stdout, &json)?;
+        return Ok(());
+    }
+    let empty = format!("No alerts starting in {horizon}.");
+    for line in upcoming_list(&title, &found, now, &empty, output.stdout.width()) {
+        output.stdout.line(&line)?;
+    }
+    Ok(())
+}
+
+/// The routes a station's alerts are for: those of the lines asked for or saved with
+/// the favorite, or else the station's ([`line_routes`]).
+fn target_routes(target: &Target) -> Vec<&str> {
+    line_routes(if target.lines.is_empty() {
+        &target.station.routes
+    } else {
+        &target.lines
+    })
 }
 
 /// One of the three forms of the list: what [`alert_list`] draws, and what the JSON

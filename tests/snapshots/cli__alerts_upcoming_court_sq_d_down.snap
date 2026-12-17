@@ -1,0 +1,17 @@
+---
+source: tests/cli.rs
+description: subway alerts court sq -d down --upcoming at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 7 days · Court Sq ↓
+
+Wed Nov 18
+• Boarding  In Queens, all  7  trains at Hunters Point Av and Vernon
+            Blvd-Jackson Av board from the Flushing-bound platform
+            from 1:30 AM · Every Wed, Fri and Sat, 1:30 AM to 5 AM
+            Note: Some nights, this boarding change will be suspended or begin
+            later because of other work along the  7  line.
+            What's happening?
+            Track maintenance, testing and inspections in the Steinway Tunnel.
+--- stderr ---

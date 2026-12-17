@@ -44,6 +44,12 @@
 //!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
+//! # Coming up
+//!
+//! For planning ahead, [`upcoming`] lists the alerts that start within the next days
+//! but aren't under way yet, each at its next start ([`Alert::next_start`]), for the
+//! whole system or for what [`relevant`] would group, in order of that start.
+//!
 //! # Untrusted text
 //!
 //! The feed's text ends up on the rider's terminal, and a compromised endpoint could
@@ -293,6 +299,44 @@ impl Alert {
     #[must_use]
     pub fn visible(&self, now: Timestamp) -> bool {
         self.active(now) || self.upcoming_start(now).is_some()
+    }
+
+    /// When the alert next starts, if it isn't under way at `now` and a period starts
+    /// after `now` and at most at `until`: the earliest such start. Unlike
+    /// [`upcoming_start`](Alert::upcoming_start), the lead time doesn't matter; an
+    /// alert under way has none, even if another of its periods starts later.
+    ///
+    /// ```
+    /// # use subway::alerts::{Alert, Period};
+    /// # use subway::time::Timestamp;
+    /// let at = |seconds| Timestamp::from_second(seconds).unwrap();
+    /// # let alert = Alert {
+    /// #     id: String::new(), kind: String::new(), header: String::new(),
+    /// #     description: String::new(), when: String::new(), periods: Vec::new(),
+    /// #     lead: jiff::SignedDuration::ZERO, scopes: Vec::new(),
+    /// # };
+    /// let weekends = Alert {
+    ///     periods: vec![
+    ///         Period { start: at(3_000), end: Some(at(4_000)) },
+    ///         Period { start: at(2_000), end: Some(at(2_500)) },
+    ///     ],
+    ///     ..alert
+    /// };
+    /// assert_eq!(weekends.next_start(at(1_000), at(5_000)), Some(at(2_000)));
+    /// assert_eq!(weekends.next_start(at(1_000), at(1_999)), None);
+    /// assert_eq!(weekends.next_start(at(2_200), at(5_000)), None); // under way
+    /// assert_eq!(weekends.next_start(at(2_600), at(5_000)), Some(at(3_000)));
+    /// ```
+    #[must_use]
+    pub fn next_start(&self, now: Timestamp, until: Timestamp) -> Option<Timestamp> {
+        if self.active(now) {
+            return None;
+        }
+        self.periods
+            .iter()
+            .map(|p| p.start)
+            .filter(|&start| now < start && start <= until)
+            .min()
     }
 }
 
@@ -686,6 +730,58 @@ pub fn disruptions<'a>(
         .filter(|a| a.urgent() && a.active(now))
         .collect();
     sort(&mut found, now);
+    found
+}
+
+/// An alert coming up, and when it next starts: an item of [`upcoming`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upcoming<'a> {
+    /// When it next starts ([`Alert::next_start`]).
+    pub start: Timestamp,
+    /// The alert.
+    pub alert: &'a Alert,
+}
+
+/// The alerts that start after `now` and by `until` but aren't under way at `now`,
+/// each with its [next start](Alert::next_start), in order of that start; alerts
+/// starting at the same time are in [`relevant`]'s order: urgent first, then by kind
+/// and header. An alert with several periods in that time is listed once.
+///
+/// `routes` limits them to the alerts that concern those routes, at `stop_ids` and in
+/// `direction`, which are [`relevant`]'s arguments: those it would put in any of its
+/// groups, whether they're visible now or not. `None` lists them for the whole system,
+/// and `stop_ids` and `direction` are then ignored.
+#[must_use]
+pub fn upcoming<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    until: Timestamp,
+    routes: Option<&[&str]>,
+    stop_ids: &[&str],
+    direction: Option<Direction>,
+) -> Vec<Upcoming<'a>> {
+    let interest = routes.map(|routes| Interest::new(routes, stop_ids, direction));
+    let mut found: Vec<Upcoming> = alerts
+        .into_iter()
+        .filter(|alert| {
+            interest
+                .as_ref()
+                .is_none_or(|interest| interest.fit(alert).is_some())
+        })
+        .filter_map(|alert| {
+            alert
+                .next_start(now, until)
+                .map(|start| Upcoming { start, alert })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (a.start, !a.alert.urgent(), &a.alert.kind, &a.alert.header).cmp(&(
+            b.start,
+            !b.alert.urgent(),
+            &b.alert.kind,
+            &b.alert.header,
+        ))
+    });
     found
 }
 
@@ -1767,6 +1863,171 @@ mod tests {
             ..starts(&[now + 100 * HOUR])
         };
         assert!(huge_lead.visible(now));
+    }
+
+    // --- coming up ------------------------------------------------------------------
+
+    /// One day.
+    const DAY: SignedDuration = SignedDuration::from_hours(24);
+
+    /// A planned alert on `scopes` with a period of an hour at each of `starts`.
+    fn starting(header: &str, scopes: &[Scope], starts: &[Timestamp]) -> Alert {
+        Alert {
+            header: header.to_owned(),
+            ..make_at(
+                "Planned - Reroute",
+                scopes,
+                starts.iter().map(|&s| period(s, Some(s + HOUR))).collect(),
+            )
+        }
+    }
+
+    /// The next start is after now and at most at the end of the horizon, both ends
+    /// exact to the second, whatever the lead time.
+    #[test]
+    fn next_start_bounds() {
+        let now = now();
+        let until = now + 7 * DAY;
+        let second = SignedDuration::from_secs(1);
+        let next = |start: Timestamp| starting("x", &[], &[start]).next_start(now, until);
+        assert_eq!(next(until), Some(until));
+        assert_eq!(next(until - second), Some(until - second));
+        assert_eq!(next(until + second), None);
+        assert_eq!(next(now + second), Some(now + second));
+        // Starting right now, it's under way.
+        assert_eq!(next(now), None);
+        let no_lead = Alert {
+            lead: SignedDuration::ZERO,
+            ..starting("x", &[], &[now + 3 * DAY])
+        };
+        assert_eq!(no_lead.next_start(now, until), Some(now + 3 * DAY));
+    }
+
+    /// An alert under way isn't coming up, even if another of its periods starts
+    /// within the horizon; one whose period has ended is, at its next period. An alert
+    /// without periods is always under way.
+    #[test]
+    fn next_start_skips_alerts_under_way() {
+        let now = now();
+        let until = now + 7 * DAY;
+        let under_way = make_at(
+            "Planned - Reroute",
+            &[],
+            vec![
+                period(now - HOUR, Some(now + HOUR)),
+                period(now + DAY, None),
+            ],
+        );
+        assert_eq!(under_way.next_start(now, until), None);
+        let open_ended = make_at("Planned - Reroute", &[], vec![period(now - DAY, None)]);
+        assert_eq!(open_ended.next_start(now, until), None);
+        let ended = make_at(
+            "Planned - Reroute",
+            &[],
+            vec![period(now - DAY, Some(now - HOUR)), period(now + DAY, None)],
+        );
+        assert_eq!(ended.next_start(now, until), Some(now + DAY));
+        assert_eq!(
+            make_at("Delays", &[], Vec::new()).next_start(now, until),
+            None
+        );
+    }
+
+    /// A recurring alert, here every day for a year in an order the feed may give, is
+    /// listed once, at its next start.
+    #[test]
+    fn recurring_alert_listed_once() {
+        let now = now();
+        let starts: Vec<Timestamp> = (1..=365_i32).rev().map(|n| now + n * DAY - HOUR).collect();
+        let nightly = starting("nightly", &[route("7")], &starts);
+        let all = [nightly];
+        let found = upcoming(&all, now, now + 7 * DAY, None, &[], None);
+        assert_eq!(
+            found,
+            [Upcoming {
+                start: now + DAY - HOUR,
+                alert: &all[0]
+            }]
+        );
+    }
+
+    /// Alerts coming up are in order of their next start; at the same start, urgent
+    /// ones come first, then the others by kind, then by header. Each tie-break is one
+    /// the order of the others wouldn't give: the urgent kind sorts after "Planned",
+    /// and the reduced service's header sorts before the planned work's.
+    #[test]
+    fn upcoming_order() {
+        let now = now();
+        let at = |days: i32| now + days * DAY;
+        let of_kind = |kind: &str, header: &str| Alert {
+            kind: kind.to_owned(),
+            ..starting(header, &[route("6")], &[at(2)])
+        };
+        let all = [
+            starting("n later", &[route("6")], &[at(3)]),
+            of_kind("Reduced Service", "c reduced"),
+            starting("n planned", &[route("6")], &[at(2)]),
+            starting("m planned", &[route("6")], &[at(2)]),
+            of_kind("Suspended", "z suspended"),
+            starting("first", &[route("6")], &[at(5), at(1)]),
+        ];
+        assert!(all[4].urgent() && !all[1].urgent() && !all[2].urgent());
+        let found = upcoming(&all, now, at(7), None, &[], None);
+        let headers: Vec<&str> = found.iter().map(|u| u.alert.header.as_str()).collect();
+        assert_eq!(
+            headers,
+            [
+                "first",
+                "z suspended",
+                "m planned",
+                "n planned",
+                "c reduced",
+                "n later"
+            ]
+        );
+        assert_eq!(found[0].start, at(1));
+    }
+
+    /// For a station or lines, the alerts coming up are those [`relevant`] would
+    /// group, at the station, line-wide or elsewhere, in the directions asked for; for
+    /// the whole system, all of them, whatever their scope.
+    #[test]
+    fn upcoming_scope() {
+        let now = now();
+        let soon = [now + DAY];
+        let south = Some(Direction::South);
+        let all = [
+            starting("here", &[scope(Some("6"), Some("626"), None)], &soon),
+            starting("here, any route", &[scope(None, Some("626"), None)], &soon),
+            starting("line", &[route("6")], &soon),
+            starting("elsewhere", &[scope(Some("6"), Some("621"), south)], &soon),
+            starting("other line", &[route("A")], &soon),
+            starting("stop only", &[scope(None, Some("A20"), None)], &soon),
+            starting(
+                "north",
+                &[scope(Some("6"), None, Some(Direction::North))],
+                &soon,
+            ),
+        ];
+        let headers = |routes: Option<&[&str]>, stop_ids: &[&str], direction| {
+            upcoming(&all, now, now + 7 * DAY, routes, stop_ids, direction)
+                .iter()
+                .map(|u| u.alert.header.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            headers(Some(&["4", "6"]), &["626"], None),
+            ["elsewhere", "here", "here, any route", "line", "north"]
+        );
+        assert_eq!(
+            headers(Some(&["6"]), &["626"], south),
+            ["elsewhere", "here", "here, any route", "line"]
+        );
+        assert_eq!(
+            headers(Some(&["6"]), &[], None),
+            ["elsewhere", "here", "line", "north"]
+        );
+        assert_eq!(headers(None, &["626"], south).len(), all.len());
     }
 
     // --- relevance (ALR-5) ---------------------------------------------------------

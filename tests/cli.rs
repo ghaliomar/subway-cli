@@ -1650,6 +1650,23 @@ fn usage_errors() {
         .stderr(contains("10 or more").and(contains("--interval")));
 }
 
+/// OUT-5: `--days` must be a whole number from 1 to 30, and goes with `--upcoming`;
+/// anything else is a usage error, before any alerts are loaded.
+#[test]
+fn upcoming_usage_errors() {
+    for days in ["0", "31", "1.5", "week"] {
+        subway(&["alerts", "--upcoming", "--days", days])
+            .code(2)
+            .stdout("")
+            .stderr(contains("from 1 to 30").and(contains("--days")));
+    }
+    subway(&["alerts", "-l", "L", "--days", "3"])
+        .code(2)
+        .stdout("")
+        .stderr(contains("--upcoming"));
+    subway(&["union", "sq", "--upcoming"]).code(2).stdout("");
+}
+
 /// Runs `subway` with the words of `command` as its arguments in `sandbox`, at
 /// `columns` wide, and checks the exit code, stdout and stderr against the snapshot
 /// `name`. The config file's path, which is in a temporary directory, is written
@@ -2080,7 +2097,11 @@ fn alert_list_json_errors() {
         &["alerts", "-l", "ZZ"],
     ];
     let fixtures = Fixtures::feeds();
-    let unavailable: [&[&str]; 2] = [&["alerts"], &["alerts", "union sq"]];
+    let unavailable: [&[&str]; 3] = [
+        &["alerts"],
+        &["alerts", "union sq"],
+        &["alerts", "--upcoming"],
+    ];
     for (sandbox, cases) in [
         (Sandbox::new(), &errors[..]),
         (fixtures.sandbox(), &unavailable[..]),
@@ -2119,6 +2140,241 @@ fn board_snapshots() {
             assert_run_snapshot(&Sandbox::new(), &name, command, columns);
         }
     }
+}
+
+/// The alerts coming up on the saved alerts, by day: across the system, for a line,
+/// in one direction, and for a station, also with one direction (only the 7's boarding
+/// change is southbound) and one line (without the E and F's work), looking a week
+/// ahead; with a shorter horizon;
+/// and none, said for the horizon asked for. Alerts with many periods, such as the
+/// 7's, are listed once.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn upcoming_alert_snapshots() {
+    for (name, command) in [
+        ("alerts_upcoming", "alerts --upcoming"),
+        ("alerts_upcoming_l_7", "alerts --upcoming -l 7"),
+        (
+            "alerts_upcoming_l_7_d_down",
+            "alerts --upcoming -l 7 -d down",
+        ),
+        ("alerts_upcoming_court_sq", "alerts court sq --upcoming"),
+        (
+            "alerts_upcoming_court_sq_d_down",
+            "alerts court sq -d down --upcoming",
+        ),
+        (
+            "alerts_upcoming_court_sq_l_7",
+            "alerts court sq -l 7 --upcoming",
+        ),
+        ("alerts_upcoming_days_2", "alerts --upcoming --days 2"),
+        (
+            "alerts_upcoming_l_7_days_1",
+            "alerts --upcoming -l 7 --days 1",
+        ),
+    ] {
+        assert_run_snapshot(&Sandbox::new(), name, command, 80);
+    }
+}
+
+/// `subway alerts --upcoming --json`: the same alerts as the text, in the same order,
+/// each at its next start and without a group, with how many days ahead the list
+/// looks, for the whole system, a station and a line in one direction.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn upcoming_alert_json_snapshots() {
+    for (name, command) in [
+        ("alerts_upcoming_json", "alerts --upcoming --json"),
+        (
+            "alerts_upcoming_court_sq_json",
+            "alerts court sq --upcoming --days 3 --json",
+        ),
+        (
+            "alerts_upcoming_l_2_d_up_json",
+            "alerts --json --upcoming -l 2 -d up",
+        ),
+    ] {
+        assert_json_snapshot(&Sandbox::new(), name, command);
+    }
+}
+
+/// A planned alert on the L in the feed's JSON, with `header` and a period from each
+/// start to each end given in seconds from the saved feeds' "now".
+#[cfg(feature = "test-hooks")]
+fn planned_l(header: &str, periods: &[(i64, Option<i64>)]) -> String {
+    planned(header, r#"{"route_id": "L"}"#, periods)
+}
+
+/// A planned alert in the feed's JSON, with `header`, for the informed entity
+/// `entity`, and a period from each start to each end given in seconds from the saved
+/// feeds' "now".
+#[cfg(feature = "test-hooks")]
+fn planned(header: &str, entity: &str, periods: &[(i64, Option<i64>)]) -> String {
+    let now = i64::try_from(snapshot_now()).unwrap();
+    let periods: Vec<String> = periods
+        .iter()
+        .map(|&(start, end)| match end {
+            Some(end) => format!(r#"{{"start": {}, "end": {}}}"#, now + start, now + end),
+            None => format!(r#"{{"start": {}}}"#, now + start),
+        })
+        .collect();
+    format!(
+        r#"{{"id": "{header}", "alert": {{
+            "active_period": [{}],
+            "informed_entity": [{entity}],
+            "header_text": {{"translation": [{{"text": "{header}", "language": "en"}}]}},
+            "transit_realtime.mercury_alert": {{"alert_type": "Planned - Reroute"}}
+        }}}}"#,
+        periods.join(", ")
+    )
+}
+
+/// Alerts coming up at Court Sq (F09, G22 and 719, on the E F G and 7): one naming
+/// only a stop of the station, one on the G in each direction, and one on the 7.
+#[cfg(feature = "test-hooks")]
+fn court_sq_upcoming() -> Fixtures {
+    const DAY: i64 = 24 * 3600;
+    Fixtures::with_alerts(&[
+        planned("At Court Sq", r#"{"stop_id": "G22"}"#, &[(DAY, None)]),
+        planned(
+            "G north",
+            r#"{"route_id": "G", "direction_id": 0}"#,
+            &[(2 * DAY, None)],
+        ),
+        planned(
+            "G south",
+            r#"{"route_id": "G", "direction_id": 1}"#,
+            &[(2 * DAY, None)],
+        ),
+        planned("7 line", r#"{"route_id": "7"}"#, &[(3 * DAY, None)]),
+    ])
+}
+
+/// The headers of the planned alerts in a list's text, in order.
+#[cfg(feature = "test-hooks")]
+fn planned_headers(stdout: &[u8]) -> Vec<String> {
+    text(stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("• Planned   "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// CLI-8: for a station, the alerts coming up include those naming only one of its
+/// stops, and -l and -d narrow them; a favorite's saved lines and direction apply
+/// unless -l or -d is given, as for the alerts in effect.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn upcoming_for_a_station_or_favorite() {
+    let fixtures = court_sq_upcoming();
+    let sandbox = fixtures.sandbox();
+    let headers = |args: &[&str]| {
+        planned_headers(&sandbox.run(args).success().stderr("").get_output().stdout)
+    };
+    assert_eq!(
+        headers(&["alerts", "court sq", "--upcoming"]),
+        ["At Court Sq", "G north", "G south", "7 line"]
+    );
+    assert_eq!(
+        headers(&["alerts", "court sq", "--upcoming", "-l", "G", "-d", "down"]),
+        ["At Court Sq", "G south"]
+    );
+    sandbox
+        .run(&["fav", "add", "work", "court sq", "-l", "G", "-d", "down"])
+        .success();
+    assert_eq!(
+        headers(&["alerts", "work", "--upcoming"]),
+        ["At Court Sq", "G south"]
+    );
+    assert_eq!(
+        headers(&["alerts", "work", "--upcoming", "-d", "up"]),
+        ["At Court Sq", "G north"]
+    );
+    assert_eq!(
+        headers(&["alerts", "work", "--upcoming", "-l", "7"]),
+        ["At Court Sq", "7 line"]
+    );
+}
+
+/// A favorite's alerts coming up, as text and JSON: its saved line and direction
+/// apply, and the note that it names a line that doesn't exist is on stderr and in
+/// the JSON.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn upcoming_favorite_snapshots() {
+    let fixtures = court_sq_upcoming();
+    let sandbox = fixtures.sandbox();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"G22\"\nname = \"Court Sq\"\nlines = [\"G\", \"ZZ\"]\n\
+         direction = \"S\"\n",
+    );
+    assert_run_snapshot(
+        &sandbox,
+        "alerts_upcoming_favorite",
+        "alerts home --upcoming",
+        80,
+    );
+    assert_json_snapshot(
+        &sandbox,
+        "alerts_upcoming_favorite_json",
+        "alerts home --upcoming --json",
+    );
+}
+
+/// The alerts coming up are those starting after now and at most the number of days
+/// ahead asked for, both ends exact to the second, at the same clock time; an alert
+/// under way isn't, even when another of its periods starts later; and one that
+/// recurs is listed once, at its next start.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn upcoming_horizon() {
+    const DAY: i64 = 24 * 3600;
+    let fixtures = Fixtures::with_alerts(&[
+        planned_l("At the end", &[(7 * DAY, Some(7 * DAY + 3600))]),
+        planned_l("Just inside", &[(7 * DAY - 1, None)]),
+        planned_l("Just outside", &[(7 * DAY + 1, None)]),
+        planned_l("In a second", &[(1, Some(3600))]),
+        planned_l("Under way", &[(-3600, Some(3600)), (2 * DAY, None)]),
+        planned_l("Over", &[(-2 * DAY, Some(-DAY)), (DAY, None)]),
+        planned_l(
+            "Weekly",
+            &[(15 * DAY, None), (DAY + 60, None), (8 * DAY, None)],
+        ),
+    ]);
+    let sandbox = fixtures.sandbox();
+    let week = text(
+        &sandbox
+            .run(&["alerts", "--upcoming"])
+            .success()
+            .stderr("")
+            .get_output()
+            .stdout,
+    );
+    let headers: Vec<&str> = week
+        .lines()
+        .filter_map(|line| line.strip_prefix("• Planned   "))
+        .collect();
+    assert_eq!(
+        headers,
+        ["In a second", "Over", "Weekly", "Just inside", "At the end"]
+    );
+    assert!(week.contains("\nSat Nov 21\n• Planned   Just inside\n            from 11:23 AM\n"));
+    let day = text(
+        &sandbox
+            .run(&["alerts", "--upcoming", "--days", "1", "-l", "L"])
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let headers: Vec<&str> = day
+        .lines()
+        .filter_map(|line| line.strip_prefix("• Planned   "))
+        .collect();
+    assert_eq!(headers, ["In a second", "Over"]);
+    sandbox
+        .run(&["alerts", "--upcoming", "-l", "4"])
+        .success()
+        .stdout("Alerts starting in the next 7 days · 4\nNo alerts starting in the next 7 days.\n");
 }
 
 /// CLI-13, BRD-10, ALR-5, ALR-7: the three forms of `subway alerts`, at 80 and 120

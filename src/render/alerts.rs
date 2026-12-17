@@ -22,13 +22,14 @@
 //!   ([`time`](crate::time)).
 //!
 //! Under the board, each alert gets at most two lines ([`alert_line`]): the board is for
-//! glancing at. `subway alerts` shows everything ([`alert_details`], [`alert_list`]).
+//! glancing at. `subway alerts` shows everything ([`alert_details`], [`alert_list`]),
+//! and `subway alerts --upcoming` the alerts of the days ahead ([`upcoming_list`]).
 
 use anstyle::AnsiColor;
 
 use super::{Style, Text, hang, route_text, wrap, wrap_hanging};
-use crate::alerts::{Alert, LABEL_WIDTH};
-use crate::time::{Timestamp, same_day, time_of_day, weekday_time};
+use crate::alerts::{Alert, LABEL_WIDTH, Upcoming};
+use crate::time::{Timestamp, day, same_day, time_of_day, weekday_time};
 
 /// How many lines an alert gets under the board. Two is enough to say what's going on;
 /// the full text is a `subway alerts` away.
@@ -252,6 +253,80 @@ pub fn alert_list(
     }
     if empty {
         lines.push(Text::styled("No current alerts.", Style::new().dimmed()));
+    }
+    lines
+}
+
+/// The list of alerts coming up that `subway alerts --upcoming` prints.
+///
+/// `title` comes first, in bold, wrapped if it's too long for `width`. Then, for each
+/// New York day an alert next starts on, in order: a blank line, the day as `Sat Nov
+/// 14` (bold and underlined), and that day's alerts in full, as [`alert_details`] shows
+/// them, with a blank line between alerts. Each says when it applies as `from 10:15 PM`,
+/// its next start, followed by the MTA's own words for when it applies, if it gave any,
+/// which cover its other periods. `upcoming` must be in order of start, as
+/// [`upcoming`](crate::alerts::upcoming) gives them. With no alerts, the list says
+/// `empty` (dim) after the title.
+///
+/// ```
+/// use subway::alerts::{Alert, Period, Upcoming};
+/// use subway::render::upcoming_list;
+/// use subway::time::Timestamp;
+///
+/// let now = Timestamp::from_second(1_794_673_435).unwrap(); // Sat Nov 14, 11:23 AM
+/// let start = Timestamp::from_second(1_794_708_000).unwrap(); // Sat Nov 14, 9:00 PM
+/// let alert = Alert {
+///     id: "1".to_owned(),
+///     kind: "Planned - Part Suspended".to_owned(),
+///     header: "No [7] between Hunters Point Av and 34 St-Hudson Yards".to_owned(),
+///     description: String::new(),
+///     when: "Weekends, 9 PM Sat to 5 AM Mon".to_owned(),
+///     periods: vec![Period { start, end: None }],
+///     lead: jiff::SignedDuration::ZERO,
+///     scopes: Vec::new(),
+/// };
+/// let upcoming = [Upcoming { start, alert: &alert }];
+/// let lines: Vec<String> = upcoming_list("Coming up", &upcoming, now, "None.", 80)
+///     .iter()
+///     .map(|line| line.plain())
+///     .collect();
+/// assert_eq!(
+///     lines,
+///     [
+///         "Coming up",
+///         "",
+///         "Sat Nov 14",
+///         "• Planned   No  7  between Hunters Point Av and 34 St-Hudson Yards",
+///         "            from 9:00 PM · Weekends, 9 PM Sat to 5 AM Mon",
+///     ]
+/// );
+/// ```
+#[must_use]
+pub fn upcoming_list(
+    title: &str,
+    upcoming: &[Upcoming],
+    now: Timestamp,
+    empty: &str,
+    width: usize,
+) -> Vec<Text> {
+    let mut lines = wrap(&Text::styled(title, Style::new().bold()), width, None);
+    if upcoming.is_empty() {
+        lines.push(Text::styled(empty, Style::new().dimmed()));
+    }
+    let mut previous: Option<Timestamp> = None;
+    for item in upcoming {
+        lines.push(Text::new());
+        if previous.is_none_or(|previous| !same_day(previous, item.start)) {
+            let heading = Text::styled(day(item.start), Style::new().bold().underline());
+            lines.extend(wrap(&heading, width, None));
+        }
+        previous = Some(item.start);
+        let mut when = format!("from {}", time_of_day(item.start));
+        if !item.alert.when.is_empty() {
+            when.push_str(" · ");
+            when.push_str(&item.alert.when);
+        }
+        lines.extend(details(item.alert, now, Some(when), width));
     }
     lines
 }
@@ -553,6 +628,50 @@ mod tests {
                 "No current alerts."
             ]
         );
+    }
+
+    /// Alerts coming up are under the day they start on in New York, with a blank
+    /// line between them and before each day, and say when they start, then the
+    /// MTA's "when", if any. A list without any says so.
+    #[test]
+    fn upcoming_list_layout() {
+        // 10:15 PM and 11:59 PM today, and midnight.
+        let mut first = starting_in(alert("Planned - Reroute", "First"), 855);
+        first.when = "Weekends".to_owned();
+        let second = starting_in(alert("Delays", "Second"), 959);
+        let third = starting_in(alert("Part Suspended", "Third"), 960);
+        let upcoming = [&first, &second, &third].map(|alert| Upcoming {
+            start: alert.periods[0].start,
+            alert,
+        });
+        let lines = upcoming_list("Coming up", &upcoming, now(), "None.", 80);
+        assert_eq!(
+            plain(&lines),
+            [
+                "Coming up",
+                "",
+                "Sat Nov 14",
+                "• Planned   First",
+                "            from 10:15 PM · Weekends",
+                "",
+                "⚠ Delays    Second",
+                "            from 11:59 PM",
+                "",
+                "Sun Nov 15",
+                "⚠ Suspended Third",
+                "            from 12:00 AM",
+            ]
+        );
+        assert_eq!(lines[0].spans()[0].style(), Style::new().bold());
+        assert_eq!(lines[2].spans()[0].style(), Style::new().bold().underline());
+        assert_eq!(
+            lines[4].spans()[1],
+            Span::new("from 10:15 PM · Weekends", Style::new().dimmed().italic())
+        );
+
+        let lines = upcoming_list("Coming up", &[], now(), "None.", 80);
+        assert_eq!(plain(&lines), ["Coming up", "None."]);
+        assert_eq!(lines[1].spans()[0].style(), Style::new().dimmed());
     }
 
     /// ALR-LINE: an urgent alert under way has no "when" line in details mode, and

@@ -1,0 +1,19 @@
+---
+source: tests/cli.rs
+description: subway alerts home --upcoming at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 7 days · Court Sq (G) ↓
+
+Sun Nov 15
+• Planned   At Court Sq
+            from 11:23 AM
+
+Mon Nov 16
+• Planned   G south
+            from 11:23 AM
+--- stderr ---
+Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix
+the favorite in the config file (subway fav list shows where), or save it again
+with subway fav add.
