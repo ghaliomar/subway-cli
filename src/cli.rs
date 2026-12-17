@@ -100,7 +100,8 @@ Examples:
 Examples:
   subway search 86 st             All six stations named 86 St
   subway search 86 st lex         The 86 St on the Lexington Av line
-  subway search bedford           Stations named after Bedford")]
+  subway search bedford           Stations named after Bedford
+  subway search bedford --json    The same, as JSON")]
     Search(SearchArgs),
 
     /// Manage favorite stations
@@ -307,6 +308,13 @@ pub struct SearchArgs {
     /// Words to search for
     #[arg(required = true, value_name = "WORDS")]
     pub words: Vec<String>,
+
+    /// Print the stations as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. The README
+    /// describes its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
 }
 
 impl SearchArgs {
@@ -809,6 +817,15 @@ mod tests {
             panic!("not search");
         };
         assert_eq!(args.query(), "86 st");
+        assert!(!args.json);
+        let Command::Search(args) = parse_args(&["search", "--json", "86", "st"])
+            .unwrap()
+            .command
+        else {
+            panic!("not search");
+        };
+        assert_eq!(args.query(), "86 st");
+        assert!(args.json);
 
         let cli = parse_args(&["fav", "add", "Home", "bedford", "av", "-d", "up"]).unwrap();
         let Command::Fav(FavCommand::Add(args)) = cli.command else {

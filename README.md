@@ -84,6 +84,7 @@ subway union sq -d up            # one direction: N/up or S/down (also uptown/do
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway search bedford            # find stations and their stop IDs
+subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
 subway alerts                    # disruptions across the system right now
 ```
@@ -266,6 +267,51 @@ output isn't a terminal, each new board is printed after the last one instead of
 replacing it. So it is in the old Windows console window, which can't redraw in
 place; Windows Terminal can. On Windows, the board leaves the console's last column
 empty while watching, since a line that fills a whole row would take two.
+
+## JSON output
+
+`subway search --json` prints JSON instead of a table, for scripts, status bars and
+launchers, which can't rely on text whose layout changes with the terminal's width:
+
+- The output is one JSON object on one line, without colors, the same whatever the
+  terminal's width.
+- Errors are unchanged: text on stderr, with the same [exit codes](#exit-codes), and
+  nothing on stdout. A name that matches several stations is still exit 2, so scripts
+  should use stop IDs, which `subway search` gives.
+- Text from the MTA's feeds is checked as it is for the board: control characters and
+  bidi controls are removed from alert text, which is cut to a sensible length, and
+  a route or trip ID that isn't a few printable ASCII characters isn't used. Any
+  control or bidi character left in a string is escaped too (`\u001b`), so the JSON
+  is safe to print on a terminal.
+
+The JSON is part of `subway`'s public interface, as the command line is. Every object
+has `schema`, the format's version, now `1`. New fields can be added without changing
+it, so ignore fields you don't know. Removing or renaming a field, or changing what one
+means, raises it, with a note in the [changelog](CHANGELOG.md). A field with no value
+is `null`, never left out.
+
+### Stations
+
+A station is an object with these fields:
+
+| Field | Meaning |
+|---|---|
+| `name` | Its name, such as `"14 St-Union Sq"` |
+| `stop_ids` | Its platforms' stop IDs, such as `["R20", "L03", "635"]`. The first is the one the text output shows; any of them names the station in a command. |
+| `lines` | The lines that normally stop there, as riders name them: `["N", "Q", "R", "W", "L", "4", "5", "6"]` |
+| `borough` | Its borough: `"Manhattan"`, `"Brooklyn"`, `"Queens"`, `"Bronx"` or `"Staten Island"` |
+
+### `subway search --json`
+
+```
+$ subway search 86 st lex --json
+{"schema":1,"stations":[{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},{"name":"86 St","stop_ids":["N10"],"lines":["N"],"borough":"Brooklyn"},{"name":"86 St","stop_ids":["A20"],"lines":["C","B"],"borough":"Manhattan"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
 
 ## Colors and width
 

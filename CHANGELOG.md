@@ -9,6 +9,13 @@ versions may change the command-line interface.
 
 ### Added
 
+- `subway search --json` prints the stations that match as JSON, for scripts, status
+  bars and launchers: one object on one line, with each station's name, stop IDs,
+  lines and borough, the same whatever the terminal's width. The README documents
+  every field; the format has a `schema` version, raised whenever a field is
+  removed, renamed or changes meaning. Errors are still text on stderr, with the same
+  exit codes.
+
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
   52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next

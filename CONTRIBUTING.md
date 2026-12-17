@@ -113,7 +113,8 @@ a file that no longer reads the same is a file some user can no longer read.
 ### Snapshots
 
 `tests/render.rs` draws the fixture boards and alert lists at several widths, and
-`tests/cli.rs` records what some commands print, exit code and stderr included. Both
+`tests/cli.rs` records what some commands print, exit code and stderr included, and
+the JSON that `--json` prints, laid out over several lines so it can be read. Both
 compare the output with the snapshots in `tests/snapshots/`. When a change alters the
 output on purpose, the test fails and `insta` saves the new output next to the old.
 Review it with:
@@ -341,6 +342,8 @@ Pull requests run the release workflow's builds too, without publishing anything
 change that breaks a release build shows up before a tag does.
 
 Versions follow [Semantic Versioning](https://semver.org/). Until 1.0, minor versions
-may change the command line. The command line, the config file format and the exit
-codes are the public interface; the Rust library inside the crate isn't, and can change
-in any release.
+may change the command line. The command line, the config file format, the exit codes
+and the JSON output (`--json`, documented field by field in the README) are the public
+interface; the Rust library inside the crate isn't, and can change in any release. The
+JSON has a `schema` version of its own: adding a field keeps it, while removing or
+renaming one, or changing what one means, raises it, with a CHANGELOG entry.

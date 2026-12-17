@@ -1592,6 +1592,181 @@ fn search_snapshots() {
     assert_run_snapshot(&sandbox, "search_zzzz", "search zzzz", 80);
 }
 
+/// `json`, compact as `--json` prints it, laid out with two-space indents, one field or
+/// item per line, except that an array of plain values stays on one line, its fields
+/// in the order printed, so a snapshot of it can be read. Strings are copied as they
+/// are.
+fn indent_json(json: &str) -> String {
+    /// Where the string starting at `chars[start]`, a quote, ends: the index after its
+    /// closing quote.
+    fn string_end(chars: &[char], start: usize) -> usize {
+        let mut index = start + 1;
+        while chars[index] != '"' {
+            index += if chars[index] == '\\' { 2 } else { 1 };
+        }
+        index + 1
+    }
+    /// The index of the `]` that closes the array opening at `chars[start]`, if it
+    /// holds no arrays or objects.
+    fn flat_array_end(chars: &[char], start: usize) -> Option<usize> {
+        let mut index = start + 1;
+        loop {
+            match chars[index] {
+                '"' => index = string_end(chars, index),
+                ']' => return Some(index),
+                '[' | '{' => return None,
+                _ => index += 1,
+            }
+        }
+    }
+    let chars: Vec<char> = json.chars().collect();
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    };
+    let mut out = String::new();
+    let mut depth = 0;
+    let mut index = 0;
+    while index < chars.len() {
+        let c = chars[index];
+        match c {
+            '"' => {
+                let end = string_end(&chars, index);
+                out.extend(&chars[index..end]);
+                index = end;
+                continue;
+            }
+            '[' if flat_array_end(&chars, index).is_some() => {
+                let end = flat_array_end(&chars, index).unwrap_or(index);
+                let mut item = index;
+                while item <= end {
+                    if chars[item] == '"' {
+                        let after = string_end(&chars, item);
+                        out.extend(&chars[item..after]);
+                        item = after;
+                        continue;
+                    }
+                    out.push(chars[item]);
+                    if chars[item] == ',' {
+                        out.push(' ');
+                    }
+                    item += 1;
+                }
+                index = end;
+            }
+            '{' | '[' => {
+                out.push(c);
+                if matches!(chars.get(index + 1), Some('}' | ']')) {
+                    out.push(chars[index + 1]);
+                    index += 1;
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth -= 1;
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c => out.push(c),
+        }
+        index += 1;
+    }
+    out
+}
+
+/// The JSON a successful run printed on `stdout`, checking that it's one valid object
+/// on one line. Returns the line, without its newline.
+fn json_line(stdout: &[u8]) -> String {
+    let stdout = text(stdout);
+    let line = stdout
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("no newline at the end: {stdout:?}"));
+    assert!(!line.contains('\n'), "more than one line: {stdout}");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert!(value.is_object(), "{line}");
+    line.to_owned()
+}
+
+/// Runs `subway` with `command`, split at spaces, in `sandbox`, and checks its exit
+/// code, its JSON on stdout, [indented](indent_json), and stderr against the snapshot
+/// `name`. The JSON must be one valid object on one line, the same whatever the
+/// terminal's width.
+fn assert_json_snapshot(sandbox: &Sandbox, name: &str, command: &str) {
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let output = sandbox.command(&args).output().unwrap();
+    let json = json_line(&output.stdout);
+    for columns in ["40", "200"] {
+        let other = sandbox
+            .command(&args)
+            .env("COLUMNS", columns)
+            .output()
+            .unwrap();
+        assert_eq!(
+            text(&other.stdout),
+            text(&output.stdout),
+            "{columns} columns"
+        );
+    }
+    let path = sandbox.config_path().display().to_string();
+    let run = format!(
+        "exit: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status.code().unwrap(),
+        indent_json(&json),
+        text(&output.stderr).replace(&path, "<config path>")
+    );
+    insta::with_settings!({
+        description => format!("subway {command}, indented"),
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!(name, run);
+    });
+}
+
+/// The test helper's indentation: one field or item per line, nested values indented,
+/// arrays of plain values and empty objects on one line, and strings untouched,
+/// quotes, brackets and all.
+#[test]
+fn indented_json() {
+    let json = r#"{"a":[1,{"b":"x,\"}:["}],"c":{},"d":[],"e":["f,]",null,2],"g":[[]]}"#;
+    let expected = r#"{
+  "a": [
+    1,
+    {
+      "b": "x,\"}:["
+    }
+  ],
+  "c": {},
+  "d": [],
+  "e": ["f,]", null, 2],
+  "g": [
+    []
+  ]
+}"#;
+    assert_eq!(indent_json(json), expected);
+}
+
+/// CLI-15: `search --json` prints the stations as one JSON object, and a search
+/// that finds nothing is the same error as without it.
+#[test]
+fn search_json_snapshots() {
+    let sandbox = Sandbox::new();
+    assert_json_snapshot(&sandbox, "search_86_st_json", "search 86 st --json");
+    assert_json_snapshot(&sandbox, "search_bedford_json", "search --json bedford");
+    let text = sandbox.run(&["search", "zzzz"]).get_output().clone();
+    sandbox
+        .run(&["search", "zzzz", "--json"])
+        .code(1)
+        .stdout("")
+        .stderr(String::from_utf8(text.stderr).unwrap());
+}
+
 /// CLI-9, CLI-10: unknown and ambiguous stations.
 #[test]
 fn station_error_snapshots() {

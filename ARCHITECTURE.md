@@ -37,6 +37,9 @@ and keeps favorites in a config file (`subway fav`).
   parses the arguments, runs a command and turns the result into an exit code. The
   library exists for the binary and its tests. It's documented as internal, and may
   change in any release: the command line is the public interface, not the Rust API.
+  So is the JSON that `--json` prints, which has types of its own in `json`, built
+  from the core's, rather than `Serialize` on the core's types: the library can change
+  without changing the format.
 - **No async runtime.** A board needs nine HTTP requests (eight trip feeds and the
   alerts) at once. That fits in `std::thread::scope`, with one blocking HTTP client.
 - **No build-time tools.** `cargo install subway-cli` must work with nothing installed
@@ -64,6 +67,7 @@ src/
 ├── alerts.rs         service alerts: parsing, classification, relevance, refresh cache
 ├── time.rs           New York time for everything shown
 ├── config.rs         the config file: where it is, reading and writing favorites
+├── json.rs           `--json` output: its own types, built from the core's
 ├── term.rs           color decisions, terminal width, watch mode's in-place redraw
 └── render/
     ├── styled.rs     styled text measured in terminal columns, with atomic spans
@@ -228,6 +232,10 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
+- JSON output gets feed text after the same checks as the board, and
+  `json::write_line` also escapes every control character and bidi control left in its
+  strings, not only the ASCII ones JSON requires. So JSON printed on a terminal is as
+  harmless as the board.
 - Usage errors are rendered by `clap`, not `Span`, and repeat arguments as typed,
   which a script may have taken from anywhere. `commands::error::report_usage`
   passes them through `render::terminal_safe`, which keeps only their styles (SGR
