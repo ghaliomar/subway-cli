@@ -359,6 +359,8 @@ An alert, in `alerts`:
 | `routes` | The lines it names, such as `["E", "F", "R"]` |
 | `header` | Its one-line summary, with lines written as `[6]` |
 | `starts` | When it starts, if it hasn't started yet but starts soon, as the board's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the board still says `from …`. |
+| `when` | The MTA's own words for when it applies, such as `"Nov 14 - 15, Sat and Sun, days and evenings"`, or `null` if it gives none. The text shows them only for alerts that aren't urgent and don't start soon, but they're here whenever the MTA gives them. |
+| `description` | Its details, as `subway alerts` shows them under it, with lines written as `[6]` and paragraphs separated by `\n`, or `null` if it has none |
 
 A failed feed, in `failed_feeds`:
 

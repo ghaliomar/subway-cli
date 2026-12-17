@@ -38,8 +38,9 @@
 //!
 //! With `--json`, the board is printed as [JSON](json::Board) instead: one object on
 //! one line, from the same data: the trains, the ⚠ on a direction, the alerts and the
-//! warnings, and the notes written to stderr too. It lists every alert rather than the
-//! board's first four, and leaves out how the board words when they apply. With
+//! warnings, and the notes written to stderr too. It lists every alert in full, as
+//! `subway alerts` does, rather than the board's first four cut to two lines, and
+//! gives when they start as a time rather than as the board words it. With
 //! `--watch`, each refresh prints one more line (JSON Lines), even on a terminal:
 //! nothing is redrawn in place. Errors are the same as without `--json`, on stderr.
 

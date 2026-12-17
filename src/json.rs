@@ -304,7 +304,8 @@ impl<'a> Arrival<'a> {
     }
 }
 
-/// A service alert, as the board lists it (BRD-8).
+/// A service alert, as the board lists it (BRD-8), with what `subway alerts` adds:
+/// when it applies, in the MTA's words, and its details.
 #[derive(Debug, Serialize)]
 struct Alert<'a> {
     /// The MTA's kind of alert, such as "Delays" or "Planned - Stops Skipped".
@@ -323,6 +324,13 @@ struct Alert<'a> {
     /// ([`upcoming_start`](alerts::Alert::upcoming_start)), as the board's "from 12:01
     /// PM" ([`rfc3339`]); `None` if it's under way.
     starts: Option<String>,
+    /// The MTA's own words for when it applies, such as "Weekends, 9:45 PM Fri to 5 AM
+    /// Mon", if it gives any. The text shows them only for alerts that aren't urgent
+    /// and don't start soon; the JSON has them whenever there are some.
+    when: Option<&'a str>,
+    /// Its details, as paragraphs separated by `\n`, if it has any: what `subway
+    /// alerts` shows under it.
+    description: Option<&'a str>,
 }
 
 impl<'a> Alert<'a> {
@@ -340,6 +348,9 @@ impl<'a> Alert<'a> {
             routes: alert.routes(),
             header: &alert.header,
             starts,
+            when: Some(alert.when.as_str()).filter(|when| !when.is_empty()),
+            description: Some(alert.description.as_str())
+                .filter(|description| !description.is_empty()),
         }
     }
 }
@@ -484,7 +495,8 @@ mod tests {
     /// CLI-11, BRD-3, BRD-5, ARR-6, ALR-4: a board has each direction it shows, with
     /// its label, whether the board flags it with ⚠, and its trains, whose minutes are
     /// rounded down; a direction with none has the next train after the window instead.
-    /// Alerts go in their groups, with when they start if they haven't yet, and the
+    /// Alerts go in their groups, with when they start if they haven't yet, when they
+    /// apply in the MTA's words and their details, each `null` if empty, and the
     /// warnings say how old the data is, what failed and what notes were written.
     #[test]
     fn board() {
@@ -502,7 +514,7 @@ mod tests {
             id: "1".to_owned(),
             kind: "Delays".to_owned(),
             header: "[L] trains are delayed".to_owned(),
-            description: "Not shown.".to_owned(),
+            description: "Allow extra time.\nOr walk.".to_owned(),
             when: String::new(),
             periods: Vec::new(),
             lead: jiff::SignedDuration::ZERO,
@@ -516,6 +528,8 @@ mod tests {
             id: "2".to_owned(),
             kind: "Planned - Reroute".to_owned(),
             header: "[L] reroute".to_owned(),
+            description: String::new(),
+            when: "Sat and Sun, all day".to_owned(),
             periods: vec![alerts::Period {
                 start: Timestamp::from_second(1_794_675_660).unwrap(),
                 end: None,
@@ -549,8 +563,8 @@ mod tests {
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
                 r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52}"#,
                 r#"}],"#,
-                r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null},"#,
-                r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00"}],"#,
+                r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
+                r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
                 r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
                 r#""notes":["Skipping favorites."]}}"#,
             )
@@ -593,12 +607,12 @@ mod tests {
         };
         assert!(alert.active(now()) && alert.upcoming_start(now()).is_some());
         let json = line(&Alert::new(&alert, "line", now()));
-        assert!(json.ends_with(r#","starts":null}"#), "{json}");
+        assert!(json.contains(r#","starts":null,"#), "{json}");
 
         alert.periods.remove(0);
         let json = line(&Alert::new(&alert, "line", now()));
         assert!(
-            json.ends_with(r#","starts":"2026-11-14T12:23:55-05:00"}"#),
+            json.contains(r#","starts":"2026-11-14T12:23:55-05:00","#),
             "{json}"
         );
     }
