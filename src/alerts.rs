@@ -523,58 +523,110 @@ pub fn relevant<'a>(
     stop_ids: &[&str],
     direction: Option<Direction>,
 ) -> Relevant<'a> {
-    let requested: &[Direction] = match direction {
-        Some(Direction::North) => &[Direction::North],
-        Some(Direction::South) => &[Direction::South],
-        None => &[Direction::North, Direction::South],
-    };
-    let matches = |scope: &Scope| {
-        scope
-            .route
-            .as_deref()
-            .is_none_or(|route| routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
-            && scope.direction.is_none_or(|d| requested.contains(&d))
-    };
+    let interest = Interest::new(routes, stop_ids, direction);
     let mut result = Relevant::default();
     for alert in alerts {
         if !alert.visible(now) {
             continue;
         }
-        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| matches(s)).collect();
-        let here: Vec<&Scope> = scopes
-            .iter()
-            .copied()
-            .filter(|s| {
-                s.stop_id
-                    .as_deref()
-                    .is_some_and(|id| stop_ids.contains(&id))
-            })
-            .collect();
-        if !here.is_empty() {
-            result.here.push(alert);
-            if alert.affects_service() && alert.active(now) {
-                for scope in here {
-                    match scope.direction {
-                        Some(d) => {
-                            result.flagged_directions.insert(d);
+        match interest.fit(alert) {
+            Some(Fit::Here(here)) => {
+                result.here.push(alert);
+                if alert.affects_service() && alert.active(now) {
+                    for scope in here {
+                        match scope.direction {
+                            Some(d) => {
+                                result.flagged_directions.insert(d);
+                            }
+                            None => result.flagged_directions.extend(interest.directions),
                         }
-                        None => result.flagged_directions.extend(requested),
                     }
                 }
             }
-        } else if scopes
-            .iter()
-            .any(|s| s.stop_id.is_none() && s.route.is_some())
-        {
-            result.line.push(alert);
-        } else if scopes.iter().any(|s| s.route.is_some()) {
-            result.elsewhere.push(alert);
+            Some(Fit::Line) => result.line.push(alert),
+            Some(Fit::Elsewhere) => result.elsewhere.push(alert),
+            None => {}
         }
     }
     for group in [&mut result.here, &mut result.line, &mut result.elsewhere] {
         sort(group, now);
     }
     result
+}
+
+/// What a rider is looking at, to match alerts' scopes against (ALR-5): the
+/// arguments of [`relevant`].
+struct Interest<'r> {
+    /// The routes, as riders name them, in any case.
+    routes: &'r [&'r str],
+    /// The station's platforms; empty for lines alone.
+    stop_ids: &'r [&'r str],
+    /// The directions asked for: one, or both.
+    directions: &'static [Direction],
+}
+
+/// Which of [`Relevant`]'s groups an alert fits first.
+enum Fit<'a> {
+    /// It names one of the station's stops, in these matching scopes.
+    Here(Vec<&'a Scope>),
+    /// It covers a whole route.
+    Line,
+    /// It names other stops on the routes.
+    Elsewhere,
+}
+
+impl<'r> Interest<'r> {
+    /// The interest in `routes` at `stop_ids`, in `direction`, or both directions if
+    /// `None`.
+    fn new(routes: &'r [&'r str], stop_ids: &'r [&'r str], direction: Option<Direction>) -> Self {
+        let directions: &[Direction] = match direction {
+            Some(Direction::North) => &[Direction::North],
+            Some(Direction::South) => &[Direction::South],
+            None => &[Direction::North, Direction::South],
+        };
+        Interest {
+            routes,
+            stop_ids,
+            directions,
+        }
+    }
+
+    /// Whether `scope` matches: its route is unset or one of the routes, and its
+    /// direction is unset or one asked for.
+    fn matches(&self, scope: &Scope) -> bool {
+        scope
+            .route
+            .as_deref()
+            .is_none_or(|route| self.routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
+            && scope.direction.is_none_or(|d| self.directions.contains(&d))
+    }
+
+    /// The first group `alert` fits, as [`relevant`] describes them, or `None` if it
+    /// fits none.
+    fn fit<'a>(&self, alert: &'a Alert) -> Option<Fit<'a>> {
+        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| self.matches(s)).collect();
+        let here: Vec<&Scope> = scopes
+            .iter()
+            .copied()
+            .filter(|s| {
+                s.stop_id
+                    .as_deref()
+                    .is_some_and(|id| self.stop_ids.contains(&id))
+            })
+            .collect();
+        if !here.is_empty() {
+            Some(Fit::Here(here))
+        } else if scopes
+            .iter()
+            .any(|s| s.stop_id.is_none() && s.route.is_some())
+        {
+            Some(Fit::Line)
+        } else if scopes.iter().any(|s| s.route.is_some()) {
+            Some(Fit::Elsewhere)
+        } else {
+            None
+        }
+    }
 }
 
 /// The routes of `lines`, as [`line_name`](crate::arrivals::line_name) gives them,
