@@ -164,10 +164,15 @@ pub fn alert_line(alert: &Alert, now: Timestamp, width: usize) -> Vec<Text> {
 /// ```
 #[must_use]
 pub fn alert_details(alert: &Alert, now: Timestamp, width: usize) -> Vec<Text> {
+    details(alert, now, when(alert, now), width)
+}
+
+/// [`alert_details`], with `when` as the line saying when the alert applies, if any.
+fn details(alert: &Alert, now: Timestamp, when: Option<String>, width: usize) -> Vec<Text> {
     let prefix = prefix(alert);
     let text_width = width.saturating_sub(prefix.width());
     let mut lines = wrap(&body(alert, now), text_width, None);
-    if let Some(when) = when(alert, now) {
+    if let Some(when) = when {
         let when = Text::styled(when, Style::new().dimmed().italic());
         lines.extend(wrap(&when, text_width, None));
     }
