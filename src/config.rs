@@ -1,4 +1,4 @@
-//! The config file, which holds the user's favorite stations.
+//! The config file, which holds the user's favorite stations and settings.
 //!
 //! # Location
 //!
@@ -33,6 +33,22 @@
 //! file that isn't TOML at all is an error ([`ConfigError::Malformed`]), and it says
 //! where the problem is.
 //!
+//! # Settings
+//!
+//! A `[settings]` table sets the defaults of some of `subway show`'s options
+//! ([`Settings`]); an option given on the command line wins over its setting:
+//!
+//! ```toml
+//! [settings]
+//! window = 20        # minutes ahead, like --window (1 to 90)
+//! interval = 15      # seconds between refreshes with --watch, like --interval (10 or more)
+//! alerts = false     # like --no-alerts
+//! ```
+//!
+//! They're read as leniently as favorites: a key that isn't a setting, and a value of
+//! the wrong type or out of range, is left out, and the built-in default applies. Each
+//! is a [`SettingProblem`], which `subway show` reports in a note.
+//!
 //! # Writing
 //!
 //! `subway fav add` and `subway fav rm` rewrite the whole file ([`config_to_toml`]):
@@ -57,6 +73,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arrivals::{is_line, line_names};
+use crate::cli::{MAX_WINDOW, MIN_INTERVAL};
 use crate::direction::{self, Direction};
 
 /// The config directory's name, inside the user's config directory.
@@ -255,6 +272,76 @@ impl Favorite {
 /// the order they're listed and written in.
 pub type Favorites = BTreeMap<String, Favorite>;
 
+/// The defaults for `subway show`'s options from the config file's `[settings]`
+/// table. `None` for each that isn't set, or isn't valid ([`SettingProblem`]), so the
+/// built-in default applies. An option given on the command line wins over its
+/// setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// How many minutes ahead to show, as `--window` gives it: from 1 to
+    /// [`MAX_WINDOW`].
+    pub window: Option<u32>,
+    /// How many seconds apart to refresh with `--watch`, as `--interval` gives it: at
+    /// least [`MIN_INTERVAL`].
+    pub interval: Option<u64>,
+    /// Whether to show alerts under the board: `false` is `--no-alerts`.
+    pub alerts: Option<bool>,
+}
+
+/// A setting, as named in the `[settings]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// `window`, for `--window`.
+    Window,
+    /// `interval`, for `--interval`.
+    Interval,
+    /// `alerts`, for `--alerts` and `--no-alerts`.
+    Alerts,
+}
+
+impl Setting {
+    /// Every setting, in the order the docs list them.
+    pub const ALL: [Setting; 3] = [Setting::Window, Setting::Interval, Setting::Alerts];
+
+    /// The setting's key in the `[settings]` table.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Setting::Window => "window",
+            Setting::Interval => "interval",
+            Setting::Alerts => "alerts",
+        }
+    }
+}
+
+/// Something in the config file's `[settings]` table that's left out, so the built-in
+/// default applies.
+///
+/// Keys and values are kept as the config file writer writes them, so they're plain
+/// ASCII, with any control character escaped, and safe to show on a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingProblem {
+    /// `settings` isn't a table, so none of it is read.
+    NotATable {
+        /// Its value, as TOML.
+        value: String,
+    },
+    /// A key that isn't a setting, such as a typo.
+    Unknown {
+        /// The key, as TOML.
+        key: String,
+        /// Its value, as TOML.
+        value: String,
+    },
+    /// A setting whose value is of the wrong type or out of range.
+    Invalid {
+        /// The setting.
+        setting: Setting,
+        /// Its value, as TOML.
+        value: String,
+    },
+}
+
 /// What the config file holds ([`load_config`]), and what [`save_config`] writes.
 ///
 /// Besides the favorites, it keeps everything in the file that isn't read as one, so
@@ -273,8 +360,12 @@ pub struct Config {
     /// those that aren't a table or have no `station` string, such as one written for
     /// a later release, and those whose name another entry has in another case.
     skipped: toml::Table,
+    /// The settings from the `[settings]` table.
+    settings: Settings,
+    /// What's left out of the `[settings]` table, in the order of its keys, sorted.
+    problems: Vec<SettingProblem>,
     /// Everything in the file but `favorites`, as read, to be written back as it was
-    /// (CFG-5).
+    /// (CFG-5). `[settings]` is here too, so a setting that's left out is still kept.
     rest: toml::Table,
 }
 
@@ -323,6 +414,18 @@ impl Config {
         self.entries
             .get(name)
             .map_or(name, |entry| entry.key.as_str())
+    }
+
+    /// The settings from the `[settings]` table.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    /// What's left out of the `[settings]` table, in the order of its keys, sorted.
+    #[must_use]
+    pub fn problems(&self) -> &[SettingProblem] {
+        &self.problems
     }
 
     /// Saves `favorite` under `name`, which must be in lowercase, replacing any
@@ -425,8 +528,60 @@ fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
         }
         None => Config::default(),
     };
+    (config.settings, config.problems) = rest
+        .get("settings")
+        .map_or_else(Default::default, parse_settings);
     config.rest = rest;
     Ok(config)
+}
+
+/// Reads the settings from the config file's `settings` table, and what's left out
+/// of it. See the [module docs](self).
+fn parse_settings(settings_table: &toml::Value) -> (Settings, Vec<SettingProblem>) {
+    let mut settings = Settings::default();
+    let mut problems = Vec::new();
+    let toml::Value::Table(entries) = settings_table else {
+        problems.push(SettingProblem::NotATable {
+            value: toml_value(settings_table),
+        });
+        return (settings, problems);
+    };
+    for (key, value) in entries {
+        let Some(setting) = Setting::ALL.into_iter().find(|s| s.key() == key) else {
+            problems.push(SettingProblem::Unknown {
+                key: toml_key(key),
+                value: toml_value(value),
+            });
+            continue;
+        };
+        let valid = match setting {
+            Setting::Window => {
+                settings.window = value
+                    .as_integer()
+                    .and_then(|minutes| u32::try_from(minutes).ok())
+                    .filter(|minutes| (1..=MAX_WINDOW).contains(minutes));
+                settings.window.is_some()
+            }
+            Setting::Interval => {
+                settings.interval = value
+                    .as_integer()
+                    .and_then(|seconds| u64::try_from(seconds).ok())
+                    .filter(|&seconds| seconds >= MIN_INTERVAL);
+                settings.interval.is_some()
+            }
+            Setting::Alerts => {
+                settings.alerts = value.as_bool();
+                settings.alerts.is_some()
+            }
+        };
+        if !valid {
+            problems.push(SettingProblem::Invalid {
+                setting,
+                value: toml_value(value),
+            });
+        }
+    }
+    (settings, problems)
 }
 
 /// The keys of a favorite's entry that the reader knows.
@@ -597,9 +752,12 @@ fn within_growth(old_len: u64, new_len: usize) -> bool {
 
 impl Config {
     /// Whether `self`, read back from what was written for `other`, says the same:
-    /// the same favorites, and the same values everywhere else ([`same_table`]).
+    /// the same favorites and settings, and the same values everywhere else
+    /// ([`same_table`]).
     fn same_as(&self, other: &Config) -> bool {
         self.favorites == other.favorites
+            && self.settings == other.settings
+            && self.problems == other.problems
             && self.entries.len() == other.entries.len()
             && self
                 .entries
@@ -637,8 +795,10 @@ fn same_value(a: &toml::Value, b: &toml::Value) -> bool {
     }
 }
 
-/// The comment at the top of a written config file (CFG-5).
-const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add/rm`.";
+/// The comment at the top of a written config file (CFG-5): what the file is for, and
+/// that saving or removing a favorite drops any comments added by hand.
+const HEADER: &str = "# subway's config file: favorites and [settings]. Edit freely, but\n\
+                      # `subway fav add` and `subway fav rm` rewrite it without comments.";
 
 /// Writes `config` to the config file at `path`, creating its directory if needed
 /// (CFG-5).
@@ -814,7 +974,7 @@ fn sync_parent(path: &Path) {
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
 ///     config_to_toml(&Config::from(favorites)),
-///     "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+///     "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
 ///      [favorites.\"work\"]\nstation = \"635\"\n",
 /// );
 /// ```
@@ -1038,7 +1198,7 @@ fn toml_float(number: f64) -> String {
 ///
 /// Escapes are JSON's: `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, and `\uXXXX` with
 /// lowercase hex for other control characters and for everything outside ASCII, so
-/// the strings stay plain ASCII (only the header comment isn't). JSON writes
+/// the strings, and so the whole file, stay plain ASCII. JSON writes
 /// characters beyond `U+FFFF`, such as emoji, as two surrogate escapes, which TOML
 /// forbids; they are written as TOML's `\UXXXXXXXX` instead.
 fn toml_string(text: &str) -> String {
@@ -1476,7 +1636,7 @@ mod tests {
     fn written_text() {
         assert_eq!(
             favorites_to_toml(&round_trip_favorites()),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
              \n\
              [favorites.\"home\"]\n\
              station = \"L08\"\n\
@@ -1500,7 +1660,7 @@ mod tests {
     fn written_text_without_favorites() {
         assert_eq!(
             favorites_to_toml(&Favorites::new()),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n"
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n"
         );
     }
 
@@ -1588,7 +1748,7 @@ mod tests {
         save_config(&path, &config).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
              \n\
              theme = \"dark\"\n\
              \n\
@@ -1840,7 +2000,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         .unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
              a = [1, \"x\", [true], { k = 1.0, \"l m\" = {} }, 1e-7, 1e16, inf, -0.0]\n\
              b = 1979-05-27T07:32:00Z\n\
              d = []\n\
@@ -1856,7 +2016,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         let config = parse_config("[a.b]\nx = 1\n[c]\n[d.e]\n").unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
              [a.b]\nx = 1\n\n[c]\n\n[d.e]\n"
         );
         round_trip_text(&config);
@@ -1865,7 +2025,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         let config = parse_config("[a]\nv = 1\n[a.b]\nx = 1\n").unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
              [a]\nv = 1\n\n[a.b]\nx = 1\n"
         );
         round_trip_text(&config);
@@ -1915,7 +2075,7 @@ station = 635
         let written = round_trip_text(&config);
         assert_eq!(
             written,
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
              \n\
              [favorites]\n\
              bare = 3\n\
@@ -2009,7 +2169,7 @@ station = 635
         config.add_favorite("home".to_owned(), new);
         assert_eq!(
             round_trip_text(&config),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
              [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
              lines = [\"N\"]\ndirection = \"S\"\n"
         );
@@ -2216,7 +2376,7 @@ station = 635
         let written = round_trip_text(&config);
         assert_eq!(
             written,
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
              [favorites.\"a\"]\nstation = \"L08\"\ndirection = \"northbound\"\n\n\
              [favorites.\"b\"]\nstation = \"R20\"\nlines = [\"4\", 5.5, true, \"q\"]\n\n\
              [favorites.\"c\"]\nstation = \"635\"\nname = 42\nlines = \"sir\"\ndirection = \"up\"\n\n\
@@ -2294,6 +2454,199 @@ station = 635
             assert!(!config.same_as(&other), "{what}");
             assert!(!other.same_as(&config), "{what}");
         }
+    }
+
+    /// The settings in a config file's `text`, and what's left out of them.
+    fn settings_of(text: &str) -> (Settings, Vec<SettingProblem>) {
+        let config = parse_config(text).unwrap();
+        (config.settings, config.problems)
+    }
+
+    /// What's left out of the setting `setting`, whose value is `value` as TOML.
+    fn invalid(setting: Setting, value: &str) -> SettingProblem {
+        SettingProblem::Invalid {
+            setting,
+            value: value.to_owned(),
+        }
+    }
+
+    /// A config file without settings, or with an empty `[settings]`, sets none.
+    #[test]
+    fn no_settings() {
+        for text in ["", "[favorites.a]\nstation = \"x\"\n", "[settings]\n"] {
+            assert_eq!(
+                settings_of(text),
+                (Settings::default(), Vec::new()),
+                "{text}"
+            );
+        }
+    }
+
+    /// Each setting is read, at its limits too.
+    #[test]
+    fn settings() {
+        let read = |text: &str| {
+            let (settings, problems) = settings_of(text);
+            assert_eq!(problems, [], "{text}");
+            settings
+        };
+        assert_eq!(
+            read("[settings]\nwindow = 20\ninterval = 15\nalerts = false\n"),
+            Settings {
+                window: Some(20),
+                interval: Some(15),
+                alerts: Some(false),
+            }
+        );
+        assert_eq!(read("[settings]\nwindow = 1\n").window, Some(1));
+        assert_eq!(read("[settings]\nwindow = 90\n").window, Some(90));
+        assert_eq!(read("[settings]\ninterval = 10\n").interval, Some(10));
+        assert_eq!(
+            read("[settings]\ninterval = 9223372036854775807\n").interval,
+            Some(9_223_372_036_854_775_807)
+        );
+        assert_eq!(read("[settings]\nalerts = true\n").alerts, Some(true));
+        assert_eq!(
+            read("settings = { window = 5 }\n").window,
+            Some(5),
+            "an inline table"
+        );
+    }
+
+    /// A value out of range is left out, so the default applies, and the others are
+    /// still read.
+    #[test]
+    fn settings_out_of_range() {
+        for (text, setting, value) in [
+            ("window = 0", Setting::Window, "0"),
+            ("window = 91", Setting::Window, "91"),
+            ("window = -20", Setting::Window, "-20"),
+            ("window = 4294967316", Setting::Window, "4294967316"),
+            ("interval = 9", Setting::Interval, "9"),
+            ("interval = 0", Setting::Interval, "0"),
+            ("interval = -15", Setting::Interval, "-15"),
+        ] {
+            let (settings, problems) =
+                settings_of(&format!("[settings]\n{text}\nalerts = false\n"));
+            assert_eq!(
+                settings,
+                Settings {
+                    alerts: Some(false),
+                    ..Settings::default()
+                },
+                "{text}"
+            );
+            assert_eq!(problems, [invalid(setting, value)], "{text}");
+        }
+    }
+
+    /// A value of the wrong type is left out, so the default applies, even if it looks
+    /// right: `"20"` is a string, `20.0` a float, `"false"` a string.
+    #[test]
+    fn settings_of_the_wrong_type() {
+        let (settings, problems) =
+            settings_of("[settings]\nwindow = \"20\"\ninterval = 15.0\nalerts = \"false\"\n");
+        assert_eq!(settings, Settings::default());
+        assert_eq!(
+            problems,
+            [
+                invalid(Setting::Alerts, r#""false""#),
+                invalid(Setting::Interval, "15.0"),
+                invalid(Setting::Window, r#""20""#),
+            ]
+        );
+        for (text, setting, value) in [
+            ("window = 20.0", Setting::Window, "20.0"),
+            ("window = true", Setting::Window, "true"),
+            ("window = [20]", Setting::Window, "[20]"),
+            (
+                "interval = { seconds = 15 }",
+                Setting::Interval,
+                "{ seconds = 15 }",
+            ),
+            ("interval = 1979-05-27", Setting::Interval, "1979-05-27"),
+            ("alerts = 0", Setting::Alerts, "0"),
+            ("alerts = []", Setting::Alerts, "[]"),
+        ] {
+            let (settings, problems) = settings_of(&format!("[settings]\n{text}\n"));
+            assert_eq!(settings, Settings::default(), "{text}");
+            assert_eq!(problems, [invalid(setting, value)], "{text}");
+        }
+    }
+
+    /// A key that isn't a setting is left out, with its key and value as TOML, escaped
+    /// so they're safe to show; the settings are still read.
+    #[test]
+    fn unknown_settings() {
+        let (settings, problems) = settings_of(
+            "[settings]\nwindw = 20\nWindow = 5\n\"\\u001b[2J\" = \"\\u001b]0;title\\u0007\"\n\
+             interval = 15\n[settings.theme]\ncolor = \"red\"\n",
+        );
+        assert_eq!(
+            settings,
+            Settings {
+                interval: Some(15),
+                ..Settings::default()
+            }
+        );
+        assert_eq!(
+            problems,
+            [
+                SettingProblem::Unknown {
+                    key: r#""\u001b[2J""#.to_owned(),
+                    value: r#""\u001b]0;title\u0007""#.to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "Window".to_owned(),
+                    value: "5".to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "theme".to_owned(),
+                    value: r#"{ color = "red" }"#.to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "windw".to_owned(),
+                    value: "20".to_owned(),
+                },
+            ]
+        );
+    }
+
+    /// `settings` that isn't a table sets nothing.
+    #[test]
+    fn settings_not_a_table() {
+        for (text, value) in [
+            ("settings = 20", "20"),
+            ("settings = [\"window\"]", r#"["window"]"#),
+        ] {
+            assert_eq!(
+                settings_of(text),
+                (
+                    Settings::default(),
+                    vec![SettingProblem::NotATable {
+                        value: value.to_owned()
+                    }]
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// CFG-5: rewriting keeps the settings as they were, those left out included, so
+    /// the file can still be fixed by hand.
+    #[test]
+    fn settings_survive_rewrite() {
+        let text = "[settings]\nwindow = 200\nwindw = 20\nalerts = false\n";
+        let mut config = parse_config(text).unwrap();
+        config.add_favorite("home".to_owned(), at("L08"));
+        let written = round_trip_text(&config);
+        assert!(
+            written.contains("\n[settings]\nalerts = false\nwindow = 200\nwindw = 20\n\n"),
+            "{written}"
+        );
+        let read = parse_config(&written).unwrap();
+        assert_eq!(read.settings, parse_config(text).unwrap().settings);
+        assert_eq!(read.problems, parse_config(text).unwrap().problems);
     }
 
     /// A file that can't be written is an error naming it, and leaves nothing behind.

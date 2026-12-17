@@ -5,12 +5,17 @@
 //! stations (there are six 86 Sts); then the user is asked to choose, rather than
 //! shown the wrong one (CLI-10).
 //!
-//! A config file that can't be read doesn't stop `show` or `alerts`: they say so and
-//! go on without favorites ([`find_target`], CFG-3).
+//! The favorites come from the config file, which `show` also reads its settings from
+//! ([`read_config`]). A config file that can't be read doesn't stop `show` or
+//! `alerts`: they say so and go on without favorites or settings (CFG-3).
+
+use std::path::{Path, PathBuf};
 
 use crate::arrivals::Filter;
-use crate::cli::Filters;
-use crate::config::{self, ConfigError, Favorite, Favorites};
+use crate::cli::{DEFAULT_INTERVAL, DEFAULT_WINDOW, Filters, MAX_WINDOW, MIN_INTERVAL};
+use crate::config::{
+    self, Config, ConfigError, Favorite, Favorites, Setting, SettingProblem, Settings,
+};
 use crate::direction::Direction;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
@@ -44,51 +49,120 @@ impl Target {
     }
 }
 
-/// What `query` and the `-l` and `-d` options ask for in `show` and `alerts`, looked up
-/// among the favorites in the user's config file first (CLI-8, CFG-1, CFG-2). No file
-/// means no favorites.
+/// The config file as `show` and `alerts` use it ([`read_config`]): its favorites and
+/// settings, or none of either if it couldn't be read, and the notes written about it
+/// so far.
+#[derive(Debug, Default)]
+pub struct UserConfig {
+    /// The favorites; none if the file couldn't be read.
+    favorites: Favorites,
+    /// The settings; none if the file couldn't be read.
+    settings: Settings,
+    /// What's left out of the settings, for [`UserConfig::settings`] to note.
+    problems: Vec<SettingProblem>,
+    /// Where the file is, for the notes that ask to fix it.
+    path: PathBuf,
+    /// Whether the file couldn't be found, read or parsed, so favorites were skipped.
+    skipped: bool,
+    /// The notes written to stderr about the file, without their "Note:".
+    notes: Vec<String>,
+}
+
+impl UserConfig {
+    /// The settings (CLI-11), after a note on stderr for each problem in the
+    /// `[settings]` table (`setting_note`): for `show`, whose options' defaults they
+    /// are. The notes are kept with the others, and written only the first time.
+    pub fn settings(&mut self, stderr: &mut Sink) -> Settings {
+        for problem in std::mem::take(&mut self.problems) {
+            let note = setting_note(&problem, &self.path);
+            // Not wrapped, so the path can be copied whole. Nothing more can be done
+            // if stderr is broken, and the board can still be shown.
+            let _ = stderr.line(&note);
+            self.notes.push(note_message(&note));
+        }
+        self.settings
+    }
+}
+
+/// What a command uses the config file for, which the note about a file that can't be
+/// read names ([`read_config`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uses {
+    /// Only the favorites, as `alerts` does.
+    Favorites,
+    /// The favorites and the settings, as `show` does.
+    FavoritesAndSettings,
+}
+
+/// Reads the user's config file for `show` and `alerts` (CFG-1, CFG-2), which use it
+/// as `uses` says. No file means no favorites and no settings.
 ///
-/// If the config file can't be found, read or parsed, a note on `stderr` says why and
-/// that favorites are skipped, and `query` is looked up as a station only (CFG-3):
-/// a broken config file shouldn't keep anyone from a station's trains. If `query` is
-/// a favorite whose lines are used (no `-l` lines) and some aren't subway lines, a
-/// note says so (CFG-2). Either note comes before anything else, and only once, since
-/// this runs once even in watch mode, and the target keeps it ([`Target::notes`]).
-/// `subway fav` stops instead, since it would overwrite a file it couldn't read.
+/// If the file can't be found, read or parsed, a note on `stderr` says why and that
+/// what the command uses it for is skipped, and it's as if there were no file
+/// (CFG-3): a broken config file shouldn't keep anyone from a station's trains.
+/// `subway fav` stops instead, since it would overwrite a file it couldn't read. This
+/// runs once, even in watch mode, so the note comes once.
+pub fn read_config(uses: Uses, stderr: &mut Sink) -> UserConfig {
+    let loaded = config::config_path()
+        .and_then(|path| config::load_config(&path).map(|config| (config, path)));
+    user_config(loaded, uses, stderr)
+}
+
+/// [`read_config`], with the config file as read, and its path, or why it couldn't
+/// be.
+fn user_config(
+    loaded: Result<(Config, PathBuf), ConfigError>,
+    uses: Uses,
+    stderr: &mut Sink,
+) -> UserConfig {
+    match loaded {
+        Ok((config, path)) => UserConfig {
+            settings: config.settings(),
+            problems: config.problems().to_vec(),
+            favorites: config.into_favorites(),
+            path,
+            ..UserConfig::default()
+        },
+        Err(error) => {
+            let note = skipping(&error, uses);
+            // Not wrapped, so the path can be copied whole. Nothing more can be done
+            // if stderr is broken, and the board can still be shown.
+            let _ = stderr.line(&note);
+            UserConfig {
+                skipped: true,
+                notes: vec![note_message(&note)],
+                ..UserConfig::default()
+            }
+        }
+    }
+}
+
+/// What `query` and the `-l` and `-d` options ask for in `show` and `alerts`, looked up
+/// among the favorites in the user's `config` first (CLI-8, CFG-2).
+///
+/// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
+/// subway lines, a note on `stderr` says so (CFG-2). The target keeps it, after the
+/// notes about the config file ([`Target::notes`]). This runs once, even in watch
+/// mode, so the note comes once.
+///
+/// When favorites were skipped and no station matches, the error says `query` may
+/// have been meant as a favorite, rather than only suggesting a stop ID or a search.
 ///
 /// # Errors
 ///
 /// [`resolve_target`]'s.
-pub fn find_target(query: &str, filters: &Filters, stderr: &mut Sink) -> Result<Target, CliError> {
-    let favorites = config::config_path()
-        .and_then(|path| config::load_config(&path))
-        .map(config::Config::into_favorites);
-    target_among(query, filters, favorites, stderr)
-}
-
-/// [`find_target`], with the `favorites` read from the config file, or why they
-/// couldn't be.
-///
-/// When favorites were skipped and no station matches, the error says `query` may
-/// have been meant as a favorite, rather than only suggesting a stop ID or a search.
-fn target_among(
+pub fn find_target(
     query: &str,
     filters: &Filters,
-    favorites: Result<Favorites, ConfigError>,
+    config: UserConfig,
     stderr: &mut Sink,
 ) -> Result<Target, CliError> {
-    let mut notes = Vec::new();
-    let (favorites, skipped) = match favorites {
-        Ok(favorites) => (favorites, false),
-        Err(error) => {
-            let note = skipping_favorites(&error);
-            // Not wrapped, so the path can be copied whole. Nothing more can be done
-            // if stderr is broken, and the board can still be shown.
-            let _ = stderr.line(&note);
-            notes.push(note_message(&note));
-            (Favorites::new(), true)
-        }
-    };
+    let UserConfig {
+        favorites,
+        skipped,
+        mut notes,
+        ..
+    } = config;
     let mut result = resolve_target(query, filters, &favorites);
     // The favorite's lines apply only without -l, and so does the warning about them.
     let key = query.to_lowercase();
@@ -175,10 +249,61 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShow
     Some(text)
 }
 
-/// The [note] that favorites are skipped because of `error` (CFG-3), in the words
-/// `subway fav` stops with, which say what's wrong and with which file.
-fn skipping_favorites(error: &ConfigError) -> Text {
-    note(&format!("{error}. Skipping favorites."))
+/// The [note] that `problem` in the `[settings]` table of the config file at `path`
+/// means it's left out, and what applies instead (CLI-11). Keys and values are as
+/// [`SettingProblem`] keeps them, escaped.
+///
+/// ```text
+/// Note: the setting window = 200 isn't a whole number of minutes from 1 to 90, so the
+/// default, 30, applies; fix it in /home/me/.config/subway/config.toml.
+/// ```
+fn setting_note(problem: &SettingProblem, path: &Path) -> Text {
+    let path = path.display();
+    let message = match problem {
+        SettingProblem::NotATable { value } => format!(
+            "settings = {value} isn't a table of settings, so the defaults apply; fix it \
+             in {path}."
+        ),
+        SettingProblem::Unknown { key, value } => {
+            let keys: Vec<&str> = Setting::ALL.iter().map(|setting| setting.key()).collect();
+            let (last, rest) = keys.split_last().expect("there are settings");
+            format!(
+                "the setting {key} = {value} isn't one of subway's settings ({} and \
+                 {last}), so it's ignored; fix it in {path}.",
+                rest.join(", ")
+            )
+        }
+        SettingProblem::Invalid { setting, value } => {
+            let (expected, default) = match setting {
+                Setting::Window => (
+                    format!("a whole number of minutes from 1 to {MAX_WINDOW}"),
+                    DEFAULT_WINDOW.to_string(),
+                ),
+                Setting::Interval => (
+                    format!("a whole number of seconds, {MIN_INTERVAL} or more"),
+                    DEFAULT_INTERVAL.to_string(),
+                ),
+                Setting::Alerts => ("true or false".to_owned(), "true".to_owned()),
+            };
+            format!(
+                "the setting {} = {value} isn't {expected}, so the default, {default}, \
+                 applies; fix it in {path}.",
+                setting.key()
+            )
+        }
+    };
+    note(&message)
+}
+
+/// The [note] that what a command `uses` the config file for is skipped because of
+/// `error` (CFG-3), in the words `subway fav` stops with, which say what's wrong and
+/// with which file.
+fn skipping(error: &ConfigError, uses: Uses) -> Text {
+    let what = match uses {
+        Uses::Favorites => "favorites",
+        Uses::FavoritesAndSettings => "favorites and settings",
+    };
+    note(&format!("{error}. Skipping {what}."))
 }
 
 /// The station `query` names, by stop ID or by name (STN-8).
@@ -472,6 +597,12 @@ mod tests {
         );
     }
 
+    /// A config file holding `favorites`, at `config.toml`, as [`read_config`] would
+    /// load it, or why it couldn't.
+    fn loaded(favorites: Result<Favorites, ConfigError>) -> Result<(Config, PathBuf), ConfigError> {
+        favorites.map(|favorites| (Config::from(favorites), PathBuf::from("config.toml")))
+    }
+
     /// Finds the target for `query`, with no `-l` or `-d`, among `favorites` as read
     /// from the config file, returning it and what was written to stderr.
     fn among(
@@ -480,50 +611,157 @@ mod tests {
     ) -> (Result<Target, CliError>, String) {
         let mut stderr = Vec::new();
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
-        let result = target_among(query, &none(), favorites, &mut sink);
+        let config = user_config(loaded(favorites), Uses::Favorites, &mut sink);
+        let result = find_target(query, &none(), config, &mut sink);
         drop(sink);
         (result, String::from_utf8(stderr).unwrap())
     }
 
     /// CFG-3, OUT-1: a config file that can't be found, read or parsed is skipped,
-    /// after a note on stderr that says why, on one line however long, so the path can
-    /// be copied whole. The query is then looked up as a station.
+    /// after a note on stderr that says why and what's skipped, on one line however
+    /// long, so the path can be copied whole. The query is then looked up as a station.
     #[test]
     fn unreadable_config() {
+        /// Makes an error about the config file at a path.
+        type MakeError = fn(&Path) -> ConfigError;
         let path = PathBuf::from("/home/me/.config/subway/config.toml");
-        for (error, expected) in [
+        let errors: [(MakeError, &str); 3] = [
             (
-                ConfigError::NoLocation {
+                |_| ConfigError::NoLocation {
                     variables: "XDG_CONFIG_HOME or HOME",
                 },
-                "Note: can't find a config directory: set XDG_CONFIG_HOME or HOME. Skipping \
-                 favorites.\n",
+                "can't find a config directory: set XDG_CONFIG_HOME or HOME.",
             ),
             (
-                ConfigError::Read {
-                    path: path.clone(),
+                |path| ConfigError::Read {
+                    path: path.to_owned(),
                     source: io::Error::from(io::ErrorKind::PermissionDenied),
                 },
-                "Note: couldn't read /home/me/.config/subway/config.toml: permission denied. \
-                 Skipping favorites.\n",
+                "couldn't read /home/me/.config/subway/config.toml: permission denied.",
             ),
             (
-                ConfigError::Malformed {
-                    path: path.clone(),
+                |path| ConfigError::Malformed {
+                    path: path.to_owned(),
                     position: Some((1, 16)),
                     message: "unclosed table, expected `]`".to_owned(),
                 },
-                "Note: /home/me/.config/subway/config.toml isn't valid TOML at line 1, column \
-                 16: unclosed table, expected `]`. Skipping favorites.\n",
+                "/home/me/.config/subway/config.toml isn't valid TOML at line 1, column 16: \
+                 unclosed table, expected `]`.",
             ),
-        ] {
-            let (target, stderr) = among("bedford av", Err(error));
+        ];
+        for (error, says) in errors {
+            let (target, stderr) = among("bedford av", Err(error(&path)));
             let target = target.unwrap();
             assert_eq!(target.station.name, "Bedford Av");
-            assert_eq!(stderr, expected);
-            let note = expected.strip_prefix("Note: ").unwrap().trim_end();
+            let note = format!("{says} Skipping favorites.");
+            assert_eq!(stderr, format!("Note: {note}\n"));
             assert_eq!(target.notes, [note]);
+
+            // Where the settings are used too, they're skipped too.
+            let mut stderr = Vec::new();
+            let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
+            let config = user_config(Err(error(&path)), Uses::FavoritesAndSettings, &mut sink);
+            drop(sink);
+            let note = format!("{says} Skipping favorites and settings.");
+            assert_eq!(
+                String::from_utf8(stderr).unwrap(),
+                format!("Note: {note}\n")
+            );
+            assert_eq!(config.notes, [note]);
         }
+    }
+
+    /// CLI-11: each problem in the `[settings]` table gets a note naming the setting
+    /// as written, saying what applies instead, and where to fix it.
+    #[test]
+    fn setting_notes() {
+        let path = Path::new("/home/me/.config/subway/config.toml");
+        let invalid = |setting, value: &str| SettingProblem::Invalid {
+            setting,
+            value: value.to_owned(),
+        };
+        for (problem, expected) in [
+            (
+                invalid(Setting::Window, "200"),
+                "the setting window = 200 isn't a whole number of minutes from 1 to 90, so \
+                 the default, 30, applies",
+            ),
+            (
+                invalid(Setting::Interval, r#""15""#),
+                r#"the setting interval = "15" isn't a whole number of seconds, 10 or more, so the default, 30, applies"#,
+            ),
+            (
+                invalid(Setting::Alerts, "0"),
+                "the setting alerts = 0 isn't true or false, so the default, true, applies",
+            ),
+            (
+                SettingProblem::Unknown {
+                    key: "windw".to_owned(),
+                    value: "20".to_owned(),
+                },
+                "the setting windw = 20 isn't one of subway's settings (window, interval and \
+                 alerts), so it's ignored",
+            ),
+            (
+                SettingProblem::NotATable {
+                    value: "20".to_owned(),
+                },
+                "settings = 20 isn't a table of settings, so the defaults apply",
+            ),
+        ] {
+            assert_eq!(
+                setting_note(&problem, path).plain(),
+                format!("Note: {expected}; fix it in {}.", path.display())
+            );
+        }
+    }
+
+    /// CLI-11: the settings come with a note on stderr for each problem, on one line
+    /// however long, so the path can be copied whole; the notes are kept, after any
+    /// before them, and written only once.
+    #[test]
+    fn settings_with_notes() {
+        let mut config = UserConfig {
+            settings: Settings {
+                interval: Some(15),
+                ..Settings::default()
+            },
+            problems: vec![
+                SettingProblem::Invalid {
+                    setting: Setting::Window,
+                    value: "200".to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "windw".to_owned(),
+                    value: "20".to_owned(),
+                },
+            ],
+            path: PathBuf::from("config.toml"),
+            notes: vec!["Earlier.".to_owned()],
+            ..UserConfig::default()
+        };
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, ColorMode::Off, 20);
+        assert_eq!(config.settings(&mut sink).interval, Some(15));
+        assert_eq!(config.settings(&mut sink).interval, Some(15));
+        drop(sink);
+        let window = "the setting window = 200 isn't a whole number of minutes from 1 to 90, \
+                      so the default, 30, applies; fix it in config.toml.";
+        let unknown = "the setting windw = 20 isn't one of subway's settings (window, interval \
+                     and alerts), so it's ignored; fix it in config.toml.";
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            format!("Note: {window}\nNote: {unknown}\n")
+        );
+        assert_eq!(config.notes, ["Earlier.", window, unknown]);
+        let target = find_target(
+            "union sq",
+            &none(),
+            config,
+            &mut Sink::new(Vec::new(), ColorMode::Off, 80),
+        )
+        .unwrap();
+        assert_eq!(target.notes, ["Earlier.", window, unknown]);
     }
 
     /// CLI-9, CFG-3: when favorites were skipped, a query that matches no station may
@@ -586,7 +824,8 @@ mod tests {
         let mut stderr = Vec::new();
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
         let given = filters(&["4"], None);
-        let target = target_among("home", &given, favorites(), &mut sink).unwrap();
+        let config = user_config(loaded(favorites()), Uses::Favorites, &mut sink);
+        let target = find_target("home", &given, config, &mut sink).unwrap();
         drop(sink);
         assert_eq!(target.notes, Vec::<String>::new());
         assert_eq!(stderr, b"");

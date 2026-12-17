@@ -33,6 +33,15 @@ versions may change the command-line interface.
   starts, and how many days ahead it looks, in a new `days` field, which is `null`
   without `--upcoming`.
 
+- A `[settings]` table in the config file sets the defaults of `--window`,
+  `--interval` and `--no-alerts` for `subway <station>`, so they needn't be typed
+  every time: `window = 20`, `interval = 15`, `alerts = false`. An option on the
+  command line still wins, `--alerts` over `alerts = false` included. A key that
+  isn't a setting, or a setting with a value of the wrong type or out of range, gets
+  a note on stderr, and in the JSON's notes, and the built-in default applies.
+  `--help` names each setting. If the config file isn't valid TOML, the board's note
+  says it's skipping settings as well as favorites.
+
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
   52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next
@@ -41,12 +50,12 @@ versions may change the command-line interface.
 ### Changed
 
 - `subway fav add` and `subway fav rm` keep everything in the config file besides
-  the favorite they change, such as tables a later release reads, keys and values in
-  a favorite that `subway` doesn't read or can't use, and entries of `[favorites]` it
-  doesn't read as favorites; they used to keep only the favorites, as `subway` read
-  them. Comments are still dropped. In the rare case where the file wouldn't read the
-  same written back, would grow many times bigger, or has a `favorites` that isn't a
-  table of favorites, they leave it as it was and say why.
+  the favorite they change, such as `[settings]`, tables a later release reads, keys
+  and values in a favorite that `subway` doesn't read or can't use, and entries of
+  `[favorites]` it doesn't read as favorites; they used to keep only the favorites, as
+  `subway` read them. Comments are still dropped. In the rare case where the file
+  wouldn't read the same written back, would grow many times bigger, or has a
+  `favorites` that isn't a table of favorites, they leave it as it was and say why.
 - `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
   error (exit 2) that lists the lines there are; it used to show no trains. A
   favorite that already names such a line (by hand, or saved by 0.1.0) still works:

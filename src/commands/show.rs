@@ -50,11 +50,12 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::target::{Target, find_target};
+use super::target::{Target, Uses, find_target, read_config};
 use super::{CliError, Output, Sink, source};
 use crate::alerts::{Alert, AlertCache, board_routes, relevant};
 use crate::arrivals::{first_after, stale_minutes, upcoming};
 use crate::cli::ShowArgs;
+use crate::config::Settings;
 use crate::feeds::{FeedSet, FeedSource, FetchError};
 use crate::json::{self, FailedFeed};
 use crate::render::{Board, ColorMode, Text};
@@ -69,19 +70,18 @@ use crate::time::Timestamp;
 /// The station errors of [`find_target`], [`CliError::FeedsUnavailable`] if no trip
 /// feed loads, and [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`];
 /// it never ends with `Ok`, since Ctrl-C ends the process. A config file that can't be
-/// read isn't an error: the board is shown after a note on stderr (CFG-3).
+/// read isn't an error: the board is shown after a note on stderr (CFG-3). Neither is
+/// a setting that's left out, which gets a note too.
 pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
-    let target = find_target(&args.query(), &args.filters, &mut output.stderr)?;
+    let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
+    let settings = config.settings(&mut output.stderr);
+    let target = find_target(&args.query(), &args.filters, config, &mut output.stderr)?;
     let request = Request {
         target: &target,
-        window_minutes: args.window,
+        window_minutes: args.window_minutes(&settings),
         hint: &args.alerts_hint(),
     };
-    let mut sources = Sources {
-        alerts: args.show_alerts().then(AlertCache::new),
-        feeds: None,
-        interval: args.watch.then(|| Duration::from_secs(args.interval)),
-    };
+    let mut sources = Sources::new(args, &settings);
     if args.json {
         return match sources.interval {
             Some(interval) => Err(watch_json(&request, interval, sources, &mut output.stdout)),
@@ -296,6 +296,21 @@ struct Sources {
     feeds: Option<FeedSet>,
     /// How often watch mode refreshes the board; `None` for a single board.
     interval: Option<Duration>,
+}
+
+impl Sources {
+    /// What the boards `args` ask for are drawn from, before anything is fetched:
+    /// alerts unless `--no-alerts`, or `alerts = false` in `settings`, leaves them out,
+    /// and with `--watch`, the interval from `--interval`, or else `settings` (CLI-11).
+    fn new(args: &ShowArgs, settings: &Settings) -> Self {
+        Sources {
+            alerts: args.show_alerts(settings).then(AlertCache::new),
+            feeds: None,
+            interval: args
+                .watch
+                .then(|| Duration::from_secs(args.interval_seconds(settings))),
+        }
+    }
 }
 
 impl Request<'_> {
@@ -600,7 +615,7 @@ mod tests {
     #[test]
     fn json_survives_an_outage() {
         let mut target = bedford();
-        target.notes = vec!["Skipping favorites.".to_owned()];
+        target.notes = vec!["Skipping favorites and settings.".to_owned()];
         let request = Request {
             target: &target,
             window_minutes: 30,
@@ -621,7 +636,7 @@ mod tests {
         assert_eq!(first["warnings"]["failed_feeds"], serde_json::json!([]));
         assert_eq!(
             first["warnings"]["notes"],
-            serde_json::json!(["Skipping favorites."])
+            serde_json::json!(["Skipping favorites and settings."])
         );
 
         let later = now + SignedDuration::from_mins(5);
@@ -696,6 +711,39 @@ mod tests {
         );
         assert_eq!(pause(secs(10), secs(10)), Duration::ZERO);
         assert_eq!(pause(secs(10), secs(25)), Duration::ZERO);
+    }
+
+    /// CLI-11: the alerts and the interval come from the command line, or else the
+    /// config file's settings, or else the defaults; without `--watch`, there's no
+    /// interval.
+    #[test]
+    fn sources_follow_the_settings() {
+        use clap::Parser as _;
+
+        let args = |words: &[&str]| {
+            let cli = crate::cli::Cli::parse_from([&["subway", "show", "x"], words].concat());
+            match cli.command {
+                crate::cli::Command::Show(args) => args,
+                _ => unreachable!(),
+            }
+        };
+        let settings = Settings {
+            window: None,
+            interval: Some(15),
+            alerts: Some(false),
+        };
+        let none = Settings::default();
+        let sources = Sources::new(&args(&["-w"]), &settings);
+        assert_eq!(sources.interval, Some(Duration::from_secs(15)));
+        assert!(sources.alerts.is_none());
+        let sources = Sources::new(&args(&["-w", "--interval", "20", "--alerts"]), &settings);
+        assert_eq!(sources.interval, Some(Duration::from_secs(20)));
+        assert!(sources.alerts.is_some());
+        let sources = Sources::new(&args(&["-w"]), &none);
+        assert_eq!(sources.interval, Some(Duration::from_secs(30)));
+        assert!(sources.alerts.is_some());
+        let sources = Sources::new(&args(&[]), &settings);
+        assert_eq!(sources.interval, None);
     }
 
     /// BRD-7, ALR-8: during an outage, alerts that fail are still named.

@@ -67,7 +67,8 @@ src/
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
 ├── time.rs           New York time for everything shown
-├── config.rs         the config file: where it is, reading and writing favorites
+├── config.rs         the config file: where it is, reading and writing favorites and
+│                     settings
 ├── json.rs           `--json` output: its own types, built from the core's
 ├── term.rs           color decisions, terminal width, watch mode's in-place redraw
 └── render/
@@ -108,9 +109,9 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 1. **Arguments.** `cli` parses the command line. A first argument that isn't a
    subcommand or a top-level flag means `show`, so `subway union sq` is
    `subway show union sq`.
-2. **What to show.** `commands::target` looks the words up as a favorite's name, then
-   as a station with `stations::resolve`. Several equally good matches are an error
-   that lists them, rather than a guess.
+2. **What to show.** `commands::target` reads the config file, then looks the words
+   up as a favorite's name, then as a station with `stations::resolve`. Several
+   equally good matches are an error that lists them, rather than a guess.
 3. **Fetching.** `commands::source` fetches the eight trip feeds (`feeds`) and the
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
@@ -337,16 +338,26 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
 station is skipped, an unknown direction means both, a line that doesn't exist is left
-out with a warning when the favorite is used and in `subway fav list`, and only a file
-that isn't TOML at all is an error, which says where the problem is. Only `subway fav`
-stops at that error (or at a file it can't read), since it would otherwise overwrite
-the file.
-Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
-without favorites (`commands::target::find_target`), so a broken file never keeps
-anyone from a board. Writing always gives the same text for the same favorites
-(`config::config_to_toml`): tables sorted by name, fields in a fixed order, and
-strings with JSON's escapes, which keep them ASCII (only the header comment isn't),
-except that characters beyond U+FFFF get TOML's 8-digit escape.
+out with a warning when the favorite is used and in `subway fav list`, a key in
+`[settings]` that isn't a setting, or a setting with a bad value, is left out with a
+note when a board is shown, and only a file that isn't TOML at all is an error, which
+says where the problem is. Only `subway fav` stops at that error (or at a file it can't
+read), since it would otherwise overwrite the file. Looking up a station in `show` and
+`alerts` turns it into a note on stderr and goes on without favorites, or settings for
+`show` (`commands::target::read_config`), so a broken file never keeps anyone from a
+board.
+
+The settings (`config::Settings`) are the defaults of `show`'s options, which is why
+`ShowArgs` keeps `--window` and `--interval` as `Option`s: the command line comes
+first, then the favorite for what it saves (lines and direction, which no setting
+covers), then the setting, then the built-in default (`ShowArgs::window_minutes` and
+the methods beside it). Only `show` reads them, and only `show` notes their problems
+(`commands::target::UserConfig::settings`).
+
+Writing always gives the same text for the same favorites (`config::config_to_toml`):
+a two-line header comment, tables sorted by key, fields in a fixed order, and strings
+with JSON's escapes, which keep the file ASCII, except that characters beyond U+FFFF
+get TOML's 8-digit escape.
 Everything else in the file is kept as it was read (`config::Config`): tables a later
 release reads, keys in a favorite that the reader doesn't know (after the favorite's
 fields), values of a favorite's fields that aren't what the favorite would be written
@@ -366,9 +377,10 @@ file more than 16 times as long as the old one plus 64 KiB, since each header re
 its table's whole path. Either way the file is left as it was, with an error. Comments
 aren't kept: the `toml` crate doesn't keep them, and `toml_edit`, which does, would be
 another dependency for little gain.
-`tests/fixtures/config/` holds files `subway` must keep reading, and writing, exactly
-as they are, but for `emoji.toml`: its JSON surrogate-pair escapes aren't valid TOML,
-so it must be reported as malformed.
+`tests/fixtures/config/` holds files `subway` must keep reading, and writing exactly as
+they are but for the header comment, which says more since there are settings, and
+for `emoji.toml`: its JSON surrogate-pair escapes aren't valid TOML, so it must be
+reported as malformed.
 
 ### Colors: the 256-color fallback and the badge table
 

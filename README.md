@@ -185,7 +185,8 @@ $ subway 86 st lex
   now, such as trains skipping the station. The realtime feed doesn't always reflect
   these, so trains may still be listed.
 - **`+ N more`:** how many alerts weren't shown, and the command that shows them all.
-- `--no-alerts` leaves the alerts out.
+- `--no-alerts` leaves the alerts out, as `alerts = false` in the config file's
+  [settings](#settings) does every time.
 
 `subway alerts` shows alerts in full, with when they apply and the MTA's description:
 
@@ -310,20 +311,51 @@ ignored without a warning, so the favorite shows both directions. Either way,
 `subway fav add` and `subway fav rm` rewrite the file. They keep everything else in
 it as it was, even keys and values in favorites that `subway` doesn't read or can't
 use, but not comments, and they write it in their own layout: everything but the
-favorites first, such as tables a later release reads, wherever it was in the file,
-with its keys in alphabetical order; then each favorite, with its `station`, `name`,
-`lines` and `direction` first, then any other keys. In the rare case where the file
-wouldn't read the same written that way, would grow many times bigger, or has a
-`favorites` that isn't a table of favorites, they leave it as it was and say why.
+favorites first, such as `[settings]` and tables a later release reads, wherever it
+was in the file, with its keys in alphabetical order; then each favorite, with its
+`station`, `name`, `lines` and `direction` first, then any other keys. In the rare
+case where the file wouldn't read the same written that way, would grow many times
+bigger, or has a `favorites` that isn't a table of favorites, they leave it as it was
+and say why.
 
 If the file isn't valid TOML, or can't be read, `subway` says where the problem is.
-Showing a station's trains or alerts then carries on without favorites, while
-`subway fav` stops, so it never overwrites a file it couldn't read.
+Showing a station's trains or alerts then carries on without favorites or
+[settings](#settings), while `subway fav` stops, so it never overwrites a file it
+couldn't read.
+
+## Settings
+
+The config file can also change the defaults of some of `subway <station>`'s options,
+in a `[settings]` table:
+
+```toml
+[settings]
+window = 20        # minutes ahead, like --window (1 to 90)
+interval = 15      # seconds between refreshes with --watch, like --interval (10 or more)
+alerts = false     # like --no-alerts
+```
+
+Each is optional. The command line comes first, then the favorite, for what a
+favorite saves (its lines and direction), then `[settings]`, then the built-in
+default. So with `alerts = false`, `subway union sq --alerts` shows the alerts
+anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
+
+Settings are read as leniently as favorites. A key that isn't a setting, a value of
+the wrong type (`window = "20"`) or one out of range (`window = 200`) gets a note on
+stderr naming it, every time you run `subway <station>` (once, with `--watch`), and
+the built-in default applies until it's fixed; the other settings still apply. With
+`--json`, the notes are in the JSON's `warnings.notes` too.
+
+`subway fav add` and `subway fav rm` keep the `[settings]` table when they rewrite the
+file, as they keep everything else, but not comments: the ones in the example above
+go the first time a favorite is saved or removed. They also move it above the
+favorites, wherever it was in the file, with its keys in alphabetical order.
 
 ## Watch mode
 
 `subway <station> --watch` (or `-w`) redraws the board in place every 30 seconds, or
-every `--interval` seconds (10 or more), until you press Ctrl-C, which leaves the last
+every `--interval` seconds (10 or more), or as often as the `interval`
+[setting](#settings) says, until you press Ctrl-C, which leaves the last
 board on the screen. Alerts are refreshed every 2½ minutes rather than every time.
 Ctrl-Z suspends it as usual, and `fg` brings the board back.
 
@@ -414,10 +446,10 @@ $ subway bedford av -d up --window 4 --json
 | `directions[].service_change` | `true` when an alert at the station changes service that way now, such as trains skipping it, which the board marks with ⚠ after the heading; otherwise `false`. A direction listed only for its `next` train has no heading on the board, so no ⚠, but still says so here. |
 | `directions[].arrivals` | The trains due within the window (`--window`), soonest first, as the board lists them; may be empty |
 | `directions[].next` | When `arrivals` is empty, the first train after the window, if the MTA's data has one in the next three hours: the one the board names in `next in 52 min`. Otherwise `null`. |
-| `alerts` | The service alerts for the station and the lines on the board, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts`, or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
+| `alerts` | The service alerts for the station and the lines on the board, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the board warns about it; otherwise `null` |
 | `warnings.failed_feeds` | The feeds that couldn't be loaded on this refresh, as described below; empty when all loaded |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped or that a favorite names a line that doesn't exist |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite names a line that doesn't exist, or that a [setting](#settings) is left out |
 
 A train, in `arrivals` or `next`:
 

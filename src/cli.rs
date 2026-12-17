@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 use crate::arrivals::{EXPRESS_ROUTES, is_line, line_names};
+use crate::config::Settings;
 use crate::direction::{self, Direction};
 use crate::stations::routes;
 
@@ -223,29 +224,32 @@ pub struct ShowArgs {
     #[arg(short = 'w', long = "watch")]
     pub watch: bool,
 
-    /// Seconds between refreshes with --watch (at least 10)
-    #[arg(
-        long = "interval",
-        value_name = "SECONDS",
-        default_value_t = 30,
-        value_parser = parse_interval
-    )]
-    pub interval: u64,
+    /// Seconds between refreshes with --watch (10 or more; default 30)
+    ///
+    /// The config file can set another default, as `interval = 15` in its `[settings]`
+    /// table; `subway fav list` shows where the file is.
+    #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
+    pub interval: Option<u64>,
 
-    /// How many minutes ahead to show (1 to 90)
-    #[arg(
-        long = "window",
-        value_name = "MINUTES",
-        default_value_t = 30,
-        value_parser = parse_window
-    )]
-    pub window: u32,
+    /// How many minutes ahead to show (1 to 90; default 30)
+    ///
+    /// The config file can set another default, as `window = 20` in its `[settings]`
+    /// table; `subway fav list` shows where the file is.
+    #[arg(long = "window", value_name = "MINUTES", value_parser = parse_window)]
+    pub window: Option<u32>,
 
-    /// Show service alerts under the board (the default)
+    /// Show service alerts under the board (the default, unless the config file says
+    /// `alerts = false`)
+    ///
+    /// Overrides --no-alerts, and `alerts = false` in the config file's
+    /// `[settings]` table.
     #[arg(long = "alerts", overrides_with = "no_alerts")]
     pub alerts: bool,
 
     /// Don't show service alerts under the board
+    ///
+    /// The config file can make this the default, as `alerts = false` in its
+    /// `[settings]` table; `subway fav list` shows where the file is.
     #[arg(long = "no-alerts", overrides_with = "alerts")]
     pub no_alerts: bool,
 
@@ -265,11 +269,34 @@ impl ShowArgs {
         self.station.join(" ")
     }
 
-    /// Whether to show alerts under the board: yes unless `--no-alerts` was the last
-    /// of `--alerts` and `--no-alerts` given.
+    /// How many minutes ahead to show (CLI-11): `--window` if given, or else the
+    /// config file's `settings`, or else [`DEFAULT_WINDOW`].
     #[must_use]
-    pub fn show_alerts(&self) -> bool {
-        !self.no_alerts
+    pub fn window_minutes(&self, settings: &Settings) -> u32 {
+        self.window.or(settings.window).unwrap_or(DEFAULT_WINDOW)
+    }
+
+    /// How many seconds apart to refresh with `--watch` (CLI-11): `--interval` if
+    /// given, or else the config file's `settings`, or else [`DEFAULT_INTERVAL`].
+    #[must_use]
+    pub fn interval_seconds(&self, settings: &Settings) -> u64 {
+        self.interval
+            .or(settings.interval)
+            .unwrap_or(DEFAULT_INTERVAL)
+    }
+
+    /// Whether to show alerts under the board (CLI-11): as the last of `--alerts` and
+    /// `--no-alerts` says, if either was given, or else as the config file's
+    /// `settings` say, or else yes.
+    #[must_use]
+    pub fn show_alerts(&self, settings: &Settings) -> bool {
+        if self.alerts {
+            true
+        } else if self.no_alerts {
+            false
+        } else {
+            settings.alerts.unwrap_or(true)
+        }
     }
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
@@ -544,13 +571,20 @@ pub fn unknown_lines_message(lines: &[String]) -> String {
     )
 }
 
+/// How many seconds apart `--watch` refreshes, without `--interval` or a setting: about
+/// as often as the MTA updates its feeds.
+pub const DEFAULT_INTERVAL: u64 = 30;
+
 /// The shortest `--interval`, in seconds: refreshing more often wouldn't show
 /// anything new, because the MTA updates its feeds about every 30 seconds.
-const MIN_INTERVAL: u64 = 10;
+pub const MIN_INTERVAL: u64 = 10;
+
+/// How many minutes ahead the board looks, without `--window` or a setting.
+pub const DEFAULT_WINDOW: u32 = 30;
 
 /// The longest `--window`, in minutes. The MTA's feeds rarely predict further ahead
 /// than this.
-const MAX_WINDOW: u32 = 90;
+pub const MAX_WINDOW: u32 = 90;
 
 /// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
 /// plan the coming weekend whatever the day.
@@ -821,24 +855,27 @@ mod tests {
     /// CLI-11: the defaults and limits of `show`'s other options.
     #[test]
     fn show_options() {
+        let none = Settings::default();
         let args = show(&["x"]);
         assert!(!args.watch);
-        assert_eq!(args.interval, 30);
-        assert_eq!(args.window, 30);
-        assert!(args.show_alerts());
+        assert_eq!(args.interval, None);
+        assert_eq!(args.window, None);
+        assert_eq!(args.interval_seconds(&none), 30);
+        assert_eq!(args.window_minutes(&none), 30);
+        assert!(args.show_alerts(&none));
         assert!(!args.json);
         assert!(show(&["x", "--json", "-w"]).json);
         assert!(show(&["--json", "x"]).json);
 
         let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);
         assert!(args.watch);
-        assert_eq!(args.interval, 10);
-        assert_eq!(args.window, 90);
-        assert_eq!(show(&["x", "--window", "1"]).window, 1);
+        assert_eq!(args.interval_seconds(&none), 10);
+        assert_eq!(args.window_minutes(&none), 90);
+        assert_eq!(show(&["x", "--window", "1"]).window_minutes(&none), 1);
 
-        assert!(!show(&["x", "--no-alerts"]).show_alerts());
-        assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts());
-        assert!(!show(&["x", "--alerts", "--no-alerts"]).show_alerts());
+        assert!(!show(&["x", "--no-alerts"]).show_alerts(&none));
+        assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts(&none));
+        assert!(!show(&["x", "--alerts", "--no-alerts"]).show_alerts(&none));
 
         for bad in [
             &["x", "--interval", "9"][..],
@@ -849,6 +886,79 @@ mod tests {
         ] {
             let error = parse_args(bad).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{bad:?}");
+        }
+    }
+
+    /// CLI-11: an option given on the command line wins over the config
+    /// file's setting, which wins over the built-in default, in every combination.
+    #[test]
+    fn settings_precedence() {
+        let settings = |window, interval, alerts| Settings {
+            window,
+            interval,
+            alerts,
+        };
+        for (flags, setting, expected) in [
+            (&[][..], None, 30),
+            (&[], Some(5), 5),
+            (&["--window", "10"], None, 10),
+            (&["--window", "10"], Some(5), 10),
+        ] {
+            let args = show(&[&["x"], flags].concat());
+            assert_eq!(
+                args.window_minutes(&settings(setting, None, None)),
+                expected,
+                "{flags:?} {setting:?}"
+            );
+        }
+        for (flags, setting, expected) in [
+            (&[][..], None, 30),
+            (&[], Some(15), 15),
+            (&["--interval", "20"], None, 20),
+            (&["--interval", "20"], Some(15), 20),
+        ] {
+            let args = show(&[&["x", "-w"], flags].concat());
+            assert_eq!(
+                args.interval_seconds(&settings(None, setting, None)),
+                expected,
+                "{flags:?} {setting:?}"
+            );
+        }
+        for (flags, by_setting) in [
+            // What each setting, none, true or false, gives with these flags.
+            (&[][..], [true, true, false]),
+            (&["--alerts"], [true, true, true]),
+            (&["--no-alerts"], [false, false, false]),
+            (&["--no-alerts", "--alerts"], [true, true, true]),
+            (&["--alerts", "--no-alerts"], [false, false, false]),
+        ] {
+            let args = show(&[&["x"], flags].concat());
+            for (setting, expected) in [None, Some(true), Some(false)].into_iter().zip(by_setting) {
+                assert_eq!(
+                    args.show_alerts(&settings(None, None, setting)),
+                    expected,
+                    "{flags:?} {setting:?}"
+                );
+            }
+        }
+        // Each setting applies on its own.
+        let all = settings(Some(5), Some(15), Some(false));
+        let args = show(&["x", "--window", "10"]);
+        assert_eq!(args.window_minutes(&all), 10);
+        assert_eq!(args.interval_seconds(&all), 15);
+        assert!(!args.show_alerts(&all));
+    }
+
+    /// CLI-11: `--help` says that each default can come from the config file.
+    #[test]
+    fn help_names_the_settings() {
+        let help = Cli::command()
+            .find_subcommand_mut("show")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        for setting in ["`window = 20`", "`interval = 15`", "`alerts = false`"] {
+            assert!(help.contains(setting), "{setting}: {help}");
         }
     }
 

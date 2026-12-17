@@ -20,7 +20,7 @@
 //! the same order, each with its group, and with what the title says: the station,
 //! the lines and the direction.
 
-use super::target::{Target, find_target};
+use super::target::{Target, Uses, find_target, read_config};
 use super::{CliError, Output, source};
 use crate::alerts::{self, Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
@@ -41,7 +41,15 @@ use crate::time::{Timestamp, days_later};
 /// `--json` too, and [`CliError::Output`].
 pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     let target = match args.query() {
-        Some(query) => Some(find_target(&query, &args.filters, &mut output.stderr)?),
+        Some(query) => {
+            let config = read_config(Uses::Favorites, &mut output.stderr);
+            Some(find_target(
+                &query,
+                &args.filters,
+                config,
+                &mut output.stderr,
+            )?)
+        }
         None => None,
     };
     let alerts = source::service_alerts().map_err(CliError::AlertsUnavailable)?;

@@ -104,7 +104,8 @@ files, so it's a deliberate change of its own.
 
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
-favorites it was written for, and that `subway` writes exactly the same text for them.
+favorites it was written for, and that `subway` writes exactly the same text for them,
+but for the header comment at the top, which says more than 0.1.0's.
 `emoji.toml` is the exception: its emoji are escaped as JSON surrogate pairs, which
 TOML forbids, so `subway` must report it as malformed, and writes TOML's 8-digit
 escape for the same favorites instead. Don't change these files to make a test pass:
