@@ -346,3 +346,178 @@ fn express_favorite_elsewhere() {
     let file = std::fs::read_to_string(config.path().join("subway").join("config.toml")).unwrap();
     assert!(file.contains("lines = [\"FX\"]\n"), "{file}");
 }
+
+/// CLI-5: a line that doesn't exist is a usage error, before anything is fetched or
+/// saved.
+#[test]
+fn unknown_line_is_an_error() {
+    let config = tempfile::tempdir().unwrap();
+    for args in [
+        &["jay st", "-l", "F,AX"][..],
+        &["jay st", "-l", "ax", "--watch"],
+        &["alerts", "-l", "AX"],
+        &["fav", "add", "odd", "jay st", "-l", "ax"],
+    ] {
+        let (code, stdout, stderr) = run_status(config.path(), args, 80);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(
+            stderr.contains("AX isn't a line; use 1 2 3"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!config.path().join("subway").exists(), "nothing saved");
+}
+
+/// Writes `toml` as the config file in the config directory `config`.
+fn write_config(config: &Path, toml: &str) {
+    let dir = config.join("subway");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), toml).unwrap();
+}
+
+/// How many times the note about the favorite `name`'s unknown lines is in `stderr`.
+fn unknown_line_notes(stderr: &str, name: &str) -> usize {
+    unwrapped(stderr)
+        .matches(&format!("Note: Favorite \"{name}\" names "))
+        .count()
+}
+
+/// CFG-2, CLI-18: a hand-edited favorite naming lines that don't exist still works:
+/// they're ignored with a warning wherever the favorite's lines are used, and listed
+/// as written. Lines named twice, in any form, count once. A favorite left with no
+/// real line shows all of them.
+#[test]
+fn favorite_with_unknown_lines() {
+    let config = tempfile::tempdir().unwrap();
+    write_config(
+        config.path(),
+        "[favorites.mixed]\nstation = \"A41\"\nlines = [\"fx\", \"zz\", \"F\", \"f\", \"FX\"]\n\
+         [favorites.typo]\nstation = \"A41\"\nlines = [\"zz\", \"qq\"]\n",
+    );
+
+    let (stdout, stderr) = run_in(config.path(), &["fav", "list"], 80);
+    assert!(
+        stdout.contains("mixed  A41       F◆   ZZ   F   both"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("typo   A41       ZZ   QQ       both"),
+        "{stdout}"
+    );
+    assert_eq!(
+        unwrapped(&stderr),
+        "Note: Favorite \"mixed\" names ZZ, which isn't a subway line; it's left out. \
+         Fix the favorite in the config file above, or save it again with subway fav add. \
+         Note: Favorite \"typo\" names ZZ and QQ, which aren't subway lines, so the \
+         favorite shows every line. Fix the favorite in the config file above, or save it \
+         again with subway fav add."
+    );
+
+    // Typed in another case, the favorite and its note are the same.
+    let (_, shouted) = run_in(config.path(), &["MIXED", "--no-alerts"], 80);
+    assert_eq!(unknown_line_notes(&shouted, "mixed"), 1, "{shouted}");
+
+    let (stdout, stderr) = run_in(config.path(), &["mixed", "--no-alerts"], 80);
+    assert_eq!(unknown_line_notes(&stderr, "mixed"), 1, "{stderr}");
+    assert!(
+        unwrapped(&stderr).contains("(subway fav list shows where)"),
+        "{stderr}"
+    );
+    assert!(stdout.starts_with("Jay St-MetroTech   F   F◆ "), "{stdout}");
+    let (every_f, _) = run(&["jay st", "-l", "F", "--no-alerts"], 80);
+    assert_eq!(rows(&stdout), rows(&every_f));
+
+    let (all, _) = run(&["jay st", "--no-alerts"], 80);
+    let (stdout, stderr) = run_in(config.path(), &["typo", "--no-alerts"], 80);
+    assert_eq!(unknown_line_notes(&stderr, "typo"), 1, "{stderr}");
+    assert!(
+        unwrapped(&stderr).contains("so the favorite shows every line."),
+        "{stderr}"
+    );
+    assert_eq!(rows(&stdout), rows(&all));
+
+    // With -l, the favorite's lines aren't used, so there's nothing to warn about; an
+    // empty -l gives no lines, so they are, and there is.
+    let (_, stderr) = run_in(config.path(), &["typo", "-l", "G", "--no-alerts"], 80);
+    assert_eq!(stderr, "");
+    let (_, stderr) = run_in(config.path(), &["typo", "-l", "", "--no-alerts"], 80);
+    assert_eq!(unknown_line_notes(&stderr, "typo"), 1, "{stderr}");
+}
+
+/// CFG-2, ALR-5: `alerts` with a favorite warns about its unknown lines as `show`
+/// does, once, and lists the alerts of its other lines.
+#[test]
+fn favorite_alerts_with_unknown_lines() {
+    let config = tempfile::tempdir().unwrap();
+    write_config(
+        config.path(),
+        "[favorites.mixed]\nstation = \"A41\"\nlines = [\"fx\", \"zz\"]\n",
+    );
+    let (code, stdout, stderr) = run_status(config.path(), &["alerts", "mixed"], 80);
+    assert_eq!(code, Some(0));
+    assert_eq!(unknown_line_notes(&stderr, "mixed"), 1, "{stderr}");
+    assert!(
+        stdout.starts_with("Alerts · Jay St-MetroTech (F)\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("F◆  trains"), "{stdout}");
+    assert!(!stdout.contains(A_ALERT), "{stdout}");
+}
+
+/// CFG-2, CLI-9: a favorite whose station doesn't exist fails on that, without a
+/// warning about its lines, which aren't used.
+#[test]
+fn favorite_with_unknown_station_and_lines() {
+    let config = tempfile::tempdir().unwrap();
+    write_config(
+        config.path(),
+        "[favorites.gone]\nstation = \"nowhere at all\"\nlines = [\"zz\"]\n",
+    );
+    let (code, stdout, stderr) = run_status(config.path(), &["gone"], 80);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        unwrapped(&stderr),
+        "No station matches nowhere at all (favorite `gone`). Try a stop ID, or `subway \
+         search <words>`."
+    );
+}
+
+/// CLI-18, STN-9: `fav list` labels a favorite's direction by the platforms of its
+/// real lines only, and draws a line that isn't one as written, even one that looks
+/// like an express: `4X` isn't `4◆`.
+#[test]
+fn favorite_list_with_bogus_express() {
+    let config = tempfile::tempdir().unwrap();
+    write_config(
+        config.path(),
+        "[favorites.home]\nstation = \"635\"\nlines = [\"L\", \"4x\"]\ndirection = \"S\"\n",
+    );
+    let (stdout, _) = run_in(config.path(), &["fav", "list"], 80);
+    let row = stdout
+        .lines()
+        .find(|line| line.starts_with("home"))
+        .unwrap();
+    assert!(row.ends_with("L   4X   ↓ Brooklyn"), "{stdout}");
+}
+
+/// CFG-5, CFG-2: `fav add` rewrites the file with the other favorites as they were
+/// read, unknown lines included, so a typo isn't silently lost.
+#[test]
+fn fav_add_keeps_unknown_lines() {
+    let config = tempfile::tempdir().unwrap();
+    write_config(
+        config.path(),
+        "[favorites.typo]\nstation = \"A41\"\nlines = [\"zz\", \"fx\"]\n",
+    );
+    let (_, stderr) = run_in(
+        config.path(),
+        &["fav", "add", "work", "jay st", "-l", "A"],
+        80,
+    );
+    assert_eq!(stderr, "");
+    let file = std::fs::read_to_string(config.path().join("subway").join("config.toml")).unwrap();
+    assert!(file.contains("lines = [\"ZZ\", \"FX\"]\n"), "{file}");
+    assert!(file.contains("lines = [\"A\"]\n"), "{file}");
+}

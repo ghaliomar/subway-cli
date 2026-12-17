@@ -32,7 +32,7 @@
 //! badges and characters, sticks out. A table that fits is drawn as it would be on
 //! the widest terminal.
 
-use crate::arrivals::route_name;
+use crate::arrivals::{is_line, route_name};
 use crate::render::{Style, Text, badge, widest_part, widest_word, wrap};
 
 /// How a column gives way when its table is too wide for the output.
@@ -250,14 +250,20 @@ fn draw_row(cells: &[Vec<Text>], widths: &[usize]) -> Vec<Text> {
 }
 
 /// Badges for `lines` ([`line_name`](crate::arrivals::line_name)), one space apart,
-/// as in the Python version's tables. A line such as `FX` gets its express badge.
+/// as in the Python version's tables. A line such as `FX` gets its express badge;
+/// one that isn't a subway line ([`is_line`]), from a hand-edited favorite, is drawn
+/// as read, white on grey, rather than as some express.
 pub(crate) fn badges(lines: &[String]) -> Text {
     let mut text = Text::new();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             text.push(" ", Style::new());
         }
-        let (name, express) = route_name(line);
+        let (name, express) = if is_line(line) {
+            route_name(line)
+        } else {
+            (line.as_str(), false)
+        };
         text.push_span(badge(name, express));
     }
     text

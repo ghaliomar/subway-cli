@@ -92,8 +92,9 @@ subway alerts                    # disruptions across the system right now
 commands, and `subway help <command>` explains each one.
 
 Lines are routes as riders name them, plus `6X`, `7X` and `FX` for an express alone.
-Alerts don't tell a route's express from its local, so `subway alerts -l FX` is the
-F's alerts.
+A line that doesn't exist, such as `-l AX`, is an error that lists the lines there
+are. Alerts don't tell a route's express from its local, so `subway alerts -l FX` is
+the F's alerts.
 
 Station names are matched loosely: `14th street`, `union square` and `unoin sq` all
 find 14 St-Union Sq. If a name matches several stations (there are six called 86 St),
@@ -237,7 +238,10 @@ lines = ["L"]
 direction = "N"                  # N/up/uptown or S/down/downtown; leave it out for both
 ```
 
-`lines` takes what `-l` takes, `FX` for the F express included.
+`lines` takes what `-l` takes, `FX` for the F express included. A line in it that
+doesn't exist, such as a typo, is left out, with a warning whenever the favorite is
+used and in `subway fav list`; the favorite still works, and one left with no line
+shows all of them.
 
 `subway fav add` and `subway fav rm` rewrite the file, which drops any comments you've
 added. If the file isn't valid TOML, or can't be read, `subway` says where the problem
@@ -298,7 +302,7 @@ formula. From a clone of this repository, you can build it with
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
 | 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, or a favorite's name is taken by a command |
-| 2 | A usage error, or a station name that matches several stations |
+| 2 | A usage error, such as a line that doesn't exist, or a station name that matches several stations |
 
 ## Data sources and attribution
 

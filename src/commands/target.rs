@@ -10,9 +10,9 @@
 
 use crate::arrivals::Filter;
 use crate::cli::Filters;
-use crate::config::{self, ConfigError, Favorites};
+use crate::config::{self, ConfigError, Favorite, Favorites};
 use crate::direction::Direction;
-use crate::render::Text;
+use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
 use super::output::note;
@@ -47,9 +47,11 @@ impl Target {
 ///
 /// If the config file can't be found, read or parsed, a note on `stderr` says why and
 /// that favorites are skipped, and `query` is looked up as a station only (CFG-3):
-/// a broken config file shouldn't keep anyone from a station's trains. The note comes
-/// before anything else, and only once, since this runs once even in watch mode.
-/// `subway fav` stops instead, since it would overwrite a file it couldn't read.
+/// a broken config file shouldn't keep anyone from a station's trains. If `query` is
+/// a favorite whose lines are used (no `-l` lines) and some aren't subway lines, a
+/// note says so (CFG-2). Either note comes before anything else, and only once, since
+/// this runs once even in watch mode. `subway fav` stops instead, since it would
+/// overwrite a file it couldn't read.
 ///
 /// # Errors
 ///
@@ -80,6 +82,17 @@ fn target_among(
         }
     };
     let mut result = resolve_target(query, filters, &favorites);
+    // The favorite's lines apply only without -l, and so does the warning about them.
+    let key = query.to_lowercase();
+    if let Some(favorite) = favorites.get(&key)
+        && result.is_ok()
+        && filters.lines().is_empty()
+        && let Some(warning) = unknown_lines_note(&key, favorite, false)
+    {
+        // Nothing more can be done if stderr is broken, and the board can still be
+        // shown.
+        let _ = stderr.wrapped(&warning);
+    }
     if let Err(CliError::NoStation {
         favorites_skipped, ..
     }) = &mut result
@@ -87,6 +100,53 @@ fn target_among(
         *favorites_skipped = skipped;
     }
     result
+}
+
+/// The [note] that the favorite `name` names lines that aren't subway lines, if it
+/// does (CFG-2), what's shown instead (its other lines, [`Favorite::known_lines`], or
+/// every line if it has none) and how to fix it. `subway fav list` prints the config
+/// file's path above its notes, so `listed` says it's there rather than where to find
+/// it.
+///
+/// ```text
+/// Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix the
+/// favorite in the config file (subway fav list shows where), or save it again with
+/// subway fav add.
+/// ```
+pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, listed: bool) -> Option<Text> {
+    let unknown = favorite.unknown_lines();
+    let (last, rest) = unknown.split_last()?;
+    let names = if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    let what = if rest.is_empty() {
+        "which isn't a subway line"
+    } else {
+        "which aren't subway lines"
+    };
+    let instead = match (favorite.known_lines().is_empty(), rest.is_empty()) {
+        (true, _) => ", so the favorite shows every line",
+        (false, true) => "; it's left out",
+        (false, false) => "; they're left out",
+    };
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let mut text = note(&format!(
+        "Favorite \"{name}\" names {names}, {what}{instead}. Fix the favorite in the \
+         config file"
+    ));
+    if listed {
+        text.push(" above", plain);
+    } else {
+        text.push(" (", plain)
+            .push("subway fav list", bold)
+            .push(" shows where)", plain);
+    }
+    text.push(", or save it again with ", plain)
+        .push("subway fav add", bold)
+        .push(".", plain);
+    Some(text)
 }
 
 /// The [note] that favorites are skipped because of `error` (CFG-3), in the words
@@ -120,7 +180,8 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
 /// What `query` and the `-l` and `-d` options ask for (CLI-8).
 ///
 /// If `query`, lowercased, is the name of one of `favorites`, it's that favorite's
-/// station. Its saved lines apply unless `-l` gave some, and its saved direction
+/// station. Its saved lines that are subway lines ([`Favorite::known_lines`]) apply
+/// unless `-l` gave some, and its saved direction
 /// unless `-d` gave one; `-d both` overrides a saved direction. Otherwise `query` is
 /// [resolved as a station](resolve_station), with the options as given.
 ///
@@ -155,7 +216,7 @@ pub fn resolve_target(
     Ok(Target {
         station,
         lines: if lines.is_empty() {
-            favorite.lines.clone()
+            favorite.known_lines()
         } else {
             lines
         },
@@ -172,6 +233,72 @@ mod tests {
     use crate::cli::parse_direction;
     use crate::config::Favorite;
     use crate::render::ColorMode;
+
+    /// CFG-2: the note about a favorite's unknown lines names them all, says what's
+    /// shown instead, and how to fix it; there's none without unknown lines.
+    #[test]
+    fn unknown_lines_notes() {
+        let with = |lines: &[&str]| Favorite {
+            station: "A41".to_owned(),
+            name: String::new(),
+            lines: lines.iter().map(|&line| line.to_owned()).collect(),
+            direction: None,
+        };
+        let note = |lines: &[&str], listed| {
+            unknown_lines_note("home", &with(lines), listed).map(|text| text.plain())
+        };
+        let fix = "Fix the favorite in the config file (subway fav list shows where), or \
+                   save it again with subway fav add.";
+        for (lines, says) in [
+            (
+                &["F", "ZZ"][..],
+                "names ZZ, which isn't a subway line; it's left out.",
+            ),
+            (
+                &["ZZ", "F", "QQ"],
+                "names ZZ and QQ, which aren't subway lines; they're left out.",
+            ),
+            (
+                &["F", "ZZ", "QQ", "XX"],
+                "names ZZ, QQ and XX, which aren't subway lines; they're left out.",
+            ),
+            (
+                &["ZZ"],
+                "names ZZ, which isn't a subway line, so the favorite shows every line.",
+            ),
+            (
+                &["ZZ", "QQ"],
+                "names ZZ and QQ, which aren't subway lines, so the favorite shows every \
+                 line.",
+            ),
+        ] {
+            assert_eq!(
+                note(lines, false).as_deref(),
+                Some(format!("Note: Favorite \"home\" {says} {fix}").as_str()),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(
+            note(&["ZZ"], true).as_deref(),
+            Some(
+                "Note: Favorite \"home\" names ZZ, which isn't a subway line, so the favorite \
+                 shows every line. Fix the favorite in the config file above, or save it \
+                 again with subway fav add."
+            )
+        );
+        assert_eq!(note(&["F", "FX"], false), None);
+        assert_eq!(note(&[], false), None);
+
+        // The commands are bold, as in other hints; the rest isn't.
+        let text = unknown_lines_note("home", &with(&["ZZ"]), false).unwrap();
+        let bold: Vec<&str> = text
+            .spans()
+            .iter()
+            .filter(|span| span.style().get_effects().contains(anstyle::Effects::BOLD))
+            .map(crate::render::Span::text)
+            .collect();
+        assert_eq!(bold, ["subway fav list", "subway fav add"]);
+    }
 
     /// Filters as `-l` and `-d` would give them.
     fn filters(lines: &[&str], direction: Option<&str>) -> Filters {

@@ -199,9 +199,9 @@ fn cli_output_has_no_control_characters() {
     assert_eq!(board.matches(" ? ").count(), 4, "{board}");
 }
 
-/// OUT-7: a usage error repeats the hostile value given to `-d`, or a hostile
-/// unknown option, as `clap` does, but with every control character and bidi control
-/// gone.
+/// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
+/// hostile unknown option, as `clap` does, but with every control character and bidi
+/// control gone, from both its copy and the list of unknown lines.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn usage_errors_have_no_control_characters() {
@@ -210,9 +210,12 @@ fn usage_errors_have_no_control_characters() {
     // An argument can't hold a NUL; everything else can.
     let hostile = HOSTILE.replace('\0', "");
     let option = format!("--{hostile}");
+    let lines = format!("f,{hostile}");
     for (args, what) in [
         (&["union sq", "-d", &hostile][..], "subway union sq -d"),
         (&["union sq", &option], "subway union sq --<hostile>"),
+        (&["union sq", "-l", &lines], "subway union sq -l"),
+        (&["alerts", "-l", &hostile], "subway alerts -l"),
     ] {
         let output = subway(fixtures.path(), config.path(), args, 80);
         assert_eq!(output.status.code(), Some(2), "{what}: {output:?}");

@@ -9,6 +9,11 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
+  error (exit 2) that lists the lines there are; it used to show no trains. A
+  favorite that already names such a line (by hand, or saved by 0.1.0) still works:
+  the line is left out, with a warning when the favorite is used and in `subway fav
+  list`, and a favorite left with no real line shows every line.
 - Lines named twice count once, with `-l` (`-l 6,6`) and in a favorite
   (`["F", "f"]`).
 
@@ -30,7 +35,7 @@ versions may change the command-line interface.
   from the arguments: `clap` echoes a bad value or an unknown argument as typed, so
   `-d`, `--interval` or `--window` with an escape sequence in its value, or a
   mistyped option with one in it, could retitle or clear the terminal, or reorder the
-  text.
+  text. The new check on `-l` is covered too.
 
 ## [0.1.0] - 2026-12-10
 

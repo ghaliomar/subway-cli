@@ -5,7 +5,7 @@
 
 use super::output::note;
 use super::table::{Fit, Table, badges};
-use super::target::resolve_station;
+use super::target::{resolve_station, unknown_lines_note};
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
@@ -29,7 +29,8 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 
 /// Lists the favorites (CLI-18), sorted by name, as a table of name, station, lines
 /// and direction, followed by the config file's path. With no favorites, says how to
-/// add one.
+/// add one. A favorite naming lines that don't exist gets a warning on stderr
+/// (CFG-2).
 ///
 /// # Errors
 ///
@@ -68,7 +69,7 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
             || "both".to_owned(),
             |direction| {
                 let station = stations::complex_for_stop(&favorite.station);
-                direction_label(station, direction, &favorite.lines)
+                direction_label(station, direction, &favorite.known_lines())
             },
         );
         table.push(vec![
@@ -84,6 +85,11 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
     // Not wrapped with the table, so the path can be copied whole.
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
     output.stdout.line(&path)?;
+    for (name, favorite) in &favorites {
+        if let Some(warning) = unknown_lines_note(name, favorite, true) {
+            output.stderr.wrapped(&warning)?;
+        }
+    }
     Ok(())
 }
 

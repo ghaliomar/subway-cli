@@ -26,9 +26,11 @@
 //! ```
 //!
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
-//! favorite without a `station` is skipped, an unknown direction means both, and other
-//! values of the wrong type are ignored. Only a file that isn't TOML at all is an error
-//! ([`ConfigError::Malformed`]), and it says where the problem is.
+//! favorite without a `station` is skipped, an unknown direction means both, a line
+//! that doesn't exist is left out with a warning where the favorite is used
+//! ([`Favorite::known_lines`]), and other values of the wrong type are ignored. Only a
+//! file that isn't TOML at all is an error ([`ConfigError::Malformed`]), and it says
+//! where the problem is.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -38,7 +40,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::arrivals::line_names;
+use crate::arrivals::{is_line, line_names};
 use crate::direction::{self, Direction};
 
 /// The config directory's name, inside the user's config directory.
@@ -115,9 +117,28 @@ pub struct Favorite {
     pub name: String,
     /// Only show these lines, as [`line_name`](crate::arrivals::line_name) gives them,
     /// without repeats: `F` for every F, `FX` for the F express only. Empty means all.
+    /// The file may name lines that don't exist ([`Favorite::unknown_lines`]): edited
+    /// by hand, or saved by 0.1.0, which didn't check `-l`.
     pub lines: Vec<String>,
     /// Only show this direction. `None` means both.
     pub direction: Option<Direction>,
+}
+
+impl Favorite {
+    /// The favorite's lines that are subway lines ([`is_line`]), the ones it shows
+    /// (CFG-2). A typo shouldn't lose the favorite, so the others are left out, with a
+    /// warning where the favorite is used; if none is left, it shows all lines.
+    #[must_use]
+    pub fn known_lines(&self) -> Vec<String> {
+        self.lines.iter().filter(|l| is_line(l)).cloned().collect()
+    }
+
+    /// The favorite's lines that aren't subway lines ([`is_line`]), such as a typo in
+    /// a hand-edited file, for the warning (CFG-2).
+    #[must_use]
+    pub fn unknown_lines(&self) -> Vec<String> {
+        self.lines.iter().filter(|l| !is_line(l)).cloned().collect()
+    }
 }
 
 /// Favorites by name. Names are lowercase, and a `BTreeMap` keeps them sorted, which is

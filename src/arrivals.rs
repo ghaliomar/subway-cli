@@ -9,10 +9,10 @@
 //! # Lines
 //!
 //! What a rider asks for with `-l`, or saves in a favorite, is a *line*: a route, such
-//! as `F` for every F train, or a route's express, such as `FX` for the F express
-//! only. [`line_name`] names a line as typed, and [`line_matches`] says whether a
-//! train is one of its. Alerts and platforms are by route, so for them a line counts
-//! as its route ([`line_route`]).
+//! as `F` for every F train, or the express of one of [`EXPRESS_ROUTES`], such as `FX`
+//! for the F express only. [`line_name`] names a line as typed, [`is_line`] says
+//! whether it exists, and [`line_matches`] whether a train is one of its. Alerts and
+//! platforms are by route, so for them a line counts as its route ([`line_route`]).
 //!
 //! # Arrivals at a station
 //!
@@ -42,7 +42,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::direction::Direction;
 use crate::gtfs_rt::{FeedMessage, TripUpdate};
-use crate::headsigns;
+use crate::{headsigns, stations};
 
 /// Feed route IDs that riders know by another name (ARR-3): the three shuttles are all
 /// "S", and the Staten Island Railway is "SIR".
@@ -83,7 +83,7 @@ pub fn route_name(route_id: &str) -> (&str, bool) {
 /// ([`Filter::lines`]); `gs` is the S and `si` the SIR, as the board names them.
 ///
 /// Only ASCII letters are uppercased, so `ß` stays itself rather than becoming `SS`,
-/// a name of the SIR.
+/// a name of the SIR. Whether the result is a real line is [`is_line`]'s question.
 ///
 /// Every function here that takes a line takes it as this gives it, except
 /// [`upcoming`], whose [`Filter`] takes lines in any case.
@@ -125,6 +125,36 @@ pub fn line_names<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> 
         .map(line_name)
         .filter(|line| seen.insert(line.clone()))
         .collect()
+}
+
+/// The routes whose expresses the feeds tell apart, with route IDs such as `6X`: the
+/// 6 and 7 expresses, and the F express in Brooklyn. These are the only express lines
+/// ([`is_line`]).
+///
+/// The list is kept by hand: it's the routes with an `X` route ID in the MTA's static
+/// schedule (`routes.txt`) and realtime feeds. If the MTA adds one, a train on it is
+/// still shown, as an express, but `-l` won't take its line until it's added here.
+pub const EXPRESS_ROUTES: [&str; 3] = ["6", "7", "F"];
+
+/// Whether `line`, as [`line_name`] gives it, is a subway line (CLI-5): a route that
+/// stops at some station ([`stations::routes`]), or the express of one of
+/// [`EXPRESS_ROUTES`].
+///
+/// ```
+/// use subway::arrivals::is_line;
+///
+/// assert!(is_line("F"));
+/// assert!(is_line("FX"));
+/// assert!(is_line("SIR"));
+/// assert!(!is_line("AX"));
+/// assert!(!is_line("T"));
+/// ```
+#[must_use]
+pub fn is_line(line: &str) -> bool {
+    match route_name(line) {
+        (route, true) => EXPRESS_ROUTES.contains(&route),
+        (route, false) => stations::routes().contains(&route),
+    }
 }
 
 /// The route a line names, express or not, with the line as [`line_name`] gives it:

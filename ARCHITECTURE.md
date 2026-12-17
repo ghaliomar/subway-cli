@@ -310,9 +310,11 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 `unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
-station is skipped, an unknown direction means both, and only a file that isn't TOML
-at all is an error, which says where the problem is. Only `subway fav` stops at that
-error (or at a file it can't read), since it would otherwise overwrite the file.
+station is skipped, an unknown direction means both, a line that doesn't exist is left
+out with a warning when the favorite is used and in `subway fav list`, and only a file
+that isn't TOML at all is an error, which says where the problem is. Only `subway fav`
+stops at that error (or at a file it can't read), since it would otherwise overwrite
+the file.
 Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
 without favorites (`commands::target::find_target`), so a broken file never keeps
 anyone from a board. Writing produces the same layout the Python version wrote, byte
