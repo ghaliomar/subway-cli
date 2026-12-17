@@ -1,0 +1,84 @@
+---
+source: tests/cli.rs
+description: "subway alerts 86 st lex --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "86 St",
+    "stop_ids": ["626"],
+    "lines": ["4", "5", "6"],
+    "borough": "Manhattan"
+  },
+  "lines": ["4", "5", "6"],
+  "direction": null,
+  "updated": "2026-11-14T11:23:55-05:00",
+  "alerts": [
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "here",
+      "routes": ["4", "6"],
+      "header": "In Manhattan, downtown [4] local and [6] skip 116 St, 110 St, 103 St, 96 St, 77 St, 68 St and 51 St",
+      "starts": null,
+      "when": "Nov 13 - 16, Nov 20 - 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM",
+      "description": "For service to these stations, take the [4] or [6] to 59 St or Grand Central-42 St and transfer to an uptown [4] local or [6].\nFor service from these stations, take the [4] or [6] to 59 St or 125 St and transfer to a downtown [4] or [6].\nTravel tip: Consider the M101, M102 or M103 bus making stops along Lexington Ave.\nSchedule reminder: [4] does not serve these local stations days and evenings.\nNote: Downtown [4][5][6] skip 86 St, during this time.\nWhat's happening?\nWe're replacing tracks\nThis service change affects one or more ADA accessible stations and these travel alternatives may not be fully accessible. Please contact 511 to plan your trip."
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "here",
+      "routes": ["4", "5", "6"],
+      "header": "In Manhattan, downtown [4][5][6] skip 86 St",
+      "starts": null,
+      "when": "Nov 13 - 16, Nov 20 - 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM",
+      "description": "Travel alternatives:\nFor service to this station, take the [4][5] or [6] to 59 St and transfer to an uptown [4][5] or [6].\nFor service from this station, take the [4][5] or [6] to 125 St and transfer to a downtown train.\nTravel tip: Consider the M101, M102 or M103 bus making stops along Lexington Ave, or use 86 St [Q] Station on 2 Av.\nSchedule reminder: Overnight [5] service operates only in the Bronx between Dyre Av and E 180 St.\nNote: Downtown [4] local and [6] skip 116 St, 110 St, 103 St, 96 St, 77 St, 68 St and 51 St during this time.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Reduced Service",
+      "urgent": false,
+      "group": "line",
+      "routes": ["5"],
+      "header": "[5] runs every 20 minutes",
+      "starts": null,
+      "when": "Nov 14 - 15, Sat and Sun, days and evenings",
+      "description": "[5] service operates on a modified schedule because [4][5] and [6] trains are sharing a track in Manhattan.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Reduced Service",
+      "urgent": false,
+      "group": "line",
+      "routes": ["6"],
+      "header": "[6] runs every 8 minutes",
+      "starts": null,
+      "when": "Nov 14 - 15, Nov 21 - 22, Nov 28 - 29, Dec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings",
+      "description": "[6] runs on a modified schedule while [4][5] and [6] trains share a track in Manhattan.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["5"],
+      "header": "In the Bronx, Manhattan-bound [5] skips Baychester Av, Gun Hill Rd and Morris Park",
+      "starts": null,
+      "when": "Nov 14 - 15, Sat 6:45 AM to Sun 5:00 PM",
+      "description": "For service to these stations, take the [5] to Pelham Pkwy or E 180 St and transfer to a Dyre Av-bound [5].\nFor service from these stations, take the [5] to Pelham Pkwy or Eastchester-Dyre Av and transfer to a Manhattan-bound [5].\nWhat's happening?\nTrack maintenance\nThis service change affects one or more ADA accessible stations and these travel alternatives may not be fully accessible. Please contact 511 to plan your trip."
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["4"],
+      "header": "In the Bronx, Woodlawn-bound [4] skips Burnside Av",
+      "starts": null,
+      "when": "Through December 2026",
+      "description": "Use nearby 176 St or 183 St stations.\nAdditional travel alternatives:\nFor service to this station, take the [4] to 183 St and transfer to a Manhattan-bound train.\nFor service from this station, take the [4] to 176 St and transfer to a Woodlawn-bound train.\nWhat's happening?\nWe're making station improvements"
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---

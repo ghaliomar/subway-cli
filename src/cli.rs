@@ -88,7 +88,8 @@ Examples:
   subway alerts                   Disruptions under way everywhere
   subway alerts -l L              Alerts for the L
   subway alerts 86 st lex         Alerts for 86 St on the Lexington Av line
-  subway alerts home              Alerts for a favorite's lines and direction")]
+  subway alerts home              Alerts for a favorite's lines and direction
+  subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
 
     /// Find stations and their stop IDs
@@ -304,6 +305,13 @@ pub struct AlertsArgs {
     /// Lines and direction to show alerts for.
     #[command(flatten)]
     pub filters: Filters,
+
+    /// Print the alerts as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. The README
+    /// describes its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
 }
 
 impl AlertsArgs {
@@ -809,13 +817,14 @@ mod tests {
         );
     }
 
-    /// CLI-13: `alerts` takes an optional station.
+    /// CLI-13: `alerts` takes an optional station, and `--json` anywhere.
     #[test]
     fn alerts_arguments() {
         let Command::Alerts(args) = parse_args(&["alerts"]).unwrap().command else {
             panic!("not alerts");
         };
         assert_eq!(args.query(), None);
+        assert!(!args.json);
         let Command::Alerts(args) = parse_args(&["alerts", "86", "st", "-l", "6"])
             .unwrap()
             .command
@@ -824,6 +833,14 @@ mod tests {
         };
         assert_eq!(args.query().as_deref(), Some("86 st"));
         assert_eq!(args.filters.lines(), ["6"]);
+        let Command::Alerts(args) = parse_args(&["alerts", "--json", "86", "st"])
+            .unwrap()
+            .command
+        else {
+            panic!("not alerts");
+        };
+        assert_eq!(args.query().as_deref(), Some("86 st"));
+        assert!(args.json);
     }
 
     /// CLI-15, CLI-16, CLI-17, CLI-18: the other commands' arguments.

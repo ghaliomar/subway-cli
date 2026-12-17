@@ -1,0 +1,59 @@
+---
+source: tests/cli.rs
+description: "subway alerts --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": null,
+  "lines": null,
+  "direction": null,
+  "updated": "2026-11-14T11:23:55-05:00",
+  "alerts": [
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": null,
+      "routes": ["E", "F", "R"],
+      "header": "Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": null,
+      "routes": ["F"],
+      "header": "Uptown [F] trains are running with delays while we conduct track maintenance in Brooklyn.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": null,
+      "routes": ["7"],
+      "header": "[7] trains are running with delays in both directions after we moved a train that had its brakes activated at Court Sq.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Information Outage",
+      "urgent": true,
+      "group": null,
+      "routes": ["1"],
+      "header": "Downtown [1] trains are stopping at 116 St-Columbia University, Cathedral Pkwy-110 St, and 103 St, but real-time arrival information may be unavailable",
+      "starts": null,
+      "when": "Nov 14 - 16, Sat 12:01 AM to Mon 5:00 AM",
+      "description": "What's happening?\nTechnical issue"
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---

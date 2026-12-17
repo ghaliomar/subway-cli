@@ -218,7 +218,9 @@ a route, a stop, a direction, or a combination.
   train is affected.
 
 The board shows up to four alerts from *here* and *line*, two lines each, and says how
-many more there are; `subway alerts` shows everything in full.
+many more there are; `subway alerts` shows everything in full. Its `--json` builds
+`json::AlertList` from the same groups, so the JSON lists the same alerts in the same
+order, each with its group.
 
 ### Feed text is untrusted
 

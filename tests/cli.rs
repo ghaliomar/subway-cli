@@ -1722,8 +1722,8 @@ fn json_line(stdout: &[u8]) -> String {
 
 /// Runs `subway` with `command`, split at spaces, in `sandbox`, and checks its exit
 /// code, its JSON on stdout, [indented](indent_json), and stderr against the snapshot
-/// `name`. The JSON must be one valid object on one line, the same whatever the
-/// terminal's width.
+/// `name`, with the config file's path as `<config path>` in both. The JSON must be
+/// one valid object on one line, the same whatever the terminal's width.
 fn assert_json_snapshot(sandbox: &Sandbox, name: &str, command: &str) {
     assert_json_snapshot_with(sandbox, name, command, &[]);
 }
@@ -1750,10 +1750,14 @@ fn assert_json_snapshot_with(sandbox: &Sandbox, name: &str, command: &str, env: 
         );
     }
     let path = sandbox.config_path().display().to_string();
+    // In JSON, the path is a string, escaped as JSON escapes it, backslashes on Windows
+    // included.
+    let json_path = serde_json::to_string(&path).unwrap();
+    let json_path = &json_path[1..json_path.len() - 1];
     let run = format!(
         "exit: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
         output.status.code().unwrap(),
-        indent_json(&json),
+        indent_json(&json).replace(json_path, "<config path>"),
         text(&output.stderr).replace(&path, "<config path>")
     );
     insta::with_settings!({
@@ -1935,6 +1939,94 @@ fn board_json_errors() {
             .code(1)
             .stdout("")
             .stderr("Couldn't load the MTA's realtime feeds (bad data).\n");
+    }
+}
+
+/// CLI-13, BRD-10, ALR-4, ALR-5, ALR-7: `alerts --json` prints the alerts that the
+/// text list shows, in the same order, each in full with its group: for a station, in
+/// its three groups; for lines, line-wide ones, then those elsewhere on them; the
+/// disruptions under way system-wide, which aren't grouped; and none, for a line
+/// without alerts. Lines are named as alerts name them, the F for the F express, and
+/// `-d` gives the direction, for lines alone too. A favorite's lines and direction
+/// apply, and the note that it names
+/// a line that doesn't exist is in the JSON as well as on stderr.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_snapshots() {
+    for (name, command) in [
+        ("alerts_disruptions_json", "alerts --json"),
+        ("alerts_l_e_json", "alerts -l E --json"),
+        ("alerts_86_st_lex_json", "alerts 86 st lex --json"),
+        ("alerts_l_l_json", "alerts --json -l L"),
+        ("alerts_l_fx_d_down_json", "alerts -l FX -d down --json"),
+        ("alerts_jay_st_l_fx_json", "alerts jay st -l FX --json"),
+    ] {
+        assert_json_snapshot(&Sandbox::new(), name, command);
+    }
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"626\"\nname = \"86 St\"\nlines = [\"6\", \"ZZ\"]\n\
+         direction = \"S\"\n",
+    );
+    assert_json_snapshot(&sandbox, "alerts_favorite_json", "alerts home --json");
+}
+
+/// CFG-3: with a broken config file, `alerts <station> --json` lists the same alerts
+/// as without one, and the note that favorites are skipped is in the JSON as well as
+/// on stderr.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_malformed_config() {
+    let args = ["alerts", "union sq", "--json"];
+    let clean = Sandbox::new()
+        .run(&args)
+        .success()
+        .stderr("")
+        .get_output()
+        .clone();
+    let mut expected: serde_json::Value = serde_json::from_str(&json_line(&clean.stdout)).unwrap();
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    let note = malformed_note(&sandbox);
+    expected["warnings"]["notes"] =
+        serde_json::json!([note.strip_prefix("Note: ").unwrap().trim_end()]);
+    let run = sandbox
+        .run(&args)
+        .success()
+        .stderr(note)
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json, expected);
+}
+
+/// OUT-5, CLI-9, CLI-10, CLI-14: with `--json`, `subway alerts`' errors are what they
+/// are without it: the same message on stderr and exit code, and nothing on stdout.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_errors() {
+    let errors: [&[&str]; 4] = [
+        &["alerts", "86 st"],
+        &["alerts", "xyzzy"],
+        &["alerts", "-l", "4", "-d", "x"],
+        &["alerts", "-l", "ZZ"],
+    ];
+    let fixtures = Fixtures::feeds();
+    let unavailable: [&[&str]; 2] = [&["alerts"], &["alerts", "union sq"]];
+    for (sandbox, cases) in [
+        (Sandbox::new(), &errors[..]),
+        (fixtures.sandbox(), &unavailable[..]),
+    ] {
+        for &args in cases {
+            let text = sandbox.run(args).failure().get_output().clone();
+            let mut with_json = args.to_vec();
+            with_json.push("--json");
+            sandbox
+                .run(&with_json)
+                .code(text.status.code().unwrap())
+                .stdout("")
+                .stderr(String::from_utf8(text.stderr).unwrap());
+        }
     }
 }
 

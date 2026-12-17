@@ -1,0 +1,39 @@
+---
+source: tests/cli.rs
+description: "subway alerts -l E --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": null,
+  "lines": ["E"],
+  "direction": null,
+  "updated": "2026-11-14T11:23:55-05:00",
+  "alerts": [
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": "line",
+      "routes": ["E", "F", "R"],
+      "header": "Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Station Notice",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["E", "F"],
+      "header": "Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only",
+      "starts": null,
+      "when": "Through 2026",
+      "description": "What's happening?\nWe're replacing escalators"
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---
