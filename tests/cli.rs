@@ -2,7 +2,9 @@
 //! exit codes.
 //!
 //! Every run gets its own empty config directory, so tests never see or change the
-//! real favorites, and runs without colors at 80 columns, so output is predictable.
+//! real favorites, and runs without colors at 80 columns unless a test gives another
+//! width, so output is predictable. Some commands' whole output is kept as `insta`
+//! snapshots in `snapshots/cli__*.snap` ([`assert_run_snapshot`]).
 //!
 //! Commands that show trains or alerts need the binary built with the `test-hooks`
 //! feature, as `cargo test --all-features` does: the runs read the saved feeds and
@@ -1552,4 +1554,111 @@ fn usage_errors() {
     subway(&["union", "sq", "--interval", "5"])
         .code(2)
         .stderr(contains("10 or more").and(contains("--interval")));
+}
+
+/// Runs `subway` with the words of `command` as its arguments in `sandbox`, at
+/// `columns` wide, and checks the exit code, stdout and stderr against the snapshot
+/// `name`. The config file's path, which is in a temporary directory, is written
+/// `<config path>`.
+fn assert_run_snapshot(sandbox: &Sandbox, name: &str, command: &str, columns: usize) {
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let output = sandbox
+        .command(&args)
+        .env("COLUMNS", columns.to_string())
+        .output()
+        .unwrap();
+    let path = sandbox.config_path().display().to_string();
+    let stream = |bytes: &[u8]| text(bytes).replace(&path, "<config path>");
+    let run = format!(
+        "exit: {}\n--- stdout ---\n{}--- stderr ---\n{}",
+        output.status.code().unwrap(),
+        stream(&output.stdout),
+        stream(&output.stderr)
+    );
+    insta::with_settings!({
+        description => format!("subway {command} at {columns} columns"),
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!(name, run);
+    });
+}
+
+/// CLI-15, STN-7: search results, best match first, and their absence.
+#[test]
+fn search_snapshots() {
+    let sandbox = Sandbox::new();
+    assert_run_snapshot(&sandbox, "search_86_st", "search 86 st", 80);
+    assert_run_snapshot(&sandbox, "search_bedford", "search bedford", 80);
+    assert_run_snapshot(&sandbox, "search_zzzz", "search zzzz", 80);
+}
+
+/// CLI-9, CLI-10: unknown and ambiguous stations.
+#[test]
+fn station_error_snapshots() {
+    assert_run_snapshot(&Sandbox::new(), "ambiguous_86_st", "86 st", 80);
+    assert_run_snapshot(&Sandbox::new(), "unknown_station", "xyzzy", 80);
+}
+
+/// CLI-16, CLI-17, CLI-18, CFG-4: adding, listing and removing favorites, and a
+/// reserved name, one after another in the same config directory.
+#[test]
+fn favorite_snapshots() {
+    let sandbox = Sandbox::new();
+    for (name, command) in [
+        ("fav_1_list_empty", "fav list"),
+        ("fav_2_add_home", "fav add home bedford av -d up"),
+        ("fav_3_add_work", "fav add work union sq -l 4,5,6"),
+        ("fav_4_list", "fav list"),
+        ("fav_5_rm_work", "fav rm work"),
+        ("fav_6_reserved", "fav add show union sq"),
+        ("fav_7_list", "fav list"),
+    ] {
+        assert_run_snapshot(&sandbox, name, command, 80);
+    }
+}
+
+/// CLI-6: a bad direction is a usage error, with a hint.
+#[test]
+fn bad_direction_snapshot() {
+    assert_run_snapshot(&Sandbox::new(), "bad_direction", "union sq -d sideways", 80);
+}
+
+/// CLI-11, CLI-12, BRD-1 to BRD-9, ALR-LINE: boards at 80 and 120 columns, stacked and
+/// side by side, with a line filter, one direction, a terminal station, and the
+/// alerts under them with "+ N more" and the hint; and a name that's still ambiguous
+/// with a line.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_snapshots() {
+    for (name, command) in [
+        ("show_union_sq", "union sq"),
+        ("show_union_sq_l_L", "union sq -l L"),
+        ("show_union_sq_d_up", "union sq -d up"),
+        ("show_86_st_lex", "86 st lex"),
+        ("show_86_st_l_6", "86 st -l 6"),
+        ("show_bedford_av", "bedford av"),
+        ("show_canarsie", "canarsie"),
+    ] {
+        for columns in [80, 120] {
+            let name = format!("{name}_{columns}");
+            assert_run_snapshot(&Sandbox::new(), &name, command, columns);
+        }
+    }
+}
+
+/// CLI-13, BRD-10, ALR-5, ALR-7: the three forms of `subway alerts`, at 80 and 120
+/// columns.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_snapshots() {
+    for (name, command) in [
+        ("alerts_disruptions", "alerts"),
+        ("alerts_l_7", "alerts -l 7"),
+        ("alerts_86_st_lex", "alerts 86 st lex"),
+    ] {
+        for columns in [80, 120] {
+            let name = format!("{name}_{columns}");
+            assert_run_snapshot(&Sandbox::new(), &name, command, columns);
+        }
+    }
 }

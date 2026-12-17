@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway fav rm work at 80 columns
+---
+exit: 0
+--- stdout ---
+Removed work.
+--- stderr ---

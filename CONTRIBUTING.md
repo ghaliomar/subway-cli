@@ -86,7 +86,7 @@ as arguments, so most tests just call them with saved data.
 | Unit tests | `#[cfg(test)] mod tests` at the bottom of each module |
 | Doc tests | `///` examples on small functions; they're documentation too |
 | Integration tests | `tests/*.rs`, running saved feeds through arrivals, alerts and rendering |
-| Snapshot tests | `tests/render.rs`, with [`insta`](https://insta.rs/) |
+| Snapshot tests | `tests/render.rs` and `tests/cli.rs`, with [`insta`](https://insta.rs/) |
 | Golden-file tests | `tests/*_golden.rs`, checking many cases against `tests/golden/` |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
 | Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
@@ -100,7 +100,7 @@ come. Fixtures are compared byte for byte, and `.gitattributes` keeps Git from
 changing their line endings.
 
 The maintainer refreshes these files. A refresh changes many snapshots and golden
-files, and the parity fixtures below, so it's a deliberate change of its own.
+files, so it's a deliberate change of its own.
 
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
@@ -112,8 +112,9 @@ a file that no longer reads the same is a file some user can no longer read.
 
 ### Snapshots
 
-`tests/render.rs` draws the fixture boards and alert lists at several widths and
-compares them with the snapshots in `tests/snapshots/`. When a change alters the
+`tests/render.rs` draws the fixture boards and alert lists at several widths, and
+`tests/cli.rs` records what some commands print, exit code and stderr included. Both
+compare the output with the snapshots in `tests/snapshots/`. When a change alters the
 output on purpose, the test fails and `insta` saves the new output next to the old.
 Review it with:
 
@@ -182,28 +183,14 @@ The command-line tests run `target/debug/subway`, and a build with other feature
 replaces that file. So if `cargo build` or `cargo run` without the feature runs while
 the tests do, in another terminal for example, the tests can end up running a binary
 without the hooks. It then ignores `SUBWAY_FIXTURES` and `SUBWAY_NOW` and fetches live
-data, and the tests that compare its output, such as `boards` and `alert_lists` in
-`tests/cli_parity.rs`, fail with live trains in their diffs. That isn't your change:
-run the tests again once the other build is done, which builds the binary with the
-hooks again. To keep a build out of the tests' way, give it its own directory, as in
-`cargo run --target-dir target/live -- union sq`.
+data, and the tests that compare its output, such as `board_snapshots` and
+`alert_list_snapshots` in `tests/cli.rs`, fail with live trains in their diffs. That
+isn't your change: run the tests again once the other build is done, which builds the
+binary with the hooks again. To keep a build out of the tests' way, give it its own
+directory, as in `cargo run --target-dir target/live -- union sq`.
 
 The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 `APPDATA` on Windows) at a temporary directory, so they never touch your favorites.
-
-### Parity fixtures
-
-`subway` is a rewrite of an earlier Python implementation, and several tests check
-that it still behaves the same. Their expected results were recorded from the Python
-implementation, on the same saved feeds:
-
-- `tests/fixtures/python-cli/`: command output, boards and alert lists included
-  (`tests/cli_parity.rs`)
-
-The maintainer refreshes them; don't edit them by hand. If a parity test fails, your
-change alters behavior the two implementations shared. If that's what you meant, say
-so in the pull request, and the maintainer will decide how to update the fixture or
-the test.
 
 ## Bundled data
 
@@ -232,9 +219,9 @@ It downloads the MTA's regular subway GTFS and its station data, rewrites
 prints a summary of what changed. It also warns about any stop the label table is
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
 no longer has. `--from <zip>` and `--stations-from <csv>` read copies you already have
-instead. The diff is readable: review it, run the tests (snapshots, golden files and
-parity results may change where names, routes or headsigns did), and commit it like
-any other change. Don't edit the generated files by hand.
+instead. The diff is readable: review it, run the tests (snapshots and golden files
+may change where names, routes or headsigns did), and commit it like any other
+change. Don't edit the generated files by hand.
 
 To find out whether the MTA has changed anything `subway` relies on:
 

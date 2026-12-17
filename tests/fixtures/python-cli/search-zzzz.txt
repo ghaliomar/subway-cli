@@ -1,5 +1,0 @@
-$ subway search zzzz
-exit: 1
---- stdout ---
---- stderr ---
-No matching stations.

@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway fav list at 80 columns
+---
+exit: 0
+--- stdout ---
+No favorites yet. Add one with subway fav add home bedford av.
+--- stderr ---
