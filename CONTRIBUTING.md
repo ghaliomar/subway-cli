@@ -141,6 +141,16 @@ SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 \
   cargo run --features test-hooks -- union sq
 ```
 
+The command-line tests run `target/debug/subway`, and a build with other features
+replaces that file. So if `cargo build` or `cargo run` without the feature runs while
+the tests do, in another terminal for example, the tests can end up running a binary
+without the hooks. It then ignores `SUBWAY_FIXTURES` and `SUBWAY_NOW` and fetches live
+data, and the tests that compare its output, such as `boards` and `alert_lists` in
+`tests/cli_parity.rs`, fail with live trains in their diffs. That isn't your change:
+run the tests again once the other build is done, which builds the binary with the
+hooks again. To keep a build out of the tests' way, give it its own directory, as in
+`cargo run --target-dir target/live -- union sq`.
+
 The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 `APPDATA` on Windows) at a temporary directory, so they never touch your favorites.
 

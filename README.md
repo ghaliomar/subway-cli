@@ -297,8 +297,8 @@ subway completions powershell >> $PROFILE
 subway completions elvish >> ~/.config/elvish/rc.elv
 ```
 
-The man page, `subway.1`, will come with the release archives and the Homebrew
-formula. From a clone of this repository, you can build it with
+Every release archive includes the man page, `subway.1`, and Homebrew installs it.
+From a clone of this repository, you can build it with
 `cargo xtask man target/man` and read it with `man target/man/subway.1`.
 
 ## Exit codes
