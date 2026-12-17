@@ -818,6 +818,212 @@ fn fav_rm() {
         .stderr("No favorite named Work.\n");
 }
 
+/// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` rewrite the config file, keeping
+/// everything in it but the favorites they change, the `[settings]` table and a table
+/// `subway` doesn't know included, but not its comments.
+#[test]
+fn fav_changes_keep_other_tables() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "# my settings\n[settings]\nwindow = 20 # minutes\ninterval = 15\nalerts = false\n\n\
+         [favorites.home]\nstation = \"L08\"\n\n[later.release]\nlist = [1, 'two']\n",
+    );
+    let expected = |favorites: &str| {
+        format!(
+            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+             [later.release]\nlist = [1, \"two\"]\n\n\
+             [settings]\nalerts = false\ninterval = 15\nwindow = 20\n\n{favorites}"
+        )
+    };
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    sandbox
+        .run(&["fav", "add", "work", "union sq"])
+        .success()
+        .stderr("");
+    assert_eq!(
+        config(),
+        expected(
+            "[favorites.\"home\"]\nstation = \"L08\"\n\n\
+             [favorites.\"work\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n"
+        )
+    );
+    sandbox.run(&["fav", "rm", "home"]).success().stderr("");
+    assert_eq!(
+        config(),
+        expected("[favorites.\"work\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n")
+    );
+}
+
+/// CLI-16, CLI-17, CFG-5: what `subway` doesn't know in `[favorites]` is kept by `fav
+/// add` and `fav rm` too: a favorite's other keys, such as a `walk` a later release
+/// may read, an entry with several stations, as a later release may write one, an
+/// entry whose station isn't a string, one whose name another has in another case,
+/// and fields whose values `subway` can't use, such as a misspelled direction, in an
+/// entry whose key isn't in lowercase. Removing a favorite takes the entries of its name in every case with it, so
+/// none comes back in its place.
+#[test]
+fn fav_changes_keep_what_favorites_hold() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"L08\"\nwalk = 6\n\n[favorites.Home]\nstation = \"A32\"\n\n\
+         [[favorites.office.stations]]\nstop = \"635\"\nwalk = 3\n\n\
+         [favorites.old]\nstation = 635\n\n\
+         [favorites.Gym]\nstation = \"G22\"\ndirection = \"northbound\"\nlines = [\"g\", 7.5]\n",
+    );
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let kept = [
+        "\n[favorites.\"Home\"]\nstation = \"A32\"\n\n",
+        "\n[favorites.\"home\"]\nstation = \"L08\"\nwalk = 6\n\n",
+        "\n[favorites.\"office\"]\nstations = [{ stop = \"635\", walk = 3 }]\n\n",
+        "\n[favorites.\"old\"]\nstation = 635\n",
+        "\n[favorites.\"Gym\"]\nstation = \"G22\"\nlines = [\"g\", 7.5]\ndirection = \"northbound\"\n\n",
+    ];
+    sandbox
+        .run(&["fav", "add", "work", "union sq"])
+        .success()
+        .stderr("");
+    let added = config();
+    for entry in kept {
+        assert!(added.contains(entry), "{entry}: {added}");
+    }
+    assert!(added.contains("\n[favorites.\"work\"]\n"), "{added}");
+    sandbox.run(&["fav", "rm", "work"]).success().stderr("");
+    let removed = config();
+    for entry in kept {
+        assert!(removed.contains(entry), "{entry}: {removed}");
+    }
+    assert!(!removed.contains("work"), "{removed}");
+
+    sandbox.run(&["fav", "rm", "home"]).success().stderr("");
+    let removed = config();
+    assert!(!removed.to_lowercase().contains("home"), "{removed}");
+    for entry in &kept[2..] {
+        assert!(removed.contains(entry), "{entry}: {removed}");
+    }
+    sandbox.run(&["fav", "rm", "GYM"]).success().stderr("");
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
+}
+
+/// CFG-5, OUT-5: a config file that `fav add` couldn't write back so it reads the
+/// same, here because its tables are nested so deeply that written back, they'd be
+/// too deep to read, is left as it was, and `fav add` says so, exiting 1.
+#[test]
+fn fav_add_leaves_what_it_cant_write_back() {
+    let sandbox = Sandbox::new();
+    let text = (1..=41)
+        .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sandbox.write_config(&text);
+    sandbox
+        .run(&["fav", "add", "home", "bedford av"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't save home: {} wouldn't read the same written back, since its tables are \
+             nested too deeply, so the file is left as it was. Add [favorites.home] to it by \
+             hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
+/// CFG-5, OUT-5: `fav rm` too leaves a config file it couldn't write back so it reads
+/// the same as it was, and says so, naming the favorite as the file spells it, and
+/// exiting 1.
+#[test]
+fn fav_rm_leaves_what_it_cant_write_back() {
+    let sandbox = Sandbox::new();
+    let nested = (1..=41)
+        .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("[favorites.Home]\nstation = \"L08\"\n\n{nested}");
+    sandbox.write_config(&text);
+    sandbox
+        .run(&["fav", "rm", "home"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't remove Home: {} wouldn't read the same written back, since its tables \
+             are nested too deeply, so the file is left as it was. Remove [favorites.Home] \
+             from it by hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
+/// CLI-16, CFG-5: `fav add` over a favorite replaces its whole entry, whatever case
+/// either name is in: the new favorite's fields under the name in lowercase, and
+/// nothing of the old entry, neither the fields kept as written nor its other keys;
+/// the other favorites stay as they were.
+#[test]
+fn fav_add_replaces_the_whole_entry() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.Home]\nstation = \"L08\"\ndirection = \"northbound\"\nlines = [\"l\"]\n\
+         name = 42\nwalk = 6\n\n[favorites.Home.extra]\ndeep = true\n\n\
+         [favorites.work]\nstation = \"635\"\nwalk = 3\n",
+    );
+    sandbox
+        .run(&["fav", "add", "HOME", "union sq", "-l", "N", "-d", "down"])
+        .success()
+        .stderr("");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+         [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\nlines = [\"N\"]\n\
+         direction = \"S\"\n\n\
+         [favorites.\"work\"]\nstation = \"635\"\nwalk = 3\n"
+    );
+}
+
+/// CFG-5, OUT-5: where `favorites` isn't a table of favorites, `fav add` leaves the
+/// file as it was, and says so, exiting 1; `fav rm` finds no favorite to remove.
+#[test]
+fn fav_add_where_favorites_isnt_a_table() {
+    let sandbox = Sandbox::new();
+    let text = "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n";
+    sandbox.write_config(text);
+    sandbox
+        .run(&["fav", "add", "home", "bedford av"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't save home: favorites in {} isn't a table of favorites, so the file is \
+             left as it was. Make favorites a table, with [favorites.home] in it, by hand \
+             instead.\n",
+            sandbox.config_path().display()
+        ));
+    sandbox
+        .run(&["fav", "rm", "home"])
+        .code(1)
+        .stderr("No favorite named home.\n");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
 /// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` run at the same time don't lose
 /// each other's changes.
 #[test]

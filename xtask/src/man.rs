@@ -71,9 +71,9 @@ const FILES: &[(&str, &str)] = &[
          [favorites.<name>] table per favorite: station (a stop ID or a station name), \
          name (for people to read), lines (a list) and direction (N or S, or any word \
          -d accepts; leave it out for both). subway fav add and subway fav rm rewrite \
-         the file, dropping any comments. If the file can't be read or isn't valid \
-         TOML, showing a station's trains or alerts goes on without favorites, after a \
-         note on stderr; subway fav stops.",
+         the file, keeping everything else in it but comments. If the file can't be \
+         read or isn't valid TOML, showing a station's trains or alerts goes on without \
+         favorites, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",

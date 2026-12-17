@@ -9,7 +9,7 @@ use super::target::{PathShown, resolve_station, unknown_lines_note};
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{FavAddArgs, FavCommand, FavListArgs, FavRmArgs};
-use crate::config::{self, Favorite};
+use crate::config::{self, Change, Favorite};
 use crate::direction::Direction;
 use crate::json;
 use crate::render::{Style, Text};
@@ -43,7 +43,7 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// too, and [`CliError::Output`].
 pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
-    let favorites = config::load_config(&path)?.favorites;
+    let favorites = config::load_config(&path)?.into_favorites();
     if args.json {
         let mut notes = Vec::new();
         for (name, favorite) in &favorites {
@@ -127,12 +127,14 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
-    if config.favorites.remove(&key).is_none() {
+    let written_as = config.key(&key).to_owned();
+    if !config.remove_favorite(&key) {
         return Err(CliError::NoFavorite {
             name: name.to_owned(),
         });
     }
-    config::save_config(&path, &config)?;
+    config::save_config(&path, &config)
+        .map_err(|error| error.for_change(Change::Remove(written_as)))?;
     drop(lock);
     let mut removed = Text::from("Removed ");
     removed
@@ -187,7 +189,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
-    config.favorites.insert(
+    config.add_favorite(
         key.clone(),
         Favorite {
             station: station.first_stop_id().to_owned(),
@@ -196,7 +198,8 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
             direction,
         },
     );
-    config::save_config(&path, &config)?;
+    config::save_config(&path, &config)
+        .map_err(|error| error.for_change(Change::Add(key.clone())))?;
     drop(lock);
 
     let mut saved = Text::from("Saved ");

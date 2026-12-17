@@ -40,6 +40,13 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` and `subway fav rm` keep everything in the config file besides
+  the favorite they change, such as tables a later release reads, keys and values in
+  a favorite that `subway` doesn't read or can't use, and entries of `[favorites]` it
+  doesn't read as favorites; they used to keep only the favorites, as `subway` read
+  them. Comments are still dropped. In the rare case where the file wouldn't read the
+  same written back, would grow many times bigger, or has a `favorites` that isn't a
+  table of favorites, they leave it as it was and say why.
 - `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
   error (exit 2) that lists the lines there are; it used to show no trains. A
   favorite that already names such a line (by hand, or saved by 0.1.0) still works:

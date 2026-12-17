@@ -347,6 +347,25 @@ anyone from a board. Writing always gives the same text for the same favorites
 (`config::config_to_toml`): tables sorted by name, fields in a fixed order, and
 strings with JSON's escapes, which keep them ASCII (only the header comment isn't),
 except that characters beyond U+FFFF get TOML's 8-digit escape.
+Everything else in the file is kept as it was read (`config::Config`): tables a later
+release reads, keys in a favorite that the reader doesn't know (after the favorite's
+fields), values of a favorite's fields that aren't what the favorite would be written
+as, such as a misspelled direction (in their place), and entries of `[favorites]` it
+doesn't read as favorites, such as one shaped for a later release or one whose name
+another entry has in another case. A `favorites` that isn't a table is kept too, and
+saving a favorite then fails. So favorites
+change only through `Config::add_favorite` and `remove_favorite`, which also drop the
+entries of that name in other cases, so none comes back in its place. The rest is
+written in the same layout: values outside any table first, then a header per table,
+keys in sorted order, arrays and inline tables on one line. Every key and string goes
+through the same escaping, so nothing in the file can turn into another key or table
+when it's written back. Before replacing the file, `config::save_config` reads the new
+text back and requires the same config, floats compared bit for bit: the parser limits
+nesting, and this layout can nest deeper than a file written by hand. It also refuses a
+file more than 16 times as long as the old one plus 64 KiB, since each header repeats
+its table's whole path. Either way the file is left as it was, with an error. Comments
+aren't kept: the `toml` crate doesn't keep them, and `toml_edit`, which does, would be
+another dependency for little gain.
 `tests/fixtures/config/` holds files `subway` must keep reading, and writing, exactly
 as they are, but for `emoji.toml`: its JSON surrogate-pair escapes aren't valid TOML,
 so it must be reported as malformed.

@@ -303,11 +303,21 @@ direction = "N"                  # N/up/uptown or S/down/downtown; leave it out 
 `lines` takes what `-l` takes, `FX` for the F express included. A line in it that
 doesn't exist, such as a typo, is left out, with a warning whenever the favorite is
 used and in `subway fav list`; the favorite still works, and one left with no line
-shows all of them.
+shows all of them. A `direction` other than N/up/uptown or S/down/downtown is
+ignored without a warning, so the favorite shows both directions. Either way,
+`subway fav add` and `subway fav rm` keep what you wrote when they rewrite the file.
 
-`subway fav add` and `subway fav rm` rewrite the file, which drops any comments you've
-added. If the file isn't valid TOML, or can't be read, `subway` says where the problem
-is. Showing a station's trains or alerts then carries on without favorites, while
+`subway fav add` and `subway fav rm` rewrite the file. They keep everything else in
+it as it was, even keys and values in favorites that `subway` doesn't read or can't
+use, but not comments, and they write it in their own layout: everything but the
+favorites first, such as tables a later release reads, wherever it was in the file,
+with its keys in alphabetical order; then each favorite, with its `station`, `name`,
+`lines` and `direction` first, then any other keys. In the rare case where the file
+wouldn't read the same written that way, would grow many times bigger, or has a
+`favorites` that isn't a table of favorites, they leave it as it was and say why.
+
+If the file isn't valid TOML, or can't be read, `subway` says where the problem is.
+Showing a station's trains or alerts then carries on without favorites, while
 `subway fav` stops, so it never overwrites a file it couldn't read.
 
 ## Watch mode

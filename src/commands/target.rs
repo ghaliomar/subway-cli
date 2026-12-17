@@ -62,7 +62,7 @@ impl Target {
 pub fn find_target(query: &str, filters: &Filters, stderr: &mut Sink) -> Result<Target, CliError> {
     let favorites = config::config_path()
         .and_then(|path| config::load_config(&path))
-        .map(|config| config.favorites);
+        .map(config::Config::into_favorites);
     target_among(query, filters, favorites, stderr)
 }
 
