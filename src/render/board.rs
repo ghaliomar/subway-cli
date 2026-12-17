@@ -97,6 +97,7 @@ const MAX_ALERTS: usize = 4;
 ///     headsign,
 ///     platform: "L08".to_owned(),
 ///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
+///     trip_id: None,
 /// };
 /// let arrivals = [
 ///     train(Direction::North, "8 Av", 0),
@@ -175,14 +176,25 @@ pub struct Board<'a> {
     pub hint: &'a str,
 }
 
-/// One direction's part of the board, before layout.
-struct Section<'a> {
+/// The heading of a direction whose platforms have no label for it, but with trains
+/// (BRD-3).
+fn unlabeled(direction: Direction) -> &'static str {
+    match direction {
+        Direction::North => "Northbound",
+        Direction::South => "Southbound",
+    }
+}
+
+/// One direction's part of the board, before layout: what [`Board::sections`] gives,
+/// for other ways of showing the board, such as JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section<'a> {
     /// The direction.
-    direction: Direction,
+    pub direction: Direction,
     /// The platform labels for the heading, never empty.
-    labels: Vec<&'a str>,
+    pub labels: Vec<&'a str>,
     /// The trains going that way, soonest first.
-    arrivals: Vec<&'a Arrival>,
+    pub arrivals: Vec<&'a Arrival>,
 }
 
 /// The widths shared by every row on the board (BRD-4), so times line up across both
@@ -297,8 +309,11 @@ impl Board<'_> {
         wanted
     }
 
-    /// The sections to show, north before south (BRD-2, BRD-3).
-    fn sections(&self) -> Vec<Section<'_>> {
+    /// The directions the board shows, north before south, each with its heading's
+    /// labels and its trains (BRD-2, BRD-3). A direction with no labels and no trains,
+    /// the onward side of a terminal, is left out.
+    #[must_use]
+    pub fn sections(&self) -> Vec<Section<'_>> {
         // A line counts as its route here: the F express stops at the F's platforms.
         let lines = self.wanted();
         let wanted: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
@@ -340,10 +355,7 @@ impl Board<'_> {
                         // The onward side of a terminal.
                         return None;
                     }
-                    labels.push(match direction {
-                        Direction::North => "Northbound",
-                        Direction::South => "Southbound",
-                    });
+                    labels.push(unlabeled(direction));
                 }
                 Some(Section {
                     direction,
@@ -352,6 +364,34 @@ impl Board<'_> {
                 })
             })
             .collect()
+    }
+
+    /// When the board has no [section](Board::sections) but still names the next train
+    /// after the window, as "No trains in the next 30 min · next in 52 min" under the
+    /// header (BRD-5): a section for that train's direction, headed with its platform's
+    /// label for that direction, or "Northbound" or "Southbound" if the platform has
+    /// none, with no trains in the window. That happens when the train is on a line
+    /// whose platform counts only once a train is due in the window, a reroute.
+    /// `None` if the board has sections, or names no next train.
+    #[must_use]
+    pub fn next_section(&self) -> Option<Section<'_>> {
+        if !self.sections().is_empty() {
+            return None;
+        }
+        let next = self.next_after_window(None)?;
+        let label = self
+            .station
+            .platforms
+            .iter()
+            .find(|platform| platform.stop_id == next.platform)
+            .map(|platform| platform.label(next.direction))
+            .filter(|label| !label.is_empty())
+            .unwrap_or(unlabeled(next.direction));
+        Some(Section {
+            direction: next.direction,
+            labels: vec![label],
+            arrivals: Vec::new(),
+        })
     }
 
     /// The station's name in bold, the `-l` routes' badges, and `updated HH:MM:SS`
@@ -422,16 +462,7 @@ impl Board<'_> {
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
         let none = format!("No trains in the next {} min", self.window_minutes);
-        let next = self
-            .later
-            .iter()
-            .filter(|a| {
-                direction
-                    .or(self.direction)
-                    .is_none_or(|d| a.direction == d)
-            })
-            .min_by_key(|a| a.time);
-        let message = match next {
+        let message = match self.next_after_window(direction) {
             None => none,
             Some(next) => {
                 let until = next.time.duration_since(self.now);
@@ -445,6 +476,21 @@ impl Board<'_> {
             }
         };
         Text::styled(message, Style::new().dimmed())
+    }
+
+    /// The first train after the window going `direction`, or for `None`, the board's
+    /// direction, or either: the one that "No trains in the next 30 min · next in 52
+    /// min" names (BRD-5). `None` if the feeds have none ([`Board::later`]).
+    #[must_use]
+    pub fn next_after_window(&self, direction: Option<Direction>) -> Option<&Arrival> {
+        self.later
+            .iter()
+            .filter(|a| {
+                direction
+                    .or(self.direction)
+                    .is_none_or(|d| a.direction == d)
+            })
+            .min_by_key(|a| a.time)
     }
 
     /// One row: the badge, the destination and the minutes until each train, cut to
@@ -595,6 +641,7 @@ mod tests {
             headsign,
             platform: platform.to_owned(),
             time: now() + SignedDuration::from_secs(minutes * 60 + 10),
+            trip_id: None,
         }
     }
 
@@ -1037,6 +1084,53 @@ mod tests {
             plain(&end, 80)[1..],
             ["↑ Manhattan", "  No trains in the next 30 min"]
         );
+    }
+
+    /// BRD-5: with no section, but a next train named under the header, the next
+    /// section is that train's direction, headed as its platform is, or "Northbound"
+    /// or "Southbound" if the platform isn't the station's or has no label that way,
+    /// with no trains. There's none when the board has
+    /// sections, or names no next train.
+    #[test]
+    fn next_section() {
+        let lines = ["7".to_owned()];
+        let later = [l_train(Direction::North, "8 Av", 40)];
+        let mut board = board("L08", &[]);
+        board.lines = &lines;
+        assert_eq!(board.next_section(), None);
+        board.later = &later;
+        assert_eq!(board.sections(), []);
+        let section = board.next_section().unwrap();
+        assert_eq!(section.direction, Direction::North);
+        assert_eq!(section.labels, ["Manhattan"]);
+        assert_eq!(section.arrivals, Vec::<&Arrival>::new());
+
+        // A platform of another station, as a hostile feed could give: no label.
+        let elsewhere = [train("L", Direction::South, "8 Av", 40, "L03")];
+        board.later = &elsewhere;
+        assert_eq!(board.next_section().unwrap().labels, ["Southbound"]);
+
+        // The station's own platform, without a label that way: Canarsie's onward side.
+        let onward = [train("L", Direction::South, "Canarsie", 40, "L29")];
+        let canarsie = complex_for_stop("L29").unwrap();
+        assert_eq!(canarsie.platforms[0].label(Direction::South), "");
+        let terminal = Board {
+            station: canarsie,
+            later: &onward,
+            ..board
+        };
+        assert_eq!(terminal.next_section().unwrap().labels, ["Southbound"]);
+
+        // Only a train going the board's direction counts.
+        board.direction = Some(Direction::North);
+        assert_eq!(board.next_section(), None);
+
+        let arrivals = [l_train(Direction::North, "8 Av", 3)];
+        let board = Board {
+            later: &later,
+            ..self::board("L08", &arrivals)
+        };
+        assert_eq!(board.next_section(), None);
     }
 
     /// BRD-3: a direction with trains but no platform label is headed "Northbound" or

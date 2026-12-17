@@ -1,0 +1,695 @@
+//! JSON output, for `--json`: what scripts, status bars and launchers read instead of
+//! the text, whose layout changes with the terminal's width.
+//!
+//! The JSON is part of `subway`'s public interface, like the command line, and is
+//! documented field by field in the README; the Rust library isn't. So the JSON has
+//! its own types here, built from the core's, rather than `Serialize` on the core's
+//! types: the library can change without changing the format.
+//!
+//! # The format
+//!
+//! Each command prints one object on one line ([`write_line`]), and in watch mode one
+//! per refresh (JSON Lines). Every object starts with [`SCHEMA`], the format's
+//! version. Adding a field keeps it; removing or renaming one, or changing what one
+//! means, raises it.
+//!
+//! Field names are `snake_case`. A field that has no value is `null` rather than left
+//! out, so every object of a kind has the same fields.
+//!
+//! # Feed text
+//!
+//! Some strings come from the MTA's feeds, which are untrusted, and the core checks
+//! them as it reads them, for the JSON as for the board: alert text has its control
+//! characters and bidi controls removed and is cut to length
+//! ([`parse`](crate::alerts::parse)), and a route or trip ID that isn't a few printable
+//! ASCII characters isn't used
+//! ([`feed_route`](crate::arrivals::feed_route),
+//! [`feed_trip_id`](crate::arrivals::feed_trip_id)).
+//!
+//! As a second line of defense, [`write_line`] escapes every control character and
+//! bidi control left in a string: `serde_json` escapes the ASCII control characters,
+//! and this also escapes DEL, the C1 controls and the bidi controls, which a terminal
+//! could act on too, as `\u` escapes. So JSON printed on a terminal can't retitle it,
+//! clear it or reorder its text.
+
+use std::io::{self, Write};
+
+use serde::Serialize;
+use serde_json::ser::Formatter;
+
+use crate::alerts::{self, is_bidi_control};
+use crate::arrivals;
+use crate::feeds::{FeedSource, FetchError};
+use crate::headsigns;
+use crate::render;
+use crate::stations::{Complex, Match};
+use crate::time::{Timestamp, rfc3339};
+
+/// The version of the JSON format, the `schema` field of every object.
+pub const SCHEMA: u32 = 1;
+
+/// Writes `value` as compact JSON on one line, ending with a newline, in a single write,
+/// so a line is never left half written; then flushes `writer`, so a reader gets each
+/// line as soon as it's written. Control characters and bidi controls in strings are
+/// escaped (see the [module docs](self)).
+///
+/// ```
+/// let mut out = Vec::new();
+/// subway::json::write_line(&mut out, &["8 Av", "a\u{1b}[2J\u{9b}\u{202e}"]).unwrap();
+/// assert_eq!(out, br#"["8 Av","a\u001b[2J\u009b\u202e"]
+/// "#);
+/// ```
+///
+/// # Errors
+///
+/// Any error writing to `writer`.
+pub fn write_line(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+    writer.write_all(&line(value)?)?;
+    writer.flush()
+}
+
+/// `value` as [`write_line`] writes it: compact JSON with control characters escaped,
+/// and a newline.
+///
+/// # Errors
+///
+/// `value`'s error if it can't be serialized, which none of this module's types
+/// have.
+pub fn line(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut line,
+        TerminalSafe,
+    ))?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// `serde_json`'s compact format, but with every control character and bidi control
+/// in strings escaped, not just the ASCII control characters JSON requires.
+struct TerminalSafe;
+
+impl Formatter for TerminalSafe {
+    /// Writes a piece of a string that `serde_json` doesn't escape itself, escaping
+    /// DEL, the C1 controls and the bidi controls. They're all in the Basic
+    /// Multilingual Plane, so a `\u` escape of four digits fits each.
+    fn write_string_fragment<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> io::Result<()> {
+        let mut start = 0;
+        for (index, c) in fragment.char_indices() {
+            if c.is_control() || is_bidi_control(c) {
+                writer.write_all(&fragment.as_bytes()[start..index])?;
+                write!(writer, "\\u{:04x}", u32::from(c))?;
+                start = index + c.len_utf8();
+            }
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
+    }
+}
+
+/// A station: what `subway search` lists, and what a board is for.
+#[derive(Debug, Serialize)]
+pub struct Station<'a> {
+    /// The station's name, such as "14 St-Union Sq".
+    name: &'a str,
+    /// Its platforms' stop IDs. The first is the one the text output shows for the
+    /// station; any of them names it in a command.
+    stop_ids: Vec<&'a str>,
+    /// The routes that stop there, as riders name them.
+    lines: &'a [String],
+    /// Its borough, such as "Manhattan".
+    borough: &'a str,
+}
+
+impl<'a> Station<'a> {
+    /// The JSON for `station`.
+    #[must_use]
+    pub fn new(station: &'a Complex) -> Self {
+        Station {
+            name: &station.name,
+            stop_ids: station.stop_ids().collect(),
+            lines: &station.routes,
+            borough: &station.borough,
+        }
+    }
+}
+
+/// What `subway search --json` prints: the stations that match, best first, as the
+/// table lists them (CLI-15).
+#[derive(Debug, Serialize)]
+pub struct Search<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// The stations.
+    stations: Vec<Station<'a>>,
+}
+
+impl Search<'static> {
+    /// The JSON for the search results `found`.
+    #[must_use]
+    pub fn new(found: &[Match]) -> Self {
+        Search {
+            schema: SCHEMA,
+            stations: found
+                .iter()
+                .map(|found| Station::new(found.complex))
+                .collect(),
+        }
+    }
+}
+
+/// What `subway show --json` prints: a board of upcoming trains at a station
+/// (CLI-11), with what the text board says.
+#[derive(Debug, Serialize)]
+pub struct Board<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// The station.
+    station: Station<'a>,
+    /// When the board is for: what the minutes count from ([`rfc3339`]).
+    updated: String,
+    /// The directions the board shows, north before south ([`render::Board::sections`]).
+    /// When it shows none but names the next train after the window, that train's
+    /// direction ([`render::Board::next_section`]). Otherwise none: when no platform of
+    /// the station serves the lines asked for and none of their trains is due, or when
+    /// the one direction asked for is a terminal's onward side.
+    directions: Vec<Section<'a>>,
+    /// The service alerts for the station and lines on the board, at the station first,
+    /// then line-wide, then elsewhere on the lines; `None` with `--no-alerts`, or if
+    /// they couldn't be loaded, which [`Warnings::failed_feeds`] then says.
+    alerts: Option<Vec<Alert<'a>>>,
+    /// What's wrong, or may be.
+    warnings: Warnings<'a>,
+}
+
+impl<'a> Board<'a> {
+    /// The JSON for `board`, the sources that `failed` to load and the `notes` written
+    /// to stderr.
+    #[must_use]
+    pub fn new(
+        board: &'a render::Board<'a>,
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let now = board.now;
+        let mut sections = board.sections();
+        sections.extend(board.next_section());
+        let directions = sections
+            .into_iter()
+            .map(|section| Section {
+                direction: section.direction.letter(),
+                label: section.labels.join(" · "),
+                service_change: board
+                    .alerts
+                    .is_some_and(|alerts| alerts.flagged_directions.contains(&section.direction)),
+                next: if section.arrivals.is_empty() {
+                    board
+                        .next_after_window(Some(section.direction))
+                        .map(|arrival| Arrival::new(arrival, now))
+                } else {
+                    None
+                },
+                arrivals: section
+                    .arrivals
+                    .iter()
+                    .map(|arrival| Arrival::new(arrival, now))
+                    .collect(),
+            })
+            .collect();
+        let alerts = board.alerts.map(|relevant| {
+            [
+                ("here", &relevant.here),
+                ("line", &relevant.line),
+                ("elsewhere", &relevant.elsewhere),
+            ]
+            .into_iter()
+            .flat_map(|(group, alerts)| {
+                alerts
+                    .iter()
+                    .map(move |alert| Alert::new(alert, group, now))
+            })
+            .collect()
+        });
+        Board {
+            schema: SCHEMA,
+            station: Station::new(board.station),
+            updated: rfc3339(now),
+            directions,
+            alerts,
+            warnings: Warnings {
+                stale_minutes: board.stale_minutes,
+                failed_feeds: failed,
+                notes,
+            },
+        }
+    }
+}
+
+/// One direction's section of a board (BRD-3).
+#[derive(Debug, Serialize)]
+struct Section<'a> {
+    /// The railroad direction: `N` or `S`.
+    direction: &'static str,
+    /// What the platform signs say for it, each platform's label once, joined by ` · `.
+    label: String,
+    /// Whether an alert at the station changes service that way now, which the board
+    /// marks with ⚠ after the heading ([`flagged_directions`]).
+    ///
+    /// [`flagged_directions`]: alerts::Relevant::flagged_directions
+    service_change: bool,
+    /// The trains due within the window, soonest first.
+    arrivals: Vec<Arrival<'a>>,
+    /// When there are none, the first train after the window, if the feeds have one in
+    /// the next few hours: the one the board names in "next in 52 min" (BRD-5).
+    next: Option<Arrival<'a>>,
+}
+
+/// A train due at the station.
+#[derive(Debug, Serialize)]
+struct Arrival<'a> {
+    /// The line, as riders name it, or `None` if the feed's route isn't one (the board's
+    /// `?`, [`UNKNOWN_ROUTE`](arrivals::UNKNOWN_ROUTE)).
+    line: Option<&'a str>,
+    /// Whether it runs as its line's express.
+    express: bool,
+    /// Where it's going, or `None` if nothing says (the board's `?`,
+    /// [`headsigns::UNKNOWN`]).
+    headsign: Option<&'a str>,
+    /// The stop ID of the platform and direction it arrives at, such as `635N`.
+    stop_id: String,
+    /// The feed's ID for its trip, if it has one.
+    trip_id: Option<&'a str>,
+    /// When it's predicted to arrive ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as on the board's
+    /// rows (ARR-6).
+    minutes: i64,
+}
+
+impl<'a> Arrival<'a> {
+    /// The JSON for `arrival`, `now`.
+    fn new(arrival: &'a arrivals::Arrival, now: Timestamp) -> Self {
+        Arrival {
+            line: Some(arrival.route.as_str()).filter(|&line| line != arrivals::UNKNOWN_ROUTE),
+            express: arrival.express,
+            headsign: Some(arrival.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+            stop_id: format!("{}{}", arrival.platform, arrival.direction.letter()),
+            trip_id: arrival.trip_id.as_deref(),
+            time: rfc3339(arrival.time),
+            minutes: arrival.minutes(now),
+        }
+    }
+}
+
+/// A service alert, as the board lists it (BRD-8).
+#[derive(Debug, Serialize)]
+struct Alert<'a> {
+    /// The MTA's kind of alert, such as "Delays" or "Planned - Stops Skipped".
+    kind: &'a str,
+    /// Whether it's about something going wrong (ALR-3), such as delays, rather than
+    /// planned work or a notice.
+    urgent: bool,
+    /// How it relates to the board (ALR-5): `here` at the station, `line` along a whole
+    /// line, or `elsewhere` on the lines.
+    group: &'static str,
+    /// The lines it names.
+    routes: Vec<&'a str>,
+    /// Its one-line summary.
+    header: &'a str,
+    /// When it starts, if it isn't under way yet but starts soon
+    /// ([`upcoming_start`](alerts::Alert::upcoming_start)), as the board's "from 12:01
+    /// PM" ([`rfc3339`]); `None` if it's under way.
+    starts: Option<String>,
+}
+
+impl<'a> Alert<'a> {
+    /// The JSON for `alert`, in `group`, at `now`.
+    fn new(alert: &'a alerts::Alert, group: &'static str, now: Timestamp) -> Self {
+        let starts = if alert.active(now) {
+            None
+        } else {
+            alert.upcoming_start(now).map(rfc3339)
+        };
+        Alert {
+            kind: &alert.kind,
+            urgent: alert.urgent(),
+            group,
+            routes: alert.routes(),
+            header: &alert.header,
+            starts,
+        }
+    }
+}
+
+/// What the text output warns about, under the board or on stderr.
+#[derive(Debug, Serialize)]
+struct Warnings<'a> {
+    /// How many whole minutes old the data is, when it's old enough for the board to
+    /// warn about it (ARR-7).
+    stale_minutes: Option<i64>,
+    /// The feeds that couldn't be loaded.
+    failed_feeds: &'a [FailedFeed],
+    /// The notes written to stderr, without their "Note:".
+    notes: &'a [String],
+}
+
+/// A feed that couldn't be loaded (ARR-2, ALR-8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailedFeed {
+    /// The feed: a trip feed's name, as in its URL, such as `gtfs-ace`, or `alerts` for
+    /// the service alerts.
+    feed: &'static str,
+    /// The lines a trip feed carries, such as `["A", "C", "E"]`; none for the alerts.
+    lines: Vec<&'static str>,
+    /// Why, in a few words, as the board says it: `timed out`, `HTTP 503`, `bad data`.
+    reason: String,
+}
+
+impl FailedFeed {
+    /// The trip feed `source`, which failed with `error`.
+    #[must_use]
+    pub fn trip_feed(source: &'static FeedSource, error: &FetchError) -> Self {
+        FailedFeed {
+            feed: source.name,
+            lines: source.lines.split(' ').collect(),
+            reason: error.to_string(),
+        }
+    }
+
+    /// The service alerts, which failed with `error`.
+    #[must_use]
+    pub fn alerts(error: &FetchError) -> Self {
+        FailedFeed {
+            feed: "alerts",
+            lines: Vec::new(),
+            reason: error.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stations::{complex_for_stop, search};
+
+    /// The line [`write_line`] writes for `value`, without its newline.
+    fn line(value: &impl Serialize) -> String {
+        let mut out = Vec::new();
+        write_line(&mut out, value).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.strip_suffix('\n').unwrap().to_owned()
+    }
+
+    /// Every control character and bidi control in a string is escaped, keys
+    /// included, and the JSON still reads back as the same text. Other characters,
+    /// such as `·` and `↑`, are left as they are.
+    #[test]
+    fn controls_are_escaped() {
+        let hostile = "a\u{0}\u{7}\u{8}\t\n\r\u{1b}]0;x\u{7f}\u{80}\u{85}\u{9b}\u{9f}\
+                       \u{202a}\u{202e}\u{2066}\u{2069}·↑ b";
+        let value = serde_json::json!({ hostile: [hostile] });
+        let json = line(&value);
+        assert_eq!(
+            json,
+            r#"{"a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b":["a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b"]}"#
+        );
+        assert!(!json.chars().any(|c| c.is_control() || is_bidi_control(c)));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            value
+        );
+    }
+
+    /// A station has its name, every platform's stop ID, first the one the text output
+    /// shows, its routes and its borough.
+    #[test]
+    fn station() {
+        let union_sq = complex_for_stop("L03").unwrap();
+        assert_eq!(
+            line(&Station::new(union_sq)),
+            r#"{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"}"#
+        );
+    }
+
+    /// "Now" in the board tests: 2026-11-14 11:23:55 New York time.
+    fn now() -> Timestamp {
+        Timestamp::from_second(1_794_673_435).unwrap()
+    }
+
+    /// An L train at Bedford Av going `direction` to `headsign`, `seconds` from
+    /// [`now`], on the trip `trip_id`.
+    fn l_train(
+        direction: crate::direction::Direction,
+        headsign: &'static str,
+        seconds: i64,
+        trip_id: Option<&str>,
+    ) -> arrivals::Arrival {
+        arrivals::Arrival {
+            route: "L".to_owned(),
+            express: false,
+            direction,
+            headsign,
+            platform: "L08".to_owned(),
+            time: now() + jiff::SignedDuration::from_secs(seconds),
+            trip_id: trip_id.map(str::to_owned),
+        }
+    }
+
+    /// A Bedford Av board at [`now`] with `arrivals`, `later` trains and `alerts`, and
+    /// data 5 minutes old.
+    fn bedford<'a>(
+        arrivals: &'a [arrivals::Arrival],
+        later: &'a [arrivals::Arrival],
+        alerts: Option<&'a alerts::Relevant<'a>>,
+    ) -> render::Board<'a> {
+        render::Board {
+            station: complex_for_stop("L08").unwrap(),
+            arrivals,
+            now: now(),
+            lines: &[],
+            direction: None,
+            window_minutes: 30,
+            later,
+            stale_minutes: Some(5),
+            retrying_every: None,
+            failures: &[],
+            alerts,
+            hint: "subway alerts bedford av",
+        }
+    }
+
+    /// CLI-11, BRD-3, BRD-5, ARR-6, ALR-4: a board has each direction it shows, with
+    /// its label, whether the board flags it with ⚠, and its trains, whose minutes are
+    /// rounded down; a direction with none has the next train after the window instead.
+    /// Alerts go in their groups, with when they start if they haven't yet, and the
+    /// warnings say how old the data is, what failed and what notes were written.
+    #[test]
+    fn board() {
+        use crate::direction::Direction::{North, South};
+
+        let arrivals = [
+            l_train(North, "8 Av", 59, Some("065600_L..N")),
+            l_train(North, "8 Av", 200, None),
+        ];
+        let later = [
+            l_train(North, "8 Av", 2000, Some("ignored")),
+            l_train(South, "Canarsie-Rockaway Pkwy", 3125, Some("066150_L..S")),
+        ];
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: "Not shown.".to_owned(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: vec![alerts::Scope {
+                route: Some("L".to_owned()),
+                stop_id: None,
+                direction: None,
+            }],
+        };
+        let soon = alerts::Alert {
+            id: "2".to_owned(),
+            kind: "Planned - Reroute".to_owned(),
+            header: "[L] reroute".to_owned(),
+            periods: vec![alerts::Period {
+                start: Timestamp::from_second(1_794_675_660).unwrap(),
+                end: None,
+            }],
+            lead: jiff::SignedDuration::from_hours(1),
+            ..alert.clone()
+        };
+        let relevant = alerts::Relevant {
+            line: vec![&alert],
+            elsewhere: vec![&soon],
+            flagged_directions: [South].into(),
+            ..alerts::Relevant::default()
+        };
+        let board = bedford(&arrivals, &later, Some(&relevant));
+        let failed = [FailedFeed::trip_feed(
+            &crate::feeds::FEEDS[1],
+            &FetchError::Http(503),
+        )];
+        let notes = ["Skipping favorites.".to_owned()];
+        assert_eq!(
+            line(&Board::new(&board, &failed, &notes)),
+            concat!(
+                r#"{"schema":1,"#,
+                r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""updated":"2026-11-14T11:23:55-05:00","#,
+                r#""directions":["#,
+                r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3}"#,
+                r#"],"next":null},"#,
+                r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52}"#,
+                r#"}],"#,
+                r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null},"#,
+                r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00"}],"#,
+                r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
+                r#""notes":["Skipping favorites."]}}"#,
+            )
+        );
+    }
+
+    /// A train whose route isn't a line, or whose destination nothing says, has `null`
+    /// for its line or headsign rather than the board's `?`.
+    #[test]
+    fn unknown_line_and_headsign() {
+        use crate::direction::Direction::North;
+
+        let mut train = l_train(North, headsigns::UNKNOWN, 120, None);
+        train.route = arrivals::UNKNOWN_ROUTE.to_owned();
+        let json = line(&Arrival::new(&train, now()));
+        assert_eq!(
+            json,
+            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2}"#
+        );
+    }
+
+    /// ALR-4: an alert under way has no `starts`, even when another of its periods
+    /// starts within its lead time; one that isn't under way yet starts at the first
+    /// such period.
+    #[test]
+    fn alert_starts() {
+        let period = |from: i64, minutes: i64| alerts::Period {
+            start: now() + jiff::SignedDuration::from_mins(from),
+            end: Some(now() + jiff::SignedDuration::from_mins(from + minutes)),
+        };
+        let mut alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Planned - Reroute".to_owned(),
+            header: "[L] reroute".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: vec![period(-30, 60), period(60, 60)],
+            lead: jiff::SignedDuration::from_hours(2),
+            scopes: Vec::new(),
+        };
+        assert!(alert.active(now()) && alert.upcoming_start(now()).is_some());
+        let json = line(&Alert::new(&alert, "line", now()));
+        assert!(json.ends_with(r#","starts":null}"#), "{json}");
+
+        alert.periods.remove(0);
+        let json = line(&Alert::new(&alert, "line", now()));
+        assert!(
+            json.ends_with(r#","starts":"2026-11-14T12:23:55-05:00"}"#),
+            "{json}"
+        );
+    }
+
+    /// BRD-8, ALR-5: without alerts, `alerts` is `null`, not empty; alerts are listed
+    /// here first, then line-wide, then elsewhere, whatever their urgency.
+    #[test]
+    fn board_alerts() {
+        let board = bedford(&[], &[], None);
+        let json = line(&Board::new(&board, &[], &[]));
+        assert!(json.contains(r#","alerts":null,"#), "{json}");
+        assert!(
+            json.contains(r#""warnings":{"stale_minutes":5,"failed_feeds":[],"notes":[]}"#),
+            "{json}"
+        );
+
+        let alert = |kind: &str, header: &str| alerts::Alert {
+            id: header.to_owned(),
+            kind: kind.to_owned(),
+            header: header.to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let (here, line_wide, elsewhere) = (
+            alert("Station Notice", "here"),
+            alert("Delays", "line"),
+            alert("Planned - Suspended", "elsewhere"),
+        );
+        let relevant = alerts::Relevant {
+            here: vec![&here],
+            line: vec![&line_wide],
+            elsewhere: vec![&elsewhere],
+            ..alerts::Relevant::default()
+        };
+        let board = bedford(&[], &[], Some(&relevant));
+        let value: serde_json::Value =
+            serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+        let groups: Vec<(&str, &str, bool)> = value["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| {
+                (
+                    alert["header"].as_str().unwrap(),
+                    alert["group"].as_str().unwrap(),
+                    alert["urgent"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("here", "here", false),
+                ("line", "line", true),
+                ("elsewhere", "elsewhere", false)
+            ]
+        );
+    }
+
+    /// ARR-2, ALR-8: a trip feed that failed is named as in its URL, with its lines; the
+    /// alerts as `alerts`, without lines.
+    #[test]
+    fn failed_feeds() {
+        let l = FailedFeed::trip_feed(&crate::feeds::FEEDS[6], &FetchError::TimedOut);
+        assert_eq!(
+            line(&l),
+            r#"{"feed":"gtfs-l","lines":["L"],"reason":"timed out"}"#
+        );
+        let numbers = FailedFeed::trip_feed(&crate::feeds::FEEDS[0], &FetchError::BadData);
+        assert_eq!(
+            line(&numbers),
+            r#"{"feed":"gtfs","lines":["1","2","3","4","5","6","7","S"],"reason":"bad data"}"#
+        );
+        let alerts = FailedFeed::alerts(&FetchError::NoConnection);
+        assert_eq!(
+            line(&alerts),
+            r#"{"feed":"alerts","lines":[],"reason":"no connection"}"#
+        );
+    }
+
+    /// CLI-15: search results are in the order found, under the schema version.
+    #[test]
+    fn search_results() {
+        let json = line(&Search::new(&search("bedford av")));
+        assert!(
+            json.starts_with(r#"{"schema":1,"stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#),
+            "{json}"
+        );
+        assert_eq!(line(&Search::new(&[])), r#"{"schema":1,"stations":[]}"#);
+    }
+}

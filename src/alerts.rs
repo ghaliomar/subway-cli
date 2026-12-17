@@ -1926,6 +1926,7 @@ mod tests {
             headsign: "?",
             platform: "635".to_owned(),
             time: now(),
+            trip_id: None,
         }
     }
 

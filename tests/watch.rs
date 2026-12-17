@@ -296,6 +296,25 @@ fn watch_on_a_terminal() {
     assert!(last.contains("we fix a signal"), "{last:?}");
 }
 
+/// BRD-11: with `--json`, watch mode prints one JSON object per refresh, each on a
+/// line of its own, even on a terminal: no colors, no control codes, nothing redrawn
+/// in place or fitted to the width, until Ctrl-C, which exits 0.
+#[test]
+fn json_on_a_terminal() {
+    let mut watching = Watching::start(&["bedford av", "--json", "--watch", "--interval", "10"]);
+    watching.wait_until(|output| output.matches("\r\n").count() >= 2);
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert!(!output.contains('\x1b'), "{output:?}");
+    let lines: Vec<&str> = output.split_terminator("\r\n").collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    assert_eq!(lines[0], lines[1]);
+    assert!(display_width(lines[0]) > usize::from(COLUMNS), "{output:?}");
+    let json: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(json["station"]["name"], "Bedford Av");
+}
+
 /// BRD-11: being asked to stop, or the terminal closing, ends watching as Ctrl-C
 /// does: the board drawn in full, the cursor shown, exit code 0.
 #[test]

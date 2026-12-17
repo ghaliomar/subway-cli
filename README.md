@@ -82,8 +82,10 @@ subway union sq -l L             # only some lines (-l 4,5,6 or -l 4 -l 5)
 subway jay st -l FX              # only the F express (6X and 7X work the same way)
 subway union sq -d up            # one direction: N/up or S/down (also uptown/downtown)
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
+subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway search bedford            # find stations and their stop IDs
+subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
 subway alerts                    # disruptions across the system right now
 ```
@@ -266,6 +268,123 @@ output isn't a terminal, each new board is printed after the last one instead of
 replacing it. So it is in the old Windows console window, which can't redraw in
 place; Windows Terminal can. On Windows, the board leaves the console's last column
 empty while watching, since a line that fills a whole row would take two.
+
+With `--json`, watch mode prints a line of JSON for each refresh instead; see
+[JSON output](#json-output).
+
+## JSON output
+
+`--json` makes `subway show` (`subway <station>`) and `subway search` print JSON
+instead of a board or a table, for scripts, status bars and launchers, which can't
+rely on text whose layout changes with the terminal's width:
+
+- The output is one JSON object on one line, without colors, the same whatever the
+  terminal's width.
+- With `--watch`, there's one object per refresh, each on a line of its own
+  ([JSON Lines](https://jsonlines.org/)), never redrawn in place, even on a terminal.
+  Ctrl-C still ends it with exit code 0, after the line being written.
+- Notes that `subway` writes to stderr, such as a favorite naming a line that doesn't
+  exist, are also in the JSON, so scripts don't need to read stderr.
+- Errors are unchanged: text on stderr, with the same [exit codes](#exit-codes), and
+  nothing on stdout. A name that matches several stations is still exit 2, so scripts
+  should use stop IDs, which `subway search` gives.
+- Text from the MTA's feeds is checked as it is for the board: control characters and
+  bidi controls are removed from alert text, which is cut to a sensible length, and
+  a route or trip ID that isn't a few printable ASCII characters isn't used. Any
+  control or bidi character left in a string is escaped too (`\u001b`), so the JSON
+  is safe to print on a terminal.
+
+The JSON is part of `subway`'s public interface, as the command line is. Every object
+has `schema`, the format's version, now `1`. New fields can be added without changing
+it, so ignore fields you don't know. Removing or renaming a field, or changing what one
+means, raises it, with a note in the [changelog](CHANGELOG.md). A field with no value
+is `null`, never left out.
+
+### Stations
+
+A station is an object with these fields:
+
+| Field | Meaning |
+|---|---|
+| `name` | Its name, such as `"14 St-Union Sq"` |
+| `stop_ids` | Its platforms' stop IDs, such as `["R20", "L03", "635"]`. The first is the one the text output shows; any of them names the station in a command. |
+| `lines` | The lines that normally stop there, as riders name them: `["N", "Q", "R", "W", "L", "4", "5", "6"]` |
+| `borough` | Its borough: `"Manhattan"`, `"Brooklyn"`, `"Queens"`, `"Bronx"` or `"Staten Island"` |
+
+### `subway show --json`
+
+```
+$ subway bedford av -d up --window 4 --json
+{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+```
+
+Times are [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), to the second, in New
+York time with New York's offset at that time, such as `2026-11-14T11:24:24-05:00`.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `station` | The [station](#stations) |
+| `updated` | The time the board is for, which the minutes count from |
+| `directions` | The directions the board shows, north before south: both, or the one `-d` or the favorite asks for. At a terminal, the onward side, where no train goes, is left out. When the board shows no direction but names the next train (`No trains in the next 1 min · next in 3 min`), as for a line that only stops at the station when rerouted, it's that train's direction, with `arrivals` empty and the train in `next`. Empty when the board names no train at all: when none of the lines asked for (with `-l` or by the favorite) stop at the station and none of their trains is due there, or with `-d` towards a terminal's onward side. |
+| `directions[].direction` | `"N"` or `"S"`: the MTA's railroad direction, as with `-d` (↑ and ↓ on the board) |
+| `directions[].label` | What the platform signs say for that direction, as the board's heading: `"Uptown & Queens · 8 Av · Uptown & The Bronx"`. Where the signs say nothing but trains still go that way, `"Northbound"` or `"Southbound"`. |
+| `directions[].service_change` | `true` when an alert at the station changes service that way now, such as trains skipping it, which the board marks with ⚠ after the heading; otherwise `false`. A direction listed only for its `next` train has no heading on the board, so no ⚠, but still says so here. |
+| `directions[].arrivals` | The trains due within the window (`--window`), soonest first, as the board lists them; may be empty |
+| `directions[].next` | When `arrivals` is empty, the first train after the window, if the MTA's data has one in the next three hours: the one the board names in `next in 52 min`. Otherwise `null`. |
+| `alerts` | The service alerts for the station and the lines on the board, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts`, or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
+| `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the board warns about it; otherwise `null` |
+| `warnings.failed_feeds` | The feeds that couldn't be loaded on this refresh, as described below; empty when all loaded |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped or that a favorite names a line that doesn't exist |
+
+A train, in `arrivals` or `next`:
+
+| Field | Meaning |
+|---|---|
+| `line` | The line, as riders name it (`"6"`, `"S"`, `"SIR"`), or `null` if the MTA's data names a route that isn't one (`?` on the board) |
+| `express` | Whether it runs as its line's express (◆ on the board), such as the 6 express |
+| `headsign` | Where it's going, such as `"8 Av"`, or `null` if neither the MTA's schedule nor the train's last stop says (`?` on the board) |
+| `stop_id` | The platform and direction it arrives at, such as `"L08N"` |
+| `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
+| `time` | When it's predicted to arrive |
+| `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
+
+An alert, in `alerts`:
+
+| Field | Meaning |
+|---|---|
+| `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
+| `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
+| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines |
+| `routes` | The lines it names, such as `["E", "F", "R"]` |
+| `header` | Its one-line summary, with lines written as `[6]` |
+| `starts` | When it starts, if it hasn't started yet but starts soon, as the board's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the board still says `from …`. |
+
+A failed feed, in `failed_feeds`:
+
+| Field | Meaning |
+|---|---|
+| `feed` | Which: a trip feed's name, `"gtfs"`, `"gtfs-ace"`, `"gtfs-bdfm"`, `"gtfs-g"`, `"gtfs-jz"`, `"gtfs-nqrw"`, `"gtfs-l"` or `"gtfs-si"`, or `"alerts"` for the service alerts |
+| `lines` | The lines a trip feed carries, such as `["A", "C", "E"]`; empty for the alerts |
+| `reason` | Why, in a few words, as the board says it: `"timed out"`, `"HTTP 503"`, `"bad data"`, `"no connection"`, and so on. It's text for people, which may change in any release, so show it but don't match on it. |
+
+If no trip feed loads, there's no board: `subway` says why on stderr and exits 1. In
+watch mode, once a board has been shown, a refresh where none loads still prints one,
+with the trains from the last data that did, counted from the new `updated`. Every
+feed is then in `failed_feeds`, and `stale_minutes` says how old the data is once
+that's over two minutes.
+
+### `subway search --json`
+
+```
+$ subway search 86 st lex --json
+{"schema":1,"stations":[{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},{"name":"86 St","stop_ids":["N10"],"lines":["N"],"borough":"Brooklyn"},{"name":"86 St","stop_ids":["A20"],"lines":["C","B"],"borough":"Manhattan"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
 
 ## Colors and width
 

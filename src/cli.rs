@@ -65,7 +65,8 @@ Examples:
   subway union sq                 Both directions, all lines
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
-  subway home -d both             A favorite, in both directions")]
+  subway home -d both             A favorite, in both directions
+  subway union sq --json          The board as JSON, for scripts")]
     Show(ShowArgs),
 
     /// Show service alerts in full for a station, lines, or everywhere
@@ -100,7 +101,8 @@ Examples:
 Examples:
   subway search 86 st             All six stations named 86 St
   subway search 86 st lex         The 86 St on the Lexington Av line
-  subway search bedford           Stations named after Bedford")]
+  subway search bedford           Stations named after Bedford
+  subway search bedford --json    The same, as JSON")]
     Search(SearchArgs),
 
     /// Manage favorite stations
@@ -197,6 +199,10 @@ pub struct DirectionArg {
 
 /// The arguments of `show`.
 #[derive(Debug, Clone, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
 pub struct ShowArgs {
     /// Station name, stop ID, or favorite
     #[arg(required = true, value_name = "STATION")]
@@ -235,6 +241,14 @@ pub struct ShowArgs {
     /// Don't show service alerts under the board
     #[arg(long = "no-alerts", overrides_with = "alerts")]
     pub no_alerts: bool,
+
+    /// Print the board as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. With --watch,
+    /// one line per refresh (JSON Lines), never redrawn in place. The README describes
+    /// its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
 }
 
 impl ShowArgs {
@@ -307,6 +321,13 @@ pub struct SearchArgs {
     /// Words to search for
     #[arg(required = true, value_name = "WORDS")]
     pub words: Vec<String>,
+
+    /// Print the stations as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. The README
+    /// describes its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
 }
 
 impl SearchArgs {
@@ -744,6 +765,9 @@ mod tests {
         assert_eq!(args.interval, 30);
         assert_eq!(args.window, 30);
         assert!(args.show_alerts());
+        assert!(!args.json);
+        assert!(show(&["x", "--json", "-w"]).json);
+        assert!(show(&["--json", "x"]).json);
 
         let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);
         assert!(args.watch);
@@ -809,6 +833,15 @@ mod tests {
             panic!("not search");
         };
         assert_eq!(args.query(), "86 st");
+        assert!(!args.json);
+        let Command::Search(args) = parse_args(&["search", "--json", "86", "st"])
+            .unwrap()
+            .command
+        else {
+            panic!("not search");
+        };
+        assert_eq!(args.query(), "86 st");
+        assert!(args.json);
 
         let cli = parse_args(&["fav", "add", "Home", "bedford", "av", "-d", "up"]).unwrap();
         let Command::Fav(FavCommand::Add(args)) = cli.command else {

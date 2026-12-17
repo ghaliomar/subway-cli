@@ -1473,6 +1473,32 @@ fn watch_survives_an_outage() {
     assert_eq!(output, format!("{board}\n{board}{warning}"));
 }
 
+/// BRD-11: `--watch --json` to a pipe prints one JSON object per refresh, each on a
+/// line of its own and the same as `--json` alone, and nothing else, until Ctrl-C,
+/// which exits 0. Within the 10-second interval, there are two. On Windows the process
+/// is killed instead.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn watch_json_lines() {
+    let sandbox = Sandbox::new();
+    let once = sandbox.run(&["bedford av", "--json"]).success();
+    let line = text(&once.get_output().stdout);
+    json_line(line.as_bytes());
+    let args = ["bedford av", "--json", "--watch", "--interval", "10"];
+    let mut watching = Watching::start(&sandbox, &args);
+    watching.wait_for(2 * line.len(), "\n");
+    #[cfg(unix)]
+    let (output, stderr) = {
+        let (code, output, stderr) = watching.interrupt();
+        assert_eq!(code, Some(0), "{stderr}");
+        (output, stderr)
+    };
+    #[cfg(not(unix))]
+    let (output, stderr) = watching.kill();
+    assert_eq!(stderr, "");
+    assert_eq!(output, format!("{line}{line}"));
+}
+
 /// BRD-11, CFG-3: in watch mode, the note about a broken config file comes once, not
 /// with every board, and the boards are as without a config file. The process is
 /// killed once two boards are read, which works the same everywhere.
@@ -1592,6 +1618,190 @@ fn search_snapshots() {
     assert_run_snapshot(&sandbox, "search_zzzz", "search zzzz", 80);
 }
 
+/// `json`, compact as `--json` prints it, laid out with two-space indents, one field or
+/// item per line, except that an array of plain values stays on one line, its fields
+/// in the order printed, so a snapshot of it can be read. Strings are copied as they
+/// are.
+fn indent_json(json: &str) -> String {
+    /// Where the string starting at `chars[start]`, a quote, ends: the index after its
+    /// closing quote.
+    fn string_end(chars: &[char], start: usize) -> usize {
+        let mut index = start + 1;
+        while chars[index] != '"' {
+            index += if chars[index] == '\\' { 2 } else { 1 };
+        }
+        index + 1
+    }
+    /// The index of the `]` that closes the array opening at `chars[start]`, if it
+    /// holds no arrays or objects.
+    fn flat_array_end(chars: &[char], start: usize) -> Option<usize> {
+        let mut index = start + 1;
+        loop {
+            match chars[index] {
+                '"' => index = string_end(chars, index),
+                ']' => return Some(index),
+                '[' | '{' => return None,
+                _ => index += 1,
+            }
+        }
+    }
+    let chars: Vec<char> = json.chars().collect();
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    };
+    let mut out = String::new();
+    let mut depth = 0;
+    let mut index = 0;
+    while index < chars.len() {
+        let c = chars[index];
+        match c {
+            '"' => {
+                let end = string_end(&chars, index);
+                out.extend(&chars[index..end]);
+                index = end;
+                continue;
+            }
+            '[' if flat_array_end(&chars, index).is_some() => {
+                let end = flat_array_end(&chars, index).unwrap_or(index);
+                let mut item = index;
+                while item <= end {
+                    if chars[item] == '"' {
+                        let after = string_end(&chars, item);
+                        out.extend(&chars[item..after]);
+                        item = after;
+                        continue;
+                    }
+                    out.push(chars[item]);
+                    if chars[item] == ',' {
+                        out.push(' ');
+                    }
+                    item += 1;
+                }
+                index = end;
+            }
+            '{' | '[' => {
+                out.push(c);
+                if matches!(chars.get(index + 1), Some('}' | ']')) {
+                    out.push(chars[index + 1]);
+                    index += 1;
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth -= 1;
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c => out.push(c),
+        }
+        index += 1;
+    }
+    out
+}
+
+/// The JSON a successful run printed on `stdout`, checking that it's one valid object
+/// on one line. Returns the line, without its newline.
+fn json_line(stdout: &[u8]) -> String {
+    let stdout = text(stdout);
+    let line = stdout
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("no newline at the end: {stdout:?}"));
+    assert!(!line.contains('\n'), "more than one line: {stdout}");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert!(value.is_object(), "{line}");
+    line.to_owned()
+}
+
+/// Runs `subway` with `command`, split at spaces, in `sandbox`, and checks its exit
+/// code, its JSON on stdout, [indented](indent_json), and stderr against the snapshot
+/// `name`. The JSON must be one valid object on one line, the same whatever the
+/// terminal's width.
+fn assert_json_snapshot(sandbox: &Sandbox, name: &str, command: &str) {
+    assert_json_snapshot_with(sandbox, name, command, &[]);
+}
+
+/// [`assert_json_snapshot`], with the environment variables `env` set too.
+fn assert_json_snapshot_with(sandbox: &Sandbox, name: &str, command: &str, env: &[(&str, &str)]) {
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let run = |columns: &str| {
+        sandbox
+            .command(&args)
+            .envs(env.iter().copied())
+            .env("COLUMNS", columns)
+            .output()
+            .unwrap()
+    };
+    let output = run("80");
+    let json = json_line(&output.stdout);
+    for columns in ["40", "200"] {
+        let other = run(columns);
+        assert_eq!(
+            text(&other.stdout),
+            text(&output.stdout),
+            "{columns} columns"
+        );
+    }
+    let path = sandbox.config_path().display().to_string();
+    let run = format!(
+        "exit: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status.code().unwrap(),
+        indent_json(&json),
+        text(&output.stderr).replace(&path, "<config path>")
+    );
+    insta::with_settings!({
+        description => format!("subway {command}, indented"),
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!(name, run);
+    });
+}
+
+/// The test helper's indentation: one field or item per line, nested values indented,
+/// arrays of plain values and empty objects on one line, and strings untouched,
+/// quotes, brackets and all.
+#[test]
+fn indented_json() {
+    let json = r#"{"a":[1,{"b":"x,\"}:["}],"c":{},"d":[],"e":["f,]",null,2],"g":[[]]}"#;
+    let expected = r#"{
+  "a": [
+    1,
+    {
+      "b": "x,\"}:["
+    }
+  ],
+  "c": {},
+  "d": [],
+  "e": ["f,]", null, 2],
+  "g": [
+    []
+  ]
+}"#;
+    assert_eq!(indent_json(json), expected);
+}
+
+/// CLI-15: `search --json` prints the stations as one JSON object, and a search
+/// that finds nothing is the same error as without it.
+#[test]
+fn search_json_snapshots() {
+    let sandbox = Sandbox::new();
+    assert_json_snapshot(&sandbox, "search_86_st_json", "search 86 st --json");
+    assert_json_snapshot(&sandbox, "search_bedford_json", "search --json bedford");
+    let text = sandbox.run(&["search", "zzzz"]).get_output().clone();
+    sandbox
+        .run(&["search", "zzzz", "--json"])
+        .code(1)
+        .stdout("")
+        .stderr(String::from_utf8(text.stderr).unwrap());
+}
+
 /// CLI-9, CLI-10: unknown and ambiguous stations.
 #[test]
 fn station_error_snapshots() {
@@ -1621,6 +1831,111 @@ fn favorite_snapshots() {
 #[test]
 fn bad_direction_snapshot() {
     assert_run_snapshot(&Sandbox::new(), "bad_direction", "union sq -d sideways", 80);
+}
+
+/// CLI-11, BRD-1 to BRD-8, ALR-4: `--json` prints the board as one JSON object,
+/// whatever the width: both directions with every train and the alerts in their
+/// groups; one direction, which the board flags with ⚠ for a service change; a
+/// terminal, whose onward side is left out, with the next train after a short window;
+/// a line whose platform counts only with a train in the window, so the board has no
+/// section but names the next train, in either direction; alerts that haven't started
+/// yet; and without alerts, which are then `null`. `--json` can come first, before the
+/// station.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_json_snapshots() {
+    for (name, command) in [
+        ("show_union_sq_json", "union sq --json"),
+        ("show_86_st_lex_d_down_json", "86 st lex -d down --json"),
+        ("show_canarsie_window_5_json", "canarsie --window 5 --json"),
+        ("show_r19_l_n_window_1_json", "R19 -l N --window 1 --json"),
+        (
+            "show_r19_l_n_window_1_d_s_json",
+            "R19 -l N --window 1 -d S --json",
+        ),
+        ("show_m05_json", "M05 --json"),
+        (
+            "show_bedford_av_no_alerts_json",
+            "--json bedford av --no-alerts",
+        ),
+    ] {
+        assert_json_snapshot(&Sandbox::new(), name, command);
+    }
+}
+
+/// BRD-2, BRD-3: `directions` is empty when the board has no direction to show: for
+/// lines that don't stop at the station, or towards a terminal's onward side.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_json_without_directions() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["union sq", "-l", "7", "--json"][..],
+        &["union sq", "-l", "7", "-d", "up", "--json"],
+        &["canarsie", "-d", "down", "--json"],
+    ] {
+        let run = sandbox.run(args).success().stderr("");
+        let json: serde_json::Value =
+            serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+        assert_eq!(json["directions"], serde_json::json!([]), "{args:?}");
+    }
+}
+
+/// BRD-7, ARR-2, ARR-7, ALR-8, CFG-2: what the board warns about, and the notes on
+/// stderr, are in the JSON too, while the notes still go to stderr: data five minutes
+/// old, the L feed and the alerts failing, and a favorite naming a line that doesn't
+/// exist.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_json_warnings() {
+    let fixtures = Fixtures::feeds();
+    fixtures.write("gtfs-l.pb", "<html>busy</html>");
+    let sandbox = fixtures.sandbox();
+    sandbox.write_config("[favorites.home]\nstation = \"L08\"\nlines = [\"L\", \"ZZ\"]\n");
+    let later = (snapshot_now() + 300).to_string();
+    assert_json_snapshot_with(
+        &sandbox,
+        "show_warnings_json",
+        "home --json",
+        &[("SUBWAY_NOW", &later)],
+    );
+}
+
+/// OUT-5, CLI-9, CLI-10, ARR-2: with `--json`, errors are what they are without it:
+/// the same message on stderr and exit code, and nothing on stdout, in watch mode too.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn board_json_errors() {
+    let sandbox = Sandbox::new();
+    for (args, code) in [
+        (&["86 st"][..], 2),
+        (&["xyzzy"], 1),
+        (&["union sq", "-l", "4", "-d", "x"], 2),
+    ] {
+        let text = sandbox.run(args).code(code).get_output().clone();
+        let mut with_json = args.to_vec();
+        with_json.push("--json");
+        sandbox
+            .run(&with_json)
+            .code(code)
+            .stdout("")
+            .stderr(String::from_utf8(text.stderr).unwrap());
+    }
+    let fixtures = l_delay();
+    for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    let sandbox = fixtures.sandbox();
+    for args in [
+        &["union sq", "--json"][..],
+        &["union sq", "--json", "--watch"],
+    ] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr("Couldn't load the MTA's realtime feeds (bad data).\n");
+    }
 }
 
 /// CLI-11, CLI-12, BRD-1 to BRD-9, ALR-LINE: boards at 80 and 120 columns, stacked and
