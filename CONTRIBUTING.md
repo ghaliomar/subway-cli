@@ -86,7 +86,8 @@ as arguments, so most tests just call them with saved data.
 | Unit tests | `#[cfg(test)] mod tests` at the bottom of each module |
 | Doc tests | `///` examples on small functions; they're documentation too |
 | Integration tests | `tests/*.rs`, running saved feeds through arrivals, alerts and rendering |
-| Snapshot tests | `tests/render.rs`, with [`insta`](https://insta.rs/) |
+| Snapshot tests | `tests/render.rs` and `tests/cli.rs`, with [`insta`](https://insta.rs/) |
+| Golden-file tests | `tests/*_golden.rs`, checking many cases against `tests/golden/` |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
 | Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
 
@@ -98,13 +99,22 @@ freeze the clock at the newest feed's timestamp, so every train in them is still
 come. Fixtures are compared byte for byte, and `.gitattributes` keeps Git from
 changing their line endings.
 
-The maintainer refreshes these files. A refresh changes many snapshots and the parity
-fixtures below, so it's a deliberate change of its own.
+The maintainer refreshes these files. A refresh changes many snapshots and golden
+files, so it's a deliberate change of its own.
+
+`tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
+users have files like them. `tests/config_files.rs` checks that each reads as the
+favorites it was written for, and that `subway` writes exactly the same text for them.
+`emoji.toml` is the exception: its emoji are escaped as JSON surrogate pairs, which
+TOML forbids, so `subway` must report it as malformed, and writes TOML's 8-digit
+escape for the same favorites instead. Don't change these files to make a test pass:
+a file that no longer reads the same is a file some user can no longer read.
 
 ### Snapshots
 
-`tests/render.rs` draws the fixture boards and alert lists at several widths and
-compares them with the snapshots in `tests/snapshots/`. When a change alters the
+`tests/render.rs` draws the fixture boards and alert lists at several widths, and
+`tests/cli.rs` records what some commands print, exit code and stderr included. Both
+compare the output with the snapshots in `tests/snapshots/`. When a change alters the
 output on purpose, the test fails and `insta` saves the new output next to the old.
 Review it with:
 
@@ -115,10 +125,38 @@ cargo insta review
 Accept what's right, and commit the updated snapshots in the same commit as the change
 that caused them.
 
-The 80- and 120-column snapshots are also compared, line by line and ignoring
-trailing spaces, with what the Python implementation printed for the same scenarios
-(`tests/fixtures/python-render/`, one of the parity fixtures below). A layout change
-that makes them differ fails that comparison too.
+### Golden files
+
+Some tests check many cases at once against expected results kept as text in
+`tests/golden/`, one line per case, or a `scenario` line followed by its results:
+
+- `stations.tsv`: search and resolve results for about 1,200 queries
+  (`tests/stations_golden.rs`)
+- `arrivals.tsv`: arrivals at several stations, with line, direction and window
+  filters (`tests/arrivals_golden.rs`)
+- `alerts.tsv` and `alert-relevance.tsv`: how each alert is parsed, classified and
+  timed, and which alerts concern a station or lines (`tests/alerts_golden.rs`)
+
+A failing test lists every case that differs. The alert tests first check that their
+file has as many lines as they produce, and stop there if it doesn't, as when
+`alerts.json` has gained or lost an alert. When a change alters the results on
+purpose, have the test rewrite its file from what the code now gives, then review the
+diff and commit it in the same commit as the change:
+
+```sh
+SUBWAY_UPDATE_GOLDEN=1 cargo test --all-features --test stations_golden
+git diff tests/golden/
+```
+
+Only the value `1` rewrites the files, and a test that rewrites its file passes
+without checking anything. Any other value, `0` included, checks as usual. Where the
+`CI` environment variable is set, `1` is an error, so CI always checks.
+
+To add a case, add what it asks with the results left empty (in `stations.tsv`, a
+query followed by two tabs; in `arrivals.tsv` and `alert-relevance.tsv`, a
+`scenario` line), and rewrite the file the same way. `alerts.tsv` has a line for each
+alert in `tests/fixtures/alerts.json`, so its cases come from the fixture, not from
+lines added by hand. Don't edit the results by hand.
 
 ### Test hooks for the command-line tests
 
@@ -145,36 +183,14 @@ The command-line tests run `target/debug/subway`, and a build with other feature
 replaces that file. So if `cargo build` or `cargo run` without the feature runs while
 the tests do, in another terminal for example, the tests can end up running a binary
 without the hooks. It then ignores `SUBWAY_FIXTURES` and `SUBWAY_NOW` and fetches live
-data, and the tests that compare its output, such as `boards` and `alert_lists` in
-`tests/cli_parity.rs`, fail with live trains in their diffs. That isn't your change:
-run the tests again once the other build is done, which builds the binary with the
-hooks again. To keep a build out of the tests' way, give it its own directory, as in
-`cargo run --target-dir target/live -- union sq`.
+data, and the tests that compare its output, such as `board_snapshots` and
+`alert_list_snapshots` in `tests/cli.rs`, fail with live trains in their diffs. That
+isn't your change: run the tests again once the other build is done, which builds the
+binary with the hooks again. To keep a build out of the tests' way, give it its own
+directory, as in `cargo run --target-dir target/live -- union sq`.
 
 The command-line tests also point the config directory (`XDG_CONFIG_HOME`, or
 `APPDATA` on Windows) at a temporary directory, so they never touch your favorites.
-
-### Parity fixtures
-
-`subway` is a rewrite of an earlier Python implementation, and several tests check
-that it still behaves the same. Their expected results were recorded from the Python
-implementation, on the same saved feeds:
-
-- `tests/fixtures/stations-parity.tsv`: search and resolve results for about 1,200
-  queries (`tests/stations_parity.rs`)
-- `tests/fixtures/arrivals-parity.tsv`: arrivals at several stations
-  (`tests/arrivals_parity.rs`)
-- `tests/fixtures/alerts-parity.tsv`: how each alert is parsed, classified and grouped
-  (`tests/alerts_parity.rs`)
-- `tests/fixtures/config/`: config files as the Python implementation wrote them
-  (`tests/config_parity.rs`)
-- `tests/fixtures/python-render/` and `tests/fixtures/python-cli/`: boards, alert lists
-  and command output (`tests/render.rs`, `tests/cli_parity.rs`)
-
-The maintainer refreshes them; don't edit them by hand. If a parity test fails, your
-change alters behavior the two implementations shared. If that's what you meant, say
-so in the pull request, and the maintainer will decide how to update the fixture or
-the test.
 
 ## Bundled data
 
@@ -203,7 +219,7 @@ It downloads the MTA's regular subway GTFS and its station data, rewrites
 prints a summary of what changed. It also warns about any stop the label table is
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
 no longer has. `--from <zip>` and `--stations-from <csv>` read copies you already have
-instead. The diff is readable: review it, run the tests (snapshots and parity results
+instead. The diff is readable: review it, run the tests (snapshots and golden files
 may change where names, routes or headsigns did), and commit it like any other
 change. Don't edit the generated files by hand.
 

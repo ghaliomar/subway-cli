@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway fav add home bedford av -d up at 80 columns
+---
+exit: 0
+--- stdout ---
+Saved home → Bedford Av ↑ Manhattan  <config path>
+--- stderr ---

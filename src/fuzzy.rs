@@ -7,10 +7,10 @@
 //! replacing a character costs a deletion plus an insertion. So "kitten" and "sitting"
 //! score 61.5 here, where a Levenshtein-based ratio would give 57.1.
 //!
-//! The Python version of this tool used `rapidfuzz.fuzz.ratio`, and [`ratio`] reproduces
-//! it exactly, down to the floating-point result. Search ranks stations by these scores
-//! and treats results within one point of the best as ties, so even a small difference
-//! could change which station a query finds.
+//! [`ratio`] is the formula of the rapidfuzz library's `fuzz.ratio`, and does its
+//! arithmetic in the same order, down to the floating-point result. Search ranks
+//! stations by these scores and treats results within one point of the best as ties,
+//! so even a last-bit difference could change which station a query finds.
 
 /// The Indel similarity of `a` and `b`, from 0 to 100 (STN-6).
 ///
@@ -75,8 +75,8 @@ fn longest_common_subsequence(a: &[char], b: &[char]) -> usize {
 mod tests {
     use super::*;
 
-    /// STN-6: `ratio` matches rapidfuzz's `fuzz.ratio` exactly. Expected values were
-    /// printed by Python (`repr` of `fuzz.ratio(a, b)`, rapidfuzz 3.14).
+    /// STN-6: `ratio` matches rapidfuzz's `fuzz.ratio` exactly. Expected values are
+    /// what rapidfuzz 3.14 gives, to the last bit.
     #[test]
     fn matches_rapidfuzz() {
         let cases = [

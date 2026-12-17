@@ -349,7 +349,8 @@ fn collapse(text: &str) -> String {
 /// display in another order than it reads.
 ///
 /// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
-/// and words; so does U+001F, which Python's `str.split` counted as whitespace.
+/// and words; so does U+001F, the unit separator, which Unicode classes as a segment
+/// separator, as it does the tab.
 /// Everything else listed is dropped, so what's left of an escape sequence (`]0;title`,
 /// `[2J`) shows as harmless text.
 ///
@@ -377,8 +378,9 @@ pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
-/// used to find paragraphs.
+/// Whether `c` ends a line: the line feed and carriage return, the vertical tab and
+/// form feed, the file, group and record separators, and Unicode's next line, line
+/// separator and paragraph separator. Any of them separates paragraphs.
 fn is_line_break(c: char) -> bool {
     matches!(
         c,
@@ -443,7 +445,7 @@ pub fn parse(json: &[u8]) -> Result<Vec<Alert>, FetchError> {
     let feed: raw::Feed = serde_json::from_slice(json).map_err(|_| FetchError::BadData)?;
     let mut alerts = Vec::new();
     for entity in feed.entity.unwrap_or_default() {
-        // An empty alert object counts as none, as in the Python version.
+        // An empty alert object has nothing to show, so it counts as none.
         let Some(alert) = entity.alert.filter(|alert| !alert.is_empty()) else {
             continue;
         };
@@ -695,8 +697,8 @@ impl AlertCache {
     ///
     /// `None` only while no fetch has ever succeeded; the board then says why
     /// ("Couldn't load service alerts (timed out)") and shows the trains anyway. A
-    /// failure doesn't restart the interval, so the next call tries again, as in the
-    /// Python version.
+    /// failure doesn't restart the interval, so the next call tries again rather than
+    /// leaving the board without fresh alerts for another interval.
     ///
     /// In the binary, `now` is [`Instant::now()`] and `fetch` is [`fetch`]:
     /// `cache.get(Instant::now(), alerts::fetch)`.
@@ -847,10 +849,10 @@ mod raw {
         language: Option<String>,
     }
 
-    /// An integer, as Python's `int()` read it: a JSON integer, a float with nothing
+    /// An integer, however the feed writes it: a JSON integer, a float with nothing
     /// after the point (`1000000000.0`) or a string of digits, with an optional sign
     /// and surrounding whitespace. Values beyond the range of `i64` are clamped to it.
-    /// An empty string counts as missing (`None`), as it did in the Python version.
+    /// An empty string says nothing, so it counts as missing (`None`).
     ///
     /// Anything else (a fraction, a boolean, a string that isn't a number, an array)
     /// fails, which makes the whole feed bad data (ALR-2), rather than counting as
@@ -912,8 +914,8 @@ mod raw {
         }
     }
 
-    /// The value of an optional [`Int`], with 0 counting as missing, as in the Python
-    /// version.
+    /// The value of an optional [`Int`], with 0 counting as missing: a time of 0, the
+    /// Unix epoch, can only mean that none was given.
     fn nonzero(value: Option<&Int>) -> Option<i64> {
         value.and_then(|int| int.0).filter(|&n| n != 0)
     }
@@ -928,8 +930,8 @@ mod raw {
     }
 
     /// The alert type without control characters ([`strip_controls`]), on one line
-    /// (ALR-2). It isn't otherwise cleaned, as in the Python version: the
-    /// classification compares it with the kinds it knows (ALR-3).
+    /// (ALR-2). It isn't otherwise cleaned: the classification compares it with the
+    /// kinds it knows (ALR-3).
     fn clean_kind(kind: &str) -> String {
         strip_controls(kind).replace('\n', " ")
     }
@@ -1112,10 +1114,9 @@ mod tests {
         );
     }
 
-    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses, in
-    /// the cases the earlier Python implementation was tested with.
+    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses.
     #[test]
-    fn clean_python_cases() {
+    fn clean_examples() {
         let cases = [
             (
                 "[shuttle bus icon] Free shuttle buses",
@@ -1345,8 +1346,7 @@ mod tests {
 
     /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
     /// is open-ended; times may be written as strings of digits, or as floats with
-    /// nothing after the point, as Python's `int()` read them. An empty string is
-    /// missing.
+    /// nothing after the point. An empty string is missing.
     #[test]
     fn parse_periods() {
         let alert = parse_one(&serde_json::json!({

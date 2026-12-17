@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway fav add show union sq at 80 columns
+---
+exit: 1
+--- stdout ---
+--- stderr ---
+show is a subway command; pick another name.

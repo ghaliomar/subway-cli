@@ -1,0 +1,10 @@
+---
+source: tests/cli.rs
+description: subway union sq -d sideways at 80 columns
+---
+exit: 2
+--- stdout ---
+--- stderr ---
+error: invalid value 'sideways' for '--direction <DIRECTION>': use N/up, S/down or both
+
+For more information, try '--help'.

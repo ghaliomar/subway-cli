@@ -253,9 +253,6 @@ added. If the file isn't valid TOML, or can't be read, `subway` says where the p
 is. Showing a station's trains or alerts then carries on without favorites, while
 `subway fav` stops, so it never overwrites a file it couldn't read.
 
-If you used the earlier Python version of `subway`, your favorites carry over: it's
-the same file in the same format.
-
 ## Watch mode
 
 `subway <station> --watch` (or `-w`) redraws the board in place every 30 seconds, or

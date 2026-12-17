@@ -98,7 +98,7 @@ mod tests {
         }
     }
 
-    /// CLI-6: surrounding spaces are ignored, as in the Python version.
+    /// CLI-6: surrounding spaces are ignored.
     #[test]
     fn surrounding_spaces() {
         assert_eq!(parse(" UP "), Ok(Some(Direction::North)));

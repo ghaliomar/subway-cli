@@ -4,8 +4,9 @@
 //!
 //! On macOS and Linux the file is `$XDG_CONFIG_HOME/subway/config.toml`, or
 //! `~/.config/subway/config.toml` when `XDG_CONFIG_HOME` isn't set. That includes
-//! macOS, where many tools use `~/Library/Application Support` instead: the Python
-//! version of this tool used `~/.config`, and existing config files must keep working.
+//! macOS, where many tools use `~/Library/Application Support` instead: `subway` has
+//! kept the file in `~/.config` since 0.1.0, and existing config files must keep
+//! working.
 //! On Windows the file is `%APPDATA%\subway\config.toml`.
 //!
 //! [`config_path`] reads the environment; the rules themselves are pure functions of
@@ -291,12 +292,13 @@ const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add
 /// Writes `favorites` to the config file at `path`, creating its directory if needed
 /// (CFG-5).
 ///
-/// The whole file is rewritten, so comments added by hand are lost, as in the Python
-/// version. The new file is written next to the old one and replaces it only once
-/// it's complete, so a write that fails partway, on a full disk say, leaves the old
-/// file as it was rather than a truncated one that every command would then fail to
-/// read. A config file that's a symbolic link, as in many dotfile setups, stays one:
-/// the file it points to is replaced. The new file keeps the old one's permissions.
+/// The whole file is rewritten from the favorites alone ([`favorites_to_toml`]), so
+/// comments added by hand are lost. The new file is written next to the old one and
+/// replaces it only once it's complete, so a write that fails partway, on a full disk
+/// say, leaves the old file as it was rather than a truncated one that every command
+/// would then fail to read. A config file that's a symbolic link, as in many dotfile
+/// setups, stays one: the file it points to is replaced. The new file keeps the old
+/// one's permissions.
 ///
 /// # Errors
 ///
@@ -420,9 +422,10 @@ fn sync_parent(path: &Path) {
 
 /// The text of a config file holding `favorites` (CFG-5).
 ///
-/// The layout is the Python version's, byte for byte: a header comment and a blank
-/// line, then a table per favorite, sorted by name, with fields in the order station,
-/// name, lines, direction, leaving out empty ones, and a blank line after each.
+/// The layout is fixed, so the same favorites always give the same text: a header
+/// comment and a blank line, then a table per favorite, sorted by name, with fields in
+/// the order station, name, lines, direction, leaving out empty ones, and a blank line
+/// after each.
 ///
 /// ```
 /// use subway::config::{favorites_to_toml, Favorite, Favorites};
@@ -458,11 +461,11 @@ pub fn favorites_to_toml(favorites: &Favorites) -> String {
 
 /// `text` as a TOML basic string, in double quotes.
 ///
-/// Escapes are those of the Python version, which used JSON's: `\"`, `\\`, `\b`, `\f`,
-/// `\n`, `\r`, `\t`, and `\uXXXX` with lowercase hex for other control characters and
-/// for everything outside ASCII, so the file stays plain ASCII. JSON writes characters
-/// beyond `U+FFFF`, such as emoji, as two surrogate escapes, which TOML forbids; they
-/// are written as TOML's `\UXXXXXXXX` instead.
+/// Escapes are JSON's: `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, and `\uXXXX` with
+/// lowercase hex for other control characters and for everything outside ASCII, so
+/// the strings stay plain ASCII (only the header comment isn't). JSON writes
+/// characters beyond `U+FFFF`, such as emoji, as two surrogate escapes, which TOML
+/// forbids; they are written as TOML's `\UXXXXXXXX` instead.
 fn toml_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -493,8 +496,8 @@ fn toml_string(text: &str) -> String {
 
 /// A TOML value as text, if it's a string or an integer.
 ///
-/// Integers are accepted because people write `lines = [7]` for the 7 train; the
-/// Python version accepted them too. Other types are ignored.
+/// Integers are accepted because people write `lines = [7]` for the 7 train. Other
+/// types are ignored.
 fn text_of(value: &toml::Value) -> Option<String> {
     match value {
         toml::Value::String(text) => Some(text.clone()),
@@ -504,7 +507,7 @@ fn text_of(value: &toml::Value) -> Option<String> {
 }
 
 /// The line and column of a byte offset in `text`, both counted from 1. Columns count
-/// characters, as editors and the Python version do.
+/// characters, as editors do.
 fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
     let before = text.get(..offset).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
@@ -532,8 +535,8 @@ pub fn config_path() -> Result<PathBuf, ConfigError> {
 /// The config file's path on macOS and Linux, given `$XDG_CONFIG_HOME` and the home
 /// directory (CFG-1).
 ///
-/// An empty `XDG_CONFIG_HOME` counts as unset. A relative one is used as it is, as the
-/// Python version did. `None` if neither directory is known.
+/// An empty `XDG_CONFIG_HOME` counts as unset. A relative one is used as it is,
+/// relative to the current directory. `None` if neither directory is known.
 #[cfg(any(not(windows), test))]
 fn unix_config_path(xdg_config_home: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
     let base = match xdg_config_home {
@@ -676,7 +679,7 @@ mod tests {
     }
 
     /// CFG-2: values of the wrong type are ignored, except integers, which are read as
-    /// text the way the Python version read them.
+    /// text: `7` is the 7 train.
     #[test]
     fn wrong_types() {
         let favorites = load_ok(
@@ -728,8 +731,8 @@ mod tests {
         }
     }
 
-    /// CFG-3: malformed TOML is an error naming the file and the position, which is the
-    /// same position the Python version's parser reports.
+    /// CFG-3: malformed TOML is an error naming the file and the position of the
+    /// problem.
     #[test]
     fn malformed_toml() {
         let (dir, result) = load_text("[favorites.a\nstation = 1\n");
@@ -831,9 +834,10 @@ mod tests {
         }
     }
 
-    /// Favorites for the round-trip and layout tests: the ones the earlier Python
-    /// implementation was tested with, so its layout can be compared.
-    fn python_round_trip_favorites() -> Favorites {
+    /// Favorites for the round-trip and layout tests: one with every field, one without
+    /// lines or a direction, and one with quotes to escape in its name and its
+    /// station's name.
+    fn round_trip_favorites() -> Favorites {
         Favorites::from([
             (
                 "home".to_owned(),
@@ -867,16 +871,16 @@ mod tests {
     fn round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let favorites = python_round_trip_favorites();
+        let favorites = round_trip_favorites();
         save_favorites(&path, &favorites).unwrap();
         assert_eq!(load_favorites(&path).unwrap(), favorites);
     }
 
-    /// CFG-5: the exact layout, as the Python version writes it.
+    /// CFG-5: the exact layout.
     #[test]
     fn written_text() {
         assert_eq!(
-            favorites_to_toml(&python_round_trip_favorites()),
+            favorites_to_toml(&round_trip_favorites()),
             "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
              \n\
              [favorites.\"home\"]\n\
@@ -905,8 +909,8 @@ mod tests {
         );
     }
 
-    /// CFG-5: strings are escaped like the Python version's JSON escapes, except that
-    /// characters beyond U+FFFF use TOML's 8-digit escape.
+    /// CFG-5: strings are escaped as JSON escapes them, except that characters beyond
+    /// U+FFFF use TOML's 8-digit escape.
     #[test]
     fn string_escapes() {
         assert_eq!(toml_string("plain ~"), r#""plain ~""#);
@@ -1178,7 +1182,7 @@ mod tests {
         );
     }
 
-    /// CFG-1: a relative `XDG_CONFIG_HOME` is used as it is, like the Python version.
+    /// CFG-1: a relative `XDG_CONFIG_HOME` is used as it is.
     #[test]
     fn unix_relative_xdg_config_home() {
         assert_eq!(

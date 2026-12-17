@@ -64,7 +64,8 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
             badges(&favorite.lines)
         };
         // A favorite written by hand may name its station rather than give a stop
-        // ID; its signs aren't looked up, as in the Python version.
+        // ID. The list doesn't search for it, so a name that's ambiguous or no longer
+        // matches can't get in the way; its direction gets the generic label.
         let direction = favorite.direction.map_or_else(
             || "both".to_owned(),
             |direction| {

@@ -1,16 +1,15 @@
 //! Tables for command output, such as `subway search`'s and `subway fav list`'s.
 //!
-//! The layout is the Python version's, which drew its tables with Rich and no
-//! borders: a bold, dim header row, then one row per item, each column as wide as its
-//! widest cell, with two spaces between columns. Cells are styled text, so they can
-//! hold route badges.
+//! Tables have no borders, which would only take up width: a bold, dim header row,
+//! then one row per item, each column as wide as its widest cell, with two spaces
+//! between columns. Cells are styled text, so they can hold route badges.
 //!
 //! # Fitting the output's width
 //!
 //! A table too wide for the output is narrowed to fit by wrapping cells within their
-//! columns, as Rich did (OUT-3). Cells wrap as the board's alert text does
-//! ([`wrap`]): between words and between badges, never inside a badge, with each
-//! continuation line starting at the column's left edge, in the cell's own styles.
+//! columns (OUT-3). Cells wrap as the board's alert text does ([`wrap`]): between
+//! words and between badges, never inside a badge, with each continuation line
+//! starting at the column's left edge, in the cell's own styles.
 //! The widest column gives way first, so a long row of badges wraps before a short
 //! name does, and columns about as wide as each other narrow together. Columns give
 //! way in three steps, each going only as far as it has to:
@@ -250,9 +249,9 @@ fn draw_row(cells: &[Vec<Text>], widths: &[usize]) -> Vec<Text> {
 }
 
 /// Badges for `lines` ([`line_name`](crate::arrivals::line_name)), one space apart,
-/// as in the Python version's tables. A line such as `FX` gets its express badge;
-/// one that isn't a subway line ([`is_line`]), from a hand-edited favorite, is drawn
-/// as read, white on grey, rather than as some express.
+/// where a cell too wide for its column can wrap. A line such as `FX` gets its
+/// express badge; one that isn't a subway line ([`is_line`]), from a hand-edited
+/// favorite, is drawn as read, white on grey, rather than as some express.
 pub(crate) fn badges(lines: &[String]) -> Text {
     let mut text = Text::new();
     for (index, line) in lines.iter().enumerate() {

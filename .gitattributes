@@ -1,2 +1,4 @@
-# Fixtures are compared byte for byte, so checkouts must not convert line endings.
+# Fixtures are compared byte for byte, and the tests rewrite golden files with \n line
+# endings, so checkouts must not convert line endings.
 /tests/fixtures/** -text
+/tests/golden/** -text

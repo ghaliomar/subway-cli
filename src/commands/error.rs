@@ -266,7 +266,8 @@ pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
 ///
 /// Errors go to stderr, help and the version to stdout, each in its stream's color
 /// mode (OUT-1, OUT-2). Help asked for by giving no arguments goes to stdout too,
-/// though it exits with [`EXIT_USAGE`] (CLI-3), as in the Python version.
+/// though it exits with [`EXIT_USAGE`] (CLI-3): the command was incomplete, so a
+/// script that ran it shouldn't see success.
 ///
 /// If the help or version can't be written to stdout, that's reported like any other
 /// output error ([`CliError::Output`]): a message on stderr and exit code 1, so

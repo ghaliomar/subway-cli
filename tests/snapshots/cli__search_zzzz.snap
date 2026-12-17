@@ -1,0 +1,8 @@
+---
+source: tests/cli.rs
+description: subway search zzzz at 80 columns
+---
+exit: 1
+--- stdout ---
+--- stderr ---
+No matching stations.

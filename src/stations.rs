@@ -32,8 +32,10 @@
 //!   Otherwise the best search results are either one clear match, or several
 //!   near-equal ones for the user to choose between ([`Resolution`]).
 //!
-//! Scoring reproduces the Python version of this tool exactly, so a query finds the
-//! same stations in both.
+//! Scores are computed in a fixed order, down to the last bit
+//! ([`fuzzy::ratio`](crate::fuzzy::ratio) and a compensated sum), because results
+//! within one point of the best count as ties: a last-bit difference could change
+//! which station a query finds.
 //!
 //! # Directions
 //!
@@ -368,16 +370,15 @@ fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
         reason = "a query has far fewer than 2^52 words"
     )]
     let count = words.len() as f64;
-    python_sum(words.iter().map(|w| word_score(w, candidates))) / count
+    neumaier_sum(words.iter().map(|w| word_score(w, candidates))) / count
 }
 
-/// Adds floats the way Python's `sum()` does since 3.12: with Neumaier's compensated
-/// summation.
+/// Adds floats with Neumaier's compensated summation.
 ///
-/// Plain left-to-right addition can differ from it in the last bit, and search scores
-/// must equal the Python version's exactly: ties, and the one-point margin used to
-/// resolve a query, compare them.
-fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+/// Plain left-to-right addition can differ from it in the last bit, and that can
+/// change a result: ties, and the one-point margin used to resolve a query, compare
+/// scores exactly.
+fn neumaier_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut sum = 0.0_f64;
     let mut compensation = 0.0_f64;
     for x in values {
@@ -389,8 +390,8 @@ fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
         };
         sum = t;
     }
-    // Python adds the compensation only when it's nonzero and finite; scores are
-    // always finite, and adding a zero changes nothing.
+    // Adding the compensation unconditionally is safe: scores are always finite, and
+    // adding a zero changes nothing.
     sum + compensation
 }
 
@@ -740,8 +741,7 @@ fn distinct_routes(platforms: &[Platform]) -> Vec<String> {
 /// Handles what the MTA's file can contain: an optional UTF-8 byte order mark, `\r\n`
 /// or `\n` line endings, and double-quoted fields with `""` escapes. Blank lines are
 /// skipped, and so are lines starting with `#`, which name the data's source. A quoted
-/// field can't span lines; the MTA data has none, and the Python version couldn't read
-/// them either.
+/// field can't span lines; the MTA data has none.
 fn parse_csv(text: &str) -> Vec<Vec<String>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.lines()
@@ -830,8 +830,7 @@ mod tests {
         assert_eq!(complex_for_stop("L08").unwrap().borough, "Brooklyn");
     }
 
-    /// STN-3: the description lists routes, distinct lines and the borough. Expected
-    /// strings come from the Python version.
+    /// STN-3: the description lists routes, distinct lines and the borough.
     #[test]
     fn describe() {
         assert_eq!(
@@ -918,16 +917,16 @@ mod tests {
         assert_eq!(word_score("lex", &BTreeSet::new()), 0.0);
     }
 
-    /// STN-7: scores are summed like Python's `sum()`. Python gives
-    /// `sum([0.1, 0.2, 0.3]) == 0.6`, where plain addition gives 0.6000000000000001.
+    /// STN-7: scores are summed with compensation: 0.1, 0.2 and 0.3 add up to exactly
+    /// 0.6, where plain addition gives 0.6000000000000001.
     #[test]
-    fn sum_matches_python() {
-        assert_eq!(python_sum([0.1, 0.2, 0.3]), 0.6);
+    fn sum_is_compensated() {
+        assert_eq!(neumaier_sum([0.1, 0.2, 0.3]), 0.6);
         assert_eq!(
-            python_sum([100.0, 95.0, 85.714_285_714_285_72]),
+            neumaier_sum([100.0, 95.0, 85.714_285_714_285_72]),
             280.714_285_714_285_7
         );
-        assert_eq!(python_sum([]), 0.0);
+        assert_eq!(neumaier_sum([]), 0.0);
     }
 
     /// STN-7: a complex's word score is the mean over the query's words.
@@ -938,9 +937,9 @@ mod tests {
         assert_eq!(mean_word_score(&["bed", "av"], &words), 97.5);
     }
 
-    /// STN-7: results and scores for a few queries, as printed by Python.
+    /// STN-7: results and scores for a few queries, to the last bit.
     #[test]
-    fn search_ranks_like_python() {
+    fn search_scores() {
         assert_eq!(
             search_results("union sq"),
             [
@@ -1069,10 +1068,9 @@ mod tests {
         assert_eq!(resolve(""), Resolution::NotFound);
     }
 
-    /// STN-4: the normalization cases the earlier Python implementation was tested
-    /// with.
+    /// STN-4: ordinals and street types are abbreviated, and hyphens become spaces.
     #[test]
-    fn normalize_python_cases() {
+    fn normalize_examples() {
         for (raw, expected) in [
             ("14th Street", "14 st"),
             ("Union Square", "union sq"),

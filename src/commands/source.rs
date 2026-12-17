@@ -12,8 +12,8 @@
 //!
 //! - `SUBWAY_FIXTURES=<dir>`: the trip feeds are read from the directory, each from
 //!   `<name>.pb` (`gtfs.pb`, `gtfs-l.pb`, …; [`feeds::FEEDS`]). A feed without a
-//!   file is left out, neither loaded nor failed, as the Python version's tests did
-//!   with their three saved feeds. The alerts are read from `alerts.json`.
+//!   file is left out, neither loaded nor failed, so tests need saved copies only of
+//!   the feeds they use. The alerts are read from `alerts.json`.
 //!
 //!   To make a source fail, a test changes its file: a feed file that isn't a feed,
 //!   or an `alerts.json` that isn't the alerts feed's JSON, fails as `bad data`, the

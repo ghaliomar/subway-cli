@@ -1,0 +1,11 @@
+---
+source: tests/cli.rs
+description: subway fav list at 80 columns
+---
+exit: 0
+--- stdout ---
+Name  Station         Lines        Direction
+home  Bedford Av      all          ↑ Manhattan
+work  14 St-Union Sq   4   5   6   both
+<config path>
+--- stderr ---

@@ -1,5 +1,0 @@
-$ subway fav add show union sq
-exit: 1
---- stdout ---
---- stderr ---
-show is a subway command; pick another name.
