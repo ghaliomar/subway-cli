@@ -8,7 +8,12 @@ use subway::term::Stream;
 
 fn main() -> ExitCode {
     let mut output = Output::terminal();
-    let cli = match subway::cli::parse(std::env::args_os(), Stream::Stdout.width()) {
+    let args = std::env::args_os();
+    let cli = match subway::cli::parse(
+        args,
+        Stream::Stdout.width(),
+        commands::target::names_default,
+    ) {
         Ok(cli) => cli,
         Err(error) => return commands::report_usage(&error, &mut output),
     };

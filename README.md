@@ -87,13 +87,18 @@ subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway search bedford            # find stations and their stop IDs
 subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
+subway                           # your default favorite, once you've set one
+subway -w                        # ...options work without a station then
 subway alerts                    # disruptions across the system right now
 subway alerts --upcoming         # alerts starting in the next 7 days, to plan ahead
 subway alerts -l L --json        # alerts for the L, as JSON for scripts
 ```
 
-`subway <station>` is short for `subway show <station>`. `subway --help` lists the
-commands, and `subway help <command>` explains each one.
+`subway <station>` is short for `subway show <station>`. Without a station, it shows
+your [default favorite](#the-default-favorite); with no default, `subway` alone
+prints the help, and options alone, as in `subway -w`, are a usage error that says
+how to set one. `subway --help` lists the commands, and `subway help <command>`
+explains each one.
 
 Lines are routes as riders name them, plus `6X`, `7X` and `FX` for an express alone.
 A line that doesn't exist, such as `-l AX`, is an error that lists the lines there
@@ -197,6 +202,9 @@ subway alerts -l 7               # for some lines
 subway alerts                    # the delays and disruptions under way across the system
 ```
 
+The default favorite is only for the board: `subway alerts` without a station is
+always the whole system.
+
 ```
 $ subway alerts
 Current disruptions
@@ -277,6 +285,7 @@ subway fav add work union sq -l 4,5,6      # ...optionally with only some lines
 subway fav add commute bedford av -d up    # ...and/or one direction
 subway home                                # -l and -d on the command line override what's saved
 subway commute -d both                     # e.g. both directions just this once
+subway fav default home                    # make home the default: `subway` alone shows it
 subway fav list
 subway fav list --json                     # the same, as JSON for scripts
 subway fav rm work
@@ -324,7 +333,34 @@ and say why.
 If the file isn't valid TOML, or can't be read, `subway` says where the problem is.
 Showing a station's trains or alerts then carries on without favorites or
 [settings](#settings), while `subway fav` stops, so it never overwrites a file it
-couldn't read.
+couldn't read. Since the file may name a [default favorite](#the-default-favorite),
+`subway` alone says what's wrong with it too, and exits 2, rather than print the
+help.
+
+### The default favorite
+
+Most runs are for the same station, so one favorite can be the default:
+
+```sh
+subway fav default home          # make home the default (any case: Home works too)
+subway                           # the board for home
+subway -d up                     # options apply to it, as in `subway home -d up`
+subway --json                    # and so on: -w, -l, --window, --no-alerts
+subway fav default --clear       # no default: `subway` alone prints the help again
+```
+
+The default is kept in the config file's [`[settings]`](#settings) table, as
+`default = "home"`, and `subway fav list` marks it with `(default)`. `subway fav
+default` rewrites the file as `subway fav add` does, keeping everything else in it
+but comments. A name that isn't a favorite is an error, as with `subway fav rm`, and
+so is a favorite hidden by a command, which `subway` alone couldn't show.
+Removing the default favorite with `subway fav rm` clears the default too, with a
+note.
+
+If the default names a favorite that isn't there, as after editing the file by hand,
+`subway` alone says so and how to fix it, and `subway fav list` notes it; so does
+`subway` alone for a default hidden by a command. The default only stands in for a
+station on the board: `subway alerts` without a station is still the whole system.
 
 ## Settings
 
@@ -336,6 +372,7 @@ in a `[settings]` table:
 window = 20        # minutes ahead, like --window (1 to 90)
 interval = 15      # seconds between refreshes with --watch, like --interval (10 or more)
 alerts = false     # like --no-alerts
+default = "home"   # the favorite `subway` alone shows; see "The default favorite"
 ```
 
 Each is optional. The command line comes first, then the favorite, for what a
@@ -344,15 +381,18 @@ default. So with `alerts = false`, `subway union sq --alerts` shows the alerts
 anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
 
 Settings are read as leniently as favorites. A key that isn't a setting, a value of
-the wrong type (`window = "20"`) or one out of range (`window = 200`) gets a note on
-stderr naming it, every time you run `subway <station>` (once, with `--watch`), and
-the built-in default applies until it's fixed; the other settings still apply. With
-`--json`, the notes are in the JSON's `warnings.notes` too.
+the wrong type (`window = "20"`, `default = 3`) or one out of range (`window = 200`)
+gets a note on stderr naming it, every time you run `subway <station>` (once, with
+`--watch`), and the built-in default applies until it's fixed; the other settings
+still apply. A `default` that isn't a name in quotes means there's no default
+favorite: `subway` alone then gives the note, and says there's no default, rather
+than print the help. With `--json`, the notes are in the JSON's `warnings.notes` too.
 
-`subway fav add` and `subway fav rm` keep the `[settings]` table when they rewrite the
-file, as they keep everything else, but not comments: the ones in the example above
-go the first time a favorite is saved or removed. They also move it above the
-favorites, wherever it was in the file, with its keys in alphabetical order.
+`subway fav add`, `subway fav rm` and `subway fav default` keep the `[settings]` table
+when they rewrite the file, as they keep everything else, but not comments: the ones
+in the example above go the first time a favorite is saved or removed, or the default
+set. They also move it above the favorites, wherever it was in the file, with its
+keys in alphabetical order.
 
 ## Watch mode
 
@@ -530,7 +570,7 @@ $ subway search 86 st lex --json
 
 ```
 $ subway fav list --json
-{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"lines":[],"unknown_lines":[],"direction":"N"},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20"},"lines":["4","5","6"],"unknown_lines":[],"direction":null}],"warnings":{"notes":[]}}
+{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"lines":[],"unknown_lines":[],"direction":"N","default":true},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20"},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false}],"warnings":{"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -545,7 +585,8 @@ $ subway fav list --json
 | `favorites[].lines` | The lines it shows, as `-l` takes them, such as `["4", "5", "6"]`, or `["FX"]` for the F express. Empty for every line: when it's saved without lines, or none of those saved exists. |
 | `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
-| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then one for each favorite that names lines that don't exist |
+| `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then one for each favorite that names lines that don't exist, then one if the default names no favorite |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
@@ -591,8 +632,8 @@ From a clone of this repository, you can build it with
 | Code | Meaning |
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
-| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, or a favorite's name is taken by a command |
-| 2 | A usage error, such as a line that doesn't exist, or a station name that matches several stations |
+| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, or the default favorite isn't there or is hidden by a command |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 

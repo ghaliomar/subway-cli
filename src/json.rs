@@ -478,16 +478,23 @@ pub struct FavoriteList<'a> {
 }
 
 impl<'a> FavoriteList<'a> {
-    /// The JSON for the `favorites` in the config file at `path`, with the `notes`
-    /// written to stderr.
+    /// The JSON for the `favorites` in the config file at `path`, with the name of the
+    /// `default` favorite, if there's one, and the `notes` written to stderr.
     #[must_use]
-    pub fn new(path: &Path, favorites: &'a Favorites, notes: &'a [String]) -> Self {
+    pub fn new(
+        path: &Path,
+        favorites: &'a Favorites,
+        default: Option<&str>,
+        notes: &'a [String],
+    ) -> Self {
         FavoriteList {
             schema: SCHEMA,
             config_file: path.display().to_string(),
             favorites: favorites
                 .iter()
-                .map(|(name, favorite)| Favorite::new(name, favorite))
+                .map(|(name, favorite)| {
+                    Favorite::new(name, favorite, default == Some(name.as_str()))
+                })
                 .collect(),
             warnings: Notes { notes },
         }
@@ -510,17 +517,20 @@ struct Favorite<'a> {
     unknown_lines: Vec<String>,
     /// The one direction it shows, `N` or `S`, or `None` for both.
     direction: Option<&'static str>,
+    /// Whether it's the default favorite, which `subway` alone shows.
+    default: bool,
 }
 
 impl<'a> Favorite<'a> {
-    /// The JSON for `favorite`, saved as `name`.
-    fn new(name: &'a str, favorite: &'a config::Favorite) -> Self {
+    /// The JSON for `favorite`, saved as `name`, which is the `default` one or not.
+    fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
         Favorite {
             name,
             station: FavoriteStation::new(favorite),
             lines: favorite.known_lines(),
             unknown_lines: favorite.unknown_lines(),
             direction: favorite.direction.map(Direction::letter),
+            default,
         }
     }
 }
@@ -978,8 +988,8 @@ mod tests {
 
     /// CLI-18, CFG-2: a favorite list has the config file's path and each favorite by
     /// name, with its station's name and stop ID, the lines it shows apart from those
-    /// that don't exist, and its direction. Text from the file, which anyone could have
-    /// edited, is escaped like the feeds'.
+    /// that don't exist, its direction, and whether it's the default. Text from the
+    /// file, which anyone could have edited, is escaped like the feeds'.
     #[test]
     fn favorite_list() {
         let favorites = Favorites::from([
@@ -1001,21 +1011,26 @@ mod tests {
             ),
         ]);
         let notes = ["Favorite \"home\" names ZZ.".to_owned()];
-        let list = FavoriteList::new(Path::new("config.toml"), &favorites, &notes);
+        let list = FavoriteList::new(Path::new("config.toml"), &favorites, Some("home"), &notes);
         assert_eq!(
             line(&list),
             concat!(
                 r#"{"schema":1,"config_file":"config.toml","favorites":["#,
                 r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"#,
-                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true},"#,
                 r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null},"#,
-                r#""lines":[],"unknown_lines":[],"direction":null}],"#,
+                r#""lines":[],"unknown_lines":[],"direction":null,"default":false}],"#,
                 r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
             )
         );
+        // Without a default, or with one that names no favorite, none is the default.
+        for default in [None, Some("gone")] {
+            let list = FavoriteList::new(Path::new("config.toml"), &favorites, default, &[]);
+            assert!(!line(&list).contains(r#""default":true"#), "{default:?}");
+        }
         let empty = Favorites::new();
         assert_eq!(
-            line(&FavoriteList::new(Path::new("c.toml"), &empty, &[])),
+            line(&FavoriteList::new(Path::new("c.toml"), &empty, None, &[])),
             r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
         );
     }

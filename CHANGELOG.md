@@ -42,6 +42,19 @@ versions may change the command-line interface.
   `--help` names each setting. If the config file isn't valid TOML, the board's note
   says it's skipping settings as well as favorites.
 
+- `subway fav default home` makes `home` the default favorite, which `subway` alone
+  then shows, and show's options work without a station: `subway -w`,
+  `subway -d up`, `subway --json`. It's saved as `default = "home"` in the config
+  file's `[settings]`; `subway fav default --clear` clears it, `subway fav list`
+  marks it, as does the JSON, with a new `default` field on each favorite, and
+  removing that favorite with `subway fav rm` clears it too, with a note. Without a
+  default, `subway` alone prints the help as before, and options without a station
+  are a usage error (exit 2) that says how to set one. A default that names no
+  favorite, or one hidden by a command, is an error (exit 1) that says how to fix it.
+  A config file that can't be read or isn't valid TOML may name a default, so
+  `subway` alone now says what's wrong with it (exit 2) instead of printing the help.
+  `subway alerts` without a station still covers the whole system.
+
 - A favorite named after a command, such as one written by hand or saved before a
   release added the command, can't be reached, since the command runs instead.
   Showing a station's trains or alerts, and `subway fav list`, now say so in a note

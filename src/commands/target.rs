@@ -9,6 +9,7 @@
 //! ([`read_config`]). A config file that can't be read doesn't stop `show` or
 //! `alerts`: they say so and go on without favorites or settings (CFG-3).
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::arrivals::Filter;
@@ -82,7 +83,66 @@ impl UserConfig {
             let _ = stderr.line(&note);
             self.notes.push(note_message(&note));
         }
-        self.settings
+        self.settings.clone()
+    }
+
+    /// The favorite to show when no station is given (CLI-3): the default from the
+    /// `[settings]` table, if it's one of the favorites, and isn't hidden by a command.
+    /// Call [`UserConfig::settings`] first, so a `default` that's left out has its
+    /// note before the error.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::NoDefault`] if there's no default, or the config file was skipped;
+    /// [`CliError::DefaultGone`] if no favorite has its name; and
+    /// [`CliError::DefaultHidden`] if a command hides the favorite, which
+    /// [`read_config`] has already written a note about.
+    pub fn default_favorite(&self) -> Result<String, CliError> {
+        let Some(name) = &self.settings.default else {
+            return Err(CliError::NoDefault {
+                favorites_skipped: self.skipped,
+            });
+        };
+        if !self.favorites.contains_key(name) {
+            return Err(CliError::DefaultGone {
+                name: name.clone(),
+                any_favorites: !self.favorites.is_empty(),
+            });
+        }
+        if subcommand_names().contains(name) {
+            return Err(CliError::DefaultHidden { name: name.clone() });
+        }
+        Ok(name.clone())
+    }
+}
+
+/// Whether `subway` alone runs `show`, for the default favorite, rather than printing
+/// the help (CLI-3): when the config file names a default, valid or not
+/// ([`Config::names_default`]), or when it's there but can't be read or parsed, so it
+/// may name one. `show` then shows the default, or says why it can't. With no config
+/// file, as on a first run, or no default in it, or nowhere to look for it, `subway`
+/// alone prints the help.
+#[must_use]
+pub fn names_default() -> bool {
+    names_default_in(config::config_path().and_then(|path| config::load_config(&path)))
+}
+
+/// [`names_default`], with the config file as read, or why it couldn't be found or
+/// read.
+///
+/// Nowhere to look for the file means no default, and so does a path where no file
+/// can be: one whose directory is a file, or that's a directory itself. A file that's
+/// there but can't be read, for lack of permission say, or isn't valid TOML, may name
+/// a default, so `show` gets to say what's wrong with it.
+fn names_default_in(loaded: Result<Config, ConfigError>) -> bool {
+    match loaded {
+        Ok(config) => config.names_default(),
+        Err(ConfigError::NoLocation { .. }) => false,
+        Err(ConfigError::Read { source, .. }) => !matches!(
+            source.kind(),
+            io::ErrorKind::NotADirectory | io::ErrorKind::IsADirectory
+        ),
+        Err(_) => true,
     }
 }
 
@@ -128,7 +188,7 @@ fn user_config(
                 notes.push(note_message(&note));
             }
             UserConfig {
-                settings: config.settings(),
+                settings: config.settings().clone(),
                 problems: config.problems().to_vec(),
                 favorites: config.into_favorites(),
                 path,
@@ -319,20 +379,26 @@ fn setting_note(problem: &SettingProblem, path: &Path) -> Text {
             )
         }
         SettingProblem::Invalid { setting, value } => {
-            let (expected, default) = match setting {
+            let (expected, instead) = match setting {
                 Setting::Window => (
                     format!("a whole number of minutes from 1 to {MAX_WINDOW}"),
-                    DEFAULT_WINDOW.to_string(),
+                    format!("the default, {DEFAULT_WINDOW}, applies"),
                 ),
                 Setting::Interval => (
                     format!("a whole number of seconds, {MIN_INTERVAL} or more"),
-                    DEFAULT_INTERVAL.to_string(),
+                    format!("the default, {DEFAULT_INTERVAL}, applies"),
                 ),
-                Setting::Alerts => ("true or false".to_owned(), "true".to_owned()),
+                Setting::Alerts => (
+                    "true or false".to_owned(),
+                    "the default, true, applies".to_owned(),
+                ),
+                Setting::Default => (
+                    "a favorite's name in quotes".to_owned(),
+                    "there's no default favorite".to_owned(),
+                ),
             };
             format!(
-                "the setting {} = {value} isn't {expected}, so the default, {default}, \
-                 applies; fix it in {path}.",
+                "the setting {} = {value} isn't {expected}, so {instead}; fix it in {path}.",
                 setting.key()
             )
         }
@@ -794,8 +860,13 @@ mod tests {
                     key: "windw".to_owned(),
                     value: "20".to_owned(),
                 },
-                "the setting windw = 20 isn't one of subway's settings (window, interval and \
-                 alerts), so it's ignored",
+                "the setting windw = 20 isn't one of subway's settings (window, interval, \
+                 alerts and default), so it's ignored",
+            ),
+            (
+                invalid(Setting::Default, "3"),
+                "the setting default = 3 isn't a favorite's name in quotes, so there's no \
+                 default favorite",
             ),
             (
                 SettingProblem::NotATable {
@@ -842,8 +913,8 @@ mod tests {
         drop(sink);
         let window = "the setting window = 200 isn't a whole number of minutes from 1 to 90, \
                       so the default, 30, applies; fix it in config.toml.";
-        let unknown = "the setting windw = 20 isn't one of subway's settings (window, interval \
-                     and alerts), so it's ignored; fix it in config.toml.";
+        let unknown = "the setting windw = 20 isn't one of subway's settings (window, interval, \
+                     alerts and default), so it's ignored; fix it in config.toml.";
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
             format!("Note: {window}\nNote: {unknown}\n")
@@ -857,6 +928,118 @@ mod tests {
         )
         .unwrap();
         assert_eq!(target.notes, ["Earlier.", window, unknown]);
+    }
+
+    /// CLI-3, CFG-4: without a station, `show` shows the default favorite, if it's one
+    /// of the favorites and a command doesn't hide it; otherwise it says why it can't,
+    /// and whether the config file was skipped.
+    #[test]
+    fn default_favorite() {
+        let config = |default: Option<&str>, favorites: Favorites| UserConfig {
+            favorites,
+            settings: Settings {
+                default: default.map(str::to_owned),
+                ..Settings::default()
+            },
+            ..UserConfig::default()
+        };
+        let mut with_search = favorites();
+        with_search.insert("search".to_owned(), Favorite::default());
+        assert_eq!(
+            config(Some("work"), favorites())
+                .default_favorite()
+                .unwrap(),
+            "work"
+        );
+        for (config, expected) in [
+            (
+                config(None, favorites()),
+                CliError::NoDefault {
+                    favorites_skipped: false,
+                },
+            ),
+            (
+                UserConfig {
+                    skipped: true,
+                    ..UserConfig::default()
+                },
+                CliError::NoDefault {
+                    favorites_skipped: true,
+                },
+            ),
+            (
+                config(Some("gym"), favorites()),
+                CliError::DefaultGone {
+                    name: "gym".to_owned(),
+                    any_favorites: true,
+                },
+            ),
+            (
+                config(Some("gym"), Favorites::new()),
+                CliError::DefaultGone {
+                    name: "gym".to_owned(),
+                    any_favorites: false,
+                },
+            ),
+            (
+                config(Some("search"), favorites()),
+                CliError::DefaultGone {
+                    name: "search".to_owned(),
+                    any_favorites: true,
+                },
+            ),
+            (
+                config(Some("search"), with_search),
+                CliError::DefaultHidden {
+                    name: "search".to_owned(),
+                },
+            ),
+        ] {
+            let error = config.default_favorite().unwrap_err();
+            assert_eq!(format!("{error:?}"), format!("{expected:?}"));
+        }
+    }
+
+    /// CLI-3: `subway` alone runs `show` when the config file names a default, valid
+    /// or not, or is there but can't be read or parsed; otherwise, with no file, no
+    /// default in it, nowhere to look for it, or a path where no file can be, it
+    /// prints the help.
+    #[test]
+    fn names_a_default() {
+        let parsed = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, text).unwrap();
+            config::load_config(&path)
+        };
+        let read_error = |kind| {
+            Err(ConfigError::Read {
+                path: PathBuf::from("config.toml"),
+                source: io::Error::from(kind),
+            })
+        };
+        for (loaded, expected) in [
+            (parsed("[settings]\ndefault = \"home\"\n"), true),
+            (parsed("[settings]\ndefault = 3\n"), true),
+            (parsed(""), false),
+            (parsed("[settings]\nwindow = 10\n"), false),
+            (Ok(Config::default()), false),
+            (Err(ConfigError::NoLocation { variables: "HOME" }), false),
+            (read_error(io::ErrorKind::NotADirectory), false),
+            (read_error(io::ErrorKind::IsADirectory), false),
+            (read_error(io::ErrorKind::PermissionDenied), true),
+            (
+                Err(ConfigError::Malformed {
+                    path: PathBuf::from("config.toml"),
+                    position: None,
+                    message: "expected `=`".to_owned(),
+                }),
+                true,
+            ),
+        ] {
+            let what = format!("{loaded:?}");
+            assert_eq!(names_default_in(loaded), expected, "{what}");
+        }
     }
 
     /// CLI-9, CFG-3: when favorites were skipped, a query that matches no station may

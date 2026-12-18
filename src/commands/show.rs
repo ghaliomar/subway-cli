@@ -63,23 +63,29 @@ use crate::term::{Screen, Stream};
 use crate::time::Timestamp;
 
 /// Shows the board for the station or favorite in `args`, or with `--json`, prints it
-/// as JSON.
+/// as JSON. Without a station, it's the default favorite's board, as if its name had
+/// been typed ([`UserConfig::default_favorite`](super::target::UserConfig::default_favorite)).
 ///
 /// # Errors
 ///
-/// The station errors of [`find_target`], [`CliError::FeedsUnavailable`] if no trip
-/// feed loads, and [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`];
-/// it never ends with `Ok`, since Ctrl-C ends the process. A config file that can't be
-/// read isn't an error: the board is shown after a note on stderr (CFG-3). Neither is
-/// a setting that's left out, which gets a note too.
+/// The station errors of [`find_target`], the default favorite's errors without a
+/// station, [`CliError::FeedsUnavailable`] if no trip feed loads, and
+/// [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`]; it never ends
+/// with `Ok`, since Ctrl-C ends the process. A config file that can't be read isn't an
+/// error: the board is shown after a note on stderr (CFG-3). Neither is a setting
+/// that's left out, which gets a note too.
 pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
-    let target = find_target(&args.query(), &args.filters, config, &mut output.stderr)?;
+    let query = match args.query() {
+        Some(query) => query,
+        None => config.default_favorite()?,
+    };
+    let target = find_target(&query, &args.filters, config, &mut output.stderr)?;
     let request = Request {
         target: &target,
         window_minutes: args.window_minutes(&settings),
-        hint: &args.alerts_hint(),
+        hint: &args.alerts_hint(&query),
     };
     let mut sources = Sources::new(args, &settings);
     if args.json {
@@ -728,9 +734,9 @@ mod tests {
             }
         };
         let settings = Settings {
-            window: None,
             interval: Some(15),
             alerts: Some(false),
+            ..Settings::default()
         };
         let none = Settings::default();
         let sources = Sources::new(&args(&["-w"]), &settings);

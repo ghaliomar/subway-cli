@@ -43,26 +43,30 @@
 //! window = 20        # minutes ahead, like --window (1 to 90)
 //! interval = 15      # seconds between refreshes with --watch, like --interval (10 or more)
 //! alerts = false     # like --no-alerts
+//! default = "home"   # the favorite `subway` shows without a station
 //! ```
 //!
 //! They're read as leniently as favorites: a key that isn't a setting, and a value of
 //! the wrong type or out of range, is left out, and the built-in default applies. Each
-//! is a [`SettingProblem`], which `subway show` reports in a note.
+//! is a [`SettingProblem`], which `subway show` reports in a note. `default` is set
+//! and cleared with `subway fav default` ([`Config::set_default`],
+//! [`Config::clear_default`]), which rewrites the file as `fav add` does.
 //!
 //! # Writing
 //!
-//! `subway fav add` and `subway fav rm` rewrite the whole file ([`config_to_toml`]):
+//! `subway fav add`, `subway fav rm` and `subway fav default` rewrite the whole file
+//! ([`config_to_toml`]):
 //! the favorites from what was read, and everything else in the file as it was read,
 //! such as tables a later release reads, keys in a favorite the reader doesn't know,
 //! values of its fields that aren't what it would be written as, and entries of
 //! `[favorites]` it doesn't read as favorites ([`Config`]), so nothing but the
-//! favorite saved or removed changes meaning. Comments and layout aren't kept, since
+//! favorite saved or removed, or the default set or cleared, changes meaning. Comments and layout aren't kept, since
 //! the TOML parser doesn't keep them; keeping them would take a TOML editing library.
 //! Everything written goes through the same escaping, so no key or string read from
 //! the file, however odd, can end up as anything but the key or string it was. And
 //! the text is read back before it replaces the file, which is left as it was if it
 //! wouldn't read the same, would grow many times bigger, or has nowhere to save a
-//! favorite ([`save_config`]).
+//! favorite ([`save_config`]) or the default ([`Config::set_default`]).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -174,16 +178,23 @@ pub enum Unwritable {
     /// Its `favorites` isn't a table of favorites, such as `favorites = 3`, so a
     /// favorite can't be saved in it.
     FavoritesNotATable,
+    /// Its `settings` isn't a table of settings, such as `settings = 3`, so the
+    /// default favorite can't be saved in it ([`Config::set_default`]).
+    SettingsNotATable,
 }
 
-/// A change to the favorites, for the message when it can't be saved
-/// ([`ConfigError::for_change`]).
+/// A change to the favorites, or to the default favorite, for the message when it
+/// can't be saved ([`ConfigError::for_change`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     /// Saving the favorite of this name.
     Add(String),
     /// Removing the favorite with this key, as written in the file ([`Config::key`]).
     Remove(String),
+    /// Making the favorite of this name the default.
+    SetDefault(String),
+    /// Clearing the default favorite.
+    ClearDefault,
 }
 
 /// The message of [`ConfigError::NotRewritten`]: what couldn't be saved, why, that the
@@ -208,23 +219,44 @@ fn not_rewritten(path: &Path, reason: Unwritable, change: Option<&Change>) -> St
         Unwritable::FavoritesNotATable => {
             format!("favorites in {path} isn't a table of favorites")
         }
+        Unwritable::SettingsNotATable => {
+            format!("settings in {path} isn't a table of settings")
+        }
     };
     let Some(change) = change else {
         return format!("Couldn't save the config file: {problem}, so it's left as it was.");
     };
-    let (verb, name) = match change {
-        Change::Add(name) => ("save", name),
-        Change::Remove(name) => ("remove", name),
+    let what = match change {
+        Change::Add(name) => format!("save {name}"),
+        Change::Remove(name) => format!("remove {name}"),
+        Change::SetDefault(name) => format!("make {name} the default"),
+        Change::ClearDefault => "clear the default favorite".to_owned(),
     };
-    let table = format!("[favorites.{}]", toml_key(name));
     let by_hand = match (change, reason) {
-        (Change::Add(_), Unwritable::FavoritesNotATable) => {
-            format!("Make favorites a table, with {table} in it, by hand instead.")
+        (Change::Add(name), Unwritable::FavoritesNotATable) => format!(
+            "Make favorites a table, with [favorites.{}] in it, by hand instead.",
+            toml_key(name)
+        ),
+        (Change::Add(name), _) => {
+            format!("Add [favorites.{}] to it by hand instead.", toml_key(name))
         }
-        (Change::Add(_), _) => format!("Add {table} to it by hand instead."),
-        (Change::Remove(_), _) => format!("Remove {table} from it by hand instead."),
+        (Change::Remove(name), _) => format!(
+            "Remove [favorites.{}] from it by hand instead.",
+            toml_key(name)
+        ),
+        (Change::SetDefault(name), Unwritable::SettingsNotATable) => format!(
+            "Make settings a table, with default = {} in it, by hand instead.",
+            toml_string(name)
+        ),
+        (Change::SetDefault(name), _) => format!(
+            "Add default = {} to its [settings] by hand instead.",
+            toml_string(name)
+        ),
+        (Change::ClearDefault, _) => {
+            "Remove default from its [settings] by hand instead.".to_owned()
+        }
     };
-    format!("Couldn't {verb} {name}: {problem}, so the file is left as it was. {by_hand}")
+    format!("Couldn't {what}: {problem}, so the file is left as it was. {by_hand}")
 }
 
 /// " at line L, column C", or nothing if the position isn't known.
@@ -276,7 +308,7 @@ pub type Favorites = BTreeMap<String, Favorite>;
 /// table. `None` for each that isn't set, or isn't valid ([`SettingProblem`]), so the
 /// built-in default applies. An option given on the command line wins over its
 /// setting.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// How many minutes ahead to show, as `--window` gives it: from 1 to
     /// [`MAX_WINDOW`].
@@ -286,6 +318,11 @@ pub struct Settings {
     pub interval: Option<u64>,
     /// Whether to show alerts under the board: `false` is `--no-alerts`.
     pub alerts: Option<bool>,
+    /// The favorite to show when no station is given, by name, in lowercase as
+    /// favorites' names are. It may name no favorite, or one hidden by a command, in a
+    /// file edited by hand or once that favorite is gone; `show` says so when it's
+    /// used.
+    pub default: Option<String>,
 }
 
 /// A setting, as named in the `[settings]` table.
@@ -297,11 +334,18 @@ pub enum Setting {
     Interval,
     /// `alerts`, for `--alerts` and `--no-alerts`.
     Alerts,
+    /// `default`, the favorite shown without a station.
+    Default,
 }
 
 impl Setting {
     /// Every setting, in the order the docs list them.
-    pub const ALL: [Setting; 3] = [Setting::Window, Setting::Interval, Setting::Alerts];
+    pub const ALL: [Setting; 4] = [
+        Setting::Window,
+        Setting::Interval,
+        Setting::Alerts,
+        Setting::Default,
+    ];
 
     /// The setting's key in the `[settings]` table.
     #[must_use]
@@ -310,6 +354,7 @@ impl Setting {
             Setting::Window => "window",
             Setting::Interval => "interval",
             Setting::Alerts => "alerts",
+            Setting::Default => "default",
         }
     }
 }
@@ -349,7 +394,10 @@ pub enum SettingProblem {
 /// the reader doesn't know, and values of its fields that the favorite wouldn't be
 /// written with, the entries of `[favorites]` that aren't read as favorites, and
 /// everything outside `[favorites]`, a `favorites` that isn't a table included. So favorites are changed only
-/// through [`Config::add_favorite`] and [`Config::remove_favorite`], which keep track.
+/// through [`Config::add_favorite`] and [`Config::remove_favorite`], which keep track,
+/// and the default favorite only through [`Config::set_default`] and
+/// [`Config::clear_default`], which keep the settings in step with the `[settings]`
+/// table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     /// The favorites.
@@ -418,8 +466,66 @@ impl Config {
 
     /// The settings from the `[settings]` table.
     #[must_use]
-    pub fn settings(&self) -> Settings {
-        self.settings
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Whether the `[settings]` table has a `default` key, whether or not it names a
+    /// favorite, or is even a string.
+    #[must_use]
+    pub fn names_default(&self) -> bool {
+        self.rest
+            .get("settings")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|settings| settings.contains_key(Setting::Default.key()))
+    }
+
+    /// Makes the favorite `name`, which must be in lowercase, the default, as
+    /// `default = "<name>"` in the `[settings]` table, creating the table if needed.
+    /// Everything else in the table stays as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`Unwritable::SettingsNotATable`], changing nothing, if `settings` isn't a
+    /// table, so there's nowhere to put it.
+    pub fn set_default(&mut self, name: String) -> Result<(), Unwritable> {
+        let entry = (Setting::Default.key().to_owned(), toml::Value::String(name));
+        match self.rest.get_mut("settings") {
+            Some(toml::Value::Table(settings)) => {
+                settings.insert(entry.0, entry.1);
+            }
+            Some(_) => return Err(Unwritable::SettingsNotATable),
+            None => {
+                let settings = toml::Table::from_iter([entry]);
+                self.rest
+                    .insert("settings".to_owned(), toml::Value::Table(settings));
+            }
+        }
+        self.reread_settings();
+        Ok(())
+    }
+
+    /// Clears the default favorite: removes `default` from the `[settings]` table, if
+    /// it's there, and the table if that leaves it empty, since an empty table means
+    /// nothing, so setting the default and clearing it leaves the file as it was.
+    /// Everything else in the table stays as it was.
+    pub fn clear_default(&mut self) {
+        if let Some(toml::Value::Table(settings)) = self.rest.get_mut("settings") {
+            settings.remove(Setting::Default.key());
+            if settings.is_empty() {
+                self.rest.remove("settings");
+            }
+        }
+        self.reread_settings();
+    }
+
+    /// Reads the settings and their problems again from the `[settings]` table, after
+    /// a change to it, so they're what the file will read as.
+    fn reread_settings(&mut self) {
+        (self.settings, self.problems) = self
+            .rest
+            .get("settings")
+            .map_or_else(Default::default, parse_settings);
     }
 
     /// What's left out of the `[settings]` table, in the order of its keys, sorted.
@@ -572,6 +678,14 @@ fn parse_settings(settings_table: &toml::Value) -> (Settings, Vec<SettingProblem
             Setting::Alerts => {
                 settings.alerts = value.as_bool();
                 settings.alerts.is_some()
+            }
+            Setting::Default => {
+                // Favorites' names are in lowercase, and can't be empty.
+                settings.default = value
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_lowercase);
+                settings.default.is_some()
             }
         };
         if !valid {
@@ -796,9 +910,10 @@ fn same_value(a: &toml::Value, b: &toml::Value) -> bool {
 }
 
 /// The comment at the top of a written config file (CFG-5): what the file is for, and
-/// that saving or removing a favorite drops any comments added by hand.
+/// that saving or removing a favorite, or setting the default, drops any comments
+/// added by hand.
 const HEADER: &str = "# subway's config file: favorites and [settings]. Edit freely, but\n\
-                      # `subway fav add` and `subway fav rm` rewrite it without comments.";
+                      # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.";
 
 /// Writes `config` to the config file at `path`, creating its directory if needed
 /// (CFG-5).
@@ -974,7 +1089,7 @@ fn sync_parent(path: &Path) {
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
 ///     config_to_toml(&Config::from(favorites)),
-///     "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+///     "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
 ///      [favorites.\"work\"]\nstation = \"635\"\n",
 /// );
 /// ```
@@ -1636,7 +1751,7 @@ mod tests {
     fn written_text() {
         assert_eq!(
             favorites_to_toml(&round_trip_favorites()),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\
              \n\
              [favorites.\"home\"]\n\
              station = \"L08\"\n\
@@ -1660,7 +1775,7 @@ mod tests {
     fn written_text_without_favorites() {
         assert_eq!(
             favorites_to_toml(&Favorites::new()),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n"
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n"
         );
     }
 
@@ -1748,7 +1863,7 @@ mod tests {
         save_config(&path, &config).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\
              \n\
              theme = \"dark\"\n\
              \n\
@@ -2000,7 +2115,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         .unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              a = [1, \"x\", [true], { k = 1.0, \"l m\" = {} }, 1e-7, 1e16, inf, -0.0]\n\
              b = 1979-05-27T07:32:00Z\n\
              d = []\n\
@@ -2016,7 +2131,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         let config = parse_config("[a.b]\nx = 1\n[c]\n[d.e]\n").unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              [a.b]\nx = 1\n\n[c]\n\n[d.e]\n"
         );
         round_trip_text(&config);
@@ -2025,7 +2140,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
         let config = parse_config("[a]\nv = 1\n[a.b]\nx = 1\n").unwrap();
         assert_eq!(
             config_to_toml(&config),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              [a]\nv = 1\n\n[a.b]\nx = 1\n"
         );
         round_trip_text(&config);
@@ -2075,7 +2190,7 @@ station = 635
         let written = round_trip_text(&config);
         assert_eq!(
             written,
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\
              \n\
              [favorites]\n\
              bare = 3\n\
@@ -2169,7 +2284,7 @@ station = 635
         config.add_favorite("home".to_owned(), new);
         assert_eq!(
             round_trip_text(&config),
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
              lines = [\"N\"]\ndirection = \"S\"\n"
         );
@@ -2340,6 +2455,32 @@ station = 635
                  left as it was. Remove [favorites.Home] from it by hand instead.",
             ),
             (
+                error(
+                    Unwritable::SettingsNotATable,
+                    Some(Change::SetDefault("home".to_owned())),
+                ),
+                "Couldn't make home the default: settings in /home/me/.config/subway/config.toml \
+                 isn't a table of settings, so the file is left as it was. Make settings a \
+                 table, with default = \"home\" in it, by hand instead.",
+            ),
+            (
+                error(
+                    Unwritable::TooDeep,
+                    Some(Change::SetDefault("my home".to_owned())),
+                ),
+                "Couldn't make my home the default: /home/me/.config/subway/config.toml \
+                 wouldn't read the same written back, since its tables are nested too deeply, \
+                 so the file is left as it was. Add default = \"my home\" to its [settings] \
+                 by hand instead.",
+            ),
+            (
+                error(Unwritable::TooBig, Some(Change::ClearDefault)),
+                "Couldn't clear the default favorite: /home/me/.config/subway/config.toml would \
+                 grow more than 16 times bigger written back, since a table in it with a long \
+                 name holds many tables, so the file is left as it was. Remove default from \
+                 its [settings] by hand instead.",
+            ),
+            (
                 error(Unwritable::TooDeep, None),
                 "Couldn't save the config file: /home/me/.config/subway/config.toml wouldn't \
                  read the same written back, since its tables are nested too deeply, so it's \
@@ -2376,7 +2517,7 @@ station = 635
         let written = round_trip_text(&config);
         assert_eq!(
             written,
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              [favorites.\"a\"]\nstation = \"L08\"\ndirection = \"northbound\"\n\n\
              [favorites.\"b\"]\nstation = \"R20\"\nlines = [\"4\", 5.5, true, \"q\"]\n\n\
              [favorites.\"c\"]\nstation = \"635\"\nname = 42\nlines = \"sir\"\ndirection = \"up\"\n\n\
@@ -2491,12 +2632,18 @@ station = 635
             settings
         };
         assert_eq!(
-            read("[settings]\nwindow = 20\ninterval = 15\nalerts = false\n"),
+            read("[settings]\nwindow = 20\ninterval = 15\nalerts = false\ndefault = \"home\"\n"),
             Settings {
                 window: Some(20),
                 interval: Some(15),
                 alerts: Some(false),
+                default: Some("home".to_owned()),
             }
+        );
+        // Favorites' names are in lowercase, so the default's is read in lowercase.
+        assert_eq!(
+            read("[settings]\ndefault = \"Home\"\n").default.as_deref(),
+            Some("home")
         );
         assert_eq!(read("[settings]\nwindow = 1\n").window, Some(1));
         assert_eq!(read("[settings]\nwindow = 90\n").window, Some(90));
@@ -2647,6 +2794,107 @@ station = 635
         let read = parse_config(&written).unwrap();
         assert_eq!(read.settings, parse_config(text).unwrap().settings);
         assert_eq!(read.problems, parse_config(text).unwrap().problems);
+    }
+
+    /// The default favorite is read as a setting: a string, in lowercase; anything
+    /// else, an empty string included, is left out with a problem, as other settings
+    /// are. Either way the file names a default.
+    #[test]
+    fn default_setting() {
+        let config = parse_config("[settings]\ndefault = \"Home\"\n").unwrap();
+        assert_eq!(config.settings.default.as_deref(), Some("home"));
+        assert!(config.names_default());
+        for (text, value) in [
+            ("default = 3", "3"),
+            ("default = \"\"", r#""""#),
+            ("default = [\"home\"]", r#"["home"]"#),
+            ("default = true", "true"),
+        ] {
+            let config = parse_config(&format!("[settings]\n{text}\n")).unwrap();
+            assert_eq!(config.settings, Settings::default(), "{text}");
+            assert_eq!(
+                config.problems,
+                [invalid(Setting::Default, value)],
+                "{text}"
+            );
+            assert!(config.names_default(), "{text}");
+        }
+        for text in [
+            "",
+            "[settings]\nwindow = 10\n",
+            "settings = \"home\"\n",
+            "default = \"home\"\n",
+        ] {
+            assert!(!parse_config(text).unwrap().names_default(), "{text}");
+        }
+    }
+
+    /// CFG-5: setting the default favorite writes `default` into `[settings]`,
+    /// creating the table if needed, and keeps everything else in it and in the file,
+    /// settings that are left out included. Clearing it takes out `default` alone, and
+    /// the table if that leaves it empty. The settings read back as set.
+    #[test]
+    fn set_default() {
+        let text = "[settings]\nwindow = 20\nwindw = 5\ndefault = 3\n\n[later]\nx = 1\n\n\
+                    [favorites.home]\nstation = \"L08\"\n";
+        let mut config = parse_config(text).unwrap();
+        assert_eq!(config.problems.len(), 2);
+        config.set_default("home".to_owned()).unwrap();
+        assert_eq!(config.settings.default.as_deref(), Some("home"));
+        assert_eq!(config.settings.window, Some(20));
+        assert_eq!(
+            config.problems,
+            [SettingProblem::Unknown {
+                key: "windw".to_owned(),
+                value: "5".to_owned()
+            }]
+        );
+        let written = round_trip_text(&config);
+        assert!(
+            written.contains(
+                "[later]\nx = 1\n\n[settings]\ndefault = \"home\"\nwindow = 20\nwindw = 5\n\n"
+            ),
+            "{written}"
+        );
+        config.clear_default();
+        assert_eq!(config.settings.default, None);
+        let written = round_trip_text(&config);
+        assert!(
+            written.contains("[settings]\nwindow = 20\nwindw = 5\n\n"),
+            "{written}"
+        );
+        assert!(!written.contains("default ="), "{written}");
+
+        // Without a `[settings]` table, setting the default makes one, and clearing it
+        // takes it away again.
+        let text = "[favorites.home]\nstation = \"L08\"\n";
+        let mut config = parse_config(text).unwrap();
+        let before = config.clone();
+        config.set_default("home".to_owned()).unwrap();
+        assert!(
+            round_trip_text(&config)
+                .contains("\n[settings]\ndefault = \"home\"\n\n[favorites.\"home\"]"),
+        );
+        config.clear_default();
+        assert_eq!(config, before);
+        // Clearing where there's no default changes nothing.
+        config.clear_default();
+        assert_eq!(config, before);
+    }
+
+    /// CFG-5: where `settings` isn't a table, the default can't be saved in it, and
+    /// nothing changes; there's no default to clear, so clearing changes nothing either.
+    #[test]
+    fn set_default_where_settings_isnt_a_table() {
+        let config = parse_config("settings = 3\n").unwrap();
+        let mut changed = config.clone();
+        assert_eq!(
+            changed.set_default("home".to_owned()),
+            Err(Unwritable::SettingsNotATable)
+        );
+        assert_eq!(changed, config);
+        changed.clear_default();
+        assert_eq!(changed, config);
     }
 
     /// A file that can't be written is an error naming it, and leaves nothing behind.
