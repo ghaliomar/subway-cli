@@ -1,0 +1,13 @@
+---
+source: tests/cli.rs
+description: subway search 50 st 8 av at 80 columns
+---
+exit: 0
+--- stdout ---
+Stop ID  Station  Lines            Borough    Access
+L01      8 Av      L   A   C   E   Manhattan  accessible
+A25      50 St     C   E           Manhattan  ↓ only (Downtown only)
+--- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

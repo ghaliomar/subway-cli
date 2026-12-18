@@ -2,53 +2,66 @@
 source: tests/cli.rs
 description: subway search fulton at 20 columns
 ---
-Stop  Sta  Lin  Boro
-ID    tio  es   ugh
-      n
-M22   Ful   J   Manh
-      ton   Z   atta
-      St    A   n
-            C 
-            2 
-            3 
-            4 
-            5 
-G36   Ful   G   Broo
-      ton       klyn
-      St
-A44   Cli   C   Broo
-      nto       klyn
-      n-W
-      ash
-      ing
-      ton
-      Avs
-A28   34    A   Manh
-      St-   C   atta
-      Pen   E   n
-      n
-      Sta
-      tio
-      n
-S01   Fra   S   Broo
-      nkl   C   klyn
-      in
-      Av
-A47   Kin   C   Broo
-      gst       klyn
-      on-
-      Thr
-      oop
-      Avs
-R16   Tim   N   Manh
-      es    Q   atta
-      Sq-   R   n
-      42    W 
-      St    A 
-            C 
-            E 
-            1 
-            2 
-            3 
-            7 
-            S
+Sto  St  Lin  Bo  Ac
+p    at  es   ro  ce
+ID   io       ug  ss
+     n        h
+M22  Fu   J   Ma  ac
+     lt   Z   nh  ce
+     on   A   at  ss
+     St   C   ta  ib
+          2   n   le
+          3 
+          4 
+          5 
+G36  Fu   G   Br  no
+     lt       oo
+     on       kl
+     St       yn
+A44  Cl   C   Br  no
+     in       oo
+     to       kl
+     n-       yn
+     Wa
+     sh
+     in
+     gt
+     on
+     Av
+     s
+A28  34   A   Ma  ac
+     St   C   nh  ce
+     -P   E   at  ss
+     en       ta  ib
+     n        n   le
+     St
+     at
+     io
+     n
+S01  Fr   S   Br  ac
+     an   C   oo  ce
+     kl       kl  ss
+     in       yn  ib
+     Av           le
+A47  Ki   C   Br  no
+     ng       oo
+     st       kl
+     on       yn
+     -T
+     hr
+     oo
+     p
+     Av
+     s
+R16  Ti   N   Ma  ac
+     me   Q   nh  ce
+     s    R   at  ss
+     Sq   W   ta  ib
+     -4   A   n   le
+     2    C 
+     St   E 
+          1 
+          2 
+          3 
+          7 
+          S

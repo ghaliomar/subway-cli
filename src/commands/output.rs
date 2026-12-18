@@ -94,8 +94,8 @@ impl Write for Sink<'_> {
     }
 }
 
-/// The color of the "Note:" before a [note].
-const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
+/// The color of the "Note:" before a [note], and of warnings.
+pub(super) const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
 
 /// A note for stderr: `message` after a yellow "Note:". A note is about something
 /// that's wrong, or looks wrong, but doesn't stop the command, which goes on as the

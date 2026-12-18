@@ -11,26 +11,84 @@ exit: 0
       "name": "Bedford Av",
       "stop_ids": ["L08"],
       "lines": ["L"],
-      "borough": "Brooklyn"
+      "borough": "Brooklyn",
+      "accessibility": {
+        "access": "accessible",
+        "platforms": [
+          {
+            "stop_id": "L08",
+            "lines": ["L"],
+            "access": "accessible",
+            "northbound": true,
+            "southbound": true,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "Bedford Park Blvd",
       "stop_ids": ["D03"],
       "lines": ["B", "D"],
-      "borough": "Bronx"
+      "borough": "Bronx",
+      "accessibility": {
+        "access": "accessible",
+        "platforms": [
+          {
+            "stop_id": "D03",
+            "lines": ["B", "D"],
+            "access": "accessible",
+            "northbound": true,
+            "southbound": true,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "Bedford-Nostrand Avs",
       "stop_ids": ["G33"],
       "lines": ["G"],
-      "borough": "Brooklyn"
+      "borough": "Brooklyn",
+      "accessibility": {
+        "access": "no",
+        "platforms": [
+          {
+            "stop_id": "G33",
+            "lines": ["G"],
+            "access": "no",
+            "northbound": false,
+            "southbound": false,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "Bedford Park Blvd-Lehman College",
       "stop_ids": ["405"],
       "lines": ["4"],
-      "borough": "Bronx"
+      "borough": "Bronx",
+      "accessibility": {
+        "access": "no",
+        "platforms": [
+          {
+            "stop_id": "405",
+            "lines": ["4"],
+            "access": "no",
+            "northbound": false,
+            "southbound": false,
+            "notes": null
+          }
+        ]
+      }
     }
-  ]
+  ],
+  "warnings": {
+    "notes": ["accessibility shows how each station was built. subway can't see elevator or escalator outages yet, so an elevator may be out of service. Check https://www.mta.info/elevator-escalator-status before you travel."]
+  }
 }
 --- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

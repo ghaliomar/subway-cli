@@ -45,7 +45,7 @@ use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::headsigns;
 use crate::render;
-use crate::stations::{Complex, Match, complex_for_stop};
+use crate::stations::{Access, Complex, Match, Platform, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
 
 /// The version of the JSON format, the `schema` field of every object.
@@ -141,26 +141,113 @@ impl<'a> Station<'a> {
 }
 
 /// What `subway search --json` prints: the stations that match, best first, as the
-/// table lists them (CLI-15).
+/// table lists them (CLI-15), with their accessibility.
 #[derive(Debug, Serialize)]
 pub struct Search<'a> {
     /// [`SCHEMA`].
     schema: u32,
     /// The stations.
-    stations: Vec<Station<'a>>,
+    stations: Vec<FoundStation<'a>>,
+    /// What's wrong, or may be.
+    warnings: Notes<'a>,
 }
 
-impl Search<'static> {
-    /// The JSON for the search results `found`.
+impl<'a> Search<'a> {
+    /// The JSON for the search results `found`, with the `notes` written to stderr.
     #[must_use]
-    pub fn new(found: &[Match]) -> Self {
+    pub fn new(found: &[Match], notes: &'a [String]) -> Self {
         Search {
             schema: SCHEMA,
             stations: found
                 .iter()
-                .map(|found| Station::new(found.complex))
+                .map(|found| FoundStation {
+                    station: Station::new(found.complex),
+                    accessibility: Accessibility::new(found.complex),
+                })
+                .collect(),
+            warnings: Notes { notes },
+        }
+    }
+}
+
+/// A station found by `subway search`: a [`Station`], with its accessibility.
+#[derive(Debug, Serialize)]
+struct FoundStation<'a> {
+    /// The station's fields.
+    #[serde(flatten)]
+    station: Station<'a>,
+    /// How accessible it is.
+    accessibility: Accessibility<'a>,
+}
+
+/// How accessible a station is to riders who need step-free access, as the MTA's data
+/// says: as a whole, and platform by platform.
+#[derive(Debug, Serialize)]
+struct Accessibility<'a> {
+    /// The whole station's [`Access`] ([`Complex::access`]), as [`access`] names it.
+    access: Option<&'static str>,
+    /// Its platforms, in the order of its `stop_ids`.
+    platforms: Vec<PlatformAccessibility<'a>>,
+}
+
+impl<'a> Accessibility<'a> {
+    /// The accessibility of `station`.
+    fn new(station: &'a Complex) -> Self {
+        Accessibility {
+            access: station.access().map(access),
+            platforms: station
+                .platforms
+                .iter()
+                .map(PlatformAccessibility::new)
                 .collect(),
         }
+    }
+}
+
+/// How accessible one platform of a station is.
+#[derive(Debug, Serialize)]
+struct PlatformAccessibility<'a> {
+    /// The platform's stop ID.
+    stop_id: &'a str,
+    /// The routes that stop there, as riders name them.
+    lines: &'a [String],
+    /// Its [`Access`], as [`access`] names it, or `None` if the MTA's data doesn't
+    /// say.
+    access: Option<&'static str>,
+    /// Whether it's accessible for trains going railroad north, or `None` if the MTA's
+    /// data doesn't say.
+    northbound: Option<bool>,
+    /// Whether it's accessible for trains going railroad south, or `None` if the MTA's
+    /// data doesn't say.
+    southbound: Option<bool>,
+    /// The MTA's notes on which way a platform accessible in one direction only is
+    /// accessible, such as "Uptown local only", or `None` if there are none.
+    notes: Option<&'a str>,
+}
+
+impl<'a> PlatformAccessibility<'a> {
+    /// The accessibility of `platform`.
+    fn new(platform: &'a Platform) -> Self {
+        let accessibility = &platform.accessibility;
+        PlatformAccessibility {
+            stop_id: &platform.stop_id,
+            lines: &platform.routes,
+            access: accessibility.access.map(access),
+            northbound: accessibility.north,
+            southbound: accessibility.south,
+            notes: Some(accessibility.notes.as_str()).filter(|notes| !notes.is_empty()),
+        }
+    }
+}
+
+/// The JSON's name for `access`.
+fn access(access: Access) -> &'static str {
+    match access {
+        Access::Accessible => "accessible",
+        Access::NorthOnly => "north_only",
+        Access::SouthOnly => "south_only",
+        Access::Partial => "partial",
+        Access::No => "no",
     }
 }
 
@@ -1108,14 +1195,41 @@ mod tests {
         );
     }
 
-    /// CLI-15: search results are in the order found, under the schema version.
+    /// CLI-15: search results are in the order found, under the schema version, each
+    /// with its accessibility, and with the notes.
     #[test]
     fn search_results() {
-        let json = line(&Search::new(&search("bedford av")));
+        let notes = ["Elevators may be out.".to_owned()];
+        let json = line(&Search::new(&search("bedford av"), &notes));
         assert!(
-            json.starts_with(r#"{"schema":1,"stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#),
+            json.starts_with(
+                r#"{"schema":1,"stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn","accessibility":{"access":"accessible","platforms":[{"stop_id":"L08","lines":["L"],"access":"accessible","northbound":true,"southbound":true,"notes":null}]}},"#
+            ),
             "{json}"
         );
-        assert_eq!(line(&Search::new(&[])), r#"{"schema":1,"stations":[]}"#);
+        assert!(
+            json.ends_with(r#"}],"warnings":{"notes":["Elevators may be out."]}}"#),
+            "{json}"
+        );
+        assert_eq!(
+            line(&Search::new(&[], &[])),
+            r#"{"schema":1,"stations":[],"warnings":{"notes":[]}}"#
+        );
+    }
+
+    /// A station's accessibility as a whole and by platform: 14 St-Union Sq is partly
+    /// accessible, and Wilson Av only northbound, with the MTA's note.
+    #[test]
+    fn station_accessibility() {
+        let union_sq = line(&Accessibility::new(complex_for_stop("635").unwrap()));
+        assert_eq!(
+            union_sq,
+            r#"{"access":"partial","platforms":[{"stop_id":"R20","lines":["N","Q","R","W"],"access":"accessible","northbound":true,"southbound":true,"notes":null},{"stop_id":"L03","lines":["L"],"access":"accessible","northbound":true,"southbound":true,"notes":null},{"stop_id":"635","lines":["4","5","6"],"access":"no","northbound":false,"southbound":false,"notes":null}]}"#
+        );
+        let wilson = line(&Accessibility::new(complex_for_stop("L20").unwrap()));
+        assert_eq!(
+            wilson,
+            r#"{"access":"north_only","platforms":[{"stop_id":"L20","lines":["L"],"access":"north_only","northbound":true,"southbound":false,"notes":"Manhattan-bound only"}]}"#
+        );
     }
 }

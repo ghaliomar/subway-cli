@@ -46,7 +46,7 @@ Examples:
   subway union sq                 Trains at 14 St-Union Sq
   subway bedford av -l L -d up    Only L trains, towards Manhattan
   subway alerts -l 4,5,6          Service alerts for the 4, 5 and 6
-  subway search 86 st             Find a station and its stop ID
+  subway search 86 st             Find a station, its stop ID and accessibility
   subway fav add home bedford av  Save a favorite, then run `subway home`"
 )]
 pub struct Cli {
@@ -110,12 +110,23 @@ Examples:
   subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
 
-    /// Find stations and their stop IDs
+    /// Find stations, their stop IDs and accessibility
     ///
-    /// Lists up to 10 stations that match, best first, with their lines and borough.
-    /// Words can be abbreviated or a little misspelled; add a line or borough to narrow
-    /// the list down. A stop ID from the list names exactly that station in any
-    /// command.
+    /// Lists up to 10 stations that match, best first, with their lines, borough and
+    /// accessibility. Words can be abbreviated or a little misspelled; add a line or
+    /// borough to narrow the list down. A stop ID from the list names exactly that
+    /// station in any command.
+    ///
+    /// The Access column, from the MTA's station data, says one of: `accessible`;
+    /// `↑ only` or `↓ only`, accessible for trains one way only (the arrows as on the
+    /// board); `partial`; `no`; or `unknown`, when the MTA's data has a value its
+    /// documentation doesn't list. Any of them can be followed by the MTA's notes, such as `↑ only
+    /// (Uptown local only)`. When a station's platforms differ, it gives each word with
+    /// the lines it's for, such as `accessible (N Q R W L), no (4 5 6)`.
+    ///
+    /// It shows how each station was built, not whether its elevators are working
+    /// today, so every search says to check the MTA's elevator and escalator status
+    /// before you travel.
     #[command(after_help = "\
 Examples:
   subway search 86 st             All six stations named 86 St

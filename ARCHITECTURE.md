@@ -162,6 +162,12 @@ the query's words match its name and its context (line names, routes, borough), 
 forgives typos with a fuzzy ratio. If several stations score within a point of the
 best, the user is asked to choose.
 
+Accessibility is per platform too, and per railroad direction: the MTA's data says
+whether each platform is accessible both ways, one way or not at all. So a complex
+can be accessible on some lines and not others, and `subway search` lists each line's
+when they differ. The data says how a station was built, not whether its elevators
+work today, which `subway` can't see, so search always says so.
+
 ### Railroad direction versus compass direction
 
 Every track has a **railroad direction**, north or south: the `N` or `S` at the end of

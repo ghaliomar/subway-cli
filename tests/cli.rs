@@ -112,6 +112,20 @@ fn text(stream: &[u8]) -> String {
     String::from_utf8(stream.to_vec()).unwrap()
 }
 
+/// The note every run of `subway search` writes to stderr, wrapped to 80 columns.
+const ACCESSIBILITY_NOTE: &str = "\
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.
+";
+
+/// [`ACCESSIBILITY_NOTE`] as `subway search --json` repeats it in its notes.
+const ACCESSIBILITY_NOTE_JSON: &str = "accessibility shows how each station was built. subway \
+                                       can't see elevator or escalator outages yet, so an \
+                                       elevator may be out of service. Check \
+                                       https://www.mta.info/elevator-escalator-status before \
+                                       you travel.";
+
 /// CLI-3: no arguments prints the help to stdout, exiting 2 as a usage error, without
 /// a default favorite: the same help as `-h`, whether there's no config file, as on a
 /// first run, or one without a default. So does `subway fav` without a subcommand,
@@ -188,12 +202,13 @@ fn with_closed_stdout(args: &[&str]) -> std::process::Output {
 }
 
 /// OUT-5: output for a reader that has gone away, as in `subway search st | head -1`,
-/// isn't a failure: exit 0, without a message.
+/// isn't a failure: exit 0, without a message. Search's note on accessibility comes
+/// first, so it's still there.
 #[test]
 fn closed_stdout_is_not_an_error() {
     let output = with_closed_stdout(&["search", "st"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stderr), ACCESSIBILITY_NOTE);
 }
 
 /// OUT-5, CLI-3, CLI-7: help and the version for a reader that has gone away exit as
@@ -522,13 +537,13 @@ fn fav_with_malformed_config() {
 fn malformed_config_unused() {
     let sandbox = Sandbox::new();
     sandbox.write_config(MALFORMED);
-    for args in [
-        &["alerts"][..],
-        &["alerts", "-l", "L"],
-        &["search", "bedford"],
-    ] {
+    for args in [&["alerts"][..], &["alerts", "-l", "L"]] {
         sandbox.run(args).success().stderr("");
     }
+    sandbox
+        .run(&["search", "bedford"])
+        .success()
+        .stderr(ACCESSIBILITY_NOTE);
 }
 
 /// CLI-3, CFG-3, OUT-5: a config file that isn't valid TOML may name a default
@@ -669,32 +684,118 @@ fn no_config_directory() {
         .stderr("");
 }
 
-/// CLI-15: search lists matching stations with their stop IDs.
+/// CLI-15: search lists matching stations with their stop IDs, after the note on
+/// accessibility.
 #[test]
 fn search() {
     subway(&["search", "bedford"])
         .success()
         .stdout(contains("L08"))
-        .stderr("");
+        .stderr(ACCESSIBILITY_NOTE);
 }
 
-/// CLI-15, STN-7: the table has a stop ID, name, lines and borough per station, best
-/// match first, columns two spaces apart.
+/// CLI-15, STN-7: the table has a stop ID, name, lines, borough and accessibility per
+/// station, best match first, columns two spaces apart. The 86 Sts are accessible
+/// (R44), not (N10), or accessible northbound only (626), with the MTA's note.
 #[test]
 fn search_table() {
     let expected = "\
-Stop ID  Station  Lines        Borough
-R44      86 St     R           Brooklyn
-N10      86 St     N           Brooklyn
-A20      86 St     C   B       Manhattan
-121      86 St     1           Manhattan
-626      86 St     4   5   6   Manhattan
-Q04      86 St     Q           Manhattan
+Stop ID  Station  Lines        Borough    Access
+R44      86 St     R           Brooklyn   accessible
+N10      86 St     N           Brooklyn   no
+A20      86 St     C   B       Manhattan  no
+121      86 St     1           Manhattan  no
+626      86 St     4   5   6   Manhattan  ↑ only (Uptown local only)
+Q04      86 St     Q           Manhattan  accessible
 ";
     subway(&["search", "86", "st"])
         .success()
         .stdout(expected)
-        .stderr("");
+        .stderr(ACCESSIBILITY_NOTE);
+}
+
+/// The accessibility of a station in each way the data has, one search each, as the
+/// table shows it: accessible (Astoria Blvd), partly, with each line's (14 St-Union
+/// Sq), accessible one way only (50 St, southbound) and not accessible
+/// (Astoria-Ditmars Blvd).
+#[test]
+fn search_accessibility_snapshots() {
+    let sandbox = Sandbox::new();
+    for (name, command) in [
+        ("search_accessible", "search astoria blvd"),
+        ("search_partly_accessible", "search union sq"),
+        ("search_one_direction", "search 50 st 8 av"),
+        ("search_not_accessible", "search astoria ditmars"),
+    ] {
+        assert_run_snapshot(&sandbox, name, command, 80);
+    }
+}
+
+/// An Access cell too wide for its column wraps between groups, before each `(` and
+/// before notes after lines, so at the widths where they fit, no line of the table
+/// ends inside a group's lines: a screen reader reading line by line hears each word
+/// with its own lines. A line that opens a group without closing it ends with the
+/// lines' colon, before the notes, which may wrap.
+#[test]
+fn search_access_cells_wrap_at_groups() {
+    let sandbox = Sandbox::new();
+    for query in [&["search", "union", "sq"][..], &["search", "court", "sq"]] {
+        for width in [80, 60] {
+            let stdout = run_at(&sandbox, query, width, ACCESSIBILITY_NOTE);
+            for line in stdout.lines() {
+                let (open, close) = (line.matches('(').count(), line.matches(')').count());
+                assert!(
+                    open <= close || (open == close + 1 && line.ends_with(':')),
+                    "{query:?} at {width}: {line:?} in\n{stdout}"
+                );
+            }
+        }
+    }
+}
+
+/// Every run of `subway search` writes the note on accessibility to stderr, whatever
+/// the width, whether or not it finds anything, and with `--json` too, whose notes
+/// repeat it. Nothing turns it off.
+#[test]
+fn search_notes_on_every_run() {
+    let sandbox = Sandbox::new();
+    for (args, code) in [
+        (&["search", "bedford"][..], 0),
+        (&["search", "zzzz"], 1),
+        (&["search", "--json", "bedford"], 0),
+        (&["search", "zzzz", "--json"], 1),
+    ] {
+        for width in TABLE_WIDTHS {
+            let output = sandbox
+                .command(args)
+                .env("COLUMNS", width.to_string())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(code), "{args:?}");
+            let stderr = text(&output.stderr);
+            assert!(
+                words(&stderr).starts_with(&words(ACCESSIBILITY_NOTE)),
+                "{args:?} at {width}: {stderr}"
+            );
+            if code == 0 {
+                assert_eq!(words(&stderr), words(ACCESSIBILITY_NOTE), "{args:?}");
+            }
+            assert!(
+                stderr.lines().any(
+                    |line| line == "https://www.mta.info/elevator-escalator-status"
+                        || line.starts_with("https://www.mta.info/elevator-escalator-status ")
+                ),
+                "the link is never split: {stderr}"
+            );
+            if args.contains(&"--json") && code == 0 {
+                let json: serde_json::Value = serde_json::from_str(&text(&output.stdout)).unwrap();
+                assert_eq!(
+                    json["warnings"]["notes"],
+                    serde_json::json!([ACCESSIBILITY_NOTE_JSON])
+                );
+            }
+        }
+    }
 }
 
 /// The widths the fitted tables are snapshotted at: the usual terminal, two narrower
@@ -702,15 +803,21 @@ Q04      86 St     Q           Manhattan
 const TABLE_WIDTHS: [usize; 4] = [80, 60, 40, 20];
 
 /// Runs `subway` with `args` in `sandbox` at `width` columns, and checks it succeeds
-/// and prints nothing on stderr. Returns stdout.
-fn run_at(sandbox: &Sandbox, args: &[&str], width: usize) -> String {
+/// and prints nothing on stderr but `stderr`'s words, wrapped any way: nothing at all
+/// when that's empty. Returns stdout.
+fn run_at(sandbox: &Sandbox, args: &[&str], width: usize, stderr: &str) -> String {
     let output = sandbox
         .command(args)
         .env("COLUMNS", width.to_string())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(text(&output.stderr), "");
+    let written = text(&output.stderr);
+    if stderr.is_empty() {
+        assert_eq!(written, "");
+    } else {
+        assert_eq!(words(&written), words(stderr));
+    }
     text(&output.stdout)
 }
 
@@ -736,7 +843,7 @@ fn search_tables_fit_the_width() {
         ("fulton", &["search", "fulton"]),
     ] {
         for width in TABLE_WIDTHS {
-            let stdout = run_at(&sandbox, args, width);
+            let stdout = run_at(&sandbox, args, width, ACCESSIBILITY_NOTE);
             assert_fits(&stdout, width);
             insta::with_settings!({
                 description => format!("subway {} at {width} columns", args.join(" ")),
@@ -748,13 +855,14 @@ fn search_tables_fit_the_width() {
     }
 }
 
-/// CLI-15, OUT-5: no results exits 1 with a message on stderr.
+/// CLI-15, OUT-5: no results exits 1 with a message on stderr, after the note on
+/// accessibility.
 #[test]
 fn search_without_results() {
     subway(&["search", "zzzz"])
         .code(1)
         .stdout("")
-        .stderr("No matching stations.\n");
+        .stderr(format!("{ACCESSIBILITY_NOTE}No matching stations.\n"));
 }
 
 /// The words of `text`, ignoring how it's spaced and wrapped.
@@ -1299,7 +1407,7 @@ fn fav_list_fits_the_width() {
     let sandbox = Sandbox::new();
     sandbox.write_config(LONG_FAVORITES);
     for width in TABLE_WIDTHS {
-        let stdout = run_at(&sandbox, &["fav", "list"], width);
+        let stdout = run_at(&sandbox, &["fav", "list"], width, "");
         let table = without_path(&stdout, &sandbox.config_path());
         assert_fits(&table, width);
         insta::with_settings!({
@@ -1422,7 +1530,7 @@ fn favorite_hidden_by_a_command() {
         .run(&["search", "bedford"])
         .success()
         .stdout(contains("Bedford Av"))
-        .stderr("");
+        .stderr(ACCESSIBILITY_NOTE);
 }
 
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
@@ -3023,8 +3131,9 @@ fn indented_json() {
     assert_eq!(indent_json(json), expected);
 }
 
-/// CLI-15: `search --json` prints the stations as one JSON object, and a search
-/// that finds nothing is the same error as without it.
+/// CLI-15: `search --json` prints the stations as one JSON object, with their
+/// accessibility and the note on it, and a search that finds nothing is the same
+/// error as without it.
 #[test]
 fn search_json_snapshots() {
     let sandbox = Sandbox::new();

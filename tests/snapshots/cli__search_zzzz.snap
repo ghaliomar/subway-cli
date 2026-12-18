@@ -5,4 +5,7 @@ description: subway search zzzz at 80 columns
 exit: 1
 --- stdout ---
 --- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.
 No matching stations.

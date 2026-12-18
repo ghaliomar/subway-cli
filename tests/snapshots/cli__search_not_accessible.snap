@@ -1,0 +1,12 @@
+---
+source: tests/cli.rs
+description: subway search astoria ditmars at 80 columns
+---
+exit: 0
+--- stdout ---
+Stop ID  Station               Lines    Borough  Access
+R01      Astoria-Ditmars Blvd   N   W   Queens   no
+--- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.
