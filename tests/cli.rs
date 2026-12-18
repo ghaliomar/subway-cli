@@ -325,6 +325,42 @@ fn window() {
     );
 }
 
+/// CLI-11, BRD-4: `--walk` keeps every train on the board, counting the window from
+/// now: `--window 30 --walk 6` shows the trains `--window 30` does, with those due
+/// sooner than 6 minutes dimmed. Without colors, as here, dimmed times look like the
+/// others, so the text is the same; `--walk 0` changes nothing either.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn walk_keeps_every_train() {
+    let sandbox = Sandbox::new();
+    let board = |args: &[&str]| {
+        let run = sandbox.run(args).success().stderr("");
+        text(&run.get_output().stdout)
+    };
+    let without = board(&["union sq", "--window", "30"]);
+    assert!(without.contains("now"), "{without}");
+    for walk in ["6", "0", "60"] {
+        assert_eq!(
+            board(&["union sq", "--window", "30", "--walk", walk]),
+            without,
+            "--walk {walk}"
+        );
+    }
+}
+
+/// CLI-11, OUT-5: a walking time that isn't a whole number of minutes from 0 to 60 is
+/// a usage error, exit 2, that says what it takes, before anything is fetched.
+#[test]
+fn walk_out_of_range() {
+    for walk in ["61", "90", "six", "6.5", ""] {
+        subway(&["union sq", "--walk", walk])
+            .code(2)
+            .stdout("")
+            .stderr(contains("use a whole number of minutes from 0 to 60"));
+    }
+    subway(&["union sq", "--walk", "-1"]).code(2).stdout("");
+}
+
 /// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to
 /// use instead, and exits 2.
 #[test]
@@ -2853,7 +2889,8 @@ fn bad_direction_snapshot() {
 /// a line whose platform counts only with a train in the window, so the board has no
 /// section but names the next train, in either direction; alerts that haven't started
 /// yet; and without alerts, which are then `null`. `--json` can come first, before the
-/// station.
+/// station. With `--walk`, the trains due sooner, the next train after the window
+/// included, aren't `catchable`.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn board_json_snapshots() {
@@ -2870,6 +2907,14 @@ fn board_json_snapshots() {
         (
             "show_bedford_av_no_alerts_json",
             "--json bedford av --no-alerts",
+        ),
+        (
+            "show_bedford_av_walk_4_json",
+            "bedford av --walk 4 --window 10 --no-alerts --json",
+        ),
+        (
+            "show_canarsie_window_5_walk_10_json",
+            "canarsie --window 5 --walk 10 --no-alerts --json",
         ),
     ] {
         assert_json_snapshot(&Sandbox::new(), name, command);

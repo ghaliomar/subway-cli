@@ -84,6 +84,7 @@ subway union sq -d up            # one direction: N/up or S/down (also uptown/do
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
+subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
 subway search bedford            # find stations and their stop IDs
 subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
@@ -135,6 +136,16 @@ Each row is one line and destination, soonest first, with the minutes until each
 running across; `now` means it's due within the minute. `…` at the end of a row means
 more trains didn't fit the terminal's width. Trains that end their trip at the station
 aren't shown. A terminal 120 or more columns wide shows the two directions side by side.
+
+**Walking time:** `--walk 6` says it takes you 6 minutes to reach the platform. The
+trains due sooner, which you can't walk to in time, stay on the board, in case you run
+for it, but their times are dimmed, as times of a minute or less always are. A time is
+dimmed when the minutes it shows are below your walking time: `5` with `--walk 6`,
+but not `6`. The window still counts from now, so `--window 30 --walk 6` shows the
+same trains as `--window 30`. It takes 0 to 60 minutes; `--walk 0` dims nothing more.
+Dimming needs colors: without them (`NO_COLOR`, or output to a file or a pipe), the
+dimmed times look like the others, so scripts should read `catchable` in the
+[JSON](#json-output) instead.
 
 A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
 express in Brooklyn. `-l 6` shows every 6, express or not; `-l 6X` only the express.
@@ -475,7 +486,7 @@ object with these fields:
 
 ```
 $ subway bedford av -d up --window 4 --json
-{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -505,6 +516,7 @@ A train, in `arrivals` or `next`:
 | `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
+| `catchable` | Whether you can walk to it in time: `true` when `minutes` is at least the walking time given with `--walk`, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down, while the board's `next in 52 min` rounds up. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |
 
 A failed feed, in `failed_feeds`:
 
@@ -599,7 +611,8 @@ prints whatever the file holds.
 ## Colors and width
 
 - Colors are used only when the output is a terminal, and never when `NO_COLOR` is set
-  to anything but an empty string.
+  to anything but an empty string. Without them, dimmed times, such as those of
+  trains you can't [walk](#reading-the-board) to in time, look like the others.
 - Terminals that set `COLORTERM` to `truecolor` or `24bit` get the lines' exact
   colors, and so does Windows Terminal. Others get the nearest of the standard 256
   colors.

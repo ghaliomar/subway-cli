@@ -211,14 +211,14 @@ impl<'a> Board<'a> {
                 next: if section.arrivals.is_empty() {
                     board
                         .next_after_window(Some(section.direction))
-                        .map(|arrival| Arrival::new(arrival, now))
+                        .map(|arrival| Arrival::new(arrival, board))
                 } else {
                     None
                 },
                 arrivals: section
                     .arrivals
                     .iter()
-                    .map(|arrival| Arrival::new(arrival, now))
+                    .map(|arrival| Arrival::new(arrival, board))
                     .collect(),
             })
             .collect();
@@ -290,11 +290,16 @@ struct Arrival<'a> {
     /// Whole minutes until then, rounded down and never below 0, as on the board's
     /// rows (ARR-6).
     minutes: i64,
+    /// Whether it's due in at least the walking time given with `--walk`, so it can be
+    /// walked to in time, and isn't dimmed for it on the board
+    /// ([`catchable`](render::Board::catchable)). Always `true` without a walking time.
+    catchable: bool,
 }
 
 impl<'a> Arrival<'a> {
-    /// The JSON for `arrival`, `now`.
-    fn new(arrival: &'a arrivals::Arrival, now: Timestamp) -> Self {
+    /// The JSON for `arrival`, on `board`.
+    fn new(arrival: &'a arrivals::Arrival, board: &render::Board) -> Self {
+        let now = board.now;
         Arrival {
             line: Some(arrival.route.as_str()).filter(|&line| line != arrivals::UNKNOWN_ROUTE),
             express: arrival.express,
@@ -303,6 +308,7 @@ impl<'a> Arrival<'a> {
             trip_id: arrival.trip_id.as_deref(),
             time: rfc3339(arrival.time),
             minutes: arrival.minutes(now),
+            catchable: board.catchable(arrival),
         }
     }
 }
@@ -702,6 +708,7 @@ mod tests {
             lines: &[],
             direction: None,
             window_minutes: 30,
+            walk: None,
             later,
             stale_minutes: Some(5),
             retrying_every: None,
@@ -776,11 +783,11 @@ mod tests {
                 r#""updated":"2026-11-14T11:23:55-05:00","#,
                 r#""directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0},"#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3}"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
                 r#"],"next":null},"#,
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
-                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52}"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
                 r#"}],"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
                 r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
@@ -798,11 +805,49 @@ mod tests {
 
         let mut train = l_train(North, headsigns::UNKNOWN, 120, None);
         train.route = arrivals::UNKNOWN_ROUTE.to_owned();
-        let json = line(&Arrival::new(&train, now()));
+        let json = line(&Arrival::new(&train, &bedford(&[], &[], None)));
         assert_eq!(
             json,
-            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2}"#
+            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2,"catchable":true}"#
         );
+    }
+
+    /// BRD-4, BRD-5: with a walking time, a train is `catchable` if the minutes until
+    /// it, rounded down, are at least the walking time, in `arrivals` and in `next`
+    /// alike; without one, or with 0, every train is.
+    #[test]
+    fn catchable() {
+        use crate::direction::Direction::{North, South};
+
+        let arrivals = [
+            l_train(North, "8 Av", 59, None),
+            l_train(North, "8 Av", 179, None),
+            l_train(North, "8 Av", 180, None),
+        ];
+        let later = [l_train(South, "Canarsie-Rockaway Pkwy", 3125, None)];
+        for (walk, expected) in [
+            (None, [true, true, true, true]),
+            (Some(0), [true, true, true, true]),
+            (Some(3), [false, false, true, true]),
+            (Some(52), [false, false, false, true]),
+            (Some(53), [false, false, false, false]),
+        ] {
+            let board = render::Board {
+                walk,
+                ..bedford(&arrivals, &later, None)
+            };
+            let value: serde_json::Value =
+                serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+            let directions = value["directions"].as_array().unwrap();
+            let mut catchable: Vec<bool> = directions[0]["arrivals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arrival| arrival["catchable"].as_bool().unwrap())
+                .collect();
+            catchable.push(directions[1]["next"]["catchable"].as_bool().unwrap());
+            assert_eq!(catchable, expected, "{walk:?}");
+        }
     }
 
     /// ALR-4: an alert under way has no `starts`, even when another of its periods

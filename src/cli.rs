@@ -74,6 +74,7 @@ Examples:
   subway union sq                 Both directions, all lines
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
+  subway bedford av --walk 6      Dim the trains due in under 6 minutes
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
   subway union sq --json          The board as JSON, for scripts")]
@@ -249,6 +250,16 @@ pub struct ShowArgs {
     /// table; `subway fav list` shows where the file is.
     #[arg(long = "window", value_name = "MINUTES", value_parser = parse_window)]
     pub window: Option<u32>,
+
+    /// Minutes to walk to the platform; sooner trains are dimmed (0 to 60)
+    ///
+    /// Trains due in fewer minutes than this stay on the board, in case you run for
+    /// it, but their times are dimmed, which only shows where there are colors. 0
+    /// dims no more than usual (`now` and 1 always are). --window still counts from
+    /// now. With --json, each train's `catchable` says whether it's due in this many
+    /// minutes or more.
+    #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
+    pub walk: Option<u32>,
 
     /// Show service alerts under the board (the default, unless the config file says
     /// `alerts = false`)
@@ -628,6 +639,10 @@ pub const DEFAULT_WINDOW: u32 = 30;
 /// than this.
 pub const MAX_WINDOW: u32 = 90;
 
+/// The longest walking time `--walk` takes, in minutes: an hour, as far ahead as a
+/// board usually looks.
+pub const MAX_WALK: u32 = 60;
+
 /// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
 /// plan the coming weekend whatever the day.
 const DEFAULT_DAYS: u32 = 7;
@@ -661,6 +676,28 @@ fn parse_window(value: &str) -> Result<u32, String> {
         Ok(minutes) if (1..=MAX_WINDOW).contains(&minutes) => Ok(minutes),
         _ => Err(format!(
             "use a whole number of minutes from 1 to {MAX_WINDOW}"
+        )),
+    }
+}
+
+/// Parses a `--walk` value: a whole number of minutes from 0 to [`MAX_WALK`].
+///
+/// ```
+/// use subway::cli::parse_walk;
+///
+/// assert_eq!(parse_walk("6"), Ok(6));
+/// assert_eq!(parse_walk("0"), Ok(0));
+/// assert_eq!(parse_walk("61").unwrap_err(), "use a whole number of minutes from 0 to 60");
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error, for anything else.
+pub fn parse_walk(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(minutes) if minutes <= MAX_WALK => Ok(minutes),
+        _ => Err(format!(
+            "use a whole number of minutes from 0 to {MAX_WALK}"
         )),
     }
 }
@@ -935,6 +972,7 @@ mod tests {
         assert_eq!(args.window_minutes(&none), 30);
         assert!(args.show_alerts(&none));
         assert!(!args.json);
+        assert_eq!(args.walk, None);
         assert!(show(&["x", "--json", "-w"]).json);
         assert!(show(&["--json", "x"]).json);
 
@@ -943,6 +981,9 @@ mod tests {
         assert_eq!(args.interval_seconds(&none), 10);
         assert_eq!(args.window_minutes(&none), 90);
         assert_eq!(show(&["x", "--window", "1"]).window_minutes(&none), 1);
+        assert_eq!(show(&["x", "--walk", "6"]).walk, Some(6));
+        assert_eq!(show(&["x", "--walk", "0"]).walk, Some(0));
+        assert_eq!(show(&["--walk", "60", "x"]).walk, Some(60));
 
         assert!(!show(&["x", "--no-alerts"]).show_alerts(&none));
         assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts(&none));
@@ -954,10 +995,22 @@ mod tests {
             &["x", "--window", "0"],
             &["x", "--window", "91"],
             &["x", "--window", "-5"],
+            &["x", "--walk", "61"],
+            &["x", "--walk", "-1"],
+            &["x", "--walk", "6.5"],
+            &["x", "--walk", "six"],
+            &["x", "--walk", ""],
         ] {
             let error = parse_args(bad).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{bad:?}");
         }
+        let error = parse_args(&["x", "--walk", "90"]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("use a whole number of minutes from 0 to 60"),
+            "{error}"
+        );
     }
 
     /// CLI-11: an option given on the command line wins over the config
