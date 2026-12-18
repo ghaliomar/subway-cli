@@ -47,6 +47,14 @@
 //! from a hand-maintained table, `data/direction-labels.tsv`, also compiled in
 //! ([`parse_label_table`]). A platform the table doesn't list keeps the labels in the
 //! station list.
+//!
+//! # Accessibility
+//!
+//! The MTA's data also says whether each platform is accessible to riders who need
+//! step-free access, and in which railroad direction ([`Accessibility`]). Like the
+//! labels, it's per platform, so a complex can be accessible on some lines and not
+//! others ([`Complex::access`]). It says how the station was built: whether an
+//! elevator is working today is another matter, which the data doesn't cover.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -82,6 +90,100 @@ pub struct Platform {
     pub north_label: String,
     /// Sign text for trains going railroad south. May be empty.
     pub south_label: String,
+    /// Whether riders who need step-free access can use the platform.
+    pub accessibility: Accessibility,
+}
+
+/// Whether a platform is accessible to riders who need step-free access, as the MTA's
+/// station data says, in its `ADA`, `ADA Northbound`, `ADA Southbound` and `ADA Notes`
+/// columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accessibility {
+    /// What the `ADA` column says, with the direction columns for a platform that's
+    /// partly accessible; `None` if it isn't one of the values the MTA documents.
+    pub access: Option<Access>,
+    /// Whether it's accessible for trains going railroad north, from `ADA Northbound`,
+    /// or `None` if that isn't 0 or 1.
+    pub north: Option<bool>,
+    /// Whether it's accessible for trains going railroad south, from `ADA Southbound`,
+    /// or `None` if that isn't 0 or 1.
+    pub south: Option<bool>,
+    /// The MTA's notes, which say which way a platform accessible in one direction only
+    /// is accessible, such as "Uptown local only"; empty if there are none.
+    pub notes: String,
+}
+
+impl Accessibility {
+    /// The accessibility given by the station list's `ADA`, `ADA Northbound` and `ADA
+    /// Southbound` values, and its `notes`.
+    ///
+    /// The MTA's data dictionary says `ADA` is 0 if the station is not accessible, 1 if
+    /// it's fully accessible and 2 if it's partially accessible, and the direction
+    /// columns are 1 for a direction it's fully accessible in and 0 otherwise. `ADA`
+    /// decides: the direction columns only say how a partly accessible platform is
+    /// accessible, when exactly one of them is 1.
+    ///
+    /// ```
+    /// use subway::stations::{Access, Accessibility};
+    ///
+    /// let access = |ada, north, south| Accessibility::new(ada, north, south, "").access;
+    /// assert_eq!(access("1", "1", "1"), Some(Access::Accessible));
+    /// assert_eq!(access("2", "0", "1"), Some(Access::SouthOnly));
+    /// assert_eq!(access("2", "", ""), Some(Access::Partial));
+    /// assert_eq!(access("0", "0", "0"), Some(Access::No));
+    /// assert_eq!(access("", "", ""), None);
+    /// ```
+    #[must_use]
+    pub fn new(ada: &str, north: &str, south: &str, notes: &str) -> Self {
+        let direction = |value: &str| match value.trim() {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        let (north, south) = (direction(north), direction(south));
+        let access = match ada.trim() {
+            "0" => Some(Access::No),
+            "1" => Some(Access::Accessible),
+            "2" => Some(match (north, south) {
+                (Some(true), Some(false)) => Access::NorthOnly,
+                (Some(false), Some(true)) => Access::SouthOnly,
+                _ => Access::Partial,
+            }),
+            _ => None,
+        };
+        Accessibility {
+            access,
+            north,
+            south,
+            notes: notes.trim().to_owned(),
+        }
+    }
+}
+
+/// How accessible a platform, or a whole complex, is to riders who need step-free
+/// access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Accessible in both directions.
+    Accessible,
+    /// Accessible only for trains going railroad north (↑ on the board).
+    NorthOnly,
+    /// Accessible only for trains going railroad south (↓ on the board).
+    SouthOnly,
+    /// Partly accessible: for a platform, in a way the MTA's direction columns don't
+    /// say; for a complex, accessible in different ways on different platforms.
+    Partial,
+    /// Not accessible.
+    No,
+}
+
+impl Access {
+    /// Whether some riders who need step-free access can use it: in at least one
+    /// direction, or partly.
+    #[must_use]
+    pub fn is_accessible(self) -> bool {
+        self != Access::No
+    }
 }
 
 impl Platform {
@@ -152,6 +254,34 @@ impl Complex {
             lines.join(", "),
             self.borough
         )
+    }
+
+    /// How accessible the complex is as a whole: its platforms' [`Access`] if they all
+    /// have the same, [`Access::Partial`] if they differ, or `None` if they differ and
+    /// one of them is unknown.
+    #[must_use]
+    pub fn access(&self) -> Option<Access> {
+        let accesses: Vec<Option<Access>> = self
+            .platforms
+            .iter()
+            .map(|p| p.accessibility.access)
+            .collect();
+        if accesses.iter().all(|&access| access == accesses[0]) {
+            accesses[0]
+        } else if accesses.contains(&None) {
+            None
+        } else {
+            Some(Access::Partial)
+        }
+    }
+
+    /// Whether riders who need step-free access can use at least one of its platforms,
+    /// in at least one direction ([`Access::is_accessible`]).
+    #[must_use]
+    pub fn is_accessible(&self) -> bool {
+        self.platforms
+            .iter()
+            .any(|p| p.accessibility.access.is_some_and(Access::is_accessible))
     }
 }
 
@@ -641,7 +771,8 @@ pub fn clean_label(label: &str) -> &str {
 
 /// Builds the complexes from the station list's CSV text (STN-1, STN-2). A platform's
 /// labels come from `labels` if it lists the platform, and from the CSV otherwise;
-/// either way they're [cleaned](clean_label) (STN-9).
+/// either way they're [cleaned](clean_label) (STN-9). Its [`Accessibility`] comes from
+/// the CSV.
 ///
 /// # Panics
 ///
@@ -666,6 +797,12 @@ pub(crate) fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
         column("North Direction Label"),
         column("South Direction Label"),
     );
+    let (ada, ada_north, ada_south, ada_notes) = (
+        column("ADA"),
+        column("ADA Northbound"),
+        column("ADA Southbound"),
+        column("ADA Notes"),
+    );
 
     // Group platforms by Complex ID, keeping the order in which IDs first appear.
     // Each group keeps its first row's borough code.
@@ -689,6 +826,12 @@ pub(crate) fn load_complexes(csv: &str, labels: &LabelTable) -> Vec<Complex> {
             routes: row[routes].split_whitespace().map(String::from).collect(),
             north_label,
             south_label,
+            accessibility: Accessibility::new(
+                &row[ada],
+                &row[ada_north],
+                &row[ada_south],
+                &row[ada_notes],
+            ),
         };
         let index = *group_of.entry(row[complex_id].clone()).or_insert_with(|| {
             groups.push((row[complex_id].clone(), row[borough].clone(), Vec::new()));
@@ -864,6 +1007,121 @@ mod tests {
         let ditmars = &complex_for_stop("R01").unwrap().platforms[0];
         assert_eq!(ditmars.label(Direction::North), "");
         assert_eq!(ditmars.label(Direction::South), "Manhattan");
+    }
+
+    /// The station list's header row.
+    const HEADER: &str = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                          North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                          ADA Southbound,ADA Notes\n";
+
+    /// The complexes of a station list with [`HEADER`] and these rows, without a label
+    /// table.
+    fn station_list(rows: &str) -> Vec<Complex> {
+        load_complexes(&format!("{HEADER}{rows}"), &LabelTable::new())
+    }
+
+    /// A platform's accessibility comes from the `ADA` columns: `ADA` decides, and the
+    /// direction columns say which way a partly accessible platform is accessible when
+    /// exactly one of them is 1. Values the MTA doesn't document are unknown.
+    #[test]
+    fn accessibility_from_the_columns() {
+        let complexes = station_list(
+            "1,X01,L,A,M,A,Up,Down,1,1,1,\n\
+             2,X02,L,B,M,A,Up,Down,0,0,0,\n\
+             3,X03,L,C,M,A,Up,Down,2,1,0,Uptown only\n\
+             4,X04,L,D,M,A,Up,Down,2,0,1,\"Downtown, local only\"\n\
+             5,X05,L,E,M,A,Up,Down,2,1,1,\n\
+             6,X06,L,F,M,A,Up,Down,2,,,\n\
+             7,X07,L,G,M,A,Up,Down,1,0,0,\n\
+             8,X08,L,H,M,A,Up,Down,3,1,1,\n\
+             9,X09,L,I,M,A,Up,Down,,,x,\n",
+        );
+        let found: Vec<&Accessibility> = complexes
+            .iter()
+            .map(|c| &c.platforms[0].accessibility)
+            .collect();
+        let expected = |access, north, south, notes: &str| Accessibility {
+            access,
+            north,
+            south,
+            notes: notes.to_owned(),
+        };
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            found,
+            [
+                &expected(Some(Access::Accessible), yes, yes, ""),
+                &expected(Some(Access::No), no, no, ""),
+                &expected(Some(Access::NorthOnly), yes, no, "Uptown only"),
+                &expected(Some(Access::SouthOnly), no, yes, "Downtown, local only"),
+                &expected(Some(Access::Partial), yes, yes, ""),
+                &expected(Some(Access::Partial), None, None, ""),
+                &expected(Some(Access::Accessible), no, no, ""),
+                &expected(None, yes, yes, ""),
+                &expected(None, None, None, ""),
+            ]
+        );
+    }
+
+    /// A complex is as accessible as its platforms when they agree, partly accessible
+    /// when they don't, and unknown when they don't and one is unknown. It's accessible
+    /// if any platform is, in either direction.
+    #[test]
+    fn complex_access() {
+        let complexes = station_list(
+            "1,A1,L,A,M,A,Up,Down,1,1,1,\n\
+             1,A2,L,A,M,B,Up,Down,1,1,1,\n\
+             2,B1,L,B,M,A,Up,Down,2,1,0,\n\
+             2,B2,L,B,M,B,Up,Down,2,1,0,\n\
+             3,C1,L,C,M,A,Up,Down,1,1,1,\n\
+             3,C2,L,C,M,B,Up,Down,0,0,0,\n\
+             4,D1,L,D,M,A,Up,Down,0,0,0,\n\
+             4,D2,L,D,M,B,Up,Down,2,0,1,\n\
+             5,E1,L,E,M,A,Up,Down,0,0,0,\n\
+             5,E2,L,E,M,B,Up,Down,0,0,0,\n\
+             6,F1,L,F,M,A,Up,Down,1,1,1,\n\
+             6,F2,L,F,M,B,Up,Down,,,,\n\
+             7,G1,L,G,M,A,Up,Down,,,,\n\
+             7,G2,L,G,M,B,Up,Down,,,,\n",
+        );
+        let found: Vec<(Option<Access>, bool)> = complexes
+            .iter()
+            .map(|c| (c.access(), c.is_accessible()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Some(Access::Accessible), true),
+                (Some(Access::NorthOnly), true),
+                (Some(Access::Partial), true),
+                (Some(Access::Partial), true),
+                (Some(Access::No), false),
+                (None, true),
+                (None, false),
+            ]
+        );
+    }
+
+    /// The bundled data knows every platform's accessibility: fully accessible at
+    /// Astoria Blvd, not at Astoria-Ditmars Blvd, one way only at Wilson Av and 50 St,
+    /// and on some lines but not others at 14 St-Union Sq.
+    #[test]
+    fn bundled_accessibility() {
+        for complex in complexes() {
+            for platform in &complex.platforms {
+                assert!(platform.accessibility.access.is_some(), "{platform:?}");
+            }
+        }
+        let access = |stop_id| complex_for_stop(stop_id).unwrap().access();
+        assert_eq!(access("R03"), Some(Access::Accessible));
+        assert_eq!(access("R01"), Some(Access::No));
+        assert_eq!(access("L20"), Some(Access::NorthOnly));
+        assert_eq!(access("A25"), Some(Access::SouthOnly));
+        assert_eq!(access("635"), Some(Access::Partial));
+        let wilson = &complex_for_stop("L20").unwrap().platforms[0];
+        assert_eq!(wilson.accessibility.notes, "Manhattan-bound only");
+        assert!(complex_for_stop("635").unwrap().is_accessible());
+        assert!(!complex_for_stop("R01").unwrap().is_accessible());
     }
 
     /// Stop IDs and scores of a search's results.
@@ -1115,10 +1373,11 @@ mod tests {
     fn csv_format_tolerance() {
         let csv = "\u{feff}# Source: somewhere\r\n\
                    Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                   North Direction Label,South Direction Label\r\n\
+                   North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                   ADA Southbound,ADA Notes\r\n\
                    \r\n\
                    # Another comment\n\
-                   1,X01,Test Line,A St,Q,A B, Up ,\r\n";
+                   1,X01,Test Line,A St,Q,A B, Up ,,0,0,0,\r\n";
         let complexes = load_complexes(csv, &LabelTable::new());
         assert_eq!(complexes.len(), 1);
         let p = &complexes[0].platforms[0];
@@ -1224,9 +1483,10 @@ mod tests {
     #[test]
     fn last_stop_from_either_source() {
         let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                   North Direction Label,South Direction Label\n\
-                   1,X01,Test Line,A St,Q,A,Inbound,Last Stop\n\
-                   2,X02,Test Line,B St,Q,A,Inbound,Outbound\n";
+                   North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                   ADA Southbound,ADA Notes\n\
+                   1,X01,Test Line,A St,Q,A,Inbound,Last Stop,0,0,0,\n\
+                   2,X02,Test Line,B St,Q,A,Inbound,Outbound,0,0,0,\n";
         let table = label_table("X02\tlast stop\tCanarsie\n").unwrap();
         let complexes = load_complexes(csv, &table);
         let labels: Vec<(&str, &str)> = complexes
@@ -1244,9 +1504,10 @@ mod tests {
     #[test]
     fn labels_from_table() {
         let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                   North Direction Label,South Direction Label\n\
-                   1,X01,Test Line,A St,Q,A,Uptown,Downtown\n\
-                   1,X02,Test Line,A St,Q,B,Uptown,Downtown\n";
+                   North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                   ADA Southbound,ADA Notes\n\
+                   1,X01,Test Line,A St,Q,A,Uptown,Downtown,0,0,0,\n\
+                   1,X02,Test Line,A St,Q,B,Uptown,Downtown,0,0,0,\n";
         let table = label_table("X01\t\tCanarsie\n").unwrap();
         let complexes = load_complexes(csv, &table);
         let [listed, unlisted] = &complexes[0].platforms[..] else {

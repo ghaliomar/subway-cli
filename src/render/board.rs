@@ -1146,8 +1146,9 @@ mod tests {
     #[test]
     fn last_stop_label_leaves_out_onward_direction() {
         let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                   North Direction Label,South Direction Label\n\
-                   1,X01,Test Line,End St,Bk,L,Manhattan,Last Stop\n";
+                   North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                   ADA Southbound,ADA Notes\n\
+                   1,X01,Test Line,End St,Bk,L,Manhattan,Last Stop,0,0,0,\n";
         let terminal = crate::stations::load_complexes(csv, &crate::stations::LabelTable::new());
         let mut end = board("L29", &[]);
         end.station = &terminal[0];
