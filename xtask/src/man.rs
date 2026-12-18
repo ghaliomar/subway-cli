@@ -67,17 +67,21 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 const FILES: &[(&str, &str)] = &[
     (
         "~/.config/subway/config.toml",
-        "Favorites, on macOS and Linux (see XDG_CONFIG_HOME). It's TOML, with one \
-         [favorites.<name>] table per favorite: station (a stop ID or a station name), \
-         name (for people to read), lines (a list) and direction (N or S, or any word \
-         -d accepts; leave it out for both). subway fav add and subway fav rm rewrite \
-         the file, dropping any comments. If the file can't be read or isn't valid \
-         TOML, showing a station's trains or alerts goes on without favorites, after a \
-         note on stderr; subway fav stops.",
+        "Favorites and settings, on macOS and Linux (see XDG_CONFIG_HOME). It's TOML, \
+         with one [favorites.<name>] table per favorite: station (a stop ID or a station \
+         name), name (for people to read), lines (a list) and direction (N or S, or any \
+         word -d accepts; leave it out for both). An optional [settings] table sets the \
+         defaults of some options, which the command line overrides: window (like \
+         --window), interval (like --interval) and alerts (false is like --no-alerts). A \
+         key that isn't a setting, or a setting with a bad value, gets a note on stderr, \
+         and the built-in default applies. subway fav add and subway fav rm rewrite the file, \
+         keeping everything else in it but comments. If the file can't be read or isn't \
+         valid TOML, showing a station's trains or alerts goes on without favorites or \
+         settings, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
-        "Favorites, on Windows, in the same format.",
+        "Favorites and settings, on Windows, in the same format.",
     ),
 ];
 

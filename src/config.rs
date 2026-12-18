@@ -1,4 +1,4 @@
-//! The config file, which holds the user's favorite stations.
+//! The config file, which holds the user's favorite stations and settings.
 //!
 //! # Location
 //!
@@ -32,6 +32,37 @@
 //! ([`Favorite::known_lines`]), and other values of the wrong type are ignored. Only a
 //! file that isn't TOML at all is an error ([`ConfigError::Malformed`]), and it says
 //! where the problem is.
+//!
+//! # Settings
+//!
+//! A `[settings]` table sets the defaults of some of `subway show`'s options
+//! ([`Settings`]); an option given on the command line wins over its setting:
+//!
+//! ```toml
+//! [settings]
+//! window = 20        # minutes ahead, like --window (1 to 90)
+//! interval = 15      # seconds between refreshes with --watch, like --interval (10 or more)
+//! alerts = false     # like --no-alerts
+//! ```
+//!
+//! They're read as leniently as favorites: a key that isn't a setting, and a value of
+//! the wrong type or out of range, is left out, and the built-in default applies. Each
+//! is a [`SettingProblem`], which `subway show` reports in a note.
+//!
+//! # Writing
+//!
+//! `subway fav add` and `subway fav rm` rewrite the whole file ([`config_to_toml`]):
+//! the favorites from what was read, and everything else in the file as it was read,
+//! such as tables a later release reads, keys in a favorite the reader doesn't know,
+//! values of its fields that aren't what it would be written as, and entries of
+//! `[favorites]` it doesn't read as favorites ([`Config`]), so nothing but the
+//! favorite saved or removed changes meaning. Comments and layout aren't kept, since
+//! the TOML parser doesn't keep them; keeping them would take a TOML editing library.
+//! Everything written goes through the same escaping, so no key or string read from
+//! the file, however odd, can end up as anything but the key or string it was. And
+//! the text is read back before it replaces the file, which is left as it was if it
+//! wouldn't read the same, would grow many times bigger, or has nowhere to save a
+//! favorite ([`save_config`]).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -42,6 +73,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arrivals::{is_line, line_names};
+use crate::cli::{MAX_WINDOW, MIN_INTERVAL};
 use crate::direction::{self, Direction};
 
 /// The config directory's name, inside the user's config directory.
@@ -88,6 +120,18 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
+    /// The file couldn't be written with the change, so it was left as it was
+    /// ([`save_config`], CFG-5).
+    #[error("{}", not_rewritten(path, *.reason, change.as_ref()))]
+    NotRewritten {
+        /// The config file.
+        path: PathBuf,
+        /// Why.
+        reason: Unwritable,
+        /// The change that wasn't saved, if [`ConfigError::for_change`] says.
+        change: Option<Change>,
+    },
+
     /// The file isn't valid TOML, or isn't valid UTF-8 (CFG-3).
     #[error("{path} isn't valid TOML{}: {message}", at_position(*.position))]
     Malformed {
@@ -99,6 +143,88 @@ pub enum ConfigError {
         /// What's wrong, as the TOML parser put it.
         message: String,
     },
+}
+
+impl ConfigError {
+    /// The error, saying which `change` it kept from being saved, if it's
+    /// [`ConfigError::NotRewritten`]; any other error as it is.
+    #[must_use]
+    pub fn for_change(self, change: Change) -> Self {
+        match self {
+            ConfigError::NotRewritten { path, reason, .. } => ConfigError::NotRewritten {
+                path,
+                reason,
+                change: Some(change),
+            },
+            error => error,
+        }
+    }
+}
+
+/// Why [`save_config`] left the config file as it was (CFG-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwritable {
+    /// Written back, it wouldn't read the same, because its tables are nested so
+    /// deeply that in the layout it's written in, they'd be nested too deeply to read.
+    TooDeep,
+    /// Written back, it would be more than [`MAX_GROWTH`] times as long, plus
+    /// [`GROWTH_ALLOWANCE`], because a table with a long name holds many tables, whose
+    /// headers each repeat the name.
+    TooBig,
+    /// Its `favorites` isn't a table of favorites, such as `favorites = 3`, so a
+    /// favorite can't be saved in it.
+    FavoritesNotATable,
+}
+
+/// A change to the favorites, for the message when it can't be saved
+/// ([`ConfigError::for_change`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Saving the favorite of this name.
+    Add(String),
+    /// Removing the favorite with this key, as written in the file ([`Config::key`]).
+    Remove(String),
+}
+
+/// The message of [`ConfigError::NotRewritten`]: what couldn't be saved, why, that the
+/// file at `path` is left as it was, and how to make the change by hand.
+///
+/// ```text
+/// Couldn't save home: /home/me/.config/subway/config.toml wouldn't read the same
+/// written back, since its tables are nested too deeply, so it's left as it was. Add
+/// [favorites.home] to it by hand instead.
+/// ```
+fn not_rewritten(path: &Path, reason: Unwritable, change: Option<&Change>) -> String {
+    let path = path.display();
+    let problem = match reason {
+        Unwritable::TooDeep => format!(
+            "{path} wouldn't read the same written back, since its tables are nested too \
+             deeply"
+        ),
+        Unwritable::TooBig => format!(
+            "{path} would grow more than {MAX_GROWTH} times bigger written back, since a \
+             table in it with a long name holds many tables"
+        ),
+        Unwritable::FavoritesNotATable => {
+            format!("favorites in {path} isn't a table of favorites")
+        }
+    };
+    let Some(change) = change else {
+        return format!("Couldn't save the config file: {problem}, so it's left as it was.");
+    };
+    let (verb, name) = match change {
+        Change::Add(name) => ("save", name),
+        Change::Remove(name) => ("remove", name),
+    };
+    let table = format!("[favorites.{}]", toml_key(name));
+    let by_hand = match (change, reason) {
+        (Change::Add(_), Unwritable::FavoritesNotATable) => {
+            format!("Make favorites a table, with {table} in it, by hand instead.")
+        }
+        (Change::Add(_), _) => format!("Add {table} to it by hand instead."),
+        (Change::Remove(_), _) => format!("Remove {table} from it by hand instead."),
+    };
+    format!("Couldn't {verb} {name}: {problem}, so the file is left as it was. {by_hand}")
 }
 
 /// " at line L, column C", or nothing if the position isn't known.
@@ -146,6 +272,196 @@ impl Favorite {
 /// the order they're listed and written in.
 pub type Favorites = BTreeMap<String, Favorite>;
 
+/// The defaults for `subway show`'s options from the config file's `[settings]`
+/// table. `None` for each that isn't set, or isn't valid ([`SettingProblem`]), so the
+/// built-in default applies. An option given on the command line wins over its
+/// setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// How many minutes ahead to show, as `--window` gives it: from 1 to
+    /// [`MAX_WINDOW`].
+    pub window: Option<u32>,
+    /// How many seconds apart to refresh with `--watch`, as `--interval` gives it: at
+    /// least [`MIN_INTERVAL`].
+    pub interval: Option<u64>,
+    /// Whether to show alerts under the board: `false` is `--no-alerts`.
+    pub alerts: Option<bool>,
+}
+
+/// A setting, as named in the `[settings]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// `window`, for `--window`.
+    Window,
+    /// `interval`, for `--interval`.
+    Interval,
+    /// `alerts`, for `--alerts` and `--no-alerts`.
+    Alerts,
+}
+
+impl Setting {
+    /// Every setting, in the order the docs list them.
+    pub const ALL: [Setting; 3] = [Setting::Window, Setting::Interval, Setting::Alerts];
+
+    /// The setting's key in the `[settings]` table.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Setting::Window => "window",
+            Setting::Interval => "interval",
+            Setting::Alerts => "alerts",
+        }
+    }
+}
+
+/// Something in the config file's `[settings]` table that's left out, so the built-in
+/// default applies.
+///
+/// Keys and values are kept as the config file writer writes them, so they're plain
+/// ASCII, with any control character escaped, and safe to show on a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingProblem {
+    /// `settings` isn't a table, so none of it is read.
+    NotATable {
+        /// Its value, as TOML.
+        value: String,
+    },
+    /// A key that isn't a setting, such as a typo.
+    Unknown {
+        /// The key, as TOML.
+        key: String,
+        /// Its value, as TOML.
+        value: String,
+    },
+    /// A setting whose value is of the wrong type or out of range.
+    Invalid {
+        /// The setting.
+        setting: Setting,
+        /// Its value, as TOML.
+        value: String,
+    },
+}
+
+/// What the config file holds ([`load_config`]), and what [`save_config`] writes.
+///
+/// Besides the favorites, it keeps everything in the file that isn't read as one, so
+/// that writing the file back changes nothing else (CFG-5): each favorite's keys that
+/// the reader doesn't know, and values of its fields that the favorite wouldn't be
+/// written with, the entries of `[favorites]` that aren't read as favorites, and
+/// everything outside `[favorites]`, a `favorites` that isn't a table included. So favorites are changed only
+/// through [`Config::add_favorite`] and [`Config::remove_favorite`], which keep track.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Config {
+    /// The favorites.
+    favorites: Favorites,
+    /// For each favorite, by name, the entry of `[favorites]` it's written as.
+    entries: BTreeMap<String, FavoriteEntry>,
+    /// The entries of `[favorites]` that aren't read as favorites, by key, as read:
+    /// those that aren't a table or have no `station` string, such as one written for
+    /// a later release, and those whose name another entry has in another case.
+    skipped: toml::Table,
+    /// The settings from the `[settings]` table.
+    settings: Settings,
+    /// What's left out of the `[settings]` table, in the order of its keys, sorted.
+    problems: Vec<SettingProblem>,
+    /// Everything in the file but `favorites`, as read, to be written back as it was
+    /// (CFG-5). `[settings]` is here too, so a setting that's left out is still kept.
+    rest: toml::Table,
+}
+
+/// Where a favorite is in the `[favorites]` table, and what else its entry holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct FavoriteEntry {
+    /// Its key, as written: the favorite's name, maybe not in lowercase.
+    key: String,
+    /// The fields whose values aren't what the favorite's field would be written as,
+    /// as read: a direction misspelled, so it means both, `lines` with items that
+    /// aren't text, a `name` that's a number, lines in lowercase. They're written back
+    /// as they were, so the file keeps what was written, and reads the same.
+    kept: toml::Table,
+    /// The keys the reader doesn't know, such as those a later release reads, as read.
+    unknown: toml::Table,
+}
+
+impl From<Favorites> for Config {
+    /// A config file holding only `favorites`, each under its name.
+    fn from(favorites: Favorites) -> Self {
+        let mut config = Config::default();
+        for (name, favorite) in favorites {
+            config.add_favorite(name, favorite);
+        }
+        config
+    }
+}
+
+impl Config {
+    /// The favorites.
+    #[must_use]
+    pub fn favorites(&self) -> &Favorites {
+        &self.favorites
+    }
+
+    /// The favorites, leaving the rest.
+    #[must_use]
+    pub fn into_favorites(self) -> Favorites {
+        self.favorites
+    }
+
+    /// The key the favorite `name` has in `[favorites]`: as written in the file, which
+    /// may not be in lowercase, or else `name`.
+    #[must_use]
+    pub fn key<'a>(&'a self, name: &'a str) -> &'a str {
+        self.entries
+            .get(name)
+            .map_or(name, |entry| entry.key.as_str())
+    }
+
+    /// The settings from the `[settings]` table.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    /// What's left out of the `[settings]` table, in the order of its keys, sorted.
+    #[must_use]
+    pub fn problems(&self) -> &[SettingProblem] {
+        &self.problems
+    }
+
+    /// Saves `favorite` under `name`, which must be in lowercase, replacing any
+    /// favorite of that name, and any entry of `[favorites]` whose key is that name in
+    /// any case, so the new favorite is the only one by that name (CLI-16).
+    pub fn add_favorite(&mut self, name: String, favorite: Favorite) {
+        self.forget(&name);
+        let entry = FavoriteEntry {
+            key: name.clone(),
+            ..FavoriteEntry::default()
+        };
+        self.entries.insert(name.clone(), entry);
+        self.favorites.insert(name, favorite);
+    }
+
+    /// Removes the favorite `name`, which must be in lowercase, with every entry of
+    /// `[favorites]` whose key is that name in any case, so none comes back in its
+    /// place (CLI-17). Returns whether there was such a favorite; if not, nothing is
+    /// removed.
+    pub fn remove_favorite(&mut self, name: &str) -> bool {
+        if !self.favorites.contains_key(name) {
+            return false;
+        }
+        self.forget(name);
+        true
+    }
+
+    /// Forgets the favorite `name` and every entry of `[favorites]` whose key is
+    /// `name` in any case.
+    fn forget(&mut self, name: &str) {
+        self.favorites.remove(name);
+        self.entries.remove(name);
+        self.skipped.retain(|key, _| key.to_lowercase() != name);
+    }
+}
+
 /// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
 pub const RESERVED_NAMES: [&str; 6] = ["show", "alerts", "search", "fav", "help", "completions"];
 
@@ -162,7 +478,7 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name.to_lowercase().as_str())
 }
 
-/// Reads the favorites in the config file at `path` (CFG-2, CFG-3).
+/// Reads the config file at `path` (CFG-2, CFG-3).
 ///
 /// A missing file means no favorites yet.
 ///
@@ -170,11 +486,11 @@ pub fn is_reserved(name: &str) -> bool {
 ///
 /// [`ConfigError::Read`] if the file can't be read, and [`ConfigError::Malformed`] if
 /// it isn't valid TOML.
-pub fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
+pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Favorites::new());
+            return Ok(Config::default());
         }
         Err(source) => {
             return Err(ConfigError::Read {
@@ -192,49 +508,178 @@ pub fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
             message: "invalid UTF-8".to_owned(),
         }
     })?;
-    parse_favorites(&text).map_err(|error| ConfigError::Malformed {
+    parse_config(&text).map_err(|error| ConfigError::Malformed {
         path: path.to_owned(),
         position: error.span().map(|span| line_and_column(&text, span.start)),
         message: error.message().to_owned(),
     })
 }
 
-/// Reads favorites from the text of a config file. See the [module docs](self) for
-/// what's accepted.
-fn parse_favorites(text: &str) -> Result<Favorites, toml::de::Error> {
-    let document: toml::Table = text.parse()?;
-    let mut favorites = Favorites::new();
-    let Some(toml::Value::Table(entries)) = document.get("favorites") else {
-        return Ok(favorites);
+/// Reads the text of a config file. See the [module docs](self) for what's accepted.
+fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
+    let mut rest: toml::Table = text.parse()?;
+    let mut config = match rest.remove("favorites") {
+        Some(toml::Value::Table(entries)) => parse_favorites(&entries),
+        // Anything else holds no favorites, and is kept with the rest, so it's written
+        // back as it was; saving a favorite then fails ([`Unwritable`]).
+        Some(other) => {
+            rest.insert("favorites".to_owned(), other);
+            Config::default()
+        }
+        None => Config::default(),
     };
-    // The TOML table iterates in sorted order, so if two names differ only in case,
-    // the one that sorts last wins; that's usually the all-lowercase one.
-    for (key, entry) in entries {
-        let toml::Value::Table(entry) = entry else {
+    (config.settings, config.problems) = rest
+        .get("settings")
+        .map_or_else(Default::default, parse_settings);
+    config.rest = rest;
+    Ok(config)
+}
+
+/// Reads the settings from the config file's `settings` table, and what's left out
+/// of it. See the [module docs](self).
+fn parse_settings(settings_table: &toml::Value) -> (Settings, Vec<SettingProblem>) {
+    let mut settings = Settings::default();
+    let mut problems = Vec::new();
+    let toml::Value::Table(entries) = settings_table else {
+        problems.push(SettingProblem::NotATable {
+            value: toml_value(settings_table),
+        });
+        return (settings, problems);
+    };
+    for (key, value) in entries {
+        let Some(setting) = Setting::ALL.into_iter().find(|s| s.key() == key) else {
+            problems.push(SettingProblem::Unknown {
+                key: toml_key(key),
+                value: toml_value(value),
+            });
             continue;
         };
-        let Some(toml::Value::String(station)) = entry.get("station") else {
-            continue;
+        let valid = match setting {
+            Setting::Window => {
+                settings.window = value
+                    .as_integer()
+                    .and_then(|minutes| u32::try_from(minutes).ok())
+                    .filter(|minutes| (1..=MAX_WINDOW).contains(minutes));
+                settings.window.is_some()
+            }
+            Setting::Interval => {
+                settings.interval = value
+                    .as_integer()
+                    .and_then(|seconds| u64::try_from(seconds).ok())
+                    .filter(|&seconds| seconds >= MIN_INTERVAL);
+                settings.interval.is_some()
+            }
+            Setting::Alerts => {
+                settings.alerts = value.as_bool();
+                settings.alerts.is_some()
+            }
         };
-        let lines = match entry.get("lines") {
-            Some(toml::Value::Array(items)) => items.iter().filter_map(text_of).collect(),
-            Some(value) => text_of(value).into_iter().collect(),
-            None => Vec::new(),
-        };
-        let direction = match entry.get("direction") {
-            // A typo shouldn't lose the favorite: show both directions instead.
-            Some(toml::Value::String(word)) => direction::parse(word).unwrap_or(None),
-            _ => None,
-        };
-        let favorite = Favorite {
-            station: station.clone(),
-            name: entry.get("name").and_then(text_of).unwrap_or_default(),
-            lines: line_names(lines.iter().map(String::as_str)),
-            direction,
-        };
-        favorites.insert(key.to_lowercase(), favorite);
+        if !valid {
+            problems.push(SettingProblem::Invalid {
+                setting,
+                value: toml_value(value),
+            });
+        }
     }
-    Ok(favorites)
+    (settings, problems)
+}
+
+/// The keys of a favorite's entry that the reader knows.
+const FAVORITE_KEYS: [&str; 4] = ["station", "name", "lines", "direction"];
+
+/// Reads the favorites from the entries of the config file's `[favorites]` table, and
+/// keeps the rest of it, for a config without anything else.
+///
+/// If two entries' keys differ only in case, the one that sorts last is the favorite,
+/// since the TOML table iterates in sorted order; that's usually the all-lowercase
+/// one. The others are kept as they are, as are entries that aren't favorites.
+fn parse_favorites(entries: &toml::Table) -> Config {
+    let mut winners: BTreeMap<String, &str> = BTreeMap::new();
+    for (key, entry) in entries {
+        if parse_favorite(entry).is_some() {
+            winners.insert(key.to_lowercase(), key);
+        }
+    }
+    let mut config = Config::default();
+    for (key, entry) in entries {
+        let name = key.to_lowercase();
+        match parse_favorite(entry) {
+            Some((favorite, kept, unknown)) if winners.get(&name) == Some(&key.as_str()) => {
+                let key = key.clone();
+                let entry = FavoriteEntry { key, kept, unknown };
+                config.entries.insert(name.clone(), entry);
+                config.favorites.insert(name, favorite);
+            }
+            _ => {
+                config.skipped.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    config
+}
+
+/// The favorite in an entry of `[favorites]`, the fields in it whose values aren't
+/// what the favorite's would be written as ([`FavoriteEntry::kept`]), and the keys in
+/// it the reader doesn't know, or `None` if it isn't a table with a `station` string.
+fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::Table)> {
+    let toml::Value::Table(entry) = entry else {
+        return None;
+    };
+    let Some(toml::Value::String(station)) = entry.get("station") else {
+        return None;
+    };
+    let lines = match entry.get("lines") {
+        Some(toml::Value::Array(items)) => items.iter().filter_map(text_of).collect(),
+        Some(value) => text_of(value).into_iter().collect(),
+        None => Vec::new(),
+    };
+    let direction = match entry.get("direction") {
+        // A typo shouldn't lose the favorite: show both directions instead.
+        Some(toml::Value::String(word)) => direction::parse(word).unwrap_or(None),
+        _ => None,
+    };
+    let favorite = Favorite {
+        station: station.clone(),
+        name: entry.get("name").and_then(text_of).unwrap_or_default(),
+        lines: line_names(lines.iter().map(String::as_str)),
+        direction,
+    };
+    let written = favorite_fields(&favorite);
+    let kept = written
+        .iter()
+        .filter_map(|(key, value)| {
+            let read = entry.get(*key)?;
+            (Some(read) != value.as_ref()).then(|| ((*key).to_owned(), read.clone()))
+        })
+        .collect();
+    let unknown = entry
+        .iter()
+        .filter(|(key, _)| !FAVORITE_KEYS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Some((favorite, kept, unknown))
+}
+
+/// The fields of `favorite`, in [`FAVORITE_KEYS`] order, as they're written: each with
+/// its value, or `None` for an empty one, which is left out.
+fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>); 4] {
+    let text = |text: &str| toml::Value::String(text.to_owned());
+    [
+        ("station", Some(text(&favorite.station))),
+        (
+            "name",
+            (!favorite.name.is_empty()).then(|| text(&favorite.name)),
+        ),
+        (
+            "lines",
+            (!favorite.lines.is_empty())
+                .then(|| toml::Value::Array(favorite.lines.iter().map(|l| text(l)).collect())),
+        ),
+        (
+            "direction",
+            favorite.direction.map(|direction| text(direction.letter())),
+        ),
+    ]
 }
 
 /// An exclusive lock on the config file at a path, from [`lock`]. It's released when
@@ -250,7 +695,7 @@ pub struct ConfigLock {
 /// process that holds it, so that changes made by reading the favorites and writing
 /// them back can't overlap (CFG-5). Without it, two `subway fav add` run at the same
 /// time could each read the file before the other wrote it, and one favorite would be
-/// lost. Hold the lock from reading the favorites until they're saved.
+/// lost. Hold the lock from reading the file until it's saved.
 ///
 /// The lock is taken on a file of its own next to the config file, `config.toml.lock`,
 /// since the config file itself is replaced on every save. The lock file is created if
@@ -286,26 +731,118 @@ pub fn lock(path: &Path) -> Result<ConfigLock, ConfigError> {
     Ok(ConfigLock { _file: file })
 }
 
-/// The comment at the top of a written config file (CFG-5).
-const HEADER: &str = "# subway favorites — edit freely, or use `subway fav add/rm`.";
+/// How many times as long as the old file [`save_config`] may make it, besides
+/// [`GROWTH_ALLOWANCE`]. A file written by hand in the most compact way TOML allows is
+/// still well within it, unless it holds a table with a long name and many tables in
+/// it, which this layout writes with a header each.
+pub const MAX_GROWTH: u64 = 16;
 
-/// Writes `favorites` to the config file at `path`, creating its directory if needed
+/// How many bytes [`save_config`] may add to the old file besides [`MAX_GROWTH`], for
+/// the favorite saved and the header, however small the old file.
+pub const GROWTH_ALLOWANCE: u64 = 64 * 1024;
+
+/// Whether a file `old_len` bytes long may be replaced by one `new_len` bytes long
+/// ([`MAX_GROWTH`]).
+fn within_growth(old_len: u64, new_len: usize) -> bool {
+    let limit = old_len
+        .saturating_mul(MAX_GROWTH)
+        .saturating_add(GROWTH_ALLOWANCE);
+    u64::try_from(new_len).is_ok_and(|new_len| new_len <= limit)
+}
+
+impl Config {
+    /// Whether `self`, read back from what was written for `other`, says the same:
+    /// the same favorites and settings, and the same values everywhere else
+    /// ([`same_table`]).
+    fn same_as(&self, other: &Config) -> bool {
+        self.favorites == other.favorites
+            && self.settings == other.settings
+            && self.problems == other.problems
+            && self.entries.len() == other.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&other.entries)
+                .all(|((a, x), (b, y))| {
+                    a == b
+                        && x.key == y.key
+                        && same_table(&x.kept, &y.kept)
+                        && same_table(&x.unknown, &y.unknown)
+                })
+            && same_table(&self.skipped, &other.skipped)
+            && same_table(&self.rest, &other.rest)
+    }
+}
+
+/// Whether two tables have the same keys, with the [same](same_value) values.
+fn same_table(a: &toml::Table, b: &toml::Table) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|((key_a, a), (key_b, b))| key_a == key_b && same_value(a, b))
+}
+
+/// Whether two values are the same, as `==` says, except that floats must have the
+/// same bits, so `nan` is the same as itself, and `-0.0` isn't `0.0`.
+fn same_value(a: &toml::Value, b: &toml::Value) -> bool {
+    match (a, b) {
+        (toml::Value::Float(a), toml::Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (toml::Value::Array(a), toml::Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+        }
+        (toml::Value::Table(a), toml::Value::Table(b)) => same_table(a, b),
+        _ => a == b,
+    }
+}
+
+/// The comment at the top of a written config file (CFG-5): what the file is for, and
+/// that saving or removing a favorite drops any comments added by hand.
+const HEADER: &str = "# subway's config file: favorites and [settings]. Edit freely, but\n\
+                      # `subway fav add` and `subway fav rm` rewrite it without comments.";
+
+/// Writes `config` to the config file at `path`, creating its directory if needed
 /// (CFG-5).
 ///
-/// The whole file is rewritten from the favorites alone ([`favorites_to_toml`]), so
-/// comments added by hand are lost. The new file is written next to the old one and
+/// The whole file is rewritten from `config` alone ([`config_to_toml`]), so comments
+/// added by hand are lost. The new file is written next to the old one and
 /// replaces it only once it's complete, so a write that fails partway, on a full disk
 /// say, leaves the old file as it was rather than a truncated one that every command
 /// would then fail to read. A config file that's a symbolic link, as in many dotfile
 /// setups, stays one: the file it points to is replaced. The new file keeps the old
 /// one's permissions.
 ///
+/// Nothing is written if a favorite would be saved where `favorites` isn't a table of
+/// them ([`Unwritable::FavoritesNotATable`]). Otherwise the new text is read back,
+/// and must give `config` again, so nothing in the file changes meaning. That fails
+/// only for files the TOML parser can only just read, with tables nested so deeply
+/// that written in this layout, which combines a table's path with what's in it,
+/// they'd be nested too deeply to read ([`Unwritable::TooDeep`]). The new text also
+/// mustn't be more than [`MAX_GROWTH`] times as long as the old file, plus
+/// [`GROWTH_ALLOWANCE`] ([`Unwritable::TooBig`]): each table's header repeats its
+/// whole path, so a long table name with many tables in it, written more compactly by
+/// hand, could otherwise grow into a file of many megabytes.
+///
 /// # Errors
 ///
-/// [`ConfigError::Write`] if the directory or the file can't be written, including
-/// when the file is read-only.
-pub fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
-    let text = favorites_to_toml(favorites);
+/// [`ConfigError::NotRewritten`] for any of those, and [`ConfigError::Write`] if the
+/// directory or the file can't be written, including when the file is read-only.
+pub fn save_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    let not_rewritten = |reason| ConfigError::NotRewritten {
+        path: path.to_owned(),
+        reason,
+        change: None,
+    };
+    if config.rest.contains_key("favorites") && !config.favorites.is_empty() {
+        return Err(not_rewritten(Unwritable::FavoritesNotATable));
+    }
+    let text = config_to_toml(config);
+    let old_len = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    if !within_growth(old_len, text.len()) {
+        return Err(not_rewritten(Unwritable::TooBig));
+    }
+    if !parse_config(&text).is_ok_and(|read| read.same_as(config)) {
+        return Err(not_rewritten(Unwritable::TooDeep));
+    }
     write_atomically(path, |file| file.write_all(text.as_bytes())).map_err(|source| {
         ConfigError::Write {
             path: path.to_owned(),
@@ -420,50 +957,248 @@ fn sync_parent(path: &Path) {
     let _ = path;
 }
 
-/// The text of a config file holding `favorites` (CFG-5).
+/// The text of the config file for `config` (CFG-5).
 ///
-/// The layout is fixed, so the same favorites always give the same text: a header
-/// comment and a blank line, then a table per favorite, sorted by name, with fields in
-/// the order station, name, lines, direction, leaving out empty ones, and a blank line
-/// after each.
+/// The layout is fixed, so the same config always gives the same text: a header
+/// comment and a blank line, then whatever the file held besides `[favorites]`
+/// (`push_rest`), then `[favorites]` (`push_favorites`): a table per favorite, sorted
+/// by key, with fields in the order station, name, lines, direction, leaving out
+/// empty ones, then anything else the entry held, and a blank line after each. A file
+/// with only favorites is written as before there was anything else, so files written
+/// by earlier releases are written back the same.
 ///
 /// ```
-/// use subway::config::{favorites_to_toml, Favorite, Favorites};
+/// use subway::config::{config_to_toml, Config, Favorite, Favorites};
 ///
 /// let work = Favorite { station: "635".into(), ..Favorite::default() };
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
-///     favorites_to_toml(&favorites),
-///     "# subway favorites — edit freely, or use `subway fav add/rm`.\n\n\
+///     config_to_toml(&Config::from(favorites)),
+///     "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
 ///      [favorites.\"work\"]\nstation = \"635\"\n",
 /// );
 /// ```
 #[must_use]
-pub fn favorites_to_toml(favorites: &Favorites) -> String {
+pub fn config_to_toml(config: &Config) -> String {
     let mut lines = vec![HEADER.to_owned(), String::new()];
-    for (key, favorite) in favorites {
-        lines.push(format!("[favorites.{}]", toml_string(key)));
-        lines.push(format!("station = {}", toml_string(&favorite.station)));
-        if !favorite.name.is_empty() {
-            lines.push(format!("name = {}", toml_string(&favorite.name)));
+    push_rest(&mut lines, &config.rest);
+    push_favorites(&mut lines, config);
+    lines.join("\n")
+}
+
+/// What an entry of `[favorites]` holds, for [`push_favorites`].
+enum Entry<'a> {
+    /// A favorite, and what else its entry holds, if it has one.
+    Favorite(&'a Favorite, Option<&'a FavoriteEntry>),
+    /// An entry that isn't read as a favorite.
+    Skipped(&'a toml::Table),
+}
+
+/// Adds the lines for the `[favorites]` table to `lines`, in the [`config_to_toml`]
+/// layout.
+///
+/// First the entries that aren't tables, which only [`Config::skipped`] can have,
+/// under a `[favorites]` header, since a favorite's header would take them. Then, by
+/// key, each favorite and each other entry that's a table. A favorite's known fields
+/// come first, then the keys the reader doesn't know, values before tables
+/// ([`push_table`]). Every key is quoted, as `subway` has always written them.
+fn push_favorites(lines: &mut Vec<String>, config: &Config) {
+    let mut has_values = false;
+    for (key, value) in &config.skipped {
+        if !value.is_table() {
+            if !has_values {
+                lines.push("[favorites]".to_owned());
+                has_values = true;
+            }
+            lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
         }
-        if !favorite.lines.is_empty() {
-            let items: Vec<String> = favorite.lines.iter().map(|l| toml_string(l)).collect();
-            lines.push(format!("lines = [{}]", items.join(", ")));
+    }
+    if has_values {
+        lines.push(String::new());
+    }
+    let mut entries: Vec<(&str, Entry)> = config
+        .favorites
+        .iter()
+        .map(|(name, favorite)| {
+            (
+                config.key(name),
+                Entry::Favorite(favorite, config.entries.get(name)),
+            )
+        })
+        .collect();
+    for (key, value) in &config.skipped {
+        if let toml::Value::Table(table) = value {
+            entries.push((key, Entry::Skipped(table)));
         }
-        if let Some(direction) = favorite.direction {
-            lines.push(format!("direction = {}", toml_string(direction.letter())));
+    }
+    entries.sort_by_key(|&(key, _)| key);
+    for (key, entry) in entries {
+        let path = ["favorites".to_owned(), toml_string(key)];
+        match entry {
+            Entry::Favorite(favorite, entry) => {
+                let entry = entry.cloned().unwrap_or_default();
+                push_favorite(lines, &path, favorite, &entry);
+            }
+            Entry::Skipped(table) => push_table(lines, &path, table),
+        }
+    }
+}
+
+/// Adds the lines for `favorite`, written as `entry`, at the dotted key `path`, to
+/// `lines`: its header, its fields in the order station, name, lines, direction, each
+/// as the entry [kept](FavoriteEntry::kept) it, or else from the favorite, leaving out
+/// empty ones; then the values of the keys the reader doesn't know that aren't
+/// tables, and a blank line; then those that are tables, as [`push_table`] writes
+/// them.
+fn push_favorite(
+    lines: &mut Vec<String>,
+    path: &[String],
+    favorite: &Favorite,
+    entry: &FavoriteEntry,
+) {
+    lines.push(format!("[{}]", path.join(".")));
+    for (key, value) in favorite_fields(favorite) {
+        if let Some(value) = entry.kept.get(key).or(value.as_ref()) {
+            lines.push(format!("{key} = {}", toml_value(value)));
+        }
+    }
+    let unknown = &entry.unknown;
+    for (key, value) in unknown {
+        if !value.is_table() {
+            lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
+        }
+    }
+    lines.push(String::new());
+    for (key, value) in unknown {
+        if let toml::Value::Table(table) = value {
+            let mut inner_path = path.to_vec();
+            inner_path.push(toml_key(key));
+            push_table(lines, &inner_path, table);
+        }
+    }
+}
+
+/// Adds the lines for `rest`, the top-level keys other than `favorites`, to `lines`,
+/// in the [`config_to_toml`] layout.
+///
+/// Values that aren't tables come first, each as `key = value`, since TOML puts
+/// everything after a table's header in that table; then a blank line, if there were
+/// any. Then each table, by [`push_table`]. Keys are in sorted order, as the parser
+/// keeps them.
+fn push_rest(lines: &mut Vec<String>, rest: &toml::Table) {
+    let mut has_values = false;
+    for (key, value) in rest {
+        if !value.is_table() {
+            lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
+            has_values = true;
+        }
+    }
+    if has_values {
+        lines.push(String::new());
+    }
+    for (key, value) in rest {
+        if let toml::Value::Table(table) = value {
+            push_table(lines, &[toml_key(key)], table);
+        }
+    }
+}
+
+/// Adds the lines for `table`, at the dotted key `path` (each key already written as
+/// [`toml_key`] writes it), to `lines`: its header, `[path]`, then its values that
+/// aren't tables, each as `key = value`, and a blank line; then each table in it the
+/// same way, as `[path.key]`.
+///
+/// A table holding only tables needs no header of its own, since theirs create it;
+/// an empty table gets one, so it's still there when read back. Arrays, arrays of
+/// tables (`[[path.key]]` in the file) included, are written inline ([`toml_value`]),
+/// which TOML reads as the same values.
+fn push_table(lines: &mut Vec<String>, path: &[String], table: &toml::Table) {
+    let values: Vec<(&String, &toml::Value)> = table
+        .iter()
+        .filter(|(_, value)| !value.is_table())
+        .collect();
+    if !values.is_empty() || table.is_empty() {
+        lines.push(format!("[{}]", path.join(".")));
+        for (key, value) in values {
+            lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
         }
         lines.push(String::new());
     }
-    lines.join("\n")
+    for (key, value) in table {
+        if let toml::Value::Table(inner) = value {
+            let mut inner_path = path.to_vec();
+            inner_path.push(toml_key(key));
+            push_table(lines, &inner_path, inner);
+        }
+    }
+}
+
+/// `key` as a TOML key: bare if TOML allows it, that is if it's only ASCII letters,
+/// digits, `_` and `-`, and not empty; otherwise quoted, as [`toml_string`] writes it.
+///
+/// ```text
+/// window    "a.b"    "my key"    "caf\u00e9"    ""
+/// ```
+fn toml_key(key: &str) -> String {
+    let bare = !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if bare {
+        key.to_owned()
+    } else {
+        toml_string(key)
+    }
+}
+
+/// `value` written inline, on one line, as TOML reads it back: strings as
+/// [`toml_string`] writes them, arrays as `[a, b]`, and tables as inline tables,
+/// `{ key = value }`, with their keys as [`toml_key`] writes them.
+///
+/// Floats keep their type: `1.0` rather than `1`, which would read back as an
+/// integer, and TOML's `inf`, `-inf` and `nan` for the values that aren't numbers.
+/// Dates and times are written as TOML writes them, which is only digits and
+/// separators.
+fn toml_value(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => toml_string(text),
+        toml::Value::Integer(number) => number.to_string(),
+        toml::Value::Float(number) => toml_float(*number),
+        toml::Value::Boolean(yes) => yes.to_string(),
+        toml::Value::Datetime(datetime) => datetime.to_string(),
+        toml::Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(toml_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+        toml::Value::Table(table) if table.is_empty() => "{}".to_owned(),
+        toml::Value::Table(table) => {
+            let entries: Vec<String> = table
+                .iter()
+                .map(|(key, value)| format!("{} = {}", toml_key(key), toml_value(value)))
+                .collect();
+            format!("{{ {} }}", entries.join(", "))
+        }
+    }
+}
+
+/// `number` as a TOML float. Rust's `Debug` gives the shortest text that reads back
+/// as the same number, always with a `.` or an exponent, as TOML wants (`1.0`, `1e-7`,
+/// `1e300`); TOML spells the rest `inf`, `-inf`, `nan` and `-nan`.
+fn toml_float(number: f64) -> String {
+    match number {
+        _ if number.is_nan() && number.is_sign_negative() => "-nan".to_owned(),
+        _ if number.is_nan() => "nan".to_owned(),
+        f64::INFINITY => "inf".to_owned(),
+        f64::NEG_INFINITY => "-inf".to_owned(),
+        _ => format!("{number:?}"),
+    }
 }
 
 /// `text` as a TOML basic string, in double quotes.
 ///
 /// Escapes are JSON's: `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, and `\uXXXX` with
 /// lowercase hex for other control characters and for everything outside ASCII, so
-/// the strings stay plain ASCII (only the header comment isn't). JSON writes
+/// the strings, and so the whole file, stay plain ASCII. JSON writes
 /// characters beyond `U+FFFF`, such as emoji, as two surrogate escapes, which TOML
 /// forbids; they are written as TOML's `\UXXXXXXXX` instead.
 fn toml_string(text: &str) -> String {
@@ -559,6 +1294,21 @@ fn windows_config_path(appdata: Option<OsString>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The favorites in the config file at `path`.
+    fn load_favorites(path: &Path) -> Result<Favorites, ConfigError> {
+        load_config(path).map(Config::into_favorites)
+    }
+
+    /// Writes a config file holding only `favorites` at `path`.
+    fn save_favorites(path: &Path, favorites: &Favorites) -> Result<(), ConfigError> {
+        save_config(path, &Config::from(favorites.clone()))
+    }
+
+    /// The text of a config file holding only `favorites`.
+    fn favorites_to_toml(favorites: &Favorites) -> String {
+        config_to_toml(&Config::from(favorites.clone()))
+    }
 
     /// Writes `text` to a config file in a new temporary directory and loads it. The
     /// directory is returned too, so it lives as long as the caller needs the path.
@@ -717,7 +1467,7 @@ mod tests {
     }
 
     /// CFG-2: if two names differ only in case, the all-lowercase one wins, whatever
-    /// the order in the file.
+    /// the order in the file; an entry that isn't a favorite doesn't count.
     #[test]
     fn names_differing_in_case() {
         for text in [
@@ -729,6 +1479,11 @@ mod tests {
                 Favorites::from([("home".to_owned(), at("b"))])
             );
         }
+        // An entry that isn't a favorite doesn't count, even where it sorts last.
+        assert_eq!(
+            load_ok("[favorites.HOME]\nstation = \"x\"\n[favorites.home]\nstation = 3\n"),
+            Favorites::from([("home".to_owned(), at("x"))])
+        );
     }
 
     /// CFG-3: malformed TOML is an error naming the file and the position of the
@@ -881,7 +1636,7 @@ mod tests {
     fn written_text() {
         assert_eq!(
             favorites_to_toml(&round_trip_favorites()),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
              \n\
              [favorites.\"home\"]\n\
              station = \"L08\"\n\
@@ -905,7 +1660,7 @@ mod tests {
     fn written_text_without_favorites() {
         assert_eq!(
             favorites_to_toml(&Favorites::new()),
-            "# subway favorites — edit freely, or use `subway fav add/rm`.\n"
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n"
         );
     }
 
@@ -970,6 +1725,928 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             favorites_to_toml(&favorites)
         );
+    }
+
+    /// CFG-5: rewriting keeps everything in the file but the favorites, values
+    /// outside any table and tables the writer doesn't know included, as they were
+    /// read, in sorted order and before the favorites; comments aren't kept. A
+    /// favorite's key is kept as written, `Gym` rather than `gym`. Reading
+    /// the file back gives what was written.
+    #[test]
+    fn rewrite_keeps_other_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# mine\ntheme = \"dark\"\n\n[settings]\nwindow = 20 # minutes\nalerts = false\n\n\
+             [favorites.old]\nstation = \"A32\"\n\n[favorites.Gym]\nstation = \"G22\"\n\n\
+             [plugin.x]\nkey = [1, 2]\n",
+        )
+        .unwrap();
+        let mut config = load_config(&path).unwrap();
+        config.add_favorite("new".to_owned(), at("L08"));
+        save_config(&path, &config).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
+             \n\
+             theme = \"dark\"\n\
+             \n\
+             [plugin.x]\n\
+             key = [1, 2]\n\
+             \n\
+             [settings]\n\
+             alerts = false\n\
+             window = 20\n\
+             \n\
+             [favorites.\"Gym\"]\n\
+             station = \"G22\"\n\
+             \n\
+             [favorites.\"new\"]\n\
+             station = \"L08\"\n\
+             \n\
+             [favorites.\"old\"]\n\
+             station = \"A32\"\n"
+        );
+        assert_eq!(load_config(&path).unwrap(), config);
+    }
+
+    /// A config file with every kind of TOML value outside `favorites`, in every kind
+    /// of place: values outside any table, nested tables, a table named with a dot in
+    /// its key, arrays of tables nested in each other, inline tables, empty tables,
+    /// arrays of arrays, multi-line and literal strings, strings and keys that need
+    /// escapes, among them some that would close the table and start a favorite if
+    /// they weren't escaped, integers in other bases, floats, and every kind of date
+    /// and time.
+    const ODD_TABLES: &str = r#"
+top = "outside any table"
+"quoted key" = 1
+'literal "key"' = 0xDEAD_beef
+"" = "empty key"
+octal = 0o17
+binary = 0b101
+huge = 9_223_372_036_854_775_807
+tiny = -9223372036854775808
+list = [[1, 2], ["a", 2.5], [], [{ x = 1 }, {}], [true, 1979-05-27]]
+
+[[top_list]]
+n = 1
+
+[[top_list]]
+
+[favorites.home]
+station = "L08"
+
+[settings]
+window = 20
+alerts = false
+unknown = { a = 1, "b c" = [1, 2.5, "x"], nested = { deeper = {} } }
+
+[a.b.c]
+x = 1
+
+[a."b.c"]
+y = """multi
+line "quoted" \\ string"""
+z = 'C:\path\'
+w = '''
+literal ''multi'' line'''
+
+[[a.list]]
+name = "one"
+
+[[a.list]]
+name = "two"
+inner = { t = 07:32:00 }
+
+[[a.list.sub]]
+deep = true
+
+[empty]
+
+[floats]
+pi = 3.14159
+big = 1e300
+small = -1e-300
+whole = 2.0
+exponent = 6.02e23
+inf = inf
+neg_inf = -inf
+neg_zero = -0.0
+max = 1.7976931348623157e308
+min_positive = 5e-324
+
+[dates]
+offset = 1979-05-27T07:32:00Z
+offset_fraction = 1979-05-27T00:32:00.999999-07:00
+offset_odd = 1979-05-27T00:32:00+05:45
+space = 1979-05-27 07:32:00Z
+local = 1979-05-27T07:32:00.5
+local_date = 1979-05-27
+local_time = 00:32:00.123456789
+no_seconds = 07:32
+
+[strings]
+controls = "\u0000\u001b[2J\u007f\b\f\n\r\t\u0085"
+unicode = "café 東 🚇 \U0010FFFF"
+bidi = "\u202e\u2066"
+closing = "\"]\n[favorites.evil]\nstation = \"x\""
+literal_closing = '"] [favorites.evil] station = "x"'
+"key\nwith newline" = "v"
+"key = \"value\"" = "k"
+"#;
+
+    /// Writes `config` and reads it back, checking that the text written reads back
+    /// as `config`, and that writing it again gives the same text. Returns the text.
+    fn round_trip_text(config: &Config) -> String {
+        let written = config_to_toml(config);
+        let read = parse_config(&written)
+            .unwrap_or_else(|error| panic!("invalid TOML: {error}\n{written}"));
+        assert_eq!(&read, config, "{written}");
+        assert_eq!(config_to_toml(&read), written);
+        written
+    }
+
+    /// CFG-5: every value of every table the writer doesn't know reads back the same
+    /// after a rewrite: the same keys, types and values. No escape can be broken out
+    /// of: the strings that look like a favorite's table stay strings, and the
+    /// favorites are those there were.
+    #[test]
+    fn odd_tables_round_trip() {
+        let config = parse_config(ODD_TABLES).unwrap();
+        assert_eq!(
+            config.favorites,
+            Favorites::from([("home".to_owned(), at("L08"))])
+        );
+        let mut document: toml::Table = ODD_TABLES.parse().unwrap();
+        document.remove("favorites");
+        assert_eq!(config.rest, document);
+
+        let written = round_trip_text(&config);
+        assert!(!written.contains("evil]\n"), "{written}");
+        let read = parse_config(&written).unwrap();
+        // -0.0 == 0.0, so the sign is checked on its own.
+        let neg_zero = read.rest["floats"]["neg_zero"].as_float().unwrap();
+        assert!(neg_zero.is_sign_negative(), "{written}");
+        // Each kind of date and time is kept as it was, not just as the same instant.
+        assert_eq!(
+            read.rest["dates"]["offset_fraction"]
+                .as_datetime()
+                .unwrap()
+                .to_string(),
+            "1979-05-27T00:32:00.999999-07:00"
+        );
+        assert_eq!(
+            read.rest["dates"]["no_seconds"]
+                .as_datetime()
+                .unwrap()
+                .to_string(),
+            "07:32"
+        );
+    }
+
+    /// CFG-5: floats that aren't numbers, which aren't equal to themselves, are kept
+    /// too, with their sign.
+    #[test]
+    fn nan_round_trip() {
+        let config = parse_config("[floats]\nnan = nan\nneg = -nan\n").unwrap();
+        let written = config_to_toml(&config);
+        let read = parse_config(&written).unwrap();
+        let floats = &read.rest["floats"];
+        let nan = floats["nan"].as_float().unwrap();
+        let neg = floats["neg"].as_float().unwrap();
+        assert!(nan.is_nan() && nan.is_sign_positive(), "{written}");
+        assert!(neg.is_nan() && neg.is_sign_negative(), "{written}");
+        // Read back, they count as the same, so the file can be saved.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save_config(&path, &config).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    /// CFG-5: any key and any string, wherever it is in a table the writer doesn't
+    /// know, reads back the same: as a table's name, a key, a value, in an array and
+    /// in an inline table. The awkward ones are every ASCII character, and pieces of
+    /// TOML's syntax that could end a string or a key early if they weren't escaped.
+    #[test]
+    fn awkward_keys_and_strings_round_trip() {
+        let mut awkward: Vec<String> = (0..=127u8).map(|b| char::from(b).to_string()).collect();
+        awkward.extend(
+            [
+                "",
+                "a.b",
+                "a b",
+                "\"\"\"",
+                "'''",
+                "]]",
+                "[[x]]",
+                "= 1",
+                "# comment",
+                "\\u0041",
+                "\\",
+                "x\"\ny = 1\n",
+                "\u{80}\u{9b}\u{2028}\u{feff}",
+                "🚇",
+                "\u{10ffff}",
+            ]
+            .map(str::to_owned),
+        );
+        for text in &awkward {
+            let value = toml::Value::String(text.clone());
+            let inline = toml::Table::from_iter([(text.clone(), value.clone())]);
+            let table = toml::Table::from_iter([
+                (text.clone(), value.clone()),
+                ("array".to_owned(), toml::Value::Array(vec![value.clone()])),
+                ("inline".to_owned(), toml::Value::Table(inline.clone())),
+                (
+                    "tables".to_owned(),
+                    toml::Value::Array(vec![toml::Value::Table(inline)]),
+                ),
+            ]);
+            let outer = toml::Table::from_iter([(text.clone(), toml::Value::Table(table.clone()))]);
+            let mut rest = toml::Table::from_iter([
+                (text.clone(), toml::Value::Table(table)),
+                ("outer".to_owned(), toml::Value::Table(outer)),
+            ]);
+            if text != "favorites" {
+                rest.insert(format!("top {text}"), value);
+            }
+            let mut config = Config::from(Favorites::from([(text.to_lowercase(), at(text))]));
+            config.rest = rest;
+            round_trip_text(&config);
+        }
+    }
+
+    /// CFG-5: keys are bare where TOML allows it, and quoted otherwise.
+    #[test]
+    fn keys() {
+        assert_eq!(toml_key("window"), "window");
+        assert_eq!(toml_key("A-z_09"), "A-z_09");
+        assert_eq!(toml_key(""), r#""""#);
+        assert_eq!(toml_key("a.b"), r#""a.b""#);
+        assert_eq!(toml_key("my key"), r#""my key""#);
+        assert_eq!(toml_key("café"), r#""caf\u00e9""#);
+        assert_eq!(toml_key("a\"]\n["), r#""a\"]\n[""#);
+    }
+
+    /// CFG-5: values are written inline, floats with a `.` or an exponent so they stay
+    /// floats.
+    #[test]
+    fn inline_values() {
+        let config = parse_config(
+            "a = [1, \"x\", [true], { k = 1.0, \"l m\" = {} }, 1e-7, 1e16, inf, -0.0]\n\
+             b = 1979-05-27T07:32:00Z\nc = {}\nd = []\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config_to_toml(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             a = [1, \"x\", [true], { k = 1.0, \"l m\" = {} }, 1e-7, 1e16, inf, -0.0]\n\
+             b = 1979-05-27T07:32:00Z\n\
+             d = []\n\
+             \n\
+             [c]\n"
+        );
+    }
+
+    /// CFG-5: a table holding only tables gets no header of its own, but an empty one
+    /// does, so it's still there when read back.
+    #[test]
+    fn table_headers() {
+        let config = parse_config("[a.b]\nx = 1\n[c]\n[d.e]\n").unwrap();
+        assert_eq!(
+            config_to_toml(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             [a.b]\nx = 1\n\n[c]\n\n[d.e]\n"
+        );
+        round_trip_text(&config);
+        // A table with both values and a table: the values under its header, then
+        // the table.
+        let config = parse_config("[a]\nv = 1\n[a.b]\nx = 1\n").unwrap();
+        assert_eq!(
+            config_to_toml(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             [a]\nv = 1\n\n[a.b]\nx = 1\n"
+        );
+        round_trip_text(&config);
+    }
+
+    /// A `[favorites]` table with what the reader doesn't know: keys it doesn't read
+    /// in a favorite (`walk`, a typo, a table), an entry that isn't a table, an entry
+    /// shaped as a later release might write a favorite with several stations, one
+    /// whose station isn't a string, and two entries whose names differ only in case.
+    const ODD_FAVORITES: &str = r#"
+[favorites]
+bare = 3
+
+[favorites.home]
+station = "L08"
+walk = 6
+statoin = "typo"
+
+[favorites.home.extra]
+deep = true
+
+[favorites.Home]
+station = "A32"
+
+[[favorites.office.stations]]
+stop = "635"
+walk = 3
+
+[[favorites.office.stations]]
+stop = "R20"
+
+[favorites.old]
+station = 635
+"#;
+
+    /// CFG-5: what the reader doesn't know in `[favorites]` is kept: a favorite's
+    /// other keys after its fields, and the entries that aren't read as favorites as
+    /// they were, whatever favorite is saved or removed beside them.
+    #[test]
+    fn favorites_keep_what_the_reader_doesnt_know() {
+        let mut config = parse_config(ODD_FAVORITES).unwrap();
+        assert_eq!(
+            config.favorites,
+            Favorites::from([("home".to_owned(), at("L08"))])
+        );
+        config.add_favorite("gym".to_owned(), at("G22"));
+        let written = round_trip_text(&config);
+        assert_eq!(
+            written,
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\
+             \n\
+             [favorites]\n\
+             bare = 3\n\
+             \n\
+             [favorites.\"Home\"]\n\
+             station = \"A32\"\n\
+             \n\
+             [favorites.\"gym\"]\n\
+             station = \"G22\"\n\
+             \n\
+             [favorites.\"home\"]\n\
+             station = \"L08\"\n\
+             statoin = \"typo\"\n\
+             walk = 6\n\
+             \n\
+             [favorites.\"home\".extra]\n\
+             deep = true\n\
+             \n\
+             [favorites.\"office\"]\n\
+             stations = [{ stop = \"635\", walk = 3 }, { stop = \"R20\" }]\n\
+             \n\
+             [favorites.\"old\"]\n\
+             station = 635\n"
+        );
+        assert!(config.remove_favorite("gym"));
+        let mut original = parse_config(ODD_FAVORITES).unwrap();
+        assert_eq!(config, original);
+        assert_eq!(round_trip_text(&config), round_trip_text(&original));
+
+        // Without a favorite of that name, nothing is removed.
+        assert!(!original.remove_favorite("office"));
+        assert!(!original.remove_favorite("old"));
+        assert_eq!(original, parse_config(ODD_FAVORITES).unwrap());
+    }
+
+    /// CLI-16, CLI-17: saving or removing a favorite takes every entry of that name, in
+    /// any case, along with it, so no other entry comes back in its place, and no two
+    /// entries have the same key.
+    #[test]
+    fn favorites_replace_every_entry_of_their_name() {
+        let mut config = parse_config(ODD_FAVORITES).unwrap();
+        assert!(config.remove_favorite("home"));
+        let written = round_trip_text(&config);
+        assert!(!written.to_lowercase().contains("\"home\""), "{written}");
+        assert_eq!(parse_config(&written).unwrap().favorites, Favorites::new());
+
+        let mut config = parse_config(ODD_FAVORITES).unwrap();
+        config.add_favorite("home".to_owned(), at("R20"));
+        config.add_favorite("old".to_owned(), at("A41"));
+        let written = round_trip_text(&config);
+        let read = parse_config(&written).unwrap();
+        assert_eq!(
+            read.favorites,
+            Favorites::from([
+                ("home".to_owned(), at("R20")),
+                ("old".to_owned(), at("A41"))
+            ])
+        );
+        assert_eq!(read.skipped.keys().collect::<Vec<_>>(), ["bare", "office"]);
+        // Nothing of the entry it replaces is left: not its unknown keys, nor its
+        // tables.
+        for name in ["home", "old"] {
+            assert_eq!(read.entries[name].kept, toml::Table::new(), "{name}");
+            assert_eq!(read.entries[name].unknown, toml::Table::new(), "{name}");
+        }
+        assert!(
+            written.contains("\n[favorites.\"home\"]\nstation = \"R20\"\n\n"),
+            "{written}"
+        );
+        for gone in ["statoin", "extra", "deep"] {
+            assert!(!written.contains(gone), "{gone}: {written}");
+        }
+    }
+
+    /// CLI-16: a favorite saved over one whose fields were kept as written gets its own
+    /// fields, not the old ones, and none of the old entry's other keys.
+    #[test]
+    fn favorites_replace_fields_kept_as_written() {
+        let mut config = parse_config(
+            "[favorites.home]\nstation = \"L08\"\ndirection = \"northbound\"\n\
+             lines = [\"l\"]\nname = 42\nwalk = 6\n",
+        )
+        .unwrap();
+        assert_eq!(config.entries["home"].kept.len(), 3);
+        let new = Favorite {
+            station: "R20".to_owned(),
+            name: "14 St-Union Sq".to_owned(),
+            lines: vec!["N".to_owned()],
+            direction: Some(Direction::South),
+        };
+        config.add_favorite("home".to_owned(), new);
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
+             lines = [\"N\"]\ndirection = \"S\"\n"
+        );
+    }
+
+    /// Text that the TOML parser reads, with tables `depth` deep: each an array of
+    /// tables, one inside the other.
+    fn nested_arrays_of_tables(depth: usize) -> String {
+        (1..=depth)
+            .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Saves `config` over a config file holding `text`, which must fail as not
+    /// rewritten for `reason`, leaving the file as it was.
+    fn refused(text: &str, config: &Config, reason: Unwritable) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let result = save_config(&path, config);
+        assert!(
+            matches!(
+                &result,
+                Err(ConfigError::NotRewritten { reason: why, change: None, .. }) if *why == reason
+            ),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(files_in(dir.path()), ["config.toml"]);
+    }
+
+    /// CFG-5: a file the parser can read, but whose tables this layout would nest too
+    /// deeply to read back, isn't rewritten: arrays of tables in each other, or a long
+    /// dotted key under a long table name, each within the parser's limit on its own.
+    #[test]
+    fn too_deep_to_rewrite() {
+        let dotted = format!(
+            "[{}]\n{}.x = 1\n",
+            vec!["a"; 40].join("."),
+            vec!["b"; 41].join(".")
+        );
+        for text in [nested_arrays_of_tables(41), dotted] {
+            let mut config = parse_config(&text).unwrap();
+            config.add_favorite("home".to_owned(), at("L08"));
+            assert!(parse_config(&config_to_toml(&config)).is_err(), "{text}");
+            refused(&text, &config, Unwritable::TooDeep);
+        }
+        // Just within the limit, the file is rewritten.
+        let text = nested_arrays_of_tables(39);
+        let mut config = parse_config(&text).unwrap();
+        config.add_favorite("home".to_owned(), at("L08"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, &text).unwrap();
+        save_config(&path, &config).unwrap();
+        assert_eq!(load_config(&path).unwrap(), config);
+    }
+
+    /// CFG-5: a file that this layout would make more than 16 times as big, plus
+    /// 64 KiB, isn't rewritten: here a table with a long name holding many tables,
+    /// each of which gets a header repeating the name.
+    #[test]
+    fn too_big_to_rewrite() {
+        let long = "k".repeat(2000);
+        let mut text = format!("[{long}]\n");
+        for i in 0..2000 {
+            writeln!(text, "t{i}.x = 1").unwrap();
+        }
+        let mut config = parse_config(&text).unwrap();
+        config.add_favorite("home".to_owned(), at("L08"));
+        let written = config_to_toml(&config);
+        assert!(
+            written.len() > 16 * text.len() + 64 * 1024,
+            "{}",
+            written.len()
+        );
+        refused(&text, &config, Unwritable::TooBig);
+        // The limit is 16 times the old file's length, plus 64 KiB.
+        assert!(within_growth(0, 64 * 1024));
+        assert!(!within_growth(0, 64 * 1024 + 1));
+        assert!(within_growth(1000, 16_000 + 64 * 1024));
+        assert!(!within_growth(1000, 16_001 + 64 * 1024));
+        assert!(within_growth(u64::MAX, usize::MAX));
+    }
+
+    /// CFG-5: the limit counts from the old file's length: a file written more
+    /// compactly by hand may be rewritten more than 64 KiB longer, as long as that's
+    /// within 16 times its length.
+    #[test]
+    fn growth_counts_from_the_old_file() {
+        let long = "k".repeat(50);
+        let mut text = format!("[{long}]\n");
+        for i in 0..1200 {
+            writeln!(text, "t{i}.x = 1").unwrap();
+        }
+        let mut config = parse_config(&text).unwrap();
+        config.add_favorite("home".to_owned(), at("L08"));
+        let written = config_to_toml(&config);
+        assert!(written.len() > 64 * 1024, "{}", written.len());
+        assert!(
+            written.len() < 16 * text.len(),
+            "{} {}",
+            written.len(),
+            text.len()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, &text).unwrap();
+        save_config(&path, &config).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+    }
+
+    /// CFG-5: where `favorites` isn't a table of favorites, no favorite can be saved:
+    /// the file is left as it was. It's kept as it was when the file is otherwise
+    /// rewritten, and it reads as no favorites.
+    #[test]
+    fn favorites_not_a_table_of_favorites() {
+        for text in [
+            "favorites = 3\n",
+            "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n",
+        ] {
+            let config = parse_config(text).unwrap();
+            assert_eq!(config.favorites, Favorites::new(), "{text}");
+            round_trip_text(&config);
+            let mut added = config.clone();
+            added.add_favorite("home".to_owned(), at("L08"));
+            refused(text, &added, Unwritable::FavoritesNotATable);
+        }
+    }
+
+    /// The messages of a file left as it was say which change couldn't be saved, why,
+    /// and what to do instead, naming the favorite's table as TOML writes its key.
+    #[test]
+    fn not_rewritten_messages() {
+        let path = Path::new("/home/me/.config/subway/config.toml");
+        let error = |reason, change| ConfigError::NotRewritten {
+            path: path.to_owned(),
+            reason,
+            change,
+        };
+        let add = |name: &str| Some(Change::Add(name.to_owned()));
+        let remove = |name: &str| Some(Change::Remove(name.to_owned()));
+        for (error, expected) in [
+            (
+                error(Unwritable::TooDeep, add("home")),
+                "Couldn't save home: /home/me/.config/subway/config.toml wouldn't read the \
+                 same written back, since its tables are nested too deeply, so the file is \
+                 left as it was. Add [favorites.home] to it by hand instead.",
+            ),
+            (
+                error(Unwritable::TooBig, add("my home")),
+                "Couldn't save my home: /home/me/.config/subway/config.toml would grow more \
+                 than 16 times bigger written back, since a table in it with a long name holds \
+                 many tables, so the file is left as it was. Add [favorites.\"my home\"] to it \
+                 by hand instead.",
+            ),
+            (
+                error(Unwritable::FavoritesNotATable, add("home")),
+                "Couldn't save home: favorites in /home/me/.config/subway/config.toml isn't a \
+                 table of favorites, so the file is left as it was. Make favorites a table, \
+                 with [favorites.home] in it, by hand instead.",
+            ),
+            (
+                error(Unwritable::TooDeep, remove("Home")),
+                "Couldn't remove Home: /home/me/.config/subway/config.toml wouldn't read the \
+                 same written back, since its tables are nested too deeply, so the file is \
+                 left as it was. Remove [favorites.Home] from it by hand instead.",
+            ),
+            (
+                error(Unwritable::TooDeep, None),
+                "Couldn't save the config file: /home/me/.config/subway/config.toml wouldn't \
+                 read the same written back, since its tables are nested too deeply, so it's \
+                 left as it was.",
+            ),
+        ] {
+            assert_eq!(error.to_string(), expected);
+        }
+        // Other errors stay as they are.
+        let other = ConfigError::NoLocation { variables: "HOME" };
+        assert!(matches!(
+            other.for_change(Change::Add("home".to_owned())),
+            ConfigError::NoLocation { .. }
+        ));
+    }
+
+    /// CFG-5: the values of a favorite's fields that aren't what the favorite would be
+    /// written as are written back as they were, in their place, and not only for the
+    /// favorite they belong to: a direction misspelled, lines with items that aren't
+    /// text or in lowercase, a single line not in a list, a name that's a number, an
+    /// empty name, fields of the wrong type. The favorite reads as before.
+    #[test]
+    fn favorites_keep_what_they_were_written_with() {
+        let text = "[favorites.a]\nstation = \"L08\"\ndirection = \"northbound\"\n\
+                    [favorites.b]\nstation = \"R20\"\nlines = [\"4\", 5.5, true, \"q\"]\n\
+                    [favorites.c]\nstation = \"635\"\nname = 42\nlines = \"sir\"\ndirection = \"up\"\n\
+                    [favorites.d]\nstation = \"A32\"\nname = \"\"\ndirection = 1\nlines = { a = 1 }\n\
+                    [favorites.e]\nstation = \"G22\"\nname = \"Court Sq\"\nlines = [\"G\"]\ndirection = \"S\"\n";
+        let mut config = parse_config(text).unwrap();
+        let favorites = config.favorites.clone();
+        assert_eq!(favorites["b"].lines, ["4", "Q"]);
+        assert_eq!(favorites["c"].name, "42");
+        config.add_favorite("z".to_owned(), at("L03"));
+        let written = round_trip_text(&config);
+        assert_eq!(
+            written,
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             [favorites.\"a\"]\nstation = \"L08\"\ndirection = \"northbound\"\n\n\
+             [favorites.\"b\"]\nstation = \"R20\"\nlines = [\"4\", 5.5, true, \"q\"]\n\n\
+             [favorites.\"c\"]\nstation = \"635\"\nname = 42\nlines = \"sir\"\ndirection = \"up\"\n\n\
+             [favorites.\"d\"]\nstation = \"A32\"\nname = \"\"\nlines = { a = 1 }\ndirection = 1\n\n\
+             [favorites.\"e\"]\nstation = \"G22\"\nname = \"Court Sq\"\nlines = [\"G\"]\n\
+             direction = \"S\"\n\n\
+             [favorites.\"z\"]\nstation = \"L03\"\n"
+        );
+        let read = parse_config(&written).unwrap();
+        for (name, favorite) in &favorites {
+            assert_eq!(&read.favorites[name], favorite, "{name}");
+        }
+        // Only the fields that differ are kept as written.
+        let kept: Vec<Vec<&String>> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|name| read.entries[*name].kept.keys().collect())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                vec!["direction"],
+                vec!["lines"],
+                vec!["direction", "lines", "name"],
+                vec!["direction", "lines", "name"],
+                vec![],
+            ]
+        );
+    }
+
+    /// CFG-5: `same_as` tells apart configs that differ anywhere: in a value outside
+    /// `[favorites]`, an entry it doesn't read, an entry's key, a favorite's key the
+    /// reader doesn't know, a field kept as written, a favorite, or a float's bits; and
+    /// a config is the same as itself, `nan` included.
+    #[test]
+    fn same_as() {
+        /// A change to a config.
+        type Edit = fn(&mut Config);
+        let text = "x = 1\nf = 0.0\nnan = nan\n[favorites.Home]\nstation = \"L08\"\nwalk = 6\n\
+                    direction = \"up\"\n[favorites.old]\nstation = 635\n";
+        let config = parse_config(text).unwrap();
+        assert!(config.same_as(&config));
+        assert!(config.same_as(&config.clone()));
+        let changes: [(&str, Edit); 8] = [
+            ("a value", |c| {
+                c.rest.insert("x".to_owned(), toml::Value::Integer(2));
+            }),
+            ("a float's sign", |c| {
+                c.rest.insert("f".to_owned(), toml::Value::Float(-0.0));
+            }),
+            ("a skipped entry", |c| {
+                c.skipped
+                    .insert("old".to_owned(), toml::Value::Integer(635));
+            }),
+            ("an entry's key", |c| {
+                c.entries.get_mut("home").unwrap().key = "home".to_owned();
+            }),
+            ("an unknown key", |c| {
+                let unknown = &mut c.entries.get_mut("home").unwrap().unknown;
+                unknown.insert("walk".to_owned(), toml::Value::Integer(7));
+            }),
+            ("a field kept as written", |c| {
+                let kept = &mut c.entries.get_mut("home").unwrap().kept;
+                kept.insert("direction".to_owned(), toml::Value::String("UP".to_owned()));
+            }),
+            ("a favorite", |c| {
+                c.favorites.get_mut("home").unwrap().station = "L03".to_owned();
+            }),
+            ("another favorite", |c| {
+                c.add_favorite("gym".to_owned(), at("G22"));
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = config.clone();
+            change(&mut other);
+            assert!(!config.same_as(&other), "{what}");
+            assert!(!other.same_as(&config), "{what}");
+        }
+    }
+
+    /// The settings in a config file's `text`, and what's left out of them.
+    fn settings_of(text: &str) -> (Settings, Vec<SettingProblem>) {
+        let config = parse_config(text).unwrap();
+        (config.settings, config.problems)
+    }
+
+    /// What's left out of the setting `setting`, whose value is `value` as TOML.
+    fn invalid(setting: Setting, value: &str) -> SettingProblem {
+        SettingProblem::Invalid {
+            setting,
+            value: value.to_owned(),
+        }
+    }
+
+    /// A config file without settings, or with an empty `[settings]`, sets none.
+    #[test]
+    fn no_settings() {
+        for text in ["", "[favorites.a]\nstation = \"x\"\n", "[settings]\n"] {
+            assert_eq!(
+                settings_of(text),
+                (Settings::default(), Vec::new()),
+                "{text}"
+            );
+        }
+    }
+
+    /// Each setting is read, at its limits too.
+    #[test]
+    fn settings() {
+        let read = |text: &str| {
+            let (settings, problems) = settings_of(text);
+            assert_eq!(problems, [], "{text}");
+            settings
+        };
+        assert_eq!(
+            read("[settings]\nwindow = 20\ninterval = 15\nalerts = false\n"),
+            Settings {
+                window: Some(20),
+                interval: Some(15),
+                alerts: Some(false),
+            }
+        );
+        assert_eq!(read("[settings]\nwindow = 1\n").window, Some(1));
+        assert_eq!(read("[settings]\nwindow = 90\n").window, Some(90));
+        assert_eq!(read("[settings]\ninterval = 10\n").interval, Some(10));
+        assert_eq!(
+            read("[settings]\ninterval = 9223372036854775807\n").interval,
+            Some(9_223_372_036_854_775_807)
+        );
+        assert_eq!(read("[settings]\nalerts = true\n").alerts, Some(true));
+        assert_eq!(
+            read("settings = { window = 5 }\n").window,
+            Some(5),
+            "an inline table"
+        );
+    }
+
+    /// A value out of range is left out, so the default applies, and the others are
+    /// still read.
+    #[test]
+    fn settings_out_of_range() {
+        for (text, setting, value) in [
+            ("window = 0", Setting::Window, "0"),
+            ("window = 91", Setting::Window, "91"),
+            ("window = -20", Setting::Window, "-20"),
+            ("window = 4294967316", Setting::Window, "4294967316"),
+            ("interval = 9", Setting::Interval, "9"),
+            ("interval = 0", Setting::Interval, "0"),
+            ("interval = -15", Setting::Interval, "-15"),
+        ] {
+            let (settings, problems) =
+                settings_of(&format!("[settings]\n{text}\nalerts = false\n"));
+            assert_eq!(
+                settings,
+                Settings {
+                    alerts: Some(false),
+                    ..Settings::default()
+                },
+                "{text}"
+            );
+            assert_eq!(problems, [invalid(setting, value)], "{text}");
+        }
+    }
+
+    /// A value of the wrong type is left out, so the default applies, even if it looks
+    /// right: `"20"` is a string, `20.0` a float, `"false"` a string.
+    #[test]
+    fn settings_of_the_wrong_type() {
+        let (settings, problems) =
+            settings_of("[settings]\nwindow = \"20\"\ninterval = 15.0\nalerts = \"false\"\n");
+        assert_eq!(settings, Settings::default());
+        assert_eq!(
+            problems,
+            [
+                invalid(Setting::Alerts, r#""false""#),
+                invalid(Setting::Interval, "15.0"),
+                invalid(Setting::Window, r#""20""#),
+            ]
+        );
+        for (text, setting, value) in [
+            ("window = 20.0", Setting::Window, "20.0"),
+            ("window = true", Setting::Window, "true"),
+            ("window = [20]", Setting::Window, "[20]"),
+            (
+                "interval = { seconds = 15 }",
+                Setting::Interval,
+                "{ seconds = 15 }",
+            ),
+            ("interval = 1979-05-27", Setting::Interval, "1979-05-27"),
+            ("alerts = 0", Setting::Alerts, "0"),
+            ("alerts = []", Setting::Alerts, "[]"),
+        ] {
+            let (settings, problems) = settings_of(&format!("[settings]\n{text}\n"));
+            assert_eq!(settings, Settings::default(), "{text}");
+            assert_eq!(problems, [invalid(setting, value)], "{text}");
+        }
+    }
+
+    /// A key that isn't a setting is left out, with its key and value as TOML, escaped
+    /// so they're safe to show; the settings are still read.
+    #[test]
+    fn unknown_settings() {
+        let (settings, problems) = settings_of(
+            "[settings]\nwindw = 20\nWindow = 5\n\"\\u001b[2J\" = \"\\u001b]0;title\\u0007\"\n\
+             interval = 15\n[settings.theme]\ncolor = \"red\"\n",
+        );
+        assert_eq!(
+            settings,
+            Settings {
+                interval: Some(15),
+                ..Settings::default()
+            }
+        );
+        assert_eq!(
+            problems,
+            [
+                SettingProblem::Unknown {
+                    key: r#""\u001b[2J""#.to_owned(),
+                    value: r#""\u001b]0;title\u0007""#.to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "Window".to_owned(),
+                    value: "5".to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "theme".to_owned(),
+                    value: r#"{ color = "red" }"#.to_owned(),
+                },
+                SettingProblem::Unknown {
+                    key: "windw".to_owned(),
+                    value: "20".to_owned(),
+                },
+            ]
+        );
+    }
+
+    /// `settings` that isn't a table sets nothing.
+    #[test]
+    fn settings_not_a_table() {
+        for (text, value) in [
+            ("settings = 20", "20"),
+            ("settings = [\"window\"]", r#"["window"]"#),
+        ] {
+            assert_eq!(
+                settings_of(text),
+                (
+                    Settings::default(),
+                    vec![SettingProblem::NotATable {
+                        value: value.to_owned()
+                    }]
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// CFG-5: rewriting keeps the settings as they were, those left out included, so
+    /// the file can still be fixed by hand.
+    #[test]
+    fn settings_survive_rewrite() {
+        let text = "[settings]\nwindow = 200\nwindw = 20\nalerts = false\n";
+        let mut config = parse_config(text).unwrap();
+        config.add_favorite("home".to_owned(), at("L08"));
+        let written = round_trip_text(&config);
+        assert!(
+            written.contains("\n[settings]\nalerts = false\nwindow = 200\nwindw = 20\n\n"),
+            "{written}"
+        );
+        let read = parse_config(&written).unwrap();
+        assert_eq!(read.settings, parse_config(text).unwrap().settings);
+        assert_eq!(read.problems, parse_config(text).unwrap().problems);
     }
 
     /// A file that can't be written is an error naming it, and leaves nothing behind.

@@ -383,9 +383,23 @@ fn malformed_error(sandbox: &Sandbox) -> String {
     )
 }
 
-/// The note that [`MALFORMED`] in `sandbox` is skipped.
-fn malformed_note(sandbox: &Sandbox) -> String {
-    format!("Note: {}. Skipping favorites.\n", malformed_error(sandbox))
+/// What a run of `subway` with `args` skips when the config file can't be read: the
+/// favorites for `alerts`, and the settings too for a board, which uses them.
+fn skipped(args: &[&str]) -> &'static str {
+    if args.first() == Some(&"alerts") {
+        "favorites"
+    } else {
+        "favorites and settings"
+    }
+}
+
+/// The note that [`MALFORMED`] in `sandbox` is skipped by a run with `args`.
+fn malformed_note(sandbox: &Sandbox, args: &[&str]) -> String {
+    format!(
+        "Note: {}. Skipping {}.\n",
+        malformed_error(sandbox),
+        skipped(args)
+    )
 }
 
 /// CLI-9, CFG-3, OUT-5: with favorites skipped, a query that matches no station may
@@ -395,17 +409,13 @@ fn malformed_note(sandbox: &Sandbox) -> String {
 fn unknown_station_with_malformed_config() {
     let sandbox = Sandbox::new();
     sandbox.write_config(MALFORMED);
-    let expected = format!(
-        "{}No station matches home. If it's a favorite, see the note above; otherwise try \
-         a\nstop ID, or `subway search <words>`.\n",
-        malformed_note(&sandbox)
-    );
     for args in [&["home"][..], &["alerts", "home"]] {
-        sandbox
-            .run(args)
-            .code(1)
-            .stdout("")
-            .stderr(expected.clone());
+        let expected = format!(
+            "{}No station matches home. If it's a favorite, see the note above; otherwise \
+             try a\nstop ID, or `subway search <words>`.\n",
+            malformed_note(&sandbox, args)
+        );
+        sandbox.run(args).code(1).stdout("").stderr(expected);
     }
 }
 
@@ -429,7 +439,7 @@ fn malformed_config() {
             .run(args)
             .success()
             .stdout(expected)
-            .stderr(malformed_note(&sandbox));
+            .stderr(malformed_note(&sandbox, args));
     }
 }
 
@@ -496,7 +506,7 @@ fn unreadable_config() {
         let stderr = text(&assert.get_output().stderr);
         assert!(
             stderr.starts_with(&format!("Note: {error}"))
-                && stderr.ends_with(". Skipping favorites.\n")
+                && stderr.ends_with(&format!(". Skipping {}.\n", skipped(args)))
                 && stderr.lines().count() == 1,
             "{args:?}: {stderr}"
         );
@@ -533,7 +543,7 @@ fn config_without_permission() {
             .run(args)
             .success()
             .stdout(predicate::str::is_empty().not())
-            .stderr(format!("Note: {error}. Skipping favorites.\n"));
+            .stderr(format!("Note: {error}. Skipping {}.\n", skipped(args)));
     }
     sandbox
         .run(&["fav", "rm", "home"])
@@ -558,7 +568,10 @@ fn no_config_directory() {
     run(&["bedford av"])
         .success()
         .stdout(predicate::str::starts_with("Bedford Av "))
-        .stderr("Note: can't find a config directory: set APPDATA. Skipping favorites.\n");
+        .stderr(
+            "Note: can't find a config directory: set APPDATA. Skipping favorites and \
+             settings.\n",
+        );
     run(&["fav", "list"])
         .code(1)
         .stdout("")
@@ -683,7 +696,7 @@ fn fav_add() {
     let config = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         config.replace("\r\n", "\n"),
-        "# subway favorites — edit freely, or use `subway fav add/rm`.
+        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.
 
 [favorites.\"home\"]
 station = \"L08\"
@@ -816,6 +829,212 @@ fn fav_rm() {
         .code(1)
         .stdout("")
         .stderr("No favorite named Work.\n");
+}
+
+/// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` rewrite the config file, keeping
+/// everything in it but the favorites they change, the `[settings]` table and a table
+/// `subway` doesn't know included, but not its comments.
+#[test]
+fn fav_changes_keep_other_tables() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "# my settings\n[settings]\nwindow = 20 # minutes\ninterval = 15\nalerts = false\n\n\
+         [favorites.home]\nstation = \"L08\"\n\n[later.release]\nlist = [1, 'two']\n",
+    );
+    let expected = |favorites: &str| {
+        format!(
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+             [later.release]\nlist = [1, \"two\"]\n\n\
+             [settings]\nalerts = false\ninterval = 15\nwindow = 20\n\n{favorites}"
+        )
+    };
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    sandbox
+        .run(&["fav", "add", "work", "union sq"])
+        .success()
+        .stderr("");
+    assert_eq!(
+        config(),
+        expected(
+            "[favorites.\"home\"]\nstation = \"L08\"\n\n\
+             [favorites.\"work\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n"
+        )
+    );
+    sandbox.run(&["fav", "rm", "home"]).success().stderr("");
+    assert_eq!(
+        config(),
+        expected("[favorites.\"work\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n")
+    );
+}
+
+/// CLI-16, CLI-17, CFG-5: what `subway` doesn't know in `[favorites]` is kept by `fav
+/// add` and `fav rm` too: a favorite's other keys, such as a `walk` a later release
+/// may read, an entry with several stations, as a later release may write one, an
+/// entry whose station isn't a string, one whose name another has in another case,
+/// and fields whose values `subway` can't use, such as a misspelled direction, in an
+/// entry whose key isn't in lowercase. Removing a favorite takes the entries of its name in every case with it, so
+/// none comes back in its place.
+#[test]
+fn fav_changes_keep_what_favorites_hold() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"L08\"\nwalk = 6\n\n[favorites.Home]\nstation = \"A32\"\n\n\
+         [[favorites.office.stations]]\nstop = \"635\"\nwalk = 3\n\n\
+         [favorites.old]\nstation = 635\n\n\
+         [favorites.Gym]\nstation = \"G22\"\ndirection = \"northbound\"\nlines = [\"g\", 7.5]\n",
+    );
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let kept = [
+        "\n[favorites.\"Home\"]\nstation = \"A32\"\n\n",
+        "\n[favorites.\"home\"]\nstation = \"L08\"\nwalk = 6\n\n",
+        "\n[favorites.\"office\"]\nstations = [{ stop = \"635\", walk = 3 }]\n\n",
+        "\n[favorites.\"old\"]\nstation = 635\n",
+        "\n[favorites.\"Gym\"]\nstation = \"G22\"\nlines = [\"g\", 7.5]\ndirection = \"northbound\"\n\n",
+    ];
+    sandbox
+        .run(&["fav", "add", "work", "union sq"])
+        .success()
+        .stderr("");
+    let added = config();
+    for entry in kept {
+        assert!(added.contains(entry), "{entry}: {added}");
+    }
+    assert!(added.contains("\n[favorites.\"work\"]\n"), "{added}");
+    sandbox.run(&["fav", "rm", "work"]).success().stderr("");
+    let removed = config();
+    for entry in kept {
+        assert!(removed.contains(entry), "{entry}: {removed}");
+    }
+    assert!(!removed.contains("work"), "{removed}");
+
+    sandbox.run(&["fav", "rm", "home"]).success().stderr("");
+    let removed = config();
+    assert!(!removed.to_lowercase().contains("home"), "{removed}");
+    for entry in &kept[2..] {
+        assert!(removed.contains(entry), "{entry}: {removed}");
+    }
+    sandbox.run(&["fav", "rm", "GYM"]).success().stderr("");
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
+}
+
+/// CFG-5, OUT-5: a config file that `fav add` couldn't write back so it reads the
+/// same, here because its tables are nested so deeply that written back, they'd be
+/// too deep to read, is left as it was, and `fav add` says so, exiting 1.
+#[test]
+fn fav_add_leaves_what_it_cant_write_back() {
+    let sandbox = Sandbox::new();
+    let text = (1..=41)
+        .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sandbox.write_config(&text);
+    sandbox
+        .run(&["fav", "add", "home", "bedford av"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't save home: {} wouldn't read the same written back, since its tables are \
+             nested too deeply, so the file is left as it was. Add [favorites.home] to it by \
+             hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
+/// CFG-5, OUT-5: `fav rm` too leaves a config file it couldn't write back so it reads
+/// the same as it was, and says so, naming the favorite as the file spells it, and
+/// exiting 1.
+#[test]
+fn fav_rm_leaves_what_it_cant_write_back() {
+    let sandbox = Sandbox::new();
+    let nested = (1..=41)
+        .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("[favorites.Home]\nstation = \"L08\"\n\n{nested}");
+    sandbox.write_config(&text);
+    sandbox
+        .run(&["fav", "rm", "home"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't remove Home: {} wouldn't read the same written back, since its tables \
+             are nested too deeply, so the file is left as it was. Remove [favorites.Home] \
+             from it by hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
+/// CLI-16, CFG-5: `fav add` over a favorite replaces its whole entry, whatever case
+/// either name is in: the new favorite's fields under the name in lowercase, and
+/// nothing of the old entry, neither the fields kept as written nor its other keys;
+/// the other favorites stay as they were.
+#[test]
+fn fav_add_replaces_the_whole_entry() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.Home]\nstation = \"L08\"\ndirection = \"northbound\"\nlines = [\"l\"]\n\
+         name = 42\nwalk = 6\n\n[favorites.Home.extra]\ndeep = true\n\n\
+         [favorites.work]\nstation = \"635\"\nwalk = 3\n",
+    );
+    sandbox
+        .run(&["fav", "add", "HOME", "union sq", "-l", "N", "-d", "down"])
+        .success()
+        .stderr("");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+         [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\nlines = [\"N\"]\n\
+         direction = \"S\"\n\n\
+         [favorites.\"work\"]\nstation = \"635\"\nwalk = 3\n"
+    );
+}
+
+/// CFG-5, OUT-5: where `favorites` isn't a table of favorites, `fav add` leaves the
+/// file as it was, and says so, exiting 1; `fav rm` finds no favorite to remove.
+#[test]
+fn fav_add_where_favorites_isnt_a_table() {
+    let sandbox = Sandbox::new();
+    let text = "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n";
+    sandbox.write_config(text);
+    sandbox
+        .run(&["fav", "add", "home", "bedford av"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't save home: favorites in {} isn't a table of favorites, so the file is \
+             left as it was. Make favorites a table, with [favorites.home] in it, by hand \
+             instead.\n",
+            sandbox.config_path().display()
+        ));
+    sandbox
+        .run(&["fav", "rm", "home"])
+        .code(1)
+        .stderr("No favorite named home.\n");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
 }
 
 /// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` run at the same time don't lose
@@ -1035,6 +1254,46 @@ fn fav_list_json_errors() {
     }
 }
 
+/// CFG-4: a favorite named after a command, as one written by hand can be, is hidden
+/// by it, so whenever favorites are read, a note names it, the command and where to
+/// rename it, on stderr and in the JSON's notes: for a board, a station's alerts and
+/// the list of favorites, which still lists it. The command still runs.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_hidden_by_a_command() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.search]\nstation = \"L08\"\n\n[favorites.home]\nstation = \"635\"\n",
+    );
+    let note = format!(
+        "the favorite \"search\" is hidden by the command \"subway search\"; rename it in {}.",
+        sandbox.config_path().display()
+    );
+    let stderr = format!("Note: {note}\n");
+    for args in [&["home"][..], &["alerts", "home"], &["fav", "list"]] {
+        sandbox.run(args).success().stderr(stderr.clone());
+        let json_args = [args, &["--json"]].concat();
+        let run = sandbox
+            .run(&json_args)
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(
+            json["warnings"]["notes"],
+            serde_json::json!([note]),
+            "{args:?}"
+        );
+    }
+    sandbox.run(&["fav", "list"]).stdout(contains("\nsearch  "));
+    sandbox
+        .run(&["search", "bedford"])
+        .success()
+        .stdout(contains("Bedford Av"))
+        .stderr("");
+}
+
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
 /// lines apply unless `-l` gives others.
 #[cfg(feature = "test-hooks")]
@@ -1198,6 +1457,150 @@ fn no_alerts_flag() {
         .run(&["union sq", "--no-alerts", "--alerts"])
         .success()
         .stdout(contains("fix a signal"));
+}
+
+/// CLI-11, CLI-8: the config file's `[settings]` set the defaults of `--window` and of
+/// the alerts under the board, and an option on the command line wins over its
+/// setting, for a station and for a favorite, whose lines and direction apply as
+/// usual. Each run shows what the same command, with the options that the settings
+/// and the favorite stand for, shows without a config file. `--interval`'s setting
+/// is checked in `show`'s unit tests, since watching takes at least 10 seconds a
+/// board.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn settings_precedence() {
+    let fixtures = l_delay();
+    let clean = fixtures.sandbox();
+    let sandbox = fixtures.sandbox();
+    sandbox.write_config(
+        "[settings]\nwindow = 5\nalerts = false\n\n\
+         [favorites.home]\nstation = \"L08\"\nlines = [\"L\"]\ndirection = \"N\"\n",
+    );
+    let stdout = |sandbox: &Sandbox, args: &[&str]| {
+        text(&sandbox.run(args).success().stderr("").get_output().stdout)
+    };
+    // The settings make a difference.
+    assert_ne!(
+        stdout(&sandbox, &["bedford av"]),
+        stdout(&clean, &["bedford av"])
+    );
+    for (args, same_as) in [
+        (
+            &["bedford av"][..],
+            &["bedford av", "--window", "5", "--no-alerts"][..],
+        ),
+        (
+            &["bedford av", "--window", "10"],
+            &["bedford av", "--window", "10", "--no-alerts"],
+        ),
+        (
+            &["bedford av", "--alerts"],
+            &["bedford av", "--window", "5"],
+        ),
+        (
+            &["bedford av", "--no-alerts", "--alerts", "--window", "10"],
+            &["bedford av", "--window", "10"],
+        ),
+        (
+            &["home"],
+            &[
+                "bedford av",
+                "-l",
+                "L",
+                "-d",
+                "up",
+                "--window",
+                "5",
+                "--no-alerts",
+            ],
+        ),
+        (
+            &["home", "-d", "both", "--window", "10", "--alerts"],
+            &["bedford av", "-l", "L", "--window", "10"],
+        ),
+        (
+            &["home", "--json"],
+            &[
+                "bedford av",
+                "-l",
+                "L",
+                "-d",
+                "up",
+                "--window",
+                "5",
+                "--no-alerts",
+                "--json",
+            ],
+        ),
+    ] {
+        assert_eq!(stdout(&sandbox, args), stdout(&clean, same_as), "{args:?}");
+    }
+}
+
+/// CLI-11, CFG-2: a setting that isn't one, has the wrong type or is out of range is
+/// left out, after a note on stderr naming it, on a line of its own so the path can
+/// be copied whole, and the built-in default applies; the other settings still do.
+/// The JSON has the notes too. `subway alerts` and `subway fav list`, which don't use
+/// the settings, say nothing about them.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn settings_read_leniently() {
+    let clean = Sandbox::new();
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\nwindow = 200\ninterval = \"15\"\nalerts = false\ncolour = \"none\"\n",
+    );
+    let path = sandbox.config_path().display().to_string();
+    let notes = [
+        format!(
+            "the setting colour = \"none\" isn't one of subway's settings (window, interval \
+             and alerts), so it's ignored; fix it in {path}."
+        ),
+        format!(
+            "the setting interval = \"15\" isn't a whole number of seconds, 10 or more, so \
+             the default, 30, applies; fix it in {path}."
+        ),
+        format!(
+            "the setting window = 200 isn't a whole number of minutes from 1 to 90, so the \
+             default, 30, applies; fix it in {path}."
+        ),
+    ];
+    let stderr = format!("Note: {}\n", notes.join("\nNote: "));
+    let expected = clean
+        .run(&["bedford av", "--no-alerts"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    sandbox
+        .run(&["bedford av"])
+        .success()
+        .stdout(expected.clone())
+        .stderr(stderr.clone());
+
+    let run = sandbox
+        .run(&["bedford av", "--json"])
+        .success()
+        .stderr(stderr)
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"], serde_json::json!(notes));
+    assert_eq!(json["alerts"], serde_json::Value::Null);
+
+    for args in [&["alerts", "bedford av"][..], &["fav", "list"]] {
+        sandbox.run(args).success().stderr("");
+    }
+
+    sandbox.write_config("settings = 20\n");
+    sandbox
+        .run(&["bedford av", "--no-alerts"])
+        .success()
+        .stdout(expected)
+        .stderr(format!(
+            "Note: settings = 20 isn't a table of settings, so the defaults apply; fix it in \
+             {path}.\n"
+        ));
 }
 
 /// ALR-6, BRD-8: with `-l`, only alerts on those lines show.
@@ -1541,6 +1944,31 @@ fn watch_survives_an_outage() {
     assert_eq!(output, format!("{board}\n{board}{warning}"));
 }
 
+/// CLI-11, BRD-11: without `--interval`, watch mode refreshes as often as the config
+/// file's `interval` setting says: here every 10 seconds rather than the default 30,
+/// as the warning about the feeds says once they fail after the first board. The
+/// process is killed once both boards are read.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn watch_interval_from_settings() {
+    let fixtures = Fixtures::feeds();
+    let sandbox = fixtures.sandbox();
+    sandbox.write_config("[settings]\ninterval = 10\n");
+    let args = ["bedford av", "--no-alerts", "--watch"];
+    let once = sandbox.run(&args[..2]).success();
+    let board = text(&once.get_output().stdout);
+    let mut watching = Watching::start(&sandbox, &args);
+    watching.wait_for(board.len(), "\n");
+    for name in ["gtfs.pb", "gtfs-l.pb", "gtfs-nqrw.pb"] {
+        fixtures.write(name, "not a feed");
+    }
+    watching.wait_for(board.len() + 1, " s\n");
+    let (output, stderr) = watching.kill();
+    assert_eq!(stderr, "");
+    let warning = "⚠ Couldn't reach the MTA's realtime feeds; retrying every 10 s\n";
+    assert_eq!(output, format!("{board}\n{board}{warning}"));
+}
+
 /// BRD-11: `--watch --json` to a pipe prints one JSON object per refresh, each on a
 /// line of its own and the same as `--json` alone, and nothing else, until Ctrl-C,
 /// which exits 0. Within the 10-second interval, there are two. On Windows the process
@@ -1581,7 +2009,7 @@ fn watch_with_malformed_config() {
     watching.wait_for(2 * board.len() + 1, "\n");
     let (output, stderr) = watching.kill();
     assert_eq!(output, format!("{board}\n{board}"));
-    assert_eq!(stderr, malformed_note(&sandbox));
+    assert_eq!(stderr, malformed_note(&sandbox, &["bedford av"]));
 }
 
 /// CLI-7: `completions` prints a script for each shell it knows.
@@ -2072,7 +2500,7 @@ fn alert_list_json_malformed_config() {
     let mut expected: serde_json::Value = serde_json::from_str(&json_line(&clean.stdout)).unwrap();
     let sandbox = Sandbox::new();
     sandbox.write_config(MALFORMED);
-    let note = malformed_note(&sandbox);
+    let note = malformed_note(&sandbox, &args);
     expected["warnings"]["notes"] =
         serde_json::json!([note.strip_prefix("Note: ").unwrap().trim_end()]);
     let run = sandbox

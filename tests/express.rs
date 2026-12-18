@@ -549,7 +549,8 @@ fn favorite_list_with_bogus_express() {
 }
 
 /// CFG-5, CFG-2: `fav add` rewrites the file with the other favorites as they were
-/// read, unknown lines included, so a typo isn't silently lost.
+/// written, unknown lines included, so a typo isn't silently lost, and lines in
+/// lowercase stay so.
 #[test]
 fn fav_add_keeps_unknown_lines() {
     let config = tempfile::tempdir().unwrap();
@@ -564,6 +565,6 @@ fn fav_add_keeps_unknown_lines() {
     );
     assert_eq!(stderr, "");
     let file = std::fs::read_to_string(config.path().join("subway").join("config.toml")).unwrap();
-    assert!(file.contains("lines = [\"ZZ\", \"FX\"]\n"), "{file}");
+    assert!(file.contains("lines = [\"zz\", \"fx\"]\n"), "{file}");
     assert!(file.contains("lines = [\"A\"]\n"), "{file}");
 }

@@ -3,7 +3,8 @@
 //!
 //! People upgrading keep their config file, and 0.1.0 users have files like these.
 //! These tests check that `subway` reads each as its favorites, and writes exactly the
-//! same text for them, so `subway fav add` and `subway fav rm` keep the file's layout.
+//! same text for them but for the header comment, which now mentions settings, so
+//! `subway fav add` and `subway fav rm` keep the file's layout.
 //!
 //! One file can't be read: `emoji.toml` writes characters beyond U+FFFF, such as
 //! emoji, as JSON surrogate pairs, which TOML forbids. See
@@ -11,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use subway::config::{ConfigError, Favorite, Favorites, favorites_to_toml, load_favorites};
+use subway::config::{Config, ConfigError, Favorite, Favorites, config_to_toml, load_config};
 use subway::direction::Direction;
 
 /// The config file for `case`.
@@ -37,6 +38,23 @@ fn favorites<const N: usize>(entries: [(&str, Favorite); N]) -> Favorites {
         .into_iter()
         .map(|(name, favorite)| (name.to_owned(), favorite))
         .collect()
+}
+
+/// The header comment of the files written by 0.1.0, the first line of each file.
+const OLD_HEADER: &str = "# subway favorites — edit freely, or use `subway fav add/rm`.\n";
+
+/// The header comment `subway` writes now, in its place.
+const HEADER: &str = "# subway's config file: favorites and [settings]. Edit freely, but\n\
+                      # `subway fav add` and `subway fav rm` rewrite it without comments.\n";
+
+/// The text `subway` writes for the same favorites as the config file for `case`:
+/// the file's text, with the header comment written now.
+fn written_now(case: &str) -> String {
+    let text = std::fs::read_to_string(fixture(case)).unwrap();
+    let rest = text
+        .strip_prefix(OLD_HEADER)
+        .unwrap_or_else(|| panic!("case {case} has no header: {text}"));
+    format!("{HEADER}{rest}")
 }
 
 /// The made-up favorites of each config file. "emoji" is left out: it can't be read
@@ -113,36 +131,40 @@ fn emoji_favorites() -> Favorites {
 fn files_read_as_their_favorites() {
     for (case, expected) in cases() {
         assert_eq!(
-            load_favorites(&fixture(case)).unwrap(),
-            expected,
+            load_config(&fixture(case)).unwrap(),
+            Config::from(expected),
             "case {case}"
         );
     }
 }
 
-/// CFG-5: for the same favorites, `subway` writes exactly the config file's text.
+/// CFG-5: for the same favorites, `subway` writes exactly the config file's text, but
+/// for the header comment.
 #[test]
 fn writes_the_same_text() {
     for (case, favorites) in cases() {
-        let text = std::fs::read_to_string(fixture(case)).unwrap();
-        assert_eq!(favorites_to_toml(&favorites), text, "case {case}");
+        assert_eq!(
+            config_to_toml(&Config::from(favorites)),
+            written_now(case),
+            "case {case}"
+        );
     }
 }
 
 /// CFG-3, CFG-5: a file with emoji escaped as JSON surrogate pairs isn't valid TOML,
 /// so it's reported as malformed rather than read. For the same favorites, `subway`
 /// writes TOML's 8-digit escape instead, which reads back correctly; everything else
-/// in the file is the same.
+/// in the file is the same, but for the header comment.
 #[test]
 fn surrogate_pairs_are_malformed() {
-    let result = load_favorites(&fixture("emoji"));
+    let result = load_config(&fixture("emoji"));
     assert!(
         matches!(result, Err(ConfigError::Malformed { .. })),
         "{result:?}"
     );
 
-    let text = std::fs::read_to_string(fixture("emoji")).unwrap();
-    let written = favorites_to_toml(&emoji_favorites());
+    let text = written_now("emoji");
+    let written = config_to_toml(&Config::from(emoji_favorites()));
     // The surrogate pair for U+1F687, and TOML's escape for it.
     let (surrogates, toml_escape) = (concat!(r"\u", "d83d", r"\u", "de87"), r"\U0001f687");
     assert!(text.contains(surrogates), "{text}");
