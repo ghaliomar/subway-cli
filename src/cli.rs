@@ -132,7 +132,8 @@ Examples:
   subway search 86 st             All six stations named 86 St
   subway search 86 st lex         The 86 St on the Lexington Av line
   subway search bedford           Stations named after Bedford
-  subway search bedford --json    The same, as JSON")]
+  subway search bedford --json    The same, as JSON
+  subway search 86 --accessible   The 86 Sts accessible on at least one line")]
     Search(SearchArgs),
 
     /// Manage favorite stations
@@ -419,6 +420,14 @@ pub struct SearchArgs {
     /// Words to search for
     #[arg(required = true, value_name = "WORDS")]
     pub words: Vec<String>,
+
+    /// List only stations accessible on at least one line
+    ///
+    /// For riders who need step-free access: stations with a platform that's
+    /// accessible, even in one direction only or partly, as the table's Access column
+    /// says.
+    #[arg(long = "accessible")]
+    pub accessible: bool,
 
     /// Print the stations as JSON, for scripts
     ///

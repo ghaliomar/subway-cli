@@ -81,9 +81,11 @@ versions may change the command-line interface.
   gives each word with the lines it's for, as at 14 St-Union Sq. It's how the
   station was built, not whether its elevators are working today, which `subway`
   can't see yet, so every search says so in a yellow note on stderr, with a link to
-  the MTA's elevator and escalator status; the note can't be turned off. With
-  `--json`, each station has a new `accessibility` field, for the station and each
-  platform, by direction, and the output has `warnings` with the note.
+  the MTA's elevator and escalator status; the note can't be turned off.
+  `subway search --accessible` lists only the stations accessible on at least one
+  line, even if only one way. With `--json`, each station has a new `accessibility`
+  field, for the station and each platform, by direction, and the output has
+  `warnings` with the note.
 
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in

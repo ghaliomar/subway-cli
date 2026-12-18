@@ -714,6 +714,47 @@ Q04      86 St     Q           Manhattan  accessible
         .stderr(ACCESSIBILITY_NOTE);
 }
 
+/// `--accessible` lists only the stations accessible on at least one line, even one
+/// way only, as 86 St on the Lexington Av line is; with `--json` too. When none
+/// matches, it says so, exiting 1.
+#[test]
+fn search_accessible_only() {
+    let expected = "\
+Stop ID  Station  Lines        Borough    Access
+R44      86 St     R           Brooklyn   accessible
+626      86 St     4   5   6   Manhattan  ↑ only (Uptown local only)
+Q04      86 St     Q           Manhattan  accessible
+";
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["search", "86", "st", "--accessible"])
+        .success()
+        .stdout(expected)
+        .stderr(ACCESSIBILITY_NOTE);
+    let json = sandbox
+        .run(&["search", "--accessible", "--json", "86", "st"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&text(&json)).unwrap();
+    let stop_ids: Vec<&str> = json["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|station| station["stop_ids"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(stop_ids, ["R44", "626", "Q04"]);
+    sandbox.run(&["search", "astoria", "ditmars"]).success();
+    sandbox
+        .run(&["search", "astoria", "ditmars", "--accessible"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "{ACCESSIBILITY_NOTE}No matching accessible stations.\n"
+        ));
+}
+
 /// The accessibility of a station in each way the data has, one search each, as the
 /// table shows it: accessible (Astoria Blvd), partly, with each line's (14 St-Union
 /// Sq), accessible one way only (50 St, southbound) and not accessible
@@ -764,6 +805,7 @@ fn search_notes_on_every_run() {
         (&["search", "zzzz"], 1),
         (&["search", "--json", "bedford"], 0),
         (&["search", "zzzz", "--json"], 1),
+        (&["search", "--accessible", "bedford"], 0),
     ] {
         for width in TABLE_WIDTHS {
             let output = sandbox

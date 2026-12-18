@@ -87,6 +87,7 @@ subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
 subway search bedford            # find stations, their stop IDs and accessibility
 subway search bedford --json     # the same, as JSON for scripts
+subway search 86 st --accessible # only the stations with step-free access
 subway 626                       # a stop ID works anywhere a name does
 subway                           # your default favorite, once you've set one
 subway -w                        # ...options work without a station then
@@ -202,6 +203,10 @@ any notes after a colon, as at 14 St-Union Sq above, or `↓ only (E F:
 Manhattan-bound only), accessible (G 7)` at Court Sq. When that's too wide for the
 terminal, it breaks between them and before each parenthesis first, so each line
 reads on its own.
+
+`--accessible` lists only the stations accessible on at least one line, even if only
+one way or partly, so `subway search 86 st --accessible` leaves out the 86 Sts with
+no step-free access.
 
 This is how each station was built. Whether an elevator is working today is another
 matter: `subway` can't see the MTA's elevator and escalator outages yet, since the
@@ -638,7 +643,7 @@ $ subway search 86 st lex --json
 | Field | Meaning |
 |---|---|
 | `schema` | `1` |
-| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
+| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10, and with `--accessible`, only those accessible on at least one line. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
 | `stations[].accessibility` | How [accessible](#accessibility) the station is, from the MTA's station data |
 | `stations[].accessibility.access` | The whole station's accessibility, as the table's Access column says it: `"accessible"`, `"north_only"` (the table's `↑ only`), `"south_only"` (`↓ only`), `"partial"` or `"no"`. `"partial"` too when its platforms differ, which the table spells out line by line. `null` if the MTA's data doesn't say for some platform. |
 | `stations[].accessibility.platforms` | Each platform, in the order of `stop_ids` |

@@ -14,7 +14,8 @@ const ELEVATOR_STATUS_URL: &str = "https://www.mta.info/elevator-escalator-statu
 
 /// Lists the stations that match `args`' words, best first, as a table of stop ID,
 /// name, lines, borough and accessibility (CLI-15), or with `--json`, as
-/// [JSON](json::Search).
+/// [JSON](json::Search). With `--accessible`, only the stations riders who need
+/// step-free access can use on at least one line ([`Complex::is_accessible`]).
 ///
 /// The stop ID is the station's first platform's, which names the whole station in
 /// any command.
@@ -31,9 +32,15 @@ const ELEVATOR_STATUS_URL: &str = "https://www.mta.info/elevator-escalator-statu
 pub fn run(args: &SearchArgs, output: &mut Output) -> Result<(), CliError> {
     let note = accessibility_note();
     output.stderr.wrapped(&note)?;
-    let results = stations::search(&args.query());
+    let results = if args.accessible {
+        stations::search_where(&args.query(), Complex::is_accessible)
+    } else {
+        stations::search(&args.query())
+    };
     if results.is_empty() {
-        return Err(CliError::NoSearchResults);
+        return Err(CliError::NoSearchResults {
+            accessible: args.accessible,
+        });
     }
     if args.json {
         let notes = [note_message(&note)];

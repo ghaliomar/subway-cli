@@ -423,6 +423,21 @@ static INDEX: LazyLock<Vec<IndexEntry>> = LazyLock::new(|| {
 /// then any under [`MIN_SCORE`] are dropped. An empty query finds nothing.
 #[must_use]
 pub fn search(query: &str) -> Vec<Match> {
+    search_where(query, |_| true)
+}
+
+/// [`search`] among only the complexes that `keep` keeps: the others are left out
+/// before the results are limited, so they don't take the places of those kept.
+///
+/// ```
+/// use subway::stations::{Complex, search_where};
+///
+/// let accessible = search_where("86 st", Complex::is_accessible);
+/// assert!(!accessible.is_empty());
+/// assert!(accessible.iter().all(|found| found.complex.is_accessible()));
+/// ```
+#[must_use]
+pub fn search_where(query: &str, keep: impl Fn(&Complex) -> bool) -> Vec<Match> {
     let query = normalize(query);
     if query.is_empty() {
         return Vec::new();
@@ -430,6 +445,7 @@ pub fn search(query: &str) -> Vec<Match> {
     let words: Vec<&str> = query.split(' ').collect();
     let mut matches: Vec<Match> = INDEX
         .iter()
+        .filter(|entry| keep(entry.complex))
         .map(|entry| {
             let mut score = 0.5 * mean_word_score(&words, &entry.name_words)
                 + 0.5 * mean_word_score(&words, &entry.all_words);
@@ -1236,6 +1252,28 @@ mod tests {
         let results = search_results("bedford av");
         assert_eq!(results[0], ("L08", 105.0));
         assert!(results[1].1 < 100.0);
+    }
+
+    /// STN-7: a search among some complexes keeps the others out before it limits the
+    /// results, so it finds as many as it can of those kept, in the same order.
+    #[test]
+    fn search_among_some() {
+        let all = search("st");
+        let accessible = search_where("st", Complex::is_accessible);
+        assert_eq!(accessible.len(), MAX_RESULTS);
+        assert!(accessible.iter().all(|m| m.complex.is_accessible()));
+        assert!(all.iter().any(|m| !m.complex.is_accessible()));
+        let kept: Vec<&str> = all
+            .iter()
+            .filter(|m| m.complex.is_accessible())
+            .map(|m| m.complex.first_stop_id())
+            .collect();
+        let found: Vec<&str> = accessible
+            .iter()
+            .map(|m| m.complex.first_stop_id())
+            .collect();
+        assert_eq!(found[..kept.len()], kept[..]);
+        assert_eq!(search_where("bedford", |_| false), []);
     }
 
     /// STN-7: an empty query, even after normalization, finds nothing.
