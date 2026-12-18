@@ -298,11 +298,19 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShow
         (false, true) => "; it's left out",
         (false, false) => "; they're left out",
     };
-    let (plain, bold) = (Style::new(), Style::new().bold());
     let mut text = note(&format!(
-        "Favorite \"{name}\" names {names}, {what}{instead}. Fix the favorite in the \
-         config file"
+        "Favorite \"{name}\" names {names}, {what}{instead}."
     ));
+    push_fix_favorite(&mut text, path);
+    Some(text)
+}
+
+/// Ends a [note] about a favorite with how to fix it, in the config file whose path is
+/// where `path` says: " Fix the favorite in the config file (subway fav list shows
+/// where), or save it again with subway fav add.", with the commands in bold.
+fn push_fix_favorite(text: &mut Text, path: PathShown) {
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    text.push(" Fix the favorite in the config file", plain);
     match path {
         PathShown::Elsewhere => {
             text.push(" (", plain)
@@ -319,7 +327,6 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShow
     text.push(", or save it again with ", plain)
         .push("subway fav add", bold)
         .push(".", plain);
-    Some(text)
 }
 
 /// The [note]s that favorites in `config` are hidden by commands (CFG-4), one for each
