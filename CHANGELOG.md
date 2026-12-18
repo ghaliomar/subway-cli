@@ -7,6 +7,8 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - `--json` on `subway <station>`, `subway alerts`, `subway search` and
@@ -190,5 +192,6 @@ Python tool, whose favorites it reads as they are.
   the terminal, write to the clipboard or clear the screen. Oversized alerts
   are cut down to a sane length.
 
-[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ghaliomar/subway-cli/releases/tag/v0.1.0
