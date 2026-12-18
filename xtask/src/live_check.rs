@@ -19,7 +19,7 @@
 //!   Subway Stations dataset, and the hand-maintained direction label table. Three
 //!   checks, each built with refresh-data's own code:
 //!   - `data/stations.csv` matches data.ny.gov in the columns taken from it: stops,
-//!     complexes, lines, names, boroughs, routes and row order.
+//!     complexes, lines, names, boroughs, routes, accessibility and row order.
 //!   - data.ny.gov's labels match `data/station-labels-upstream.tsv`, the snapshot
 //!     taken at the last refresh. A change means the MTA changed something, and a
 //!     person should check whether `data/direction-labels.tsv` should follow.
@@ -766,7 +766,8 @@ mod tests {
             root.join(STATION_LIST),
             format!(
                 "# Comment\nComplex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                 North Direction Label,South Direction Label\n{list}"
+                 North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                 ADA Southbound,ADA Notes\n{list}"
             ),
         )
         .unwrap();
@@ -775,7 +776,8 @@ mod tests {
             &csv,
             format!(
                 "GTFS Stop ID,Station ID,Complex ID,Line,Stop Name,Borough,Daytime Routes,\
-                 North Direction Label,South Direction Label\n{published}"
+                 North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                 ADA Southbound,ADA Notes\n{published}"
             ),
         )
         .unwrap();
@@ -783,8 +785,8 @@ mod tests {
     }
 
     /// The station list as bundled for [`station_refresh`]'s tests.
-    const LIST: &str = "1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
-                        2,R03,Astoria,Astoria Blvd,Q,N W,Astoria - Ditmars Blvd,Manhattan\n";
+    const LIST: &str = "1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan,0,0,0,\n\
+                        2,R03,Astoria,Astoria Blvd,Q,N W,Astoria - Ditmars Blvd,Manhattan,1,1,1,\n";
 
     /// The label table for [`station_refresh`]'s tests.
     const TABLE: &str = "R01\t\tManhattan\nR03\tAstoria - Ditmars Blvd\tManhattan\n";
@@ -793,8 +795,9 @@ mod tests {
     const SNAPSHOT: &str = "R01\tLast Stop\tManhattan\nR03\tAstoria\tManhattan\n";
 
     /// data.ny.gov's rows for [`station_refresh`]'s tests, matching the others.
-    const PUBLISHED: &str = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Astoria,Manhattan\n\
-                             R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,N W,Last Stop,Manhattan\n";
+    const PUBLISHED: &str = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Astoria,Manhattan,1,1,1,NaN\n\
+                             R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,N W,Last Stop,Manhattan,0,0,0,\
+                             NaN\n";
 
     /// DATA-3: with the files as refresh-data left them, all three station checks pass,
     /// though data.ny.gov's labels differ from the table's ("Astoria", "Last Stop").
@@ -817,8 +820,8 @@ mod tests {
     /// column; a change in its labels is drift against the snapshot, and nothing else.
     #[test]
     fn stations_drift() {
-        let published = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan\n\
-                         R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,W,Last Stop,Manhattan\n";
+        let published = "R03,2,2,Astoria,Astoria Blvd,Q,N W,Ditmars Blvd,Manhattan,1,1,1,NaN\n\
+                         R01,1,1,Astoria,Astoria-Ditmars Blvd,Q,W,Last Stop,Manhattan,0,0,0,NaN\n";
         let [list, upstream, labels] =
             station_checks(&station_refresh(TABLE, LIST, SNAPSHOT, published));
         assert_eq!(list.status, Status::Drift);
@@ -837,11 +840,32 @@ mod tests {
         assert_eq!(labels.status, Status::Ok, "{labels:?}");
     }
 
+    /// DATA-3: a change in any of data.ny.gov's four accessibility columns is drift in
+    /// the station list, listed by column, as R03 loses its elevator.
+    #[test]
+    fn accessibility_drift() {
+        let published =
+            PUBLISHED.replace("Manhattan,1,1,1,NaN", "Manhattan,0,0,0,Elevator removed");
+        let [list, upstream, labels] =
+            station_checks(&station_refresh(TABLE, LIST, SNAPSHOT, &published));
+        assert_eq!(list.status, Status::Drift);
+        assert_eq!(
+            list.details,
+            "ADA: 1 platforms\n  R03: \"1\" → \"0\"\n\
+             ADA Northbound: 1 platforms\n  R03: \"1\" → \"0\"\n\
+             ADA Notes: 1 platforms\n  R03: \"\" → \"Elevator removed\"\n\
+             ADA Southbound: 1 platforms\n  R03: \"1\" → \"0\"\n"
+        );
+        assert_eq!(upstream.status, Status::Ok, "{upstream:?}");
+        assert_eq!(labels.status, Status::Ok, "{labels:?}");
+    }
+
     /// DATA-3: a stop the label table doesn't list, and a table entry for a stop that's
     /// gone, are drift in the label table check (and the new stop in the others).
     #[test]
     fn label_table_coverage() {
-        let published = format!("{PUBLISHED}X01,3,3,Astoria,New St,Q,N W,Uptown,Downtown\n");
+        let published =
+            format!("{PUBLISHED}X01,3,3,Astoria,New St,Q,N W,Uptown,Downtown,0,0,0,NaN\n");
         let table = format!("{TABLE}Z99\tGone\t\n");
         let [list, upstream, labels] =
             station_checks(&station_refresh(&table, LIST, SNAPSHOT, &published));
@@ -850,7 +874,7 @@ mod tests {
         assert_eq!(labels.status, Status::Drift);
         assert_eq!(
             labels.details,
-            "stop X01 (New St) isn't in data/direction-labels.tsv; used data.ny.gov's labels \
+            "stop \"X01\" (\"New St\") isn't in data/direction-labels.tsv; used data.ny.gov's labels \
              \"Uptown\" and \"Downtown\"\n\
              data/direction-labels.tsv lists stop Z99, which data.ny.gov no longer has\n"
         );

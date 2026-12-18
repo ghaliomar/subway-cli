@@ -417,8 +417,17 @@ pub fn strip_controls(text: &str) -> String {
 }
 
 /// Whether `c` is a bidirectional embedding, override or isolate control: LRE, RLE,
-/// PDF, LRO, RLO, LRI, RLI, FSI or PDI.
-pub(crate) fn is_bidi_control(c: char) -> bool {
+/// PDF, LRO, RLO, LRI, RLI, FSI or PDI. `cargo xtask refresh-data` refuses station
+/// data with one, as the feeds' text has them removed.
+///
+/// ```
+/// use subway::alerts::is_bidi_control;
+///
+/// assert!(is_bidi_control('\u{202e}'));
+/// assert!(!is_bidi_control('a'));
+/// ```
+#[must_use]
+pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 

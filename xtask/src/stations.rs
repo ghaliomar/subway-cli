@@ -4,14 +4,16 @@
 //! The station list comes from two sources:
 //!
 //! - The MTA's "MTA Subway Stations" dataset on data.ny.gov, for everything but the
-//!   direction labels: stop IDs, complexes, lines, names, boroughs and routes.
+//!   direction labels: stop IDs, complexes, lines, names, boroughs, routes and
+//!   accessibility.
 //! - `data/direction-labels.tsv`, a table kept by hand, for the labels. data.ny.gov's
 //!   labels are mostly generic ("Uptown", "Outbound"), and backwards at 34 St-Hudson
 //!   Yards; the table's match the platform signs. A platform the table doesn't list
 //!   gets data.ny.gov's labels, and is reported. A refresh never writes the table.
 //!
 //! The station list keeps only the columns `subway` reads, with the names and in the
-//! order of the earlier, web.mta.info file it replaces. Rows are ordered by
+//! order of the earlier, web.mta.info file it replaces, followed by data.ny.gov's four
+//! accessibility columns, which that file didn't have. Rows are ordered by
 //! data.ny.gov's Station ID, numerically, as that file's were: search keeps file order
 //! for ties (STN-7) and a complex's first platform stands for it (STN-2), so the order
 //! is behavior. A few platforms share a Station ID, such as the two lines at W 4
@@ -29,6 +31,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, bail};
 use jiff::Timestamp;
+use subway::alerts::is_bidi_control;
 use subway::stations::{LABEL_TABLE_COLUMNS, LabelTable, Labels, clean_label, parse_label_table};
 
 use crate::http::fetch;
@@ -52,9 +55,15 @@ pub const LABEL_TABLE: &str = "data/direction-labels.tsv";
 /// The snapshot of data.ny.gov's own labels, from the repository root.
 pub const UPSTREAM_LABELS: &str = "data/station-labels-upstream.tsv";
 
-/// The station list's columns (STN-1), in the earlier file's order. data.ny.gov has
-/// columns with the same names.
-pub const COLUMNS: [&str; 8] = [
+/// The station list's columns (STN-1), in the earlier file's order, then the
+/// accessibility columns. data.ny.gov has columns with the same names.
+///
+/// data.ny.gov's data dictionary for the accessibility columns: `ADA` is 0 if the
+/// station is not accessible, 1 if it's fully accessible and 2 if it's partially
+/// accessible; `ADA Northbound` and `ADA Southbound` are 0 or 1, for each railroad
+/// direction; and `ADA Notes` says which direction a station that's accessible one
+/// way only is accessible in, in words, such as "Manhattan-bound only".
+pub const COLUMNS: [&str; 12] = [
     "Complex ID",
     "GTFS Stop ID",
     "Line",
@@ -63,6 +72,10 @@ pub const COLUMNS: [&str; 8] = [
     "Daytime Routes",
     "North Direction Label",
     "South Direction Label",
+    "ADA",
+    "ADA Northbound",
+    "ADA Southbound",
+    "ADA Notes",
 ];
 
 /// The position of the stop ID in [`COLUMNS`].
@@ -77,15 +90,30 @@ const NORTH: usize = 6;
 /// The position of the south label in [`COLUMNS`].
 const SOUTH: usize = 7;
 
+/// The position of the first accessibility column in [`COLUMNS`]; the others follow
+/// it.
+const ADA: usize = 8;
+
+/// The position of the accessibility notes in [`COLUMNS`].
+const ADA_NOTES: usize = 11;
+
 /// The positions in [`COLUMNS`] of the columns taken from data.ny.gov: all but the
 /// labels.
-pub const DATA_COLUMNS: [usize; 6] = [0, 1, 2, 3, 4, 5];
+pub const DATA_COLUMNS: [usize; 10] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11];
 
 /// data.ny.gov's column that orders the rows.
 const STATION_ID: &str = "Station ID";
 
+/// What data.ny.gov writes in `ADA Notes` for a platform without notes.
+const NO_NOTES: &str = "NaN";
+
+/// The longest `ADA Notes` that isn't reported, in characters. data.ny.gov's are a few
+/// words, such as "Uptown & The Bronx local only"; `subway search` shows them in its
+/// table, so a much longer one is worth a look before it's bundled.
+const MAX_NOTES: usize = 100;
+
 /// One row of the station list: the values of [`COLUMNS`], in order.
-pub type Row = [String; 8];
+pub type Row = [String; 12];
 
 /// One platform as data.ny.gov publishes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +166,13 @@ pub fn load(from: Option<&Path>) -> anyhow::Result<Source> {
 }
 
 /// Reads data.ny.gov's stations CSV. Columns are found by name, and values trimmed.
+/// An `ADA Notes` of `NaN`, which is how data.ny.gov writes a platform without notes,
+/// becomes empty.
+///
+/// A value with a control character, a tab or line break included, or a bidi control
+/// is an error, so nothing is written: it has no place in station data, and `subway`
+/// would show it, as in its search table's notes, where it could reorder the text
+/// around it or act on the terminal.
 fn parse_published(csv: &str) -> anyhow::Result<Vec<Published>> {
     let mut reader = csv::Reader::from_reader(csv.as_bytes());
     let headers = reader.headers()?.clone();
@@ -158,8 +193,19 @@ fn parse_published(csv: &str) -> anyhow::Result<Vec<Published>> {
     for record in reader.records() {
         let record = record?;
         let field = |i: usize| record.get(i).unwrap_or_default().trim().to_owned();
-        let row: Row = std::array::from_fn(|k| field(columns[k]));
+        let mut row: Row = std::array::from_fn(|k| field(columns[k]));
+        if row[ADA_NOTES] == NO_NOTES {
+            row[ADA_NOTES].clear();
+        }
         let stop_id = &row[STOP_ID];
+        for (column, value) in COLUMNS.iter().zip(&row) {
+            if value.contains(|c: char| c.is_control() || is_bidi_control(c)) {
+                bail!(
+                    "stop {stop_id:?}: {column} {value:?} has a control or bidi character; \
+                     nothing was written"
+                );
+            }
+        }
         if stop_id.is_empty() {
             bail!("a row has no {:?}", COLUMNS[STOP_ID]);
         }
@@ -176,6 +222,8 @@ fn parse_published(csv: &str) -> anyhow::Result<Vec<Published>> {
 }
 
 /// Reads a station list: comment lines start with `#`, columns are found by name.
+/// The accessibility columns are empty in a list written before they were added, so
+/// that a refresh can add them.
 pub fn parse_station_list(csv: &str) -> anyhow::Result<Vec<Row>> {
     let mut reader = csv::ReaderBuilder::new()
         .comment(Some(b'#'))
@@ -183,19 +231,23 @@ pub fn parse_station_list(csv: &str) -> anyhow::Result<Vec<Row>> {
     let headers = reader.headers()?.clone();
     let columns = COLUMNS
         .iter()
-        .map(|name| {
-            headers
-                .iter()
-                .position(|h| h == *name)
-                .with_context(|| format!("there's no {name:?} column"))
+        .enumerate()
+        .map(|(k, name)| match headers.iter().position(|h| h == *name) {
+            Some(index) => Ok(Some(index)),
+            None if k >= ADA => Ok(None),
+            None => bail!("there's no {name:?} column"),
         })
-        .collect::<anyhow::Result<Vec<usize>>>()?;
+        .collect::<anyhow::Result<Vec<Option<usize>>>>()?;
     reader
         .records()
         .map(|record| {
             let record = record?;
             Ok(std::array::from_fn(|k| {
-                record.get(columns[k]).unwrap_or_default().trim().to_owned()
+                columns[k]
+                    .and_then(|index| record.get(index))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
             }))
         })
         .collect()
@@ -239,8 +291,8 @@ impl Merged {
         for row in &self.rows {
             if self.uncovered.contains(&row[STOP_ID]) {
                 warnings.push(format!(
-                    "stop {} ({}) isn't in {LABEL_TABLE}; used data.ny.gov's labels {:?} and \
-                     {:?}",
+                    "stop {:?} ({:?}) isn't in {LABEL_TABLE}; used data.ny.gov's labels {:?} \
+                     and {:?}",
                     row[STOP_ID], row[STOP_NAME], row[NORTH], row[SOUTH]
                 ));
             }
@@ -249,6 +301,58 @@ impl Merged {
             warnings.push(format!(
                 "{LABEL_TABLE} lists stop {stop_id}, which data.ny.gov no longer has"
             ));
+        }
+        warnings
+    }
+
+    /// Accessibility data worth a person's look, as warnings:
+    ///
+    /// - values outside data.ny.gov's data dictionary (see [`COLUMNS`]), which `subway`
+    ///   reads as unknown;
+    /// - `ADA` values that disagree with the direction columns: 1 (fully accessible)
+    ///   without both directions 1, 0 (not accessible) with a direction 1, or 2
+    ///   (partly accessible) with both directions or neither 1, which says nothing of
+    ///   which way. `subway` goes by `ADA`;
+    /// - notes longer than [`MAX_NOTES`] characters.
+    pub fn accessibility_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for row in &self.rows {
+            let stop = format!("stop {:?} ({:?})", row[STOP_ID], row[STOP_NAME]);
+            let mut valid = true;
+            for (column, allowed, listed) in [
+                (ADA, &["0", "1", "2"][..], "0, 1 or 2"),
+                (ADA + 1, &["0", "1"], "0 or 1"),
+                (ADA + 2, &["0", "1"], "0 or 1"),
+            ] {
+                let value = &row[column];
+                if !allowed.contains(&value.as_str()) {
+                    valid = false;
+                    warnings.push(format!(
+                        "{stop} has {} {value:?}, which isn't {listed}; subway reads it as \
+                         unknown",
+                        COLUMNS[column],
+                    ));
+                }
+            }
+            let (ada, north, south) = (&row[ADA], &row[ADA + 1], &row[ADA + 2]);
+            let agree = match ada.as_str() {
+                "1" => north == "1" && south == "1",
+                "0" => north == "0" && south == "0",
+                _ => north != south,
+            };
+            if valid && !agree {
+                warnings.push(format!(
+                    "{stop} has ADA {ada:?} but ADA Northbound {north:?} and ADA Southbound \
+                     {south:?}, which disagree; subway goes by ADA"
+                ));
+            }
+            let notes = row[ADA_NOTES].chars().count();
+            if notes > MAX_NOTES {
+                warnings.push(format!(
+                    "{stop} has ADA Notes {notes} characters long, over {MAX_NOTES}: {:?}",
+                    row[ADA_NOTES]
+                ));
+            }
         }
         warnings
     }
@@ -616,10 +720,10 @@ impl Refresh {
 mod tests {
     use super::*;
 
-    /// data.ny.gov's header, with columns in its order.
+    /// data.ny.gov's header, with columns in its order, but for its coordinates.
     const HEADER: &str = "GTFS Stop ID,Station ID,Complex ID,Division,Line,Stop Name,Borough,\
                           CBD,Daytime Routes,Structure,North Direction Label,\
-                          South Direction Label\n";
+                          South Direction Label,ADA,ADA Northbound,ADA Southbound,ADA Notes\n";
 
     /// Platforms from data.ny.gov's CSV with [`HEADER`] and these lines.
     fn published(lines: &str) -> Vec<Published> {
@@ -636,29 +740,56 @@ mod tests {
         platforms.iter().map(Published::stop_id).collect()
     }
 
-    /// DATA-2: data.ny.gov's columns are found by name and trimmed; other columns are
-    /// dropped.
+    /// DATA-2: data.ny.gov's columns are found by name and trimmed, the accessibility
+    /// columns included; other columns are dropped. `NaN` notes are no notes.
     #[test]
     fn reads_published_columns() {
         let platforms = published(
-            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W ,Elevated,Last Stop,Manhattan\n",
+            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W ,Elevated,Last Stop,Manhattan,\
+             0,0,0,NaN\n\
+             L20,130,130,BMT,Canarsie,Wilson Av,Bk,false,L,Subway,Manhattan,Outbound,2,1,0,\
+             Manhattan-bound only \n",
         );
         assert_eq!(
             platforms,
-            [Published {
-                station_id: 1,
-                row: [
-                    "1",
-                    "R01",
-                    "Astoria",
-                    "Astoria-Ditmars Blvd",
-                    "Q",
-                    "N W",
-                    "Last Stop",
-                    "Manhattan"
-                ]
-                .map(String::from),
-            }]
+            [
+                Published {
+                    station_id: 1,
+                    row: [
+                        "1",
+                        "R01",
+                        "Astoria",
+                        "Astoria-Ditmars Blvd",
+                        "Q",
+                        "N W",
+                        "Last Stop",
+                        "Manhattan",
+                        "0",
+                        "0",
+                        "0",
+                        "",
+                    ]
+                    .map(String::from),
+                },
+                Published {
+                    station_id: 130,
+                    row: [
+                        "130",
+                        "L20",
+                        "Canarsie",
+                        "Wilson Av",
+                        "Bk",
+                        "L",
+                        "Manhattan",
+                        "Outbound",
+                        "2",
+                        "1",
+                        "0",
+                        "Manhattan-bound only",
+                    ]
+                    .map(String::from),
+                },
+            ]
         );
     }
 
@@ -671,12 +802,18 @@ mod tests {
             "there's no \"Daytime Routes\" column"
         );
         assert_eq!(
-            error(&format!("{HEADER}R01,x,1,BMT,A,B,Q,false,N,E,,\n")),
+            error(&HEADER.replace("ADA Southbound", "ADA SB")),
+            "there's no \"ADA Southbound\" column"
+        );
+        assert_eq!(
+            error(&format!(
+                "{HEADER}R01,x,1,BMT,A,B,Q,false,N,E,,,0,0,0,NaN\n"
+            )),
             "stop R01: Station ID \"x\" isn't a number"
         );
         assert_eq!(
             error(&format!(
-                "{HEADER}R01,1,1,BMT,A,B,Q,false,N,E,,\nR01,2,1,BMT,A,B,Q,false,N,E,,\n"
+                "{HEADER}R01,1,1,BMT,A,B,Q,false,N,E,,,0,0,0,NaN\nR01,2,1,BMT,A,B,Q,false,N,E,,,0,0,0,NaN\n"
             )),
             "stop R01 is listed twice"
         );
@@ -686,9 +823,9 @@ mod tests {
     #[test]
     fn ordered_by_station_id() {
         let platforms = published(
-            "A,10,1,X,L,A St,M,false,A,S,,\n\
-             B,9,1,X,L,B St,M,false,A,S,,\n\
-             C,100,1,X,L,C St,M,false,A,S,,\n",
+            "A,10,1,X,L,A St,M,false,A,S,,,0,0,0,NaN\n\
+             B,9,1,X,L,B St,M,false,A,S,,,0,0,0,NaN\n\
+             C,100,1,X,L,C St,M,false,A,S,,,0,0,0,NaN\n",
         );
         assert_eq!(stop_ids(&order(platforms, &[])), ["B", "A", "C"]);
     }
@@ -698,10 +835,10 @@ mod tests {
     #[test]
     fn station_id_ties_keep_current_order() {
         let platforms = published(
-            "718,461,461,IRT,Flushing,Queensboro Plaza,Q,false,7,E,,\n\
-             N99,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N,E,,\n\
-             M99,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N,E,,\n\
-             R09,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N W,E,,\n",
+            "718,461,461,IRT,Flushing,Queensboro Plaza,Q,false,7,E,,,0,0,0,NaN\n\
+             N99,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N,E,,,0,0,0,NaN\n\
+             M99,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N,E,,,0,0,0,NaN\n\
+             R09,461,461,BMT,Astoria,Queensboro Plaza,Q,false,N W,E,,,0,0,0,NaN\n",
         );
         let current: Vec<Row> = ["R09", "718"]
             .into_iter()
@@ -727,9 +864,9 @@ mod tests {
     #[test]
     fn merges_labels() {
         let platforms = published(
-            "L08,120,120,BMT,Canarsie,Bedford Av,Bk,false,L,Subway,Inbound,Outbound\n\
-             726,471,471,IRT,Flushing,34 St-Hudson Yards,M,false,7,Subway,Last Stop,Queens\n\
-             X01,500,500,BMT,New,New St,Bk,false,L,Subway,Last Stop,Outbound\n",
+            "L08,120,120,BMT,Canarsie,Bedford Av,Bk,false,L,Subway,Inbound,Outbound,0,0,0,NaN\n\
+             726,471,471,IRT,Flushing,34 St-Hudson Yards,M,false,7,Subway,Last Stop,Queens,0,0,0,NaN\n\
+             X01,500,500,BMT,New,New St,Bk,false,L,Subway,Last Stop,Outbound,0,0,0,NaN\n",
         );
         let table = labels(
             "L08\tManhattan\tCanarsie - Rockaway Parkway\n\
@@ -755,20 +892,22 @@ mod tests {
         assert_eq!(
             merged.coverage_warnings(),
             [
-                "stop X01 (New St) isn't in data/direction-labels.tsv; used data.ny.gov's \
-                 labels \"\" and \"Outbound\"",
+                "stop \"X01\" (\"New St\") isn't in data/direction-labels.tsv; used \
+                 data.ny.gov's labels \"\" and \"Outbound\"",
                 "data/direction-labels.tsv lists stop Z99, which data.ny.gov no longer has",
             ]
         );
     }
 
     /// DATA-2: the station list has comments naming its source, then STN-1's columns in
-    /// the earlier file's order, and reads back.
+    /// the earlier file's order, then the accessibility columns, and reads back.
     #[test]
     fn station_list_file() {
         let platforms = published(
-            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,Elevated,Last Stop,Manhattan\n\
-             101,293,293,IRT,\"Broadway, 7th Av\",Van Cortlandt Park-242 St,Bx,false,1,E,,\n",
+            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,Elevated,Last Stop,Manhattan,\
+             2,0,1,\"Downtown, local only\"\n\
+             101,293,293,IRT,\"Broadway, 7th Av\",Van Cortlandt Park-242 St,Bx,false,1,E,,,\
+             1,1,1,NaN\n",
         );
         let merged = merge(&order(platforms, &[]), &labels("R01\t\tManhattan\n"));
         let text = render_station_list(&merged.rows, "updated 2026-12-09 05:17:47 UTC").unwrap();
@@ -780,11 +919,153 @@ mod tests {
              05:17:47 UTC.\n\
              # Generated by `cargo xtask refresh-data`; don't edit by hand.\n\
              Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-             North Direction Label,South Direction Label\n\
-             1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n\
-             293,101,\"Broadway, 7th Av\",Van Cortlandt Park-242 St,Bx,1,,\n"
+             North Direction Label,South Direction Label,ADA,ADA Northbound,ADA Southbound,\
+             ADA Notes\n\
+             1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan,2,0,1,\"Downtown, local only\"\n\
+             293,101,\"Broadway, 7th Av\",Van Cortlandt Park-242 St,Bx,1,,,1,1,1,\n"
         );
         assert_eq!(parse_station_list(&text).unwrap(), merged.rows);
+    }
+
+    /// DATA-2: a station list written before the accessibility columns were added
+    /// reads with them empty, so that a refresh can add them; any other missing column
+    /// is an error.
+    #[test]
+    fn station_list_without_accessibility() {
+        let header = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                      North Direction Label,South Direction Label\n";
+        let rows = parse_station_list(&format!("{header}1,R01,Astoria,Ditmars,Q,N W,,Manhattan\n"))
+            .unwrap();
+        assert_eq!(
+            rows,
+            [[
+                "1",
+                "R01",
+                "Astoria",
+                "Ditmars",
+                "Q",
+                "N W",
+                "",
+                "Manhattan",
+                "",
+                "",
+                "",
+                ""
+            ]
+            .map(String::from)]
+        );
+        let error = parse_station_list(&header.replace("Line,", "")).unwrap_err();
+        assert_eq!(error.to_string(), "there's no \"Line\" column");
+    }
+
+    /// DATA-2: accessibility values outside data.ny.gov's data dictionary are reported,
+    /// and only that: they aren't also said to disagree.
+    #[test]
+    fn unexpected_accessibility_values() {
+        let platforms = published(
+            "A01,1,1,X,L,A St,M,false,A,S,,,1,1,1,NaN\n\
+             B01,2,2,X,L,B St,M,false,A,S,,,3,1,,NaN\n\
+             C01,3,3,X,L,C St,M,false,A,S,,,2,x,1,NaN\n\
+             D01,4,4,X,L,D St,M,false,A,S,,,,1,1,NaN\n",
+        );
+        let merged = merge(&platforms, &labels(""));
+        assert_eq!(
+            merged.accessibility_warnings(),
+            [
+                "stop \"B01\" (\"B St\") has ADA \"3\", which isn't 0, 1 or 2; subway reads \
+                 it as unknown",
+                "stop \"B01\" (\"B St\") has ADA Southbound \"\", which isn't 0 or 1; subway \
+                 reads it as unknown",
+                "stop \"C01\" (\"C St\") has ADA Northbound \"x\", which isn't 0 or 1; subway \
+                 reads it as unknown",
+                "stop \"D01\" (\"D St\") has ADA \"\", which isn't 0, 1 or 2; subway reads it \
+                 as unknown",
+            ]
+        );
+    }
+
+    /// DATA-2: an `ADA` value that disagrees with the direction columns is reported:
+    /// fully accessible without both directions, not accessible with one, and partly
+    /// accessible with both or neither. Those that agree aren't.
+    #[test]
+    fn contradictory_accessibility_values() {
+        let platforms = published(
+            "A01,1,1,X,L,A St,M,false,A,S,,,1,1,1,NaN\n\
+             A02,2,2,X,L,B St,M,false,A,S,,,0,0,0,NaN\n\
+             A03,3,3,X,L,C St,M,false,A,S,,,2,1,0,Uptown only\n\
+             A04,4,4,X,L,D St,M,false,A,S,,,2,0,1,Downtown only\n\
+             B01,5,5,X,L,E St,M,false,A,S,,,1,1,0,NaN\n\
+             B02,6,6,X,L,F St,M,false,A,S,,,0,0,1,NaN\n\
+             B03,7,7,X,L,G St,M,false,A,S,,,2,1,1,NaN\n\
+             B04,8,8,X,L,H St,M,false,A,S,,,2,0,0,NaN\n",
+        );
+        let merged = merge(&platforms, &labels(""));
+        let disagree = |stop: &str, name: &str, values: [&str; 3]| {
+            format!(
+                "stop {stop:?} ({name:?}) has ADA {:?} but ADA Northbound {:?} and ADA \
+                 Southbound {:?}, which disagree; subway goes by ADA",
+                values[0], values[1], values[2]
+            )
+        };
+        assert_eq!(
+            merged.accessibility_warnings(),
+            [
+                disagree("B01", "E St", ["1", "1", "0"]),
+                disagree("B02", "F St", ["0", "0", "1"]),
+                disagree("B03", "G St", ["2", "1", "1"]),
+                disagree("B04", "H St", ["2", "0", "0"]),
+            ]
+        );
+    }
+
+    /// DATA-2: notes over [`MAX_NOTES`] characters are reported, those up to it aren't.
+    #[test]
+    fn long_notes() {
+        let platforms = published(&format!(
+            "A01,1,1,X,L,A St,M,false,A,S,,,2,1,0,{}\n\
+             B01,2,2,X,L,B St,M,false,A,S,,,2,1,0,{}\n",
+            "é".repeat(MAX_NOTES),
+            "é".repeat(MAX_NOTES + 1),
+        ));
+        let merged = merge(&platforms, &labels(""));
+        assert_eq!(
+            merged.accessibility_warnings(),
+            [format!(
+                "stop \"B01\" (\"B St\") has ADA Notes 101 characters long, over 100: {:?}",
+                "é".repeat(MAX_NOTES + 1)
+            )]
+        );
+    }
+
+    /// DATA-2: a value with a control or bidi character, in any column, is an error
+    /// that shows it escaped, so the refresh writes nothing.
+    #[test]
+    fn control_characters_are_refused() {
+        let error = |row: &str| {
+            parse_published(&format!("{HEADER}{row}\n"))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            error("A01,1,1,X,L,A St,M,false,A,S,,,2,1,0,Uptown\u{1b}[2J only"),
+            "stop \"A01\": ADA Notes \"Uptown\\u{1b}[2J only\" has a control or bidi \
+             character; nothing was written"
+        );
+        assert_eq!(
+            error("A01,1,1,X,L,A \u{202e}St,M,false,A,S,,,0,0,0,NaN"),
+            "stop \"A01\": Stop Name \"A \\u{202e}St\" has a control or bidi character; \
+             nothing was written"
+        );
+        assert_eq!(
+            error("A01,1,1,X,L,A St,M,false,A,S,,\"Down\ttown\",0,0,0,NaN"),
+            "stop \"A01\": South Direction Label \"Down\\ttown\" has a control or bidi \
+             character; nothing was written"
+        );
+        assert_eq!(
+            error("\"A\u{85}01\",1,1,X,L,A St,M,false,A,S,,,0,0,0,NaN"),
+            "stop \"A\\u{85}01\": GTFS Stop ID \"A\\u{85}01\" has a control or bidi \
+             character; nothing was written"
+        );
     }
 
     /// DATA-2: the snapshot of data.ny.gov's labels keeps them as published, sorted by
@@ -792,8 +1073,8 @@ mod tests {
     #[test]
     fn upstream_labels_file() {
         let platforms = published(
-            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,Elevated,Last Stop,Manhattan\n\
-             101,293,293,IRT,Broadway,Van Cortlandt Park-242 St,Bx,false,1,E,Last Stop,Downtown\n",
+            "R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,Elevated,Last Stop,Manhattan,0,0,0,NaN\n\
+             101,293,293,IRT,Broadway,Van Cortlandt Park-242 St,Bx,false,1,E,Last Stop,Downtown,0,0,0,NaN\n",
         );
         let published = published_labels(&platforms);
         let text = render_labels(&published, "Labels.", "a copy read 2026-12-10").unwrap();
@@ -811,7 +1092,10 @@ mod tests {
 
     /// A station list row for tests: stop ID, name and routes, with the rest fixed.
     fn row(stop_id: &str, name: &str, routes: &str, north: &str) -> Row {
-        ["1", stop_id, "Line", name, "M", routes, north, "Downtown"].map(String::from)
+        [
+            "1", stop_id, "Line", name, "M", routes, north, "Downtown", "0", "0", "0", "",
+        ]
+        .map(String::from)
     }
 
     /// DATA-2, DATA-3: a comparison counts added, removed and changed platforms, lists
@@ -843,6 +1127,21 @@ mod tests {
         );
         assert!(!data.is_unchanged());
 
+        // A change in accessibility counts.
+        let mut accessible = old.clone();
+        accessible[2][ADA..].clone_from_slice(&["2", "1", "0", "Uptown only"].map(String::from));
+        let changes = compare(&old, &accessible, &DATA_COLUMNS);
+        assert_eq!(
+            changes.counts(),
+            "0 added, 0 removed, 1 changed, same order"
+        );
+        assert_eq!(
+            changes.details(5),
+            "ADA: 1 platforms\n  C: \"0\" → \"2\"\n\
+             ADA Northbound: 1 platforms\n  C: \"0\" → \"1\"\n\
+             ADA Notes: 1 platforms\n  C: \"\" → \"Uptown only\"\n"
+        );
+
         // A change in a column that isn't compared doesn't count.
         let mut relabeled = old.clone();
         relabeled[1][NORTH] = "Uptown".to_owned();
@@ -868,6 +1167,7 @@ mod tests {
 
     /// DATA-2: a refresh reads a local CSV with `--stations-from`, writes the station
     /// list and the snapshot, summarizes the changes, and leaves the label table alone.
+    /// It adds the accessibility columns to a list written before they were added.
     #[test]
     fn refresh_writes_station_files() {
         let temp = tempfile::tempdir().unwrap();
@@ -886,7 +1186,8 @@ mod tests {
         std::fs::write(
             &csv,
             format!(
-                "{HEADER}R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,E,Last Stop,Manhattan\n"
+                "{HEADER}R01,1,1,BMT,Astoria,Astoria-Ditmars Blvd,Q,false,N W,E,Last Stop,Manhattan,\
+                 2,0,1,Downtown only\n"
             ),
         )
         .unwrap();
@@ -899,7 +1200,12 @@ mod tests {
         );
         let list = std::fs::read_to_string(root.join(STATION_LIST)).unwrap();
         assert!(
-            list.ends_with("\n1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan\n"),
+            list.ends_with(
+                "\nComplex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
+                 North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                 ADA Southbound,ADA Notes\n\
+                 1,R01,Astoria,Astoria-Ditmars Blvd,Q,N W,,Manhattan,2,0,1,Downtown only\n"
+            ),
             "{list}"
         );
         assert!(list.contains(", a copy read "), "{list}");
@@ -911,6 +1217,14 @@ mod tests {
         assert_eq!(
             refresh.summary(10),
             "data/stations.csv: 1 platforms (was 1): 0 added, 0 removed, 1 changed, same order\n\
+             \x20 ADA: 1 platforms\n\
+             \x20   R01: \"\" → \"2\"\n\
+             \x20 ADA Northbound: 1 platforms\n\
+             \x20   R01: \"\" → \"0\"\n\
+             \x20 ADA Notes: 1 platforms\n\
+             \x20   R01: \"\" → \"Downtown only\"\n\
+             \x20 ADA Southbound: 1 platforms\n\
+             \x20   R01: \"\" → \"1\"\n\
              \x20 Stop Name: 1 platforms\n\
              \x20   R01: \"Ditmars Blvd\" → \"Astoria-Ditmars Blvd\"\n\
              data/station-labels-upstream.tsv: 1 entries (was 0): 1 added, 0 removed, 0 changed\n\
