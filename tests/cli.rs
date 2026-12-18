@@ -963,17 +963,21 @@ fn fav_changes_keep_other_tables() {
 }
 
 /// CLI-16, CLI-17, CFG-5: what `subway` doesn't know in `[favorites]` is kept by `fav
-/// add` and `fav rm` too: a favorite's other keys, such as a `walk` a later release
+/// add` and `fav rm` too: a favorite's other keys, such as a `color` a later release
 /// may read, an entry with several stations, as a later release may write one, an
 /// entry whose station isn't a string, one whose name another has in another case,
 /// and fields whose values `subway` can't use, such as a misspelled direction, in an
 /// entry whose key isn't in lowercase. Removing a favorite takes the entries of its name in every case with it, so
-/// none comes back in its place.
+/// none comes back in its place. A favorite's `walk`, which releases before it was
+/// read kept among the keys they didn't know, is now its walking time, written with
+/// its other fields, before the keys `subway` doesn't know: the same values, in
+/// another order.
 #[test]
 fn fav_changes_keep_what_favorites_hold() {
     let sandbox = Sandbox::new();
     sandbox.write_config(
-        "[favorites.home]\nstation = \"L08\"\nwalk = 6\n\n[favorites.Home]\nstation = \"A32\"\n\n\
+        "[favorites.home]\nstation = \"L08\"\ncolor = \"red\"\nwalk = 6\n\n\
+         [favorites.Home]\nstation = \"A32\"\n\n\
          [[favorites.office.stations]]\nstop = \"635\"\nwalk = 3\n\n\
          [favorites.old]\nstation = 635\n\n\
          [favorites.Gym]\nstation = \"G22\"\ndirection = \"northbound\"\nlines = [\"g\", 7.5]\n",
@@ -985,7 +989,7 @@ fn fav_changes_keep_what_favorites_hold() {
     };
     let kept = [
         "\n[favorites.\"Home\"]\nstation = \"A32\"\n\n",
-        "\n[favorites.\"home\"]\nstation = \"L08\"\nwalk = 6\n\n",
+        "\n[favorites.\"home\"]\nstation = \"L08\"\nwalk = 6\ncolor = \"red\"\n\n",
         "\n[favorites.\"office\"]\nstations = [{ stop = \"635\", walk = 3 }]\n\n",
         "\n[favorites.\"old\"]\nstation = 635\n",
         "\n[favorites.\"Gym\"]\nstation = \"G22\"\nlines = [\"g\", 7.5]\ndirection = \"northbound\"\n\n",
@@ -1076,8 +1080,8 @@ fn fav_rm_leaves_what_it_cant_write_back() {
 
 /// CLI-16, CFG-5: `fav add` over a favorite replaces its whole entry, whatever case
 /// either name is in: the new favorite's fields under the name in lowercase, and
-/// nothing of the old entry, neither the fields kept as written nor its other keys;
-/// the other favorites stay as they were.
+/// nothing of the old entry, neither the fields kept as written, nor its walking time,
+/// nor its other keys; the other favorites stay as they were.
 #[test]
 fn fav_add_replaces_the_whole_entry() {
     let sandbox = Sandbox::new();
@@ -1198,6 +1202,34 @@ work  14 St-Union Sq   4   5   6   both
         .stderr("");
 }
 
+/// CLI-18: a favorite's walking time is shown with its station, which it belongs to.
+#[test]
+fn fav_list_with_walk() {
+    let sandbox = Sandbox::new();
+    for args in [
+        &["fav", "add", "work", "union", "sq", "-l", "4,5,6"][..],
+        &[
+            "fav", "add", "home", "bedford", "av", "-d", "up", "--walk", "6",
+        ],
+    ] {
+        sandbox.run(args).success();
+    }
+    let expected = format!(
+        "\
+Name  Station                  Lines        Direction
+home  Bedford Av (6 min walk)  all          ↑ Manhattan
+work  14 St-Union Sq            4   5   6   both
+{}
+",
+        sandbox.config_path().display()
+    );
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(expected)
+        .stderr("");
+}
+
 /// CLI-18, CFG-2: a favorite written by hand shows its station as written.
 #[test]
 fn fav_list_hand_written() {
@@ -1220,8 +1252,8 @@ gym   bedford av  all    ↑ Northbound
     sandbox.run(&["fav", "list"]).success().stdout(expected);
 }
 
-/// Favorites with long names, stations with many lines and long names, and a
-/// direction with several labels, for `fav list` at narrow widths.
+/// Favorites with long names, stations with many lines and long names, a direction
+/// with several labels, and a walking time, for `fav list` at narrow widths.
 const LONG_FAVORITES: &str = r#"
 [favorites."times square everything"]
 station = "R16"
@@ -1244,6 +1276,7 @@ lines = ["J", "Z", "A", "C", "2", "3", "4", "5"]
 station = "L08"
 name = "Bedford Av"
 direction = "N"
+walk = 12
 "#;
 
 /// `fav list`'s output with the config file's path, its last line, replaced by
@@ -1279,9 +1312,9 @@ fn fav_list_fits_the_width() {
 }
 
 /// Favorites for `fav list --json`: saved by `subway`, with a name, lines (the F
-/// express among them) and a direction, and written by hand, with a station given
-/// by name, a stop ID in lowercase without a name, and lines that don't exist; `home`
-/// is the default.
+/// express among them), a direction and a walking time, and written by hand, with a
+/// station given by name, a stop ID in lowercase without a name, lines that don't
+/// exist and a walking time out of range; `home` is the default.
 const LISTED_FAVORITES: &str = r#"
 [settings]
 default = "home"
@@ -1290,6 +1323,7 @@ default = "home"
 station = "L08"
 name = "Bedford Av"
 direction = "N"
+walk = 6
 
 [favorites.work]
 station = "R20"
@@ -1310,13 +1344,15 @@ direction = "uptown"
 [favorites.odd]
 station = "l03"
 lines = ["QQ"]
+walk = 90
 "#;
 
 /// CLI-18, CFG-2: `fav list --json` prints the favorites as one JSON object, sorted by
 /// name, with each one's station, lines and direction, whether it's the default, and
 /// the config file's path, with or without favorites. A station given by name has no
-/// stop ID. A favorite's lines that don't exist are listed apart from those it shows,
-/// and the notes about them are in the JSON as well as on stderr.
+/// stop ID, and one without a valid walking time has `null`. A favorite's lines that
+/// don't exist are listed apart from those it shows, and the notes about them and
+/// about a walking time out of range are in the JSON as well as on stderr.
 #[test]
 fn fav_list_json_snapshots() {
     let sandbox = Sandbox::new();
@@ -1443,6 +1479,157 @@ fn favorite_with_direction() {
         .run(&["fav", "list"])
         .success()
         .stdout(contains("↓ Brooklyn"));
+}
+
+/// CLI-8, CLI-11, CLI-16: a favorite's walking time is saved with `--walk`, and used
+/// as `--walk` would be, which overrides it: `--walk 0` turns it off for one run. The
+/// boards' JSON is the same as for the station with that `--walk`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_with_walk() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", "home", "bedford av", "--walk", "4"])
+        .success()
+        .stdout(contains("Saved home → Bedford Av, 4 min walk  "))
+        .stderr("");
+    let json = |args: &[&str]| {
+        let args = [args, &["--window", "10", "--no-alerts", "--json"]].concat();
+        let run = sandbox.run(&args).success().stderr("");
+        json_line(&run.get_output().stdout)
+    };
+    let with_walk = |walk: &str| json(&["bedford av", "--walk", walk]);
+    assert_eq!(json(&["home"]), with_walk("4"));
+    assert!(json(&["home"]).contains(r#""catchable":false"#));
+    assert_eq!(json(&["home", "--walk", "2"]), with_walk("2"));
+    assert_eq!(json(&["home", "--walk", "10"]), with_walk("10"));
+    assert_eq!(json(&["home", "--walk", "0"]), json(&["bedford av"]));
+    assert!(!json(&["home", "--walk", "0"]).contains(r#""catchable":false"#));
+    // Its alerts don't depend on it.
+    sandbox.run(&["alerts", "home"]).success().stderr("");
+}
+
+/// CLI-16, CFG-5: `fav add --walk` writes `walk` after the favorite's other fields,
+/// and only when it's set: saving the favorite again without `--walk`, or with
+/// `--walk 0`, drops it, as the whole entry is replaced. A walking time out of range
+/// is a usage error, exit 2, and nothing is saved.
+#[test]
+fn fav_add_with_walk() {
+    let sandbox = Sandbox::new();
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let saved = "\n[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+                 direction = \"N\"\nwalk = 6\n";
+    sandbox
+        .run(&[
+            "fav",
+            "add",
+            "home",
+            "bedford av",
+            "-d",
+            "up",
+            "--walk",
+            "6",
+        ])
+        .success()
+        .stdout(contains(
+            "Saved home → Bedford Av ↑ Manhattan, 6 min walk  ",
+        ));
+    assert!(config().ends_with(saved), "{}", config());
+    for walk in ["61", "-1", "six"] {
+        sandbox
+            .run(&["fav", "add", "home", "union sq", "--walk", walk])
+            .code(2)
+            .stdout("");
+        assert!(config().ends_with(saved), "{walk}: {}", config());
+    }
+    for args in [&["--walk", "0"][..], &[]] {
+        let args = [&["fav", "add", "home", "bedford av"][..], args].concat();
+        sandbox
+            .run(&args)
+            .success()
+            .stdout(contains("Saved home → Bedford Av  "));
+        assert!(
+            config()
+                .ends_with("\n[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n"),
+            "{args:?}: {}",
+            config()
+        );
+    }
+}
+
+/// CFG-2, CFG-5: a favorite's `walk` that isn't a whole number of minutes from 0 to
+/// 60, as one edited by hand can be, is ignored, after a note on stderr and in the
+/// JSON's notes, wherever its walking time would be used: on its board without
+/// `--walk`, and in `subway fav list`. Not with `--walk`, or for its alerts. `fav add`
+/// and `fav rm` keep it as written.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_with_invalid_walk() {
+    let sandbox = Sandbox::new();
+    let home = "[favorites.home]\nstation = \"L08\"\nwalk = \"6\"\n";
+    sandbox.write_config(home);
+    let says = "Favorite \"home\" has walk = \"6\", which isn't a whole number of minutes \
+                from 0 to 60, so it's ignored. Fix the favorite in the config file";
+    let note =
+        format!("{says} (subway fav list shows where), or save it again with subway fav add.");
+    let run = sandbox
+        .run(&["home", "--no-alerts", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {note} ")
+    );
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
+    assert!(!json_line(&run.stdout).contains(r#""catchable":false"#));
+    sandbox
+        .run(&["home", "--no-alerts"])
+        .success()
+        .stderr(contains("has walk = \"6\""));
+    sandbox
+        .run(&["home", "--walk", "3", "--no-alerts"])
+        .success()
+        .stderr("");
+    sandbox.run(&["alerts", "home"]).success().stderr("");
+
+    let listed = format!("{says} above, or save it again with subway fav add.");
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {listed} ")
+    );
+    // It has no walking time to show.
+    assert!(text(&run.stdout).contains("\nhome  L08      all    both\n"));
+    let in_json = format!(
+        "{says} (its path is in the JSON's config_file), or save it again with subway fav add."
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"], serde_json::json!([in_json]));
+    assert_eq!(
+        json["favorites"][0]["station"]["walk"],
+        serde_json::Value::Null
+    );
+
+    sandbox.run(&["fav", "add", "work", "union sq"]).success();
+    sandbox.run(&["fav", "rm", "work"]).success();
+    let written = std::fs::read_to_string(sandbox.config_path())
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        written.ends_with("\n[favorites.\"home\"]\nstation = \"L08\"\nwalk = \"6\"\n"),
+        "{written}"
+    );
 }
 
 /// A directory of feeds and alerts for one test: copies of the saved trip feeds, and

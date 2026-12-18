@@ -63,7 +63,8 @@ pub enum Command {
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
-    /// A favorite's saved lines and direction apply unless -l or -d is given.
+    /// A favorite's saved lines, direction and walking time apply unless -l, -d or
+    /// --walk is given.
     ///
     /// Without a station, it shows the default favorite, which `subway fav default`
     /// sets; without one of those either, it's an error.
@@ -126,7 +127,8 @@ Examples:
     /// Manage favorite stations
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
-    /// one direction: `subway home` instead of `subway bedford av -l L -d up`. One
+    /// one direction, and with the minutes it takes you to walk to the platform:
+    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. One
     /// favorite can be the default, which `subway` alone shows. Favorites are kept in
     /// a config file; `subway fav list` shows where.
     #[command(
@@ -254,10 +256,11 @@ pub struct ShowArgs {
     /// Minutes to walk to the platform; sooner trains are dimmed (0 to 60)
     ///
     /// Trains due in fewer minutes than this stay on the board, in case you run for
-    /// it, but their times are dimmed, which only shows where there are colors. 0
-    /// dims no more than usual (`now` and 1 always are). --window still counts from
-    /// now. With --json, each train's `catchable` says whether it's due in this many
-    /// minutes or more.
+    /// it, but their times are dimmed, which only shows where there are colors.
+    /// --window still counts from now. A favorite can save a walking time (`subway
+    /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
+    /// usual (`now` and 1 always are), and turns a favorite's off. With --json, each
+    /// train's `catchable` says whether it's due in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
 
@@ -427,16 +430,19 @@ impl SearchArgs {
 pub enum FavCommand {
     /// Save a station under a short name
     ///
-    /// Optionally with only some lines (-l) and one direction (-d), which then apply
-    /// whenever the favorite is used. The station can be a name or a stop ID, but not
-    /// another favorite. Saving under a name that's taken replaces that favorite.
+    /// Optionally with only some lines (-l), one direction (-d) and the minutes it
+    /// takes you to walk to the platform (--walk), which then apply whenever the
+    /// favorite is used. The station can be a name or a stop ID, but not another
+    /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
+    /// a direction or a walking time it had are dropped unless given again.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
     /// alerts, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
-  subway fav add work union sq -l 4,5,6")]
+  subway fav add work union sq -l 4,5,6
+  subway fav add home bedford av --walk 6")]
     Add(FavAddArgs),
 
     /// Remove a favorite
@@ -449,8 +455,8 @@ Examples:
 
     /// List favorites
     ///
-    /// Shows each favorite's station, lines and direction, sorted by name, and then
-    /// where the config file is. The default favorite is marked.
+    /// Shows each favorite's station, lines, direction and walking time, if any, sorted
+    /// by name, and then where the config file is. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list
@@ -485,6 +491,13 @@ pub struct FavAddArgs {
     /// Lines and direction to save with the favorite.
     #[command(flatten)]
     pub filters: Filters,
+
+    /// Minutes to walk to the platform, saved to dim sooner trains (0 to 60)
+    ///
+    /// Saved with the favorite as `walk = 6`: whenever it's shown, trains due in fewer
+    /// minutes are dimmed, as with show's --walk, which overrides it. 0 saves none.
+    #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
+    pub walk: Option<u32>,
 }
 
 impl FavAddArgs {
@@ -1195,6 +1208,16 @@ mod tests {
         };
         assert_eq!(args.name, "Home");
         assert_eq!(args.query(), "bedford av");
+        assert_eq!(args.walk, None);
+        let cli = parse_args(&["fav", "add", "home", "bedford", "av", "--walk", "6"]).unwrap();
+        let Command::Fav(FavCommand::Add(args)) = cli.command else {
+            panic!("not fav add");
+        };
+        assert_eq!((args.query().as_str(), args.walk), ("bedford av", Some(6)));
+        for bad in ["61", "six", "-1"] {
+            let error = parse_args(&["fav", "add", "home", "bedford", "--walk", bad]).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{bad}");
+        }
 
         let cli = parse_args(&["fav", "rm", "home"]).unwrap();
         assert!(matches!(cli.command, Command::Fav(FavCommand::Rm(args)) if args.name == "home"));

@@ -25,6 +25,11 @@
 //! 3. If even that isn't enough, words are split between characters, the widest
 //!    column first, as the board splits a word too long for its line.
 //!
+//! A cell can say where it had better break: a `\n` in it reads as a space while the
+//! cell fits on one line, and is where it breaks first when it doesn't, so a phrase
+//! after it, such as a favorite's `(6 min walk)`, moves to the next line whole, as long
+//! as the column is wide enough for it.
+//!
 //! Space a column was given but couldn't use, as when a column of badges narrows a
 //! whole badge at a time, goes back to the columns that gave way, `Keep` columns
 //! first. A table that still doesn't fit, on a terminal narrower than its widest
@@ -214,14 +219,29 @@ fn column_width(cells: &[&Text], width: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// The lines of `cell` in a column `width` wide: the cell as it is if it fits, or else
-/// [wrapped](wrap) to the width.
+/// The lines of `cell` in a column `width` wide: the cell on one line if it fits, with
+/// a space for each `\n` in it, or else [wrapped](wrap) to the width, breaking at each
+/// `\n` first.
 fn cell_lines(cell: &Text, width: usize) -> Vec<Text> {
-    if cell.width() <= width {
-        vec![cell.clone()]
+    let line = one_line(cell);
+    if line.width() <= width {
+        vec![line]
     } else {
         wrap(cell, width, None)
     }
+}
+
+/// `cell` on one line: each `\n` in it, where it had better break, as a space.
+fn one_line(cell: &Text) -> Text {
+    let mut line = Text::new();
+    for span in cell.spans() {
+        if span.is_atomic() || !span.text().contains('\n') {
+            line.push_span(span.clone());
+        } else {
+            line.push(span.text().replace('\n', " "), span.style());
+        }
+    }
+    line
 }
 
 /// The lines of one row, whose cells are given as lines of their own, each cell padded
@@ -351,6 +371,43 @@ mod tests {
                 "Stop ID  Station          Lines",
                 "R44      86 St             R ",
                 "626      86 St-Lexington   4   5   6 ",
+            ]
+        );
+    }
+
+    /// A `\n` in a cell is a space while the cell fits on one line, and where it
+    /// breaks first otherwise, so what follows it moves to the next line whole; in a
+    /// column too narrow for that, it wraps as any text does.
+    #[test]
+    fn preferred_breaks() {
+        let mut table = Table::new([("Name", Fit::Wrap), ("Station", Fit::Wrap)]);
+        table.push(vec!["home".into(), "Bedford Av\n(12 min walk)".into()]);
+        table.push(vec!["work".into(), "Union Sq".into()]);
+        assert_eq!(
+            plain(&table.lines(80)),
+            [
+                "Name  Station",
+                "home  Bedford Av (12 min walk)",
+                "work  Union Sq",
+            ]
+        );
+        assert_eq!(
+            plain(&table.lines(25)),
+            [
+                "Name  Station",
+                "home  Bedford Av",
+                "      (12 min walk)",
+                "work  Union Sq",
+            ]
+        );
+        assert_eq!(
+            plain(&table.lines(16)),
+            [
+                "Name  Station",
+                "home  Bedford Av",
+                "      (12 min",
+                "      walk)",
+                "work  Union Sq",
             ]
         );
     }

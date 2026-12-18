@@ -507,7 +507,8 @@ impl<'a> FavoriteList<'a> {
     }
 }
 
-/// A favorite (CFG-2): a station, with the lines and direction to show there.
+/// A favorite (CFG-2): a station, with the lines and direction to show there, and the
+/// time it takes to walk to it.
 #[derive(Debug, Serialize)]
 struct Favorite<'a> {
     /// Its name, in lowercase, as `subway <name>` uses it.
@@ -553,6 +554,10 @@ struct FavoriteStation<'a> {
     /// The stop ID the favorite is saved with, in capitals, if `subway` knows it;
     /// otherwise `None`, as for a station given by name.
     stop_id: Option<String>,
+    /// How many minutes it takes to walk to the station's platform, as saved with the
+    /// favorite ([`walk`](config::Favorite::walk)), or `None` if it has no valid one.
+    /// It's here rather than on the favorite, since it belongs to the station.
+    walk: Option<u32>,
 }
 
 impl<'a> FavoriteStation<'a> {
@@ -569,6 +574,7 @@ impl<'a> FavoriteStation<'a> {
         FavoriteStation {
             name,
             stop_id: known.map(|_| favorite.station.to_uppercase()),
+            walk: favorite.walk,
         }
     }
 }
@@ -1032,8 +1038,8 @@ mod tests {
     }
 
     /// CLI-18, CFG-2: a favorite list has the config file's path and each favorite by
-    /// name, with its station's name and stop ID, the lines it shows apart from those
-    /// that don't exist, its direction, and whether it's the default. Text from the
+    /// name, with its station's name, stop ID and walking time, the lines it shows
+    /// apart from those that don't exist, its direction, and whether it's the default. Text from the
     /// file, which anyone could have edited, is escaped like the feeds'.
     #[test]
     fn favorite_list() {
@@ -1045,6 +1051,7 @@ mod tests {
                     name: String::new(),
                     lines: vec!["L".to_owned(), "ZZ".to_owned()],
                     direction: Some(crate::direction::Direction::North),
+                    walk: Some(6),
                 },
             ),
             (
@@ -1061,9 +1068,9 @@ mod tests {
             line(&list),
             concat!(
                 r#"{"schema":1,"config_file":"config.toml","favorites":["#,
-                r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"#,
+                r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
                 r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true},"#,
-                r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null},"#,
+                r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
                 r#""lines":[],"unknown_lines":[],"direction":null,"default":false}],"#,
                 r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
             )

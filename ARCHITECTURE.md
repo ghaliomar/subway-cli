@@ -340,8 +340,9 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 `unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
-station is skipped, an unknown direction means both, a line that doesn't exist is left
-out with a warning when the favorite is used and in `subway fav list`, a key in
+station is skipped, an unknown direction means both, a line that doesn't exist, or a
+`walk` out of range, is left out with a warning when the favorite is used and in
+`subway fav list` (`config::Config::invalid_walk` keeps the value for it), a key in
 `[settings]` that isn't a setting, or a setting with a bad value, is left out with a
 note when a board is shown, and only a file that isn't TOML at all is an error, which
 says where the problem is. Only `subway fav` stops at that error (or at a file it can't
@@ -352,8 +353,8 @@ board.
 
 The settings (`config::Settings`) are the defaults of `show`'s options, which is why
 `ShowArgs` keeps `--window` and `--interval` as `Option`s: the command line comes
-first, then the favorite for what it saves (lines and direction, which no setting
-covers), then the setting, then the built-in default (`ShowArgs::window_minutes` and
+first, then the favorite for what it saves (lines, direction and walking time, which
+no setting covers), then the setting, then the built-in default (`ShowArgs::window_minutes` and
 the methods beside it). Only `show` reads them, and only `show` notes their problems
 (`commands::target::UserConfig::settings`). The default favorite is a setting too,
 `default`, the default of `show`'s station; `subway fav default` changes it through
