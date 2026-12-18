@@ -1,5 +1,6 @@
 //! The command line: commands and options (CLI-1 to CLI-7, CLI-11), and the routing
-//! that makes `show` the default command (CLI-2).
+//! that makes `show` the default command (CLI-2), and `subway` alone show the default
+//! favorite, if there is one, rather than the help (CLI-3).
 //!
 //! The definitions use `clap`'s derive API. Their doc comments are the `--help` text,
 //! so they're written for users: the first paragraph is the short help (`-h`), and
@@ -26,6 +27,9 @@ use crate::stations::routes;
 /// That's the `show` command, which runs whenever the first word isn't another
 /// command: `subway union sq -l L` is short for `subway show union sq -l L`. See
 /// `subway help show` for its options.
+///
+/// Make a favorite the default with `subway fav default home`, and `subway` alone
+/// shows it; its options work without a station too, as in `subway -w`.
 #[derive(Debug, Parser)]
 #[command(
     name = "subway",
@@ -34,8 +38,9 @@ use crate::stations::routes;
     version,
     subcommand_required = true,
     arg_required_else_help = true,
-    // `show` is the default command (CLI-2), so say how to use it without the name.
-    override_usage = "subway <STATION>...\n       subway <COMMAND>",
+    // `show` is the default command (CLI-2), so say how to use it without the name. The
+    // station is optional, since a default favorite can stand in for it.
+    override_usage = "subway [STATION]...\n       subway <COMMAND>",
     after_help = "\
 Examples:
   subway union sq                 Trains at 14 St-Union Sq
@@ -60,6 +65,9 @@ pub enum Command {
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
     /// A favorite's saved lines and direction apply unless -l or -d is given.
     ///
+    /// Without a station, it shows the default favorite, which `subway fav default`
+    /// sets; without one of those either, it's an error.
+    ///
     /// This is the default command: `subway union sq` means `subway show union sq`.
     #[command(after_help = "\
 Examples:
@@ -67,6 +75,7 @@ Examples:
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
   subway home -d both             A favorite, in both directions
+  subway -w                       The default favorite, refreshing
   subway union sq --json          The board as JSON, for scripts")]
     Show(ShowArgs),
 
@@ -83,7 +92,7 @@ Examples:
     /// then planned work and station changes.
     ///
     /// With neither: the disruptions under way across the system now, such as delays
-    /// and suspensions.
+    /// and suspensions. The default favorite doesn't apply here, only to `show`.
     ///
     /// With --upcoming: the alerts starting in the next 7 days instead, day by day, for
     /// planning ahead. Across the whole system by default; a station or favorite, or -l
@@ -116,8 +125,9 @@ Examples:
     /// Manage favorite stations
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
-    /// one direction: `subway home` instead of `subway bedford av -l L -d up`.
-    /// Favorites are kept in a config file; `subway fav list` shows where.
+    /// one direction: `subway home` instead of `subway bedford av -l L -d up`. One
+    /// favorite can be the default, which `subway` alone shows. Favorites are kept in
+    /// a config file; `subway fav list` shows where.
     #[command(
         subcommand,
         subcommand_required = true,
@@ -126,6 +136,8 @@ Examples:
 Examples:
   subway fav add home bedford av -l L -d up
   subway home
+  subway fav default home
+  subway
   subway fav list
   subway fav rm home"
     )]
@@ -212,8 +224,8 @@ pub struct DirectionArg {
     reason = "each is a flag of its own on the command line"
 )]
 pub struct ShowArgs {
-    /// Station name, stop ID, or favorite
-    #[arg(required = true, value_name = "STATION")]
+    /// Station name, stop ID, or favorite; the default favorite if left out
+    #[arg(value_name = "STATION")]
     pub station: Vec<String>,
 
     /// Lines and direction to show.
@@ -263,10 +275,11 @@ pub struct ShowArgs {
 }
 
 impl ShowArgs {
-    /// The station words joined with single spaces (CLI-4).
+    /// The station words joined with single spaces (CLI-4), or `None` if none were
+    /// given, for the default favorite.
     #[must_use]
-    pub fn query(&self) -> String {
-        self.station.join(" ")
+    pub fn query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
     }
 
     /// How many minutes ahead to show (CLI-11): `--window` if given, or else the
@@ -300,9 +313,9 @@ impl ShowArgs {
     }
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
-    /// "+ N more" line: `subway alerts` with the station as typed, then `-l` with the
-    /// lines given, if any, joined by commas, then `-d` with the direction as typed, if
-    /// given.
+    /// "+ N more" line: `subway alerts` with `station`, the station as typed or the
+    /// default favorite's name, then `-l` with the lines given, if any, joined by
+    /// commas, then `-d` with the direction as typed, if given.
     ///
     /// ```
     /// use clap::Parser as _;
@@ -310,11 +323,11 @@ impl ShowArgs {
     ///
     /// let cli = Cli::parse_from(["subway", "show", "union", "sq", "-l", "4", "-l", "q", "-d", "Up"]);
     /// let Command::Show(args) = cli.command else { unreachable!() };
-    /// assert_eq!(args.alerts_hint(), "subway alerts union sq -l 4,Q -d Up");
+    /// assert_eq!(args.alerts_hint("union sq"), "subway alerts union sq -l 4,Q -d Up");
     /// ```
     #[must_use]
-    pub fn alerts_hint(&self) -> String {
-        let mut hint = format!("subway alerts {}", self.query());
+    pub fn alerts_hint(&self, station: &str) -> String {
+        let mut hint = format!("subway alerts {station}");
         let lines = self.filters.lines();
         if !lines.is_empty() {
             hint.push_str(" -l ");
@@ -426,12 +439,25 @@ Examples:
     /// List favorites
     ///
     /// Shows each favorite's station, lines and direction, sorted by name, and then
-    /// where the config file is.
+    /// where the config file is. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list
   subway fav list --json")]
     List(FavListArgs),
+
+    /// Make a favorite the default, which `subway` alone shows
+    ///
+    /// With a default, `subway` without a station shows that favorite, and show's
+    /// options work on their own: `subway -w`, `subway -d up`. Without one, `subway`
+    /// alone prints the help. The name can be typed in any case. The default is kept in
+    /// the config file's `[settings]` table, as `default = "home"`; removing the
+    /// favorite with `subway fav rm` clears it.
+    #[command(after_help = "\
+Examples:
+  subway fav default home
+  subway fav default --clear")]
+    Default(FavDefaultArgs),
 }
 
 /// The arguments of `fav add`.
@@ -475,6 +501,22 @@ pub struct FavRmArgs {
     /// Favorite to remove
     #[arg(value_name = "NAME")]
     pub name: String,
+}
+
+/// The arguments of `fav default`: a name, or `--clear`.
+#[derive(Debug, Clone, Args)]
+pub struct FavDefaultArgs {
+    /// Favorite to make the default
+    #[arg(
+        value_name = "NAME",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
+    pub name: Option<String>,
+
+    /// Clear the default, so `subway` alone prints the help again
+    #[arg(long = "clear")]
+    pub clear: bool,
 }
 
 /// The hint for a direction that isn't one of the words `-d` accepts (CLI-6).
@@ -643,7 +685,8 @@ pub fn subcommand_names() -> Vec<String> {
 /// bedford av` means `subway show -l L bedford av`.
 ///
 /// `clap` has no default subcommand, so this rewrites the arguments before parsing.
-/// No arguments at all are left alone, so they print the help (CLI-3).
+/// No arguments at all are left alone, for [`parse`] to decide between the help and
+/// the default favorite (CLI-3).
 ///
 /// ```
 /// use subway::cli::route_default;
@@ -675,6 +718,13 @@ fn is_top_level(arg: &OsStr) -> bool {
 /// Parses the program's arguments, `show` being the default command
 /// ([`route_default`]). Help is wrapped to `help_width` columns.
 ///
+/// No arguments at all mean `show`, for the default favorite, if `has_default` says
+/// there may be one, and otherwise the help (CLI-3), so a first run looks as it always
+/// has. `clap` can't decide that itself: it would need the config file. So
+/// `has_default` is called only then, and the config file isn't read for anything
+/// else. Options without a station always go to `show`, which shows the default
+/// favorite or says there's none.
+///
 /// # Errors
 ///
 /// `clap`'s error for a usage error, and also for `--help` and `--version`, whose
@@ -682,9 +732,14 @@ fn is_top_level(arg: &OsStr) -> bool {
 pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     help_width: usize,
+    has_default: impl FnOnce() -> bool,
 ) -> Result<Cli, clap::Error> {
     let mut command = Cli::command().term_width(help_width);
-    let matches = command.try_get_matches_from_mut(route_default(args))?;
+    let mut args = route_default(args);
+    if args.len() == 1 && has_default() {
+        args.push(OsString::from("show"));
+    }
+    let matches = command.try_get_matches_from_mut(args)?;
     Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
 }
 
@@ -693,10 +748,26 @@ mod tests {
     use super::*;
     use crate::config::RESERVED_NAMES;
 
-    /// Parses `args` (without the program name) at 80 columns.
+    /// Parses `args` (without the program name) at 80 columns, with no default
+    /// favorite.
     fn parse_args(args: &[&str]) -> Result<Cli, clap::Error> {
-        let args = std::iter::once("subway").chain(args.iter().copied());
-        parse(args.map(OsString::from), 80)
+        parse_with_default(args, false)
+    }
+
+    /// Parses `args` (without the program name) at 80 columns, where the config file
+    /// names a default favorite if `has_default`. Whether it does is asked only for no
+    /// arguments at all.
+    fn parse_with_default(args: &[&str], has_default: bool) -> Result<Cli, clap::Error> {
+        let asked = std::cell::Cell::new(false);
+        let parsed = {
+            let args = std::iter::once("subway").chain(args.iter().copied());
+            parse(args.map(OsString::from), 80, || {
+                asked.set(true);
+                has_default
+            })
+        };
+        assert_eq!(asked.get(), args.is_empty(), "{args:?}");
+        parsed
     }
 
     /// The `show` arguments for `args`, which must parse to `show`.
@@ -754,10 +825,10 @@ mod tests {
     /// come before or after the station.
     #[test]
     fn show_by_default() {
-        assert_eq!(show(&["union", "sq"]).query(), "union sq");
-        assert_eq!(show(&["union sq"]).query(), "union sq");
+        assert_eq!(show(&["union", "sq"]).query().as_deref(), Some("union sq"));
+        assert_eq!(show(&["union sq"]).query().as_deref(), Some("union sq"));
         let args = show(&["-l", "L", "bedford", "av", "-d", "up"]);
-        assert_eq!(args.query(), "bedford av");
+        assert_eq!(args.query().as_deref(), Some("bedford av"));
         assert_eq!(args.filters.lines(), ["L"]);
         assert_eq!(
             args.filters.direction.unwrap().direction,
@@ -897,6 +968,7 @@ mod tests {
             window,
             interval,
             alerts,
+            default: None,
         };
         for (flags, setting, expected) in [
             (&[][..], None, 30),
@@ -967,16 +1039,21 @@ mod tests {
     #[test]
     fn alerts_hint() {
         assert_eq!(
-            show(&["union", "sq"]).alerts_hint(),
+            show(&["union", "sq"]).alerts_hint("union sq"),
             "subway alerts union sq"
         );
         assert_eq!(
-            show(&["86 st", "lex", "-l", "4 5", "-d", "DOWN"]).alerts_hint(),
+            show(&["86 st", "lex", "-l", "4 5", "-d", "DOWN"]).alerts_hint("86 st lex"),
             "subway alerts 86 st lex -l 4,5 -d DOWN"
         );
         assert_eq!(
-            show(&["home", "-l", ","]).alerts_hint(),
+            show(&["home", "-l", ","]).alerts_hint("home"),
             "subway alerts home"
+        );
+        // Without a station, the default favorite's name stands in for it.
+        assert_eq!(
+            show(&["-l", "L", "-d", "up"]).alerts_hint("home"),
+            "subway alerts home -l L -d up"
         );
     }
 
@@ -1072,6 +1149,20 @@ mod tests {
         assert!(matches!(cli.command, Command::Fav(FavCommand::List(args)) if !args.json));
         let cli = parse_args(&["fav", "list", "--json"]).unwrap();
         assert!(matches!(cli.command, Command::Fav(FavCommand::List(args)) if args.json));
+
+        let cli = parse_args(&["fav", "default", "Home"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Fav(FavCommand::Default(args)) if args.name.as_deref() == Some("Home") && !args.clear
+        ));
+        let cli = parse_args(&["fav", "default", "--clear"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Fav(FavCommand::Default(args)) if args.name.is_none() && args.clear
+        ));
+        let error = parse_args(&["fav", "default", "home", "--clear"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(error.exit_code(), 2);
     }
 
     /// CLI-7: `completions` takes one of the shells `clap_complete` supports.
@@ -1096,11 +1187,12 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
-    /// CLI-3: no arguments asks for help, as a usage error; so does `fav` alone.
+    /// CLI-3: no arguments asks for help, as a usage error, without a default
+    /// favorite; so does `fav` alone, with one or not.
     #[test]
     fn help_without_arguments() {
-        for args in [&[][..], &["fav"]] {
-            let error = parse_args(args).unwrap_err();
+        for (args, has_default) in [(&[][..], false), (&["fav"], false), (&["fav"], true)] {
+            let error = parse_with_default(args, has_default).unwrap_err();
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
@@ -1108,6 +1200,49 @@ mod tests {
             );
             assert_eq!(error.exit_code(), 2);
         }
+    }
+
+    /// CLI-3: with a default favorite, no arguments mean `show` without a station,
+    /// which shows it; options alone, or `show` alone, mean `show` without a station
+    /// either way, and `show` decides whether there's a default to show. A station is
+    /// shown as usual, default or not.
+    #[test]
+    fn show_without_a_station() {
+        let station = |args: &[&str], has_default| match parse_with_default(args, has_default)
+            .unwrap()
+            .command
+        {
+            Command::Show(show) => show.query(),
+            other => panic!("not show: {other:?}"),
+        };
+        assert_eq!(station(&[], true), None);
+        for has_default in [false, true] {
+            for args in [
+                &["-w"][..],
+                &["-d", "up"],
+                &["-l", "L"],
+                &["--json"],
+                &["--window", "10", "--no-alerts"],
+                &["show"],
+                &["show", "-l", "L"],
+            ] {
+                assert_eq!(station(args, has_default), None, "{args:?}");
+            }
+            assert_eq!(
+                station(&["union", "sq", "-w"], has_default).as_deref(),
+                Some("union sq")
+            );
+            assert_eq!(
+                station(&["show", "home"], has_default).as_deref(),
+                Some("home")
+            );
+        }
+        let args = show(&["-l", "L", "-d", "up", "-w"]);
+        assert_eq!(args.filters.lines(), ["L"]);
+        assert!(args.watch);
+        // `alerts` without a station is still the whole system, default or not.
+        let alerts = parse_with_default(&["alerts"], true).unwrap();
+        assert!(matches!(alerts.command, Command::Alerts(args) if args.query().is_none()));
     }
 
     /// CLI-7: `-V` and `--version` print the version.
@@ -1123,15 +1258,15 @@ mod tests {
         }
     }
 
-    /// CLI-4, CLI-11, CLI-15, CLI-16: commands that need a station or words say so.
+    /// CLI-4, CLI-15, CLI-16, CLI-17: commands that need words, a station or a name
+    /// say so. (`show` without a station is for the default favorite.)
     #[test]
     fn missing_arguments() {
         for args in [
-            &["show"][..],
-            &["show", "-l", "L"],
-            &["search"],
+            &["search"][..],
             &["fav", "add", "home"],
             &["fav", "rm"],
+            &["fav", "default"],
         ] {
             let error = parse_args(args).unwrap_err();
             assert_eq!(

@@ -112,15 +112,24 @@ fn text(stream: &[u8]) -> String {
     String::from_utf8(stream.to_vec()).unwrap()
 }
 
-/// CLI-3: no arguments prints the help to stdout, exiting 2 as a usage error.
-/// So does `subway fav` without a subcommand, with `fav`'s help.
+/// CLI-3: no arguments prints the help to stdout, exiting 2 as a usage error, without
+/// a default favorite: the same help as `-h`, whether there's no config file, as on a
+/// first run, or one without a default. So does `subway fav` without a subcommand,
+/// with `fav`'s help.
 #[test]
 fn help_without_arguments() {
-    subway(&[])
-        .code(2)
-        .stdout(contains("Usage: subway <STATION>..."))
-        .stdout(contains("Commands:"))
-        .stderr("");
+    let sandbox = Sandbox::new();
+    let help = text(&sandbox.run(&["-h"]).success().get_output().stdout);
+    assert!(
+        help.contains("Usage: subway [STATION]...\n       subway <COMMAND>\n"),
+        "{help}"
+    );
+    assert!(help.contains("Commands:"), "{help}");
+    sandbox.run(&[]).code(2).stdout(help.clone()).stderr("");
+    sandbox.write_config(
+        "[settings]\nwindow = 20\nwindw = 5\n\n[favorites.home]\nstation = \"L08\"\n",
+    );
+    sandbox.run(&[]).code(2).stdout(help).stderr("");
     subway(&["fav"])
         .code(2)
         .stdout(contains("Usage: subway fav <COMMAND>"))
@@ -143,6 +152,7 @@ fn help() {
         &["fav", "add", "--help"],
         &["fav", "rm", "--help"],
         &["fav", "list", "--help"],
+        &["fav", "default", "--help"],
         &["completions", "--help"],
         &["help", "fav", "add"],
     ] {
@@ -468,20 +478,60 @@ fn fav_with_malformed_config() {
 }
 
 /// CFG-3: commands that don't look up a station don't read the config file, so a
-/// broken one goes unmentioned: `subway` alone shows the help, `subway alerts` without
-/// a station shows alerts for lines or everywhere, and `subway search` searches.
+/// broken one goes unmentioned: `subway alerts` without a station shows alerts for
+/// lines or everywhere, and `subway search` searches. (`subway` alone may be for a
+/// default favorite, so it reads the file: see `no_default_with_malformed_config`.)
 #[cfg(feature = "test-hooks")]
 #[test]
 fn malformed_config_unused() {
     let sandbox = Sandbox::new();
     sandbox.write_config(MALFORMED);
-    sandbox.run(&[]).code(2).stderr("");
     for args in [
         &["alerts"][..],
         &["alerts", "-l", "L"],
         &["search", "bedford"],
     ] {
         sandbox.run(args).success().stderr("");
+    }
+}
+
+/// CLI-3, CFG-3, OUT-5: a config file that isn't valid TOML may name a default
+/// favorite, so `subway` alone doesn't print the help: as with options and no
+/// station, the note about the file comes first, and then the error, which points
+/// back to it, exiting 2.
+#[test]
+fn no_default_with_malformed_config() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(MALFORMED);
+    for args in [&[][..], &["-w"], &["show", "--json"]] {
+        let expected = format!(
+            "{}No station given, and the config file, which may name a default favorite, \
+             was\nskipped (see the note above). Name a station, as in `subway union sq -w`, \
+             or fix\nthe file.\n",
+            malformed_note(&sandbox, &["show"])
+        );
+        sandbox.run(args).code(2).stdout("").stderr(expected);
+    }
+}
+
+/// CLI-3: where no config file can be, because its directory is a file or it's a
+/// directory itself, there's no default either, so `subway` alone prints the help, as
+/// without a file, saying nothing about it. Options without a station still note the
+/// file, as a board does. Unix only: Windows reports a directory read as a file as a
+/// lack of permission, which a file may have too.
+#[cfg(unix)]
+#[test]
+fn help_where_no_config_file_can_be() {
+    let help = text(&Sandbox::new().run(&["-h"]).success().get_output().stdout);
+    let is_a_directory = Sandbox::new();
+    std::fs::create_dir_all(is_a_directory.config_path()).unwrap();
+    let in_a_file = Sandbox::new();
+    std::fs::write(in_a_file.config_path().parent().unwrap(), "").unwrap();
+    for sandbox in [is_a_directory, in_a_file] {
+        sandbox.run(&[]).code(2).stdout(help.clone()).stderr("");
+        sandbox.run(&["-w"]).code(2).stdout("").stderr(contains(
+            "Skipping favorites and settings.\nNo station given",
+        ));
     }
 }
 
@@ -576,6 +626,11 @@ fn no_config_directory() {
         .code(1)
         .stdout("")
         .stderr("can't find a config directory: set APPDATA\n");
+    // With nowhere to look for a default, `subway` alone prints the help.
+    run(&[])
+        .code(2)
+        .stdout(contains("Usage: subway [STATION]..."))
+        .stderr("");
 }
 
 /// CLI-15: search lists matching stations with their stop IDs.
@@ -696,7 +751,7 @@ fn fav_add() {
     let config = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         config.replace("\r\n", "\n"),
-        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.
+        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.
 
 [favorites.\"home\"]
 station = \"L08\"
@@ -843,7 +898,7 @@ fn fav_changes_keep_other_tables() {
     );
     let expected = |favorites: &str| {
         format!(
-            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
              [later.release]\nlist = [1, \"two\"]\n\n\
              [settings]\nalerts = false\ninterval = 15\nwindow = 20\n\n{favorites}"
         )
@@ -1003,7 +1058,7 @@ fn fav_add_replaces_the_whole_entry() {
         std::fs::read_to_string(sandbox.config_path())
             .unwrap()
             .replace("\r\n", "\n"),
-        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add` and `subway fav rm` rewrite it without comments.\n\n\
+        "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
          [favorites.\"home\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\nlines = [\"N\"]\n\
          direction = \"S\"\n\n\
          [favorites.\"work\"]\nstation = \"635\"\nwalk = 3\n"
@@ -1189,8 +1244,12 @@ fn fav_list_fits_the_width() {
 
 /// Favorites for `fav list --json`: saved by `subway`, with a name, lines (the F
 /// express among them) and a direction, and written by hand, with a station given
-/// by name, a stop ID in lowercase without a name, and lines that don't exist.
+/// by name, a stop ID in lowercase without a name, and lines that don't exist; `home`
+/// is the default.
 const LISTED_FAVORITES: &str = r#"
+[settings]
+default = "home"
+
 [favorites.home]
 station = "L08"
 name = "Bedford Av"
@@ -1218,10 +1277,10 @@ lines = ["QQ"]
 "#;
 
 /// CLI-18, CFG-2: `fav list --json` prints the favorites as one JSON object, sorted by
-/// name, with each one's station, lines and direction, and the config file's path,
-/// with or without favorites. A station given by name has no stop ID. A favorite's
-/// lines that don't exist are listed apart from those it shows, and the notes about
-/// them are in the JSON as well as on stderr.
+/// name, with each one's station, lines and direction, whether it's the default, and
+/// the config file's path, with or without favorites. A station given by name has no
+/// stop ID. A favorite's lines that don't exist are listed apart from those it shows,
+/// and the notes about them are in the JSON as well as on stderr.
 #[test]
 fn fav_list_json_snapshots() {
     let sandbox = Sandbox::new();
@@ -1459,6 +1518,443 @@ fn no_alerts_flag() {
         .stdout(contains("fix a signal"));
 }
 
+/// CLI-3: options without a station, and `show` alone, are a usage error without a
+/// default favorite, exiting 2 with how to set one; so they are with favorites, but
+/// none the default. Nothing is fetched.
+#[test]
+fn no_station_without_default() {
+    let message = "No station given, and there's no default favorite to show. Name a station, \
+                   as in\n`subway union sq -w`, or make a favorite the default with `subway fav \
+                   default\n<name>`.\n";
+    let sandbox = Sandbox::new();
+    let with_favorites = Sandbox::new();
+    with_favorites.write_config("[favorites.home]\nstation = \"L08\"\n");
+    for sandbox in [&sandbox, &with_favorites] {
+        for args in [
+            &["-w"][..],
+            &["-d", "up"],
+            &["-l", "L"],
+            &["--json"],
+            &["show"],
+            &["show", "--window", "10"],
+        ] {
+            sandbox.run(args).code(2).stdout("").stderr(message);
+        }
+    }
+}
+
+/// CLI-3: with a default favorite, `subway` alone shows it, and so do options without
+/// a station, which apply to it as to `subway home`: the same board, JSON included,
+/// with the alerts hint naming the favorite. A station given is shown instead, and
+/// `subway alerts` without a station is still the whole system, as without a default. The favorite is 86 St on the
+/// Lexington Av line, whose board has more alerts than it shows, so it has a hint.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_favorite() {
+    let clean = Sandbox::new();
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.home]\nstation = \"626\"\nname = \"86 St\"\n",
+    );
+    for (alone, named) in [
+        (&[][..], &["home"][..]),
+        (&["show"], &["home"]),
+        (&["-d", "up"], &["home", "-d", "up"]),
+        (
+            &["-l", "6", "--window", "10"],
+            &["home", "-l", "6", "--window", "10"],
+        ),
+        (&["--no-alerts"], &["home", "--no-alerts"]),
+        (&["--json"], &["home", "--json"]),
+        (&["--json", "-d", "down"], &["home", "-d", "down", "--json"]),
+    ] {
+        let expected = text(&sandbox.run(named).success().stderr("").get_output().stdout);
+        assert!(!expected.is_empty(), "{named:?}");
+        sandbox.run(alone).success().stdout(expected).stderr("");
+    }
+    sandbox
+        .run(&[])
+        .stdout(predicate::str::starts_with("86 St").and(contains("· subway alerts home\n")));
+    sandbox
+        .run(&["-l", "4"])
+        .stdout(contains("· subway alerts home -l 4\n"));
+    let json = json_line(&sandbox.run(&["--json"]).get_output().stdout);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["station"]["stop_ids"][0], "626", "{json}");
+    // A station given is shown as without a default, and so are `subway alerts`
+    // without a station, which is the whole system, and with one.
+    for args in [
+        &["bedford av"][..],
+        &["bedford av", "--json"],
+        &["show", "union sq", "-l", "L"],
+        &["alerts"],
+        &["alerts", "--upcoming"],
+        &["alerts", "--json"],
+        &["alerts", "bedford av"],
+    ] {
+        let expected = text(&clean.run(args).success().get_output().stdout);
+        assert!(!expected.is_empty(), "{args:?}");
+        sandbox.run(args).success().stdout(expected).stderr("");
+    }
+}
+
+/// CLI-3, CLI-17, OUT-5: `fav default` makes a favorite named in any case the
+/// default, saved in lowercase in `[settings]`, and `--clear` clears it; making the
+/// default the default again, or clearing where there's none, says so and leaves the
+/// file alone. A name that isn't a favorite
+/// exits 1, quoting it as typed, as `fav rm` does, and saves nothing; a name with
+/// `--clear`, or neither, is a usage error.
+#[test]
+fn fav_default() {
+    let sandbox = Sandbox::new();
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    sandbox
+        .run(&["fav", "default", "Home"])
+        .code(1)
+        .stdout("")
+        .stderr("No favorite named Home.\n");
+    assert!(!sandbox.config_path().exists());
+    sandbox.run(&["fav", "add", "home", "bedford av"]).success();
+    sandbox.run(&["fav", "add", "work", "union sq"]).success();
+    let without = config();
+    sandbox
+        .run(&["fav", "default", " Home "])
+        .success()
+        .stdout("Made home the default: subway alone shows it.\n")
+        .stderr("");
+    assert!(
+        config().contains("\n[settings]\ndefault = \"home\"\n\n"),
+        "{}",
+        config()
+    );
+    sandbox.run(&["fav", "default", "WORK"]).success();
+    assert!(
+        config().contains("\n[settings]\ndefault = \"work\"\n\n"),
+        "{}",
+        config()
+    );
+    // Making the default the default again leaves the file alone, comments and all.
+    let with_comment = format!("# my favorites\n{}", config());
+    std::fs::write(sandbox.config_path(), &with_comment).unwrap();
+    sandbox
+        .run(&["fav", "default", "Work"])
+        .success()
+        .stdout("work is already the default: subway alone shows it.\n")
+        .stderr("");
+    assert_eq!(config(), with_comment);
+    let with = config();
+    sandbox
+        .run(&["fav", "default", "gym"])
+        .code(1)
+        .stdout("")
+        .stderr("No favorite named gym.\n");
+    assert_eq!(config(), with);
+    sandbox
+        .run(&["fav", "default", "--clear"])
+        .success()
+        .stdout("Cleared the default favorite: subway alone prints the help.\n")
+        .stderr("");
+    assert_eq!(config(), without);
+    sandbox
+        .run(&["fav", "default", "--clear"])
+        .success()
+        .stdout("There's no default favorite to clear.\n")
+        .stderr("");
+    for args in [
+        &["fav", "default"][..],
+        &["fav", "default", "home", "--clear"],
+    ] {
+        sandbox.run(args).code(2).stdout("");
+    }
+    assert_eq!(config(), without);
+}
+
+/// CLI-17, CLI-3: removing the default favorite clears the default too, with a note,
+/// so `subway` alone prints the help again; removing another favorite keeps it.
+#[test]
+fn fav_rm_clears_the_default() {
+    let sandbox = Sandbox::new();
+    sandbox.run(&["fav", "add", "home", "bedford av"]).success();
+    sandbox.run(&["fav", "add", "work", "union sq"]).success();
+    sandbox.run(&["fav", "default", "home"]).success();
+    sandbox
+        .run(&["fav", "rm", "work"])
+        .success()
+        .stdout("Removed work.\n")
+        .stderr("");
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(contains("\nhome (default)  Bedford Av  all"));
+    sandbox
+        .run(&["fav", "rm", "HOME"])
+        .success()
+        .stdout("Removed home.\n")
+        .stderr(
+            "Note: the favorite \"home\" was the default, so there's no default now; make\n\
+             another one the default with subway fav default <name>.\n",
+        );
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(!config.contains("default ="), "{config}");
+    assert!(!config.contains("\n[settings]\n"), "{config}");
+    sandbox
+        .run(&[])
+        .code(2)
+        .stdout(contains("Usage: subway [STATION]..."));
+}
+
+/// CLI-18: `fav list` marks the default favorite, as text and in the JSON, where
+/// every favorite says whether it's the default.
+#[test]
+fn fav_list_marks_the_default() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"Work\"\n\n[favorites.home]\nstation = \"L08\"\n\
+         name = \"Bedford Av\"\n\n\
+         [favorites.work]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n",
+    );
+    let expected = format!(
+        "\
+Name            Station         Lines  Direction
+home            Bedford Av      all    both
+work (default)  14 St-Union Sq  all    both
+{}
+",
+        sandbox.config_path().display()
+    );
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(expected)
+        .stderr("");
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .stderr("")
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    let defaults: Vec<(&str, bool)> = json["favorites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|favorite| {
+            (
+                favorite["name"].as_str().unwrap(),
+                favorite["default"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(defaults, [("home", false), ("work", true)]);
+}
+
+/// CLI-3, OUT-5: a default that names no favorite, as one written by hand or left
+/// after its favorite was removed by hand, can't be shown: `subway` alone says so and
+/// how to fix it, exiting 1, and `fav list` notes it, in the JSON too, marking no
+/// favorite; with no favorites at all, both say to save one first.
+#[test]
+fn default_favorite_gone() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstation = \"L08\"\n");
+    let error = "The default favorite \"gone\" isn't one of your favorites. Make another one the\n\
+                 default with `subway fav default <name>`, or clear it with `subway fav default\n\
+                 --clear`.\n";
+    for args in [&[][..], &["-w"], &["--json"]] {
+        sandbox.run(args).code(1).stdout("").stderr(error);
+    }
+    let note = "the default favorite \"gone\" isn't one of your favorites. Make another one the \
+                default with subway fav default <name>, or clear it with subway fav default \
+                --clear.";
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert!(!text(&run.stdout).contains("(default)"));
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {note} ")
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
+    assert_eq!(json["favorites"][0]["default"], false);
+    // Clearing it brings the help back.
+    sandbox.run(&["fav", "default", "--clear"]).success();
+    sandbox.run(&[]).code(2).stdout(contains("Usage:"));
+
+    // With no favorites at all, the error and the note say to save one first, or
+    // clear the default.
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n");
+    sandbox.run(&[]).code(1).stdout("").stderr(
+        "The default favorite \"gone\" isn't one of your favorites, and there are none yet.\n\
+         Save one with `subway fav add <name> <station>`, then make it the default with\n\
+         `subway fav default <name>`, or clear the default with `subway fav default\n\
+         --clear`.\n",
+    );
+    let note = "the default favorite \"gone\" isn't one of your favorites; clear it with \
+                subway fav default --clear, or make one the default with subway fav default \
+                <name> once you've added it.";
+    let run = sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n")
+        .get_output()
+        .clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {note} ")
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
+    assert_eq!(json["favorites"], serde_json::json!([]));
+}
+
+/// CLI-3, CFG-4, OUT-5: a default favorite hidden by a command, as one written by
+/// hand can be, can't be shown: after the note about the hidden favorite, `subway`
+/// alone says so and how to fix it, exiting 1. `fav default` won't make such a
+/// favorite the default.
+#[test]
+fn default_favorite_hidden_by_a_command() {
+    let sandbox = Sandbox::new();
+    let text = "[settings]\ndefault = \"Search\"\n\n[favorites.search]\nstation = \"L08\"\n";
+    sandbox.write_config(text);
+    let note = format!(
+        "Note: the favorite \"search\" is hidden by the command \"subway search\"; rename it \
+         in {}.\n",
+        sandbox.config_path().display()
+    );
+    let error = "The default favorite \"search\" is hidden by the command `subway search`. Rename\n\
+                 it as the note above says, then make it the default again with `subway fav\n\
+                 default <name>`.\n";
+    for args in [&[][..], &["-l", "L"]] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(format!("{note}{error}"));
+    }
+    sandbox.write_config("[favorites.search]\nstation = \"L08\"\n");
+    sandbox
+        .run(&["fav", "default", "SEARCH"])
+        .code(1)
+        .stdout("")
+        .stderr(
+            "The favorite \"search\" is hidden by the command `subway search`, so it can't be\n\
+             the default. Rename it in the config file (`subway fav list` shows where) first.\n",
+        );
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert_eq!(config, "[favorites.search]\nstation = \"L08\"\n");
+}
+
+/// CLI-3, CLI-11: a `default` that isn't a string is left out like any setting, with
+/// a note naming it, and then there's no default: options alone, or `subway` alone,
+/// which goes to `show` since the file names a default, exit 2 after the note.
+/// `fav default --clear` clears it all the same, so `subway` alone prints the help.
+#[test]
+fn default_read_leniently() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[settings]\ndefault = 3\n\n[favorites.home]\nstation = \"L08\"\n");
+    let expected = format!(
+        "Note: the setting default = 3 isn't a favorite's name in quotes, so there's no \
+         default favorite; fix it in {}.\n\
+         No station given, and there's no default favorite to show. Name a station, as \
+         in\n`subway union sq -w`, or make a favorite the default with `subway fav \
+         default\n<name>`.\n",
+        sandbox.config_path().display()
+    );
+    for args in [&[][..], &["-d", "up"]] {
+        sandbox
+            .run(args)
+            .code(2)
+            .stdout("")
+            .stderr(expected.clone());
+    }
+    // `fav list` doesn't use the settings, so it says nothing about them.
+    sandbox.run(&["fav", "list"]).success().stderr("");
+    // Clearing it brings the help back.
+    sandbox
+        .run(&["fav", "default", "--clear"])
+        .success()
+        .stdout("Cleared the default favorite: subway alone prints the help.\n")
+        .stderr("");
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(!config.contains("default ="), "{config}");
+    sandbox
+        .run(&[])
+        .code(2)
+        .stdout(contains("Usage: subway [STATION]..."))
+        .stderr("");
+}
+
+/// CLI-3, CFG-5: `fav default` and `fav default --clear` rewrite the config file as
+/// `fav add` does, keeping the rest of `[settings]`, settings that are left out
+/// included, and tables `subway` doesn't know, but not comments.
+#[test]
+fn fav_default_keeps_other_tables() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "# my settings\n[settings]\nwindow = 20 # minutes\nwindw = 5\nalerts = false\n\n\
+         [favorites.home]\nstation = \"L08\"\n\n[later.release]\nlist = [1, 'two']\n",
+    );
+    let expected = |default: &str| {
+        format!(
+            "# subway's config file: favorites and [settings]. Edit freely, but\n\
+             # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [later.release]\nlist = [1, \"two\"]\n\n\
+             [settings]\nalerts = false\n{default}window = 20\nwindw = 5\n\n\
+             [favorites.\"home\"]\nstation = \"L08\"\n"
+        )
+    };
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    sandbox
+        .run(&["fav", "default", "home"])
+        .success()
+        .stderr("");
+    assert_eq!(config(), expected("default = \"home\"\n"));
+    sandbox
+        .run(&["fav", "default", "--clear"])
+        .success()
+        .stderr("");
+    assert_eq!(config(), expected(""));
+}
+
+/// CFG-5, OUT-5: where `settings` isn't a table, `fav default` has nowhere to save
+/// the default, so it leaves the file as it was and says so, exiting 1.
+#[test]
+fn fav_default_where_settings_isnt_a_table() {
+    let sandbox = Sandbox::new();
+    let text = "settings = 3\n\n[favorites.home]\nstation = \"L08\"\n";
+    sandbox.write_config(text);
+    sandbox
+        .run(&["fav", "default", "home"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't make home the default: settings in {} isn't a table of settings, so the \
+             file is left as it was. Make settings a table, with default = \"home\" in it, by \
+             hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
+}
+
 /// CLI-11, CLI-8: the config file's `[settings]` set the defaults of `--window` and of
 /// the alerts under the board, and an option on the command line wins over its
 /// setting, for a station and for a favorite, whose lines and direction apply as
@@ -1553,8 +2049,8 @@ fn settings_read_leniently() {
     let path = sandbox.config_path().display().to_string();
     let notes = [
         format!(
-            "the setting colour = \"none\" isn't one of subway's settings (window, interval \
-             and alerts), so it's ignored; fix it in {path}."
+            "the setting colour = \"none\" isn't one of subway's settings (window, interval, \
+             alerts and default), so it's ignored; fix it in {path}."
         ),
         format!(
             "the setting interval = \"15\" isn't a whole number of seconds, 10 or more, so \

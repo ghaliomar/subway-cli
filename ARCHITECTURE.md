@@ -108,7 +108,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 
 1. **Arguments.** `cli` parses the command line. A first argument that isn't a
    subcommand or a top-level flag means `show`, so `subway union sq` is
-   `subway show union sq`.
+   `subway show union sq`. No arguments at all mean `show` too if the config file
+   names a default favorite (`commands::target::names_default`, which `cli::parse`
+   asks only then), and otherwise the help; `show` without a station shows the
+   default (`commands::target::UserConfig::default_favorite`).
 2. **What to show.** `commands::target` reads the config file, then looks the words
    up as a favorite's name, then as a station with `stations::resolve`. Several
    equally good matches are an error that lists them, rather than a guess.
@@ -352,7 +355,10 @@ The settings (`config::Settings`) are the defaults of `show`'s options, which is
 first, then the favorite for what it saves (lines and direction, which no setting
 covers), then the setting, then the built-in default (`ShowArgs::window_minutes` and
 the methods beside it). Only `show` reads them, and only `show` notes their problems
-(`commands::target::UserConfig::settings`).
+(`commands::target::UserConfig::settings`). The default favorite is a setting too,
+`default`, the default of `show`'s station; `subway fav default` changes it through
+`config::Config::set_default` and `clear_default`, which keep the rest of
+`[settings]` as it was, and the file is saved as for `fav add`.
 
 A favorite named after a command can't be reached, since `subway <name>` runs the
 command. `subway fav add` refuses those names (`config::RESERVED_NAMES`, which a test

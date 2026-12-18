@@ -16,7 +16,8 @@ exit: 0
       },
       "lines": ["L"],
       "unknown_lines": ["ZZ"],
-      "direction": "N"
+      "direction": "N",
+      "default": false
     },
     {
       "name": "home",
@@ -26,7 +27,8 @@ exit: 0
       },
       "lines": [],
       "unknown_lines": [],
-      "direction": "N"
+      "direction": "N",
+      "default": true
     },
     {
       "name": "jay",
@@ -36,7 +38,8 @@ exit: 0
       },
       "lines": ["FX"],
       "unknown_lines": [],
-      "direction": "S"
+      "direction": "S",
+      "default": false
     },
     {
       "name": "odd",
@@ -46,7 +49,8 @@ exit: 0
       },
       "lines": [],
       "unknown_lines": ["QQ"],
-      "direction": null
+      "direction": null,
+      "default": false
     },
     {
       "name": "work",
@@ -56,7 +60,8 @@ exit: 0
       },
       "lines": ["4", "5", "6"],
       "unknown_lines": [],
-      "direction": null
+      "direction": null,
+      "default": false
     }
   ],
   "warnings": {

@@ -45,7 +45,7 @@ const OLD_HEADER: &str = "# subway favorites — edit freely, or use `subway fav
 
 /// The header comment `subway` writes now, in its place.
 const HEADER: &str = "# subway's config file: favorites and [settings]. Edit freely, but\n\
-                      # `subway fav add` and `subway fav rm` rewrite it without comments.\n";
+                      # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n";
 
 /// The text `subway` writes for the same favorites as the config file for `case`:
 /// the file's text, with the header comment written now.
