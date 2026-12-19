@@ -44,6 +44,12 @@
 //!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
+//! # Coming up
+//!
+//! For planning ahead, [`upcoming`] lists the alerts that start within the next days
+//! but aren't under way yet, each at its next start ([`Alert::next_start`]), for the
+//! whole system or for what [`relevant`] would group, in order of that start.
+//!
 //! # Untrusted text
 //!
 //! The feed's text ends up on the rider's terminal, and a compromised endpoint could
@@ -294,6 +300,44 @@ impl Alert {
     pub fn visible(&self, now: Timestamp) -> bool {
         self.active(now) || self.upcoming_start(now).is_some()
     }
+
+    /// When the alert next starts, if it isn't under way at `now` and a period starts
+    /// after `now` and at most at `until`: the earliest such start. Unlike
+    /// [`upcoming_start`](Alert::upcoming_start), the lead time doesn't matter; an
+    /// alert under way has none, even if another of its periods starts later.
+    ///
+    /// ```
+    /// # use subway::alerts::{Alert, Period};
+    /// # use subway::time::Timestamp;
+    /// let at = |seconds| Timestamp::from_second(seconds).unwrap();
+    /// # let alert = Alert {
+    /// #     id: String::new(), kind: String::new(), header: String::new(),
+    /// #     description: String::new(), when: String::new(), periods: Vec::new(),
+    /// #     lead: jiff::SignedDuration::ZERO, scopes: Vec::new(),
+    /// # };
+    /// let weekends = Alert {
+    ///     periods: vec![
+    ///         Period { start: at(3_000), end: Some(at(4_000)) },
+    ///         Period { start: at(2_000), end: Some(at(2_500)) },
+    ///     ],
+    ///     ..alert
+    /// };
+    /// assert_eq!(weekends.next_start(at(1_000), at(5_000)), Some(at(2_000)));
+    /// assert_eq!(weekends.next_start(at(1_000), at(1_999)), None);
+    /// assert_eq!(weekends.next_start(at(2_200), at(5_000)), None); // under way
+    /// assert_eq!(weekends.next_start(at(2_600), at(5_000)), Some(at(3_000)));
+    /// ```
+    #[must_use]
+    pub fn next_start(&self, now: Timestamp, until: Timestamp) -> Option<Timestamp> {
+        if self.active(now) {
+            return None;
+        }
+        self.periods
+            .iter()
+            .map(|p| p.start)
+            .filter(|&start| now < start && start <= until)
+            .min()
+    }
 }
 
 /// Removes control characters and icon placeholders such as `[shuttle bus icon]`, and
@@ -349,7 +393,8 @@ fn collapse(text: &str) -> String {
 /// display in another order than it reads.
 ///
 /// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
-/// and words; so does U+001F, which Python's `str.split` counted as whitespace.
+/// and words; so does U+001F, the unit separator, which Unicode classes as a segment
+/// separator, as it does the tab.
 /// Everything else listed is dropped, so what's left of an escape sequence (`]0;title`,
 /// `[2J`) shows as harmless text.
 ///
@@ -372,13 +417,23 @@ pub fn strip_controls(text: &str) -> String {
 }
 
 /// Whether `c` is a bidirectional embedding, override or isolate control: LRE, RLE,
-/// PDF, LRO, RLO, LRI, RLI, FSI or PDI.
-pub(crate) fn is_bidi_control(c: char) -> bool {
+/// PDF, LRO, RLO, LRI, RLI, FSI or PDI. `cargo xtask refresh-data` refuses station
+/// data with one, as the feeds' text has them removed.
+///
+/// ```
+/// use subway::alerts::is_bidi_control;
+///
+/// assert!(is_bidi_control('\u{202e}'));
+/// assert!(!is_bidi_control('a'));
+/// ```
+#[must_use]
+pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Whether `c` ends a line, as in Python's `str.splitlines`, which the Python version
-/// used to find paragraphs.
+/// Whether `c` ends a line: the line feed and carriage return, the vertical tab and
+/// form feed, the file, group and record separators, and Unicode's next line, line
+/// separator and paragraph separator. Any of them separates paragraphs.
 fn is_line_break(c: char) -> bool {
     matches!(
         c,
@@ -443,7 +498,7 @@ pub fn parse(json: &[u8]) -> Result<Vec<Alert>, FetchError> {
     let feed: raw::Feed = serde_json::from_slice(json).map_err(|_| FetchError::BadData)?;
     let mut alerts = Vec::new();
     for entity in feed.entity.unwrap_or_default() {
-        // An empty alert object counts as none, as in the Python version.
+        // An empty alert object has nothing to show, so it counts as none.
         let Some(alert) = entity.alert.filter(|alert| !alert.is_empty()) else {
             continue;
         };
@@ -521,58 +576,110 @@ pub fn relevant<'a>(
     stop_ids: &[&str],
     direction: Option<Direction>,
 ) -> Relevant<'a> {
-    let requested: &[Direction] = match direction {
-        Some(Direction::North) => &[Direction::North],
-        Some(Direction::South) => &[Direction::South],
-        None => &[Direction::North, Direction::South],
-    };
-    let matches = |scope: &Scope| {
-        scope
-            .route
-            .as_deref()
-            .is_none_or(|route| routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
-            && scope.direction.is_none_or(|d| requested.contains(&d))
-    };
+    let interest = Interest::new(routes, stop_ids, direction);
     let mut result = Relevant::default();
     for alert in alerts {
         if !alert.visible(now) {
             continue;
         }
-        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| matches(s)).collect();
-        let here: Vec<&Scope> = scopes
-            .iter()
-            .copied()
-            .filter(|s| {
-                s.stop_id
-                    .as_deref()
-                    .is_some_and(|id| stop_ids.contains(&id))
-            })
-            .collect();
-        if !here.is_empty() {
-            result.here.push(alert);
-            if alert.affects_service() && alert.active(now) {
-                for scope in here {
-                    match scope.direction {
-                        Some(d) => {
-                            result.flagged_directions.insert(d);
+        match interest.fit(alert) {
+            Some(Fit::Here(here)) => {
+                result.here.push(alert);
+                if alert.affects_service() && alert.active(now) {
+                    for scope in here {
+                        match scope.direction {
+                            Some(d) => {
+                                result.flagged_directions.insert(d);
+                            }
+                            None => result.flagged_directions.extend(interest.directions),
                         }
-                        None => result.flagged_directions.extend(requested),
                     }
                 }
             }
-        } else if scopes
-            .iter()
-            .any(|s| s.stop_id.is_none() && s.route.is_some())
-        {
-            result.line.push(alert);
-        } else if scopes.iter().any(|s| s.route.is_some()) {
-            result.elsewhere.push(alert);
+            Some(Fit::Line) => result.line.push(alert),
+            Some(Fit::Elsewhere) => result.elsewhere.push(alert),
+            None => {}
         }
     }
     for group in [&mut result.here, &mut result.line, &mut result.elsewhere] {
         sort(group, now);
     }
     result
+}
+
+/// What a rider is looking at, to match alerts' scopes against (ALR-5): the
+/// arguments of [`relevant`].
+struct Interest<'r> {
+    /// The routes, as riders name them, in any case.
+    routes: &'r [&'r str],
+    /// The station's platforms; empty for lines alone.
+    stop_ids: &'r [&'r str],
+    /// The directions asked for: one, or both.
+    directions: &'static [Direction],
+}
+
+/// Which of [`Relevant`]'s groups an alert fits first.
+enum Fit<'a> {
+    /// It names one of the station's stops, in these matching scopes.
+    Here(Vec<&'a Scope>),
+    /// It covers a whole route.
+    Line,
+    /// It names other stops on the routes.
+    Elsewhere,
+}
+
+impl<'r> Interest<'r> {
+    /// The interest in `routes` at `stop_ids`, in `direction`, or both directions if
+    /// `None`.
+    fn new(routes: &'r [&'r str], stop_ids: &'r [&'r str], direction: Option<Direction>) -> Self {
+        let directions: &[Direction] = match direction {
+            Some(Direction::North) => &[Direction::North],
+            Some(Direction::South) => &[Direction::South],
+            None => &[Direction::North, Direction::South],
+        };
+        Interest {
+            routes,
+            stop_ids,
+            directions,
+        }
+    }
+
+    /// Whether `scope` matches: its route is unset or one of the routes, and its
+    /// direction is unset or one asked for.
+    fn matches(&self, scope: &Scope) -> bool {
+        scope
+            .route
+            .as_deref()
+            .is_none_or(|route| self.routes.iter().any(|r| r.eq_ignore_ascii_case(route)))
+            && scope.direction.is_none_or(|d| self.directions.contains(&d))
+    }
+
+    /// The first group `alert` fits, as [`relevant`] describes them, or `None` if it
+    /// fits none.
+    fn fit<'a>(&self, alert: &'a Alert) -> Option<Fit<'a>> {
+        let scopes: Vec<&Scope> = alert.scopes.iter().filter(|s| self.matches(s)).collect();
+        let here: Vec<&Scope> = scopes
+            .iter()
+            .copied()
+            .filter(|s| {
+                s.stop_id
+                    .as_deref()
+                    .is_some_and(|id| self.stop_ids.contains(&id))
+            })
+            .collect();
+        if !here.is_empty() {
+            Some(Fit::Here(here))
+        } else if scopes
+            .iter()
+            .any(|s| s.stop_id.is_none() && s.route.is_some())
+        {
+            Some(Fit::Line)
+        } else if scopes.iter().any(|s| s.route.is_some()) {
+            Some(Fit::Elsewhere)
+        } else {
+            None
+        }
+    }
 }
 
 /// The routes of `lines`, as [`line_name`](crate::arrivals::line_name) gives them,
@@ -632,6 +739,58 @@ pub fn disruptions<'a>(
         .filter(|a| a.urgent() && a.active(now))
         .collect();
     sort(&mut found, now);
+    found
+}
+
+/// An alert coming up, and when it next starts: an item of [`upcoming`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upcoming<'a> {
+    /// When it next starts ([`Alert::next_start`]).
+    pub start: Timestamp,
+    /// The alert.
+    pub alert: &'a Alert,
+}
+
+/// The alerts that start after `now` and by `until` but aren't under way at `now`,
+/// each with its [next start](Alert::next_start), in order of that start; alerts
+/// starting at the same time are in [`relevant`]'s order: urgent first, then by kind
+/// and header. An alert with several periods in that time is listed once.
+///
+/// `routes` limits them to the alerts that concern those routes, at `stop_ids` and in
+/// `direction`, which are [`relevant`]'s arguments: those it would put in any of its
+/// groups, whether they're visible now or not. `None` lists them for the whole system,
+/// and `stop_ids` and `direction` are then ignored.
+#[must_use]
+pub fn upcoming<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    until: Timestamp,
+    routes: Option<&[&str]>,
+    stop_ids: &[&str],
+    direction: Option<Direction>,
+) -> Vec<Upcoming<'a>> {
+    let interest = routes.map(|routes| Interest::new(routes, stop_ids, direction));
+    let mut found: Vec<Upcoming> = alerts
+        .into_iter()
+        .filter(|alert| {
+            interest
+                .as_ref()
+                .is_none_or(|interest| interest.fit(alert).is_some())
+        })
+        .filter_map(|alert| {
+            alert
+                .next_start(now, until)
+                .map(|start| Upcoming { start, alert })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (a.start, !a.alert.urgent(), &a.alert.kind, &a.alert.header).cmp(&(
+            b.start,
+            !b.alert.urgent(),
+            &b.alert.kind,
+            &b.alert.header,
+        ))
+    });
     found
 }
 
@@ -695,8 +854,8 @@ impl AlertCache {
     ///
     /// `None` only while no fetch has ever succeeded; the board then says why
     /// ("Couldn't load service alerts (timed out)") and shows the trains anyway. A
-    /// failure doesn't restart the interval, so the next call tries again, as in the
-    /// Python version.
+    /// failure doesn't restart the interval, so the next call tries again rather than
+    /// leaving the board without fresh alerts for another interval.
     ///
     /// In the binary, `now` is [`Instant::now()`] and `fetch` is [`fetch`]:
     /// `cache.get(Instant::now(), alerts::fetch)`.
@@ -847,10 +1006,10 @@ mod raw {
         language: Option<String>,
     }
 
-    /// An integer, as Python's `int()` read it: a JSON integer, a float with nothing
+    /// An integer, however the feed writes it: a JSON integer, a float with nothing
     /// after the point (`1000000000.0`) or a string of digits, with an optional sign
     /// and surrounding whitespace. Values beyond the range of `i64` are clamped to it.
-    /// An empty string counts as missing (`None`), as it did in the Python version.
+    /// An empty string says nothing, so it counts as missing (`None`).
     ///
     /// Anything else (a fraction, a boolean, a string that isn't a number, an array)
     /// fails, which makes the whole feed bad data (ALR-2), rather than counting as
@@ -912,8 +1071,8 @@ mod raw {
         }
     }
 
-    /// The value of an optional [`Int`], with 0 counting as missing, as in the Python
-    /// version.
+    /// The value of an optional [`Int`], with 0 counting as missing: a time of 0, the
+    /// Unix epoch, can only mean that none was given.
     fn nonzero(value: Option<&Int>) -> Option<i64> {
         value.and_then(|int| int.0).filter(|&n| n != 0)
     }
@@ -928,8 +1087,8 @@ mod raw {
     }
 
     /// The alert type without control characters ([`strip_controls`]), on one line
-    /// (ALR-2). It isn't otherwise cleaned, as in the Python version: the
-    /// classification compares it with the kinds it knows (ALR-3).
+    /// (ALR-2). It isn't otherwise cleaned: the classification compares it with the
+    /// kinds it knows (ALR-3).
     fn clean_kind(kind: &str) -> String {
         strip_controls(kind).replace('\n', " ")
     }
@@ -1112,10 +1271,9 @@ mod tests {
         );
     }
 
-    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses, in
-    /// the cases the earlier Python implementation was tested with.
+    /// ALR-2: placeholders for pictures go, route tokens stay, whitespace collapses.
     #[test]
-    fn clean_python_cases() {
+    fn clean_examples() {
         let cases = [
             (
                 "[shuttle bus icon] Free shuttle buses",
@@ -1345,8 +1503,7 @@ mod tests {
 
     /// ALR-2: a missing or zero start is the beginning of time and a missing or zero end
     /// is open-ended; times may be written as strings of digits, or as floats with
-    /// nothing after the point, as Python's `int()` read them. An empty string is
-    /// missing.
+    /// nothing after the point. An empty string is missing.
     #[test]
     fn parse_periods() {
         let alert = parse_one(&serde_json::json!({
@@ -1717,6 +1874,171 @@ mod tests {
         assert!(huge_lead.visible(now));
     }
 
+    // --- coming up ------------------------------------------------------------------
+
+    /// One day.
+    const DAY: SignedDuration = SignedDuration::from_hours(24);
+
+    /// A planned alert on `scopes` with a period of an hour at each of `starts`.
+    fn starting(header: &str, scopes: &[Scope], starts: &[Timestamp]) -> Alert {
+        Alert {
+            header: header.to_owned(),
+            ..make_at(
+                "Planned - Reroute",
+                scopes,
+                starts.iter().map(|&s| period(s, Some(s + HOUR))).collect(),
+            )
+        }
+    }
+
+    /// The next start is after now and at most at the end of the horizon, both ends
+    /// exact to the second, whatever the lead time.
+    #[test]
+    fn next_start_bounds() {
+        let now = now();
+        let until = now + 7 * DAY;
+        let second = SignedDuration::from_secs(1);
+        let next = |start: Timestamp| starting("x", &[], &[start]).next_start(now, until);
+        assert_eq!(next(until), Some(until));
+        assert_eq!(next(until - second), Some(until - second));
+        assert_eq!(next(until + second), None);
+        assert_eq!(next(now + second), Some(now + second));
+        // Starting right now, it's under way.
+        assert_eq!(next(now), None);
+        let no_lead = Alert {
+            lead: SignedDuration::ZERO,
+            ..starting("x", &[], &[now + 3 * DAY])
+        };
+        assert_eq!(no_lead.next_start(now, until), Some(now + 3 * DAY));
+    }
+
+    /// An alert under way isn't coming up, even if another of its periods starts
+    /// within the horizon; one whose period has ended is, at its next period. An alert
+    /// without periods is always under way.
+    #[test]
+    fn next_start_skips_alerts_under_way() {
+        let now = now();
+        let until = now + 7 * DAY;
+        let under_way = make_at(
+            "Planned - Reroute",
+            &[],
+            vec![
+                period(now - HOUR, Some(now + HOUR)),
+                period(now + DAY, None),
+            ],
+        );
+        assert_eq!(under_way.next_start(now, until), None);
+        let open_ended = make_at("Planned - Reroute", &[], vec![period(now - DAY, None)]);
+        assert_eq!(open_ended.next_start(now, until), None);
+        let ended = make_at(
+            "Planned - Reroute",
+            &[],
+            vec![period(now - DAY, Some(now - HOUR)), period(now + DAY, None)],
+        );
+        assert_eq!(ended.next_start(now, until), Some(now + DAY));
+        assert_eq!(
+            make_at("Delays", &[], Vec::new()).next_start(now, until),
+            None
+        );
+    }
+
+    /// A recurring alert, here every day for a year in an order the feed may give, is
+    /// listed once, at its next start.
+    #[test]
+    fn recurring_alert_listed_once() {
+        let now = now();
+        let starts: Vec<Timestamp> = (1..=365_i32).rev().map(|n| now + n * DAY - HOUR).collect();
+        let nightly = starting("nightly", &[route("7")], &starts);
+        let all = [nightly];
+        let found = upcoming(&all, now, now + 7 * DAY, None, &[], None);
+        assert_eq!(
+            found,
+            [Upcoming {
+                start: now + DAY - HOUR,
+                alert: &all[0]
+            }]
+        );
+    }
+
+    /// Alerts coming up are in order of their next start; at the same start, urgent
+    /// ones come first, then the others by kind, then by header. Each tie-break is one
+    /// the order of the others wouldn't give: the urgent kind sorts after "Planned",
+    /// and the reduced service's header sorts before the planned work's.
+    #[test]
+    fn upcoming_order() {
+        let now = now();
+        let at = |days: i32| now + days * DAY;
+        let of_kind = |kind: &str, header: &str| Alert {
+            kind: kind.to_owned(),
+            ..starting(header, &[route("6")], &[at(2)])
+        };
+        let all = [
+            starting("n later", &[route("6")], &[at(3)]),
+            of_kind("Reduced Service", "c reduced"),
+            starting("n planned", &[route("6")], &[at(2)]),
+            starting("m planned", &[route("6")], &[at(2)]),
+            of_kind("Suspended", "z suspended"),
+            starting("first", &[route("6")], &[at(5), at(1)]),
+        ];
+        assert!(all[4].urgent() && !all[1].urgent() && !all[2].urgent());
+        let found = upcoming(&all, now, at(7), None, &[], None);
+        let headers: Vec<&str> = found.iter().map(|u| u.alert.header.as_str()).collect();
+        assert_eq!(
+            headers,
+            [
+                "first",
+                "z suspended",
+                "m planned",
+                "n planned",
+                "c reduced",
+                "n later"
+            ]
+        );
+        assert_eq!(found[0].start, at(1));
+    }
+
+    /// For a station or lines, the alerts coming up are those [`relevant`] would
+    /// group, at the station, line-wide or elsewhere, in the directions asked for; for
+    /// the whole system, all of them, whatever their scope.
+    #[test]
+    fn upcoming_scope() {
+        let now = now();
+        let soon = [now + DAY];
+        let south = Some(Direction::South);
+        let all = [
+            starting("here", &[scope(Some("6"), Some("626"), None)], &soon),
+            starting("here, any route", &[scope(None, Some("626"), None)], &soon),
+            starting("line", &[route("6")], &soon),
+            starting("elsewhere", &[scope(Some("6"), Some("621"), south)], &soon),
+            starting("other line", &[route("A")], &soon),
+            starting("stop only", &[scope(None, Some("A20"), None)], &soon),
+            starting(
+                "north",
+                &[scope(Some("6"), None, Some(Direction::North))],
+                &soon,
+            ),
+        ];
+        let headers = |routes: Option<&[&str]>, stop_ids: &[&str], direction| {
+            upcoming(&all, now, now + 7 * DAY, routes, stop_ids, direction)
+                .iter()
+                .map(|u| u.alert.header.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            headers(Some(&["4", "6"]), &["626"], None),
+            ["elsewhere", "here", "here, any route", "line", "north"]
+        );
+        assert_eq!(
+            headers(Some(&["6"]), &["626"], south),
+            ["elsewhere", "here", "here, any route", "line"]
+        );
+        assert_eq!(
+            headers(Some(&["6"]), &[], None),
+            ["elsewhere", "here", "line", "north"]
+        );
+        assert_eq!(headers(None, &["626"], south).len(), all.len());
+    }
+
     // --- relevance (ALR-5) ---------------------------------------------------------
 
     /// Index of skipped stops downtown at 86 St, in [`all`].
@@ -1926,6 +2248,7 @@ mod tests {
             headsign: "?",
             platform: "635".to_owned(),
             time: now(),
+            trip_id: None,
         }
     }
 

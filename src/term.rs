@@ -208,8 +208,7 @@ pub fn width(
 /// `NO_COLOR` environment variable isn't set to anything but an empty string.
 ///
 /// `no_color` is the variable's value, if it's set. An empty value counts as unset, as
-/// the [`NO_COLOR` convention](https://no-color.org/) says and as the Python version
-/// did.
+/// the [`NO_COLOR` convention](https://no-color.org/) says.
 ///
 /// ```
 /// use std::ffi::OsStr;
@@ -229,15 +228,15 @@ pub fn use_color(is_terminal: bool, no_color: Option<&OsStr>) -> bool {
 /// Windows console that understands ANSI codes; otherwise the standard 256-color
 /// palette.
 ///
-/// `colorterm` is the variable's value, if it's set. As in Rich, which the Python
-/// version used, surrounding whitespace and case don't matter. Terminals that show
+/// `colorterm` is the variable's value, if it's set. Surrounding whitespace and case
+/// don't matter, since nothing standardizes the value's spelling. Terminals that show
 /// 24-bit color set `COLORTERM` to say so; older macOS Terminal.app versions, which
 /// don't set it, show 24-bit colors wrongly.
 ///
 /// `windows_ansi` is whether the stream is a Windows console that understands ANSI
-/// codes, such as Windows Terminal or a recent conhost. Those show 24-bit color, and
-/// Rich gave it to them, but Windows Terminal doesn't set `COLORTERM`. It's always
-/// false on other systems; the rule is the same everywhere, so it's tested everywhere.
+/// codes, such as Windows Terminal or a recent conhost. Those show 24-bit color, but
+/// Windows Terminal doesn't set `COLORTERM`. It's always false on other systems; the
+/// rule is the same everywhere, so it's tested everywhere.
 ///
 /// Whether the stream gets colors at all is up to [`use_color`].
 ///
@@ -360,7 +359,7 @@ const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 /// A line wider than the terminal takes more than one row, and a frame taller than the
 /// terminal can't be moved back over once its top has scrolled away. So rows are
 /// counted at the frame's width, and a frame too tall for the terminal is cut to fit,
-/// ending with a dim `…`, as the earlier Python version's live display did.
+/// ending with a dim `…` to show that it was.
 /// [`finish`](Screen::finish) then draws the last frame in full.
 ///
 /// Every line of a frame ends with a newline, so the cursor ends up on the row below

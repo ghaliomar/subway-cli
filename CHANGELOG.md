@@ -7,7 +7,87 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
+
+- `--json` on `subway <station>`, `subway alerts`, `subway search` and
+  `subway fav list` prints JSON instead of the board, the list or the table, for
+  scripts, status bars and launchers: one object on one line, the same whatever the
+  terminal's width. A board's JSON has each direction's trains, with their times,
+  minutes and trip IDs, the next train when none is due in the window, the alerts in
+  full, and what the board and stderr warn about. `subway alerts --json` has the
+  alerts its list shows, in the same order and groups, each with when it applies and
+  its details, and `subway fav list --json` each favorite's station, lines and
+  direction, with the lines that don't exist apart, and where the config file is.
+  With `--watch`, it prints one line per refresh (JSON Lines), never redrawn in
+  place. The README documents every field; the format has a `schema` version, raised
+  whenever a field is removed, renamed or changes meaning. Errors are still text on
+  stderr, with the same exit codes.
+
+- `--walk 6` on `subway <station>` dims the times of the trains due in less than 6
+  minutes, which you can't walk to in time; they stay on the board, in case you run
+  for it, and `--window` still counts from now. It takes 0 to 60 minutes; anything
+  else is a usage error (exit 2). Dimming needs colors, so without them the board
+  looks the same. With `--json`, each train has a new `catchable` field, `false` for
+  those the board dims, and always `true` without a walking time. A favorite can save
+  one: `subway fav add home bedford av --walk 6` stores `walk = 6`, which `--walk`
+  overrides, and `--walk 0` turns it off for one run. Saving the favorite again
+  without `--walk` drops it, as it does its lines and direction. `subway fav list`
+  shows it with the station, as does its JSON, in a new `walk` field of each
+  favorite's `station`. A `walk` in the config file that isn't a whole number from 0
+  to 60 is ignored, with a note, and kept as written when the file is rewritten.
+
+- `subway alerts --upcoming` lists the alerts starting in the next 7 days that
+  aren't under way yet, such as planned weekend work, under the day each next
+  starts, in order of that start, each in full. It covers the whole system, or a
+  station or favorite, or the lines given with `-l` (with `-d` for one direction),
+  as `subway alerts` does. An alert that recurs is listed once, at its next start,
+  with the MTA's words for the rest. `--days N` looks from 1 to 30 days ahead
+  instead. With `--json`, the list has the same alerts, each with when it next
+  starts, and how many days ahead it looks, in a new `days` field, which is `null`
+  without `--upcoming`.
+
+- A `[settings]` table in the config file sets the defaults of `--window`,
+  `--interval` and `--no-alerts` for `subway <station>`, so they needn't be typed
+  every time: `window = 20`, `interval = 15`, `alerts = false`. An option on the
+  command line still wins, `--alerts` over `alerts = false` included. A key that
+  isn't a setting, or a setting with a value of the wrong type or out of range, gets
+  a note on stderr, and in the JSON's notes, and the built-in default applies.
+  `--help` names each setting. If the config file isn't valid TOML, the board's note
+  says it's skipping settings as well as favorites.
+
+- `subway fav default home` makes `home` the default favorite, which `subway` alone
+  then shows, and show's options work without a station: `subway -w`,
+  `subway -d up`, `subway --json`. It's saved as `default = "home"` in the config
+  file's `[settings]`; `subway fav default --clear` clears it, `subway fav list`
+  marks it, as does the JSON, with a new `default` field on each favorite, and
+  removing that favorite with `subway fav rm` clears it too, with a note. Without a
+  default, `subway` alone prints the help as before, and options without a station
+  are a usage error (exit 2) that says how to set one. A default that names no
+  favorite, or one hidden by a command, is an error (exit 1) that says how to fix it.
+  A config file that can't be read or isn't valid TOML may name a default, so
+  `subway` alone now says what's wrong with it (exit 2) instead of printing the help.
+  `subway alerts` without a station still covers the whole system.
+
+- A favorite named after a command, such as one written by hand or saved before a
+  release added the command, can't be reached, since the command runs instead.
+  Showing a station's trains or alerts, and `subway fav list`, now say so in a note
+  on stderr, and in the JSON's notes, until it's renamed.
+
+- `subway search` shows how accessible each station is to riders who need step-free
+  access, from the MTA's station data, in a new Access column: `accessible`, `↑ only`
+  or `↓ only` for one direction, `partial`, `no`, or `unknown` for a value the MTA
+  doesn't document. Any of them can be followed by the MTA's notes, such as
+  `↑ only (Uptown local only)`, and when a station's platforms differ, the column
+  gives each word with the lines it's for, as at 14 St-Union Sq. It's how the
+  station was built, not whether its elevators are working today, which `subway`
+  can't see yet, so every search says so in a yellow note on stderr, with a link to
+  the MTA's elevator and escalator status; the note can't be turned off.
+  `subway search --accessible` lists only the stations accessible on at least one
+  line, even if only one way. With `--json`, each station has a new `accessibility`
+  field, for the station and each platform, by direction, and the output has
+  `warnings` with the note.
 
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
@@ -16,6 +96,15 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` and `subway fav rm` keep everything in the config file besides
+  the favorite they change, such as `[settings]`, tables a later release reads, keys
+  and values in a favorite that `subway` doesn't read or can't use, and entries of
+  `[favorites]` it doesn't read as favorites; they used to keep only the favorites,
+  as `subway` read them, so adding or removing one also rewrote the others' names in
+  lowercase, their lines in capitals and their directions as `N` or `S`. Comments
+  are still dropped. In the rare case where the file wouldn't read the same written
+  back, would grow many times bigger, or has a `favorites` that isn't a table of
+  favorites, they leave it as it was and say why.
 - `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
   error (exit 2) that lists the lines there are; it used to show no trains. A
   favorite that already names such a line (by hand, or saved by 0.1.0) still works:
@@ -35,6 +124,8 @@ versions may change the command-line interface.
   Railway: `GS`, `FS` and `H` are the S, and `SI` and `SS` are the SIR.
 - A favorite's `lines` entries are read as `-l` values are, so `["4 5"]` is the 4
   and the 5, and `[" 4"]` the 4; both showed no trains.
+- A line break in a favorite's name or station, written by hand, no longer breaks
+  the table of `subway fav list`: it shows as a space, or as where the cell wraps.
 
 ### Security
 
@@ -101,5 +192,6 @@ Python tool, whose favorites it reads as they are.
   the terminal, write to the clipboard or clear the screen. Oversized alerts
   are cut down to a sane length.
 
-[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ghaliomar/subway-cli/releases/tag/v0.1.0

@@ -1,0 +1,33 @@
+---
+source: tests/cli.rs
+description: subway alerts --upcoming -l 7 at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 7 days · 7
+
+Mon Nov 16
+• Planned   In Queens, all Manhattan-bound  7   7◆  local/express trains stop at
+            74 St-Broadway
+            from 6:15 AM · Through Spring 2027
+            Flushing-bound  7◆  express trains skip 74 St-Broadway.
+            Flushing-bound  7  local trains will continue to stop at 74
+            St-Broadway.
+            For service to 74 St-Broadway and/or transfer to Jackson
+            Hts-Roosevelt Av  E   F   M   R , transfer at Woodside-61 St to a
+            Flushing-bound  7  local.
+            Additional travel alternatives:
+            For service to this station, take the  7◆  to Junction Blvd and
+            transfer to a Manhattan-bound  7   7◆ .
+            What's happening?
+            We're making structural improvements
+
+Wed Nov 18
+• Boarding  In Queens, all  7  trains at Hunters Point Av and Vernon
+            Blvd-Jackson Av board from the Flushing-bound platform
+            from 1:30 AM · Every Wed, Fri and Sat, 1:30 AM to 5 AM
+            Note: Some nights, this boarding change will be suspended or begin
+            later because of other work along the  7  line.
+            What's happening?
+            Track maintenance, testing and inspections in the Steinway Tunnel.
+--- stderr ---

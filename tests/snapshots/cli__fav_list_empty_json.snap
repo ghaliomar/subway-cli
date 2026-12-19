@@ -1,0 +1,15 @@
+---
+source: tests/cli.rs
+description: "subway fav list --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "config_file": "<config path>",
+  "favorites": [],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---

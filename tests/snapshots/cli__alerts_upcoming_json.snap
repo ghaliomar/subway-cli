@@ -1,0 +1,150 @@
+---
+source: tests/cli.rs
+description: "subway alerts --upcoming --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": null,
+  "lines": null,
+  "direction": null,
+  "updated": "2026-11-14T11:23:55-05:00",
+  "days": 7,
+  "alerts": [
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": null,
+      "routes": ["M"],
+      "header": "In Brooklyn, all [M] trains at Central Av and Knickerbocker Av board from the Manhattan-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00",
+      "when": "Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon 5:00 AM",
+      "description": "Please listen carefully to announcements and check the destination displayed on the train before boarding.\nNote: No [M] between Myrtle Av (Broadway) and Delancey St-Essex St during this time.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": null,
+      "routes": ["M"],
+      "header": "In Queens, all [M] trains at Fresh Pond Rd, Forest Av and Seneca Av board from the Metropolitan Av-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00",
+      "when": "Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon 5:00 AM",
+      "description": "Please listen carefully to announcements and check the destination displayed on the train before boarding.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["A"],
+      "header": "In Manhattan, uptown [A] local skips 72 St, 81 St-Museum of Natural History, 86 St, 96 St, 103 St, Cathedral Pkwy-110 St and 116 St",
+      "starts": "2026-11-14T22:00:00-05:00",
+      "when": "Nov 13 - 16, Fri to Mon, Overnight",
+      "description": "For service to these stations, take the [A] to 125 St and transfer to a downtown [A].\nFor service from these stations, take the [A] to 59 St-Columbus Circle and transfer to an uptown [A].\nSchedule reminder: [A] skips these stations days and evenings.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["E", "F"],
+      "header": "In Queens, Jamaica-bound [E][F] local skips 36 St, Steinway St, 46 St, Northern Blvd and 65 St",
+      "starts": "2026-11-14T22:00:00-05:00",
+      "when": "Nov 13 - 16, Fri to Mon, Overnight",
+      "description": "For service to these stations, take the [E] to Jackson Hts-Roosevelt Av and transfer to a local Manhattan-bound [E] or [F].\nFor service from these stations, take the [E] to Queens Plaza or the [F] to 21 St-Queensbridge and transfer to a Jamaica-bound local train.\nSchedule reminder: [E][F] does not serve these local stations days and evenings.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["N"],
+      "header": "In Brooklyn, Manhattan-bound [N] local skips 53 St, 45 St, 25 St, Prospect Av, 4 Av-9 St and Union St",
+      "starts": "2026-11-14T22:15:00-05:00",
+      "when": "Nov 13 - 16, Fri to Mon, Overnight",
+      "description": "For service to 53 St and 45 St, take the [N] to 36 St and transfer to a Coney Island-bound [N] or Bay Ridge-bound [R].\nFor service from these stations, take the [N] or [R] to 59 St and transfer to a Manhattan-bound [N].\nFor service to 25 St, Prospect Av, 4 Av-9 St and Union St, take the [N] to Atlantic Av-Barclays Ctr and transfer to a local Coney Island-bound [D] [N] or Bay Ridge-bound [R].\nFor service from these stations, take the [D][N] or [R] to 36 St and transfer to a Manhattan-bound [N].\nSchedule reminder: [N] skips these stations days and evenings.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["D"],
+      "header": "In Brooklyn, Manhattan-bound [D] local skips 25 St, Prospect Av, 4 Av-9 St and Union St",
+      "starts": "2026-11-14T23:00:00-05:00",
+      "when": "Nov 13 - 16 and Nov 20 - 23, Fri to Mon, Overnight",
+      "description": "For service to these stations, take the [D] to Atlantic Av-Barclays Ctr and transfer to a local Coney Island-bound [D] or [N] or Bay Ridge-bound [R].\nFor service from these stations, take the [D][N] or [R] to 36 St and transfer to a Manhattan-bound [D].\nSchedule reminder: [D] skips these stations days and evenings.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": null,
+      "routes": ["2"],
+      "header": "In the Bronx, Manhattan-bound [2] skips Jackson Av All trains at 3 Av/149 St board from the uptown platform",
+      "starts": "2026-11-15T04:45:00-05:00",
+      "when": "Nov 15, Sunday, 4:45 AM to 10:00 AM",
+      "description": "For service to this station, take the [2] to 3 Av/149 St and transfer to an uptown [2].\nFor service from this station, take the [2] to Intervale Av and transfer to a Manhattan-bound [2].\nTravel tip:\nBx4 bus service is available on Westchester Av at Jackson Av after 5:50 AM; transfer to the [2] at 3 Av/149 St.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": null,
+      "routes": ["SIR"],
+      "header": "All [SIR] trains from Grasmere and Clifton board from the Tottenville-bound platform",
+      "starts": "2026-11-15T07:00:00-05:00",
+      "when": "Nov 15, Sunday, 7:00 AM to 7:00 PM",
+      "description": "What's happening?\nScheduled maintenance"
+    },
+    {
+      "kind": "Planned - Part Suspended",
+      "urgent": false,
+      "group": null,
+      "routes": ["5"],
+      "header": "No [5] between E 180 St, Bronx and Bowling Green, Manhattan",
+      "starts": "2026-11-15T07:45:00-05:00",
+      "when": "Nov 15, Sunday, 7:45 AM to 10:00 AM",
+      "description": "[5] service runs between Eastchester-Dyre Av and E 180 St.\nFor service between E 180 St and 149 St-Hostos, take the [2].\nFor service between 149 St-Hostos and Bowling Green, take the [4].\nTransfer between trains at E 180 St | [2][5] and/or 149 St-Hostos | [2][4].\nNote: Bronx-bound [5] service from Bowling Green begins at approximately 11 AM.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Reduced Service",
+      "urgent": false,
+      "group": null,
+      "routes": ["2"],
+      "header": "[2] runs approximately every 15 minutes",
+      "starts": "2026-11-15T07:45:00-05:00",
+      "when": "Nov 15, Sunday, 7:45 AM to 10:00 AM",
+      "description": "[2] operates on a modified schedule because trains are running on a single track at 3 Av-149 St.\nWhat's happening?\nTrack maintenance"
+    },
+    {
+      "kind": "Expect Delays",
+      "urgent": true,
+      "group": null,
+      "routes": ["SIR"],
+      "header": "Fallen leaves may slow [SIR] service",
+      "starts": "2026-11-16T05:00:00-05:00",
+      "when": "Through mid-December",
+      "description": "When crushed by train wheels, fallen leaves leave a slippery residue on the rails. To ensure a safe operation, trains may run at a reduced speed or run slower than usual while entering or leaving stations, resulting in a longer ride; please allow additional travel time."
+    },
+    {
+      "kind": "Planned - Express to Local",
+      "urgent": false,
+      "group": null,
+      "routes": ["7"],
+      "header": "In Queens, all Manhattan-bound [7][7X] local/express trains stop at 74 St-Broadway",
+      "starts": "2026-11-16T06:15:00-05:00",
+      "when": "Through Spring 2027",
+      "description": "Flushing-bound [7X] express trains skip 74 St-Broadway.\nFlushing-bound [7] local trains will continue to stop at 74 St-Broadway.\nFor service to 74 St-Broadway and/or transfer to Jackson Hts-Roosevelt Av [E][F][M][R], transfer at Woodside-61 St to a Flushing-bound [7] local.\nAdditional travel alternatives:\nFor service to this station, take the [7X] to Junction Blvd and transfer to a Manhattan-bound [7][7X].\nWhat's happening?\nWe're making structural improvements"
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": null,
+      "routes": ["7"],
+      "header": "In Queens, all [7] trains at Hunters Point Av and Vernon Blvd-Jackson Av board from the Flushing-bound platform",
+      "starts": "2026-11-18T01:30:00-05:00",
+      "when": "Every Wed, Fri and Sat, 1:30 AM to 5 AM",
+      "description": "Note: Some nights, this boarding change will be suspended or begin later because of other work along the [7] line.\nWhat's happening?\nTrack maintenance, testing and inspections in the Steinway Tunnel."
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---

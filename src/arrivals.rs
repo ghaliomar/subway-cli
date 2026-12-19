@@ -223,6 +223,33 @@ pub fn feed_route(route_id: &str) -> Option<(&str, bool)> {
 /// The route of a train whose feed route ID isn't a route name ([`feed_route`]).
 pub const UNKNOWN_ROUTE: &str = "?";
 
+/// The longest trip ID a feed may give, in characters ([`feed_trip_id`]). Real ones
+/// are under 20, such as `063100_6..S01R`.
+pub const MAX_TRIP_ID_LEN: usize = 64;
+
+/// A feed's trip ID, if it's 1 to [`MAX_TRIP_ID_LEN`] printable ASCII characters
+/// (`!` to `~`, so no spaces); `None` if it isn't.
+///
+/// Feeds are untrusted, and trip IDs are shown as they are, in JSON. An ID with control
+/// characters could reach a terminal through a script that decodes the JSON, and a
+/// huge one would make every line of output huge, so neither is kept. Nor is one cut
+/// short, since a shortened ID no longer names its trip.
+///
+/// ```
+/// use subway::arrivals::feed_trip_id;
+///
+/// assert_eq!(feed_trip_id("063100_6..S01R"), Some("063100_6..S01R"));
+/// assert_eq!(feed_trip_id("6\u{1b}[2J"), None);
+/// assert_eq!(feed_trip_id(&"1".repeat(65)), None);
+/// assert_eq!(feed_trip_id(""), None);
+/// ```
+#[must_use]
+pub fn feed_trip_id(trip_id: &str) -> Option<&str> {
+    let plain = (1..=MAX_TRIP_ID_LEN).contains(&trip_id.len())
+        && trip_id.bytes().all(|b| b.is_ascii_graphic());
+    plain.then_some(trip_id)
+}
+
 /// How far in the past a prediction can be and still count (ARR-4): a train predicted
 /// to arrive a few seconds ago is usually still in the station.
 pub const GRACE: SignedDuration = SignedDuration::from_secs(30);
@@ -243,6 +270,10 @@ pub struct Arrival {
     pub platform: String,
     /// The predicted arrival (or departure) time.
     pub time: Timestamp,
+    /// The feed's ID for the train's trip, such as `063100_6..S01R`: it names the same
+    /// train from one refresh to the next. `None` if the feed gives none, or one that
+    /// isn't 1 to [`MAX_TRIP_ID_LEN`] printable ASCII characters ([`feed_trip_id`]).
+    pub trip_id: Option<String>,
 }
 
 impl Arrival {
@@ -294,7 +325,7 @@ pub fn upcoming<'a>(
             if until < -GRACE || until > window {
                 return None;
             }
-            let trip_id = trip.trip.trip_id.as_deref().unwrap_or("");
+            let trip_id = trip.trip.trip_id.as_deref();
             let last_stop = trip
                 .stop_time_update
                 .last()
@@ -303,9 +334,10 @@ pub fn upcoming<'a>(
                 route: route.to_owned(),
                 express,
                 direction,
-                headsign: headsigns::headsign(trip_id, last_stop),
+                headsign: headsigns::headsign(trip_id.unwrap_or(""), last_stop),
                 platform: platform.to_owned(),
                 time,
+                trip_id: trip_id.and_then(feed_trip_id).map(str::to_owned),
             })
         })
         .collect();
@@ -474,7 +506,7 @@ mod tests {
     }
 
     /// ARR-4: a trip's first stop at the station gives one arrival, with its route,
-    /// direction, platform, time and headsign.
+    /// direction, platform, time, headsign and trip ID.
     #[test]
     fn one_arrival() {
         let feed = feed(vec![trip(
@@ -492,8 +524,39 @@ mod tests {
                 headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
                 platform: "635".to_owned(),
                 time: at(300),
+                trip_id: Some("063100_6..S01R".to_owned()),
             }]
         );
+    }
+
+    /// ARR-3: a trip ID is kept only if it's 1 to 64 printable ASCII characters; the
+    /// train is still listed without one.
+    #[test]
+    fn untrusted_trip_ids() {
+        let longest = format!("063100_6..S01R{}", "x".repeat(50));
+        for (trip_id, kept) in [
+            ("063100_6..S01R", true),
+            (longest.as_str(), true),
+            (&format!("{longest}x"), false),
+            ("063100_6..S01R\u{1b}]0;x\u{7}", false),
+            ("063100_6..S01R\u{9b}", false),
+            ("063100_6..S01R\u{7f}", false),
+            ("!063100_6..S01R~", true),
+            ("\u{202e}063100_6..S01R", false),
+            ("063100 6..S01R", false),
+            ("063100_6..S01R·", false),
+            ("", false),
+        ] {
+            let feed = feed(vec![trip(
+                trip_id,
+                "6",
+                vec![stop("635S", 300), stop("640S", 900)],
+            )]);
+            let arrivals = at_635(&feed, &Filter::default());
+            assert_eq!(arrivals.len(), 1, "{trip_id:?}");
+            let expected = kept.then(|| trip_id.to_owned());
+            assert_eq!(arrivals[0].trip_id, expected, "{trip_id:?}");
+        }
     }
 
     /// ARR-4: a train that ends at the station isn't listed.
@@ -565,7 +628,7 @@ mod tests {
     }
 
     /// ARR-4: a stop ID whose last letter isn't N or S matches the platform but gives
-    /// no arrival, as the Python version's direction filter dropped it.
+    /// no arrival: without a direction, it belongs on neither side of the board.
     #[test]
     fn unknown_direction_letter() {
         let feed = feed(vec![trip(
@@ -847,6 +910,7 @@ mod tests {
             headsign: "?",
             platform: "635".to_owned(),
             time: at(offset),
+            trip_id: None,
         };
         assert_eq!(arrival(-25).minutes(at(0)), 0);
         assert_eq!(arrival(0).minutes(at(0)), 0);
@@ -857,10 +921,9 @@ mod tests {
         assert_eq!(arrival(60).minutes(half_second_later), 0);
     }
 
-    /// ARR-3: route names and express flags, in the cases the earlier Python
-    /// implementation was tested with.
+    /// ARR-3: route names and express flags.
     #[test]
-    fn route_names_python_cases() {
+    fn route_name_examples() {
         for (route_id, expected) in [
             ("6", ("6", false)),
             ("6X", ("6", true)),

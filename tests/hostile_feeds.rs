@@ -1,5 +1,6 @@
 //! Feeds from a compromised MTA endpoint or CDN: whatever text they carry, no control
-//! character or bidi control reaches the terminal (ALR-2, ARR-3, BRD-9, ALR-LINE).
+//! character or bidi control reaches the terminal (ALR-2, ARR-3, BRD-9, ALR-LINE), in
+//! JSON output either, where such characters are escaped.
 //!
 //! The fixtures are built here rather than saved, so the escape sequences are readable:
 //! an alerts feed whose headers, descriptions, "when" text and kinds are full of them,
@@ -199,6 +200,185 @@ fn cli_output_has_no_control_characters() {
     assert_eq!(board.matches(" ? ").count(), 4, "{board}");
 }
 
+/// ALR-2, ARR-3: `subway union sq --json` on the hostile feeds is one valid JSON
+/// object, with no control character or bidi control in the output itself. The trains
+/// have no line, headsign or trip ID, since their route IDs, last stops and trip IDs
+/// carry them, and alert text has them removed, as on the board.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn json_output_has_no_control_characters() {
+    let fixtures = hostile_fixtures();
+    let config = tempfile::tempdir().unwrap();
+    let output = subway(fixtures.path(), config.path(), &["union sq", "--json"], 80);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_clean(&output.stdout, false, "subway union sq --json");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.matches('\n').count(), 1, "{stdout}");
+
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let trains: Vec<&serde_json::Value> = json["directions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|direction| direction["arrivals"].as_array().unwrap())
+        .collect();
+    assert_eq!(trains.len(), 4, "{json}");
+    for train in trains {
+        for field in ["line", "headsign", "trip_id"] {
+            assert!(train[field].is_null(), "{field}: {json}");
+        }
+    }
+    let headers: Vec<&str> = json["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alert| alert["header"].as_str().unwrap())
+        .collect();
+    assert_eq!(headers.len(), 2, "{json}");
+    for header in headers {
+        assert!(header.contains("]0;pwned"), "{header:?}");
+        assert!(!header.contains(|c: char| c.is_control()), "{header:?}");
+    }
+}
+
+/// ALR-2: `subway alerts --json`, for the whole system, a station and lines, is one
+/// valid JSON object, with no control character or bidi control in the output itself.
+/// Every piece of alert text has them removed, as in the text list: the header, the
+/// "when", the kind and the description, which keeps only its line breaks between
+/// paragraphs, escaped as `\n`. Route IDs that aren't routes are left out.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alert_list_json_has_no_control_characters() {
+    let fixtures = hostile_fixtures();
+    let config = tempfile::tempdir().unwrap();
+    // The urgent alert is a disruption; the planned work isn't.
+    for (args, expected) in [
+        (&["alerts", "--json"][..], 1),
+        (&["alerts", "union", "sq", "--json"], 2),
+        (&["alerts", "-l", "6", "--json"], 2),
+    ] {
+        let what = format!("subway {}", args.join(" "));
+        let output = subway(fixtures.path(), config.path(), args, 80);
+        assert!(output.status.success(), "{what}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{what}");
+        assert_clean(&output.stdout, false, &what);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.matches('\n').count(), 1, "{what}: {stdout}");
+
+        let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let alerts = json["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), expected, "{what}: {json}");
+        for alert in alerts {
+            assert_eq!(alert["routes"], serde_json::json!(["6"]), "{what}: {json}");
+            for field in ["kind", "header", "when", "description"] {
+                let text = alert[field].as_str().unwrap();
+                let allowed = if field == "description" { "\n" } else { "" };
+                assert!(
+                    !text.contains(|c: char| {
+                        (c.is_control() && !allowed.contains(c))
+                            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    }),
+                    "{what}: {field} {text:?}"
+                );
+            }
+            assert!(
+                alert["header"].as_str().unwrap().contains("]0;pwned"),
+                "{what}"
+            );
+            assert!(
+                alert["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\nSecond paragraph"),
+                "{what}: {json}"
+            );
+        }
+    }
+}
+
+/// ARR-3: a trip ID is kept only if it's 1 to 64 printable ASCII characters. One a
+/// character longer is `null`, as is a huge one, which would otherwise make the line
+/// of JSON huge, and one with a control character or bidi control in it, which a
+/// script decoding the JSON could print to a terminal. The trains are still listed.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn json_leaves_out_untrusted_trip_ids() {
+    let longest = "063100_6..S01R".to_owned() + &"x".repeat(50);
+    let trip_ids = [
+        longest.clone(),
+        format!("{longest}x"),
+        "\u{1}".repeat(1_000_000),
+        format!("063100_6..S01R{HOSTILE}"),
+        "\u{202e}063100_6..S01R".to_owned(),
+    ];
+    let stop = |stop_id: &str, offset: i64| StopTimeUpdate {
+        stop_id: Some(stop_id.to_owned()),
+        arrival: Some(StopTimeEvent {
+            time: Some(NOW + offset),
+        }),
+        departure: None,
+    };
+    let feed = FeedMessage {
+        header: FeedHeader {
+            gtfs_realtime_version: "1.0".to_owned(),
+            timestamp: Some(NOW.unsigned_abs()),
+        },
+        entity: trip_ids
+            .iter()
+            .enumerate()
+            .map(|(index, trip_id)| FeedEntity {
+                id: index.to_string(),
+                trip_update: Some(TripUpdate {
+                    trip: TripDescriptor {
+                        trip_id: Some(trip_id.clone()),
+                        route_id: Some("6".to_owned()),
+                    },
+                    stop_time_update: vec![
+                        stop("635S", 60 * i64::try_from(index + 1).unwrap()),
+                        stop("640S", 900),
+                    ],
+                }),
+            })
+            .collect(),
+    };
+    let fixtures = tempfile::tempdir().unwrap();
+    std::fs::write(fixtures.path().join("gtfs.pb"), feed.encode_to_vec()).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let output = subway(
+        fixtures.path(),
+        config.path(),
+        &["635", "--json", "--no-alerts"],
+        80,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_clean(&output.stdout, false, "subway 635 --json");
+    assert!(
+        output.stdout.len() < 10_000,
+        "{} bytes",
+        output.stdout.len()
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let found: Vec<&serde_json::Value> = json["directions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|direction| direction["arrivals"].as_array().unwrap())
+        .map(|train| &train["trip_id"])
+        .collect();
+    let null = serde_json::Value::Null;
+    assert_eq!(
+        found,
+        [
+            &serde_json::Value::from(longest),
+            &null,
+            &null,
+            &null,
+            &null
+        ]
+    );
+}
+
 /// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
 /// hostile unknown option, as `clap` does, but with every control character and bidi
 /// control gone, from both its copy and the list of unknown lines.
@@ -253,6 +433,7 @@ fn colored_output_has_no_control_characters() {
         lines: &[],
         direction: None,
         window_minutes: 30,
+        walk: None,
         later: &[],
         stale_minutes: None,
         retrying_every: None,

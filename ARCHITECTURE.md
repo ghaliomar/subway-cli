@@ -37,6 +37,9 @@ and keeps favorites in a config file (`subway fav`).
   parses the arguments, runs a command and turns the result into an exit code. The
   library exists for the binary and its tests. It's documented as internal, and may
   change in any release: the command line is the public interface, not the Rust API.
+  So is the JSON that `--json` prints, which has types of its own in `json`, built
+  from the core's, rather than `Serialize` on the core's types: the library can change
+  without changing the format.
 - **No async runtime.** A board needs nine HTTP requests (eight trip feeds and the
   alerts) at once. That fits in `std::thread::scope`, with one blocking HTTP client.
 - **No build-time tools.** `cargo install subway-cli` must work with nothing installed
@@ -61,9 +64,12 @@ src/
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
 ├── arrivals.rs       upcoming trains at a station, route and line names, stale data
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
-├── alerts.rs         service alerts: parsing, classification, relevance, refresh cache
+├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
+│                     up, refresh cache
 ├── time.rs           New York time for everything shown
-├── config.rs         the config file: where it is, reading and writing favorites
+├── config.rs         the config file: where it is, reading and writing favorites and
+│                     settings
+├── json.rs           `--json` output: its own types, built from the core's
 ├── term.rs           color decisions, terminal width, watch mode's in-place redraw
 └── render/
     ├── styled.rs     styled text measured in terminal columns, with atomic spans
@@ -71,7 +77,7 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
-    └── alerts.rs     alert lines under the board, and the full alert list
+    └── alerts.rs     alert lines under the board, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
 tests/                integration and command-line tests, fixtures, insta snapshots
@@ -102,10 +108,13 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 
 1. **Arguments.** `cli` parses the command line. A first argument that isn't a
    subcommand or a top-level flag means `show`, so `subway union sq` is
-   `subway show union sq`.
-2. **What to show.** `commands::target` looks the words up as a favorite's name, then
-   as a station with `stations::resolve`. Several equally good matches are an error
-   that lists them, rather than a guess.
+   `subway show union sq`. No arguments at all mean `show` too if the config file
+   names a default favorite (`commands::target::names_default`, which `cli::parse`
+   asks only then), and otherwise the help; `show` without a station shows the
+   default (`commands::target::UserConfig::default_favorite`).
+2. **What to show.** `commands::target` reads the config file, then looks the words
+   up as a favorite's name, then as a station with `stations::resolve`. Several
+   equally good matches are an error that lists them, rather than a guess.
 3. **Fetching.** `commands::source` fetches the eight trip feeds (`feeds`) and the
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
@@ -119,6 +128,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    writing to a terminal.
 6. **Output.** `term` decides, separately for stdout and stderr, whether to use color
    and how many colors, and how wide the output is. The command writes the lines.
+   With `--json`, the command builds `json::Board` from the same `render::Board`
+   instead, so the JSON has what the board shows, ⚠ flags and warnings included, and
+   prints it on one line. It lists every alert in full, details included, rather
+   than the board's first four cut to two lines.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
@@ -148,6 +161,12 @@ normalizes words ("street" → "st", "14th" → "14"), scores each station by ho
 the query's words match its name and its context (line names, routes, borough), and
 forgives typos with a fuzzy ratio. If several stations score within a point of the
 best, the user is asked to choose.
+
+Accessibility is per platform too, and per railroad direction: the MTA's data says
+whether each platform is accessible both ways, one way or not at all. So a complex
+can be accessible on some lines and not others, and `subway search` lists each line's
+when they differ. The data says how a station was built, not whether its elevators
+work today, which `subway` can't see, so search always says so.
 
 ### Railroad direction versus compass direction
 
@@ -210,7 +229,15 @@ a route, a stop, a direction, or a combination.
   train is affected.
 
 The board shows up to four alerts from *here* and *line*, two lines each, and says how
-many more there are; `subway alerts` shows everything in full.
+many more there are; `subway alerts` shows everything in full. Its `--json` builds
+`json::AlertList` from the same groups, so the JSON lists the same alerts in the same
+order, each with its group.
+
+`subway alerts --upcoming` looks ahead instead: `alerts::upcoming` keeps the alerts
+with a period starting within the next days that aren't under way now, each at its
+next start, and in order of it. For a station or lines, it keeps those `relevant`
+would put in any group, through the same scope matching, but doesn't group them, so
+`render::upcoming_list` lists them under the New York day they start on.
 
 ### Feed text is untrusted
 
@@ -222,10 +249,16 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
   text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`).
 - Route IDs from either feed must be 1 to 4 ASCII letters and digits
   (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
-  alert scope that names one is dropped.
+  alert scope that names one is dropped. Trip IDs, which the board doesn't show, must
+  be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or the train has
+  none.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
+- JSON output gets feed text after the same checks as the board, and
+  `json::write_line` also escapes every control character and bidi control left in its
+  strings, not only the ASCII ones JSON requires. So JSON printed on a terminal is as
+  harmless as the board.
 - Usage errors are rendered by `clap`, not `Span`, and repeat arguments as typed,
   which a script may have taken from anywhere. `commands::error::report_usage`
   passes them through `render::terminal_safe`, which keeps only their styles (SGR
@@ -285,26 +318,27 @@ included, is ignored. If more fields are needed, add them the same way.
 
 Search forgives typos with the *Indel* similarity ratio: `100 × (1 − distance /
 (len(a) + len(b)))`, where the distance counts single-character insertions and
-deletions (no substitutions, unlike Levenshtein). It's the formula of the Python
-library rapidfuzz's `fuzz.ratio`, which the earlier Python version of this tool used.
+deletions (no substitutions, unlike Levenshtein). It's the formula of the rapidfuzz
+library's `fuzz.ratio`.
 
 The `rapidfuzz` Rust crate has the right formula, but its latest release dates from
 2023, and in that release its batch comparator returns a different ratio than its
 single-pair one. Station words are short, so a plain longest-common-subsequence table
 is fast enough: `fuzzy::ratio` is about twenty lines with no dependency.
 
-Search scores match the Python version's bit for bit, because results within one
-point of the best count as ties, so a last-bit difference could change which station
-a query finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are
-summed with Neumaier's compensated summation, as Python's `sum()` does since 3.12.
-`tests/stations_parity.rs` checks about 1,200 queries.
+Search scores are pinned down to the last bit, because results within one point of
+the best count as ties, so a last-bit difference could change which station a query
+finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are summed
+with Neumaier's compensated summation (`stations::neumaier_sum`); changing either may
+change what a borderline query finds. `tests/stations_golden.rs` checks about 1,200
+queries, comparing scores bit for bit.
 
 ### The config file on macOS
 
 On macOS and Linux the config file is `$XDG_CONFIG_HOME/subway/config.toml`, or
 `~/.config/subway/config.toml`. On macOS that's deliberate: the `dirs` crate and many
-tools use `~/Library/Application Support`, but the earlier Python version used
-`~/.config`, and its users' files must keep working. On Windows the file is
+tools use `~/Library/Application Support`, but `subway` has used `~/.config` since
+0.1.0, and its users' files must keep working. On Windows the file is
 `%APPDATA%\subway\config.toml`.
 
 The path rules are pure functions of the environment's values, compiled and tested on
@@ -312,15 +346,61 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 `unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
-station is skipped, an unknown direction means both, a line that doesn't exist is left
-out with a warning when the favorite is used and in `subway fav list`, and only a file
-that isn't TOML at all is an error, which says where the problem is. Only `subway fav`
-stops at that error (or at a file it can't read), since it would otherwise overwrite
-the file.
-Looking up a station in `show` and `alerts` turns it into a note on stderr and goes on
-without favorites (`commands::target::find_target`), so a broken file never keeps
-anyone from a board. Writing produces the same layout the Python version wrote, byte
-for byte.
+station is skipped, an unknown direction means both, a line that doesn't exist, or a
+`walk` out of range, is left out with a warning when the favorite is used and in
+`subway fav list` (`config::Config::invalid_walk` keeps the value for it), a key in
+`[settings]` that isn't a setting, or a setting with a bad value, is left out with a
+note when a board is shown, and only a file that isn't TOML at all is an error, which
+says where the problem is. Only `subway fav` stops at that error (or at a file it can't
+read), since it would otherwise overwrite the file. Looking up a station in `show` and
+`alerts` turns it into a note on stderr and goes on without favorites, or settings for
+`show` (`commands::target::read_config`), so a broken file never keeps anyone from a
+board.
+
+The settings (`config::Settings`) are the defaults of `show`'s options, which is why
+`ShowArgs` keeps `--window` and `--interval` as `Option`s: the command line comes
+first, then the favorite for what it saves (lines, direction and walking time, which
+no setting covers), then the setting, then the built-in default (`ShowArgs::window_minutes` and
+the methods beside it). Only `show` reads them, and only `show` notes their problems
+(`commands::target::UserConfig::settings`). The default favorite is a setting too,
+`default`, the default of `show`'s station; `subway fav default` changes it through
+`config::Config::set_default` and `clear_default`, which keep the rest of
+`[settings]` as it was, and the file is saved as for `fav add`.
+
+A favorite named after a command can't be reached, since `subway <name>` runs the
+command. `subway fav add` refuses those names (`config::RESERVED_NAMES`, which a test
+keeps equal to the commands), but a file edited by hand, or written before a command
+was added, can still have one, so reading favorites notes each such favorite
+(`commands::target::hidden_favorite_notes`), with the command names taken from the
+`clap` definitions, so a new command is covered as soon as it's added.
+
+Writing always gives the same text for the same favorites (`config::config_to_toml`):
+a two-line header comment, tables sorted by key, fields in a fixed order, and strings
+with JSON's escapes, which keep the file ASCII, except that characters beyond U+FFFF
+get TOML's 8-digit escape.
+Everything else in the file is kept as it was read (`config::Config`): tables a later
+release reads, keys in a favorite that the reader doesn't know (after the favorite's
+fields), values of a favorite's fields that aren't what the favorite would be written
+as, such as a misspelled direction (in their place), and entries of `[favorites]` it
+doesn't read as favorites, such as one shaped for a later release or one whose name
+another entry has in another case. A `favorites` that isn't a table is kept too, and
+saving a favorite then fails. So favorites
+change only through `Config::add_favorite` and `remove_favorite`, which also drop the
+entries of that name in other cases, so none comes back in its place. The rest is
+written in the same layout: values outside any table first, then a header per table,
+keys in sorted order, arrays and inline tables on one line. Every key and string goes
+through the same escaping, so nothing in the file can turn into another key or table
+when it's written back. Before replacing the file, `config::save_config` reads the new
+text back and requires the same config, floats compared bit for bit: the parser limits
+nesting, and this layout can nest deeper than a file written by hand. It also refuses a
+file more than 16 times as long as the old one plus 64 KiB, since each header repeats
+its table's whole path. Either way the file is left as it was, with an error. Comments
+aren't kept: the `toml` crate doesn't keep them, and `toml_edit`, which does, would be
+another dependency for little gain.
+`tests/fixtures/config/` holds files `subway` must keep reading, and writing exactly as
+they are but for the header comment, which says more since there are settings, and
+for `emoji.toml`: its JSON surrogate-pair escapes aren't valid TOML, so it must be
+reported as malformed.
 
 ### Colors: the 256-color fallback and the badge table
 
@@ -330,8 +410,9 @@ gets them as they are. Anything else gets the 256-color palette, because some
 terminals, older versions of macOS Terminal.app among them, show 24-bit colors
 wrongly.
 
-- **Text colors** map to the palette exactly as the Python library Rich did, which
-  the earlier version used, so the output looks the same.
+- **Text colors** map to the nearest palette color as the Rich library chooses it,
+  step for step (`render::color`): greys to black, white or the grey ramp, other colors
+  to the 6×6×6 color cube.
 - **Badge backgrounds** use a fixed table instead (`render::badge`). Rich's mapping
   turns the 1 2 3's red and the B D F M's orange into the same palette color, so those
   badges couldn't be told apart. The table holds, for each distinct official line

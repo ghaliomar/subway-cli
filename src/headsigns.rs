@@ -29,8 +29,8 @@ static STOP_NAMES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| parse_table(
 /// What a train shows when nothing says where it's going.
 pub const UNKNOWN: &str = "?";
 
-/// The shape ID in a realtime trip ID: its second `_`-separated piece, as the Python
-/// version's `nyct-gtfs` library took it (ARR-5). `None` without a `_`.
+/// The shape ID in a realtime trip ID: its second `_`-separated piece, ignoring any
+/// after it (ARR-5). `None` without a `_`.
 ///
 /// ```
 /// use subway::headsigns::shape_id;

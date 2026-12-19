@@ -30,8 +30,10 @@
 //! Each row is a route and destination, with the minutes until each train across. The
 //! badge and destination columns are as wide as the widest on the whole board, so the
 //! times line up in both sections. A time of a minute or less is dimmed: that train is
-//! probably leaving before you get there. When the times don't all fit, the row ends in
-//! a dim `…`.
+//! probably leaving before you get there. So is any time below the rider's walking
+//! time to the platform, if they gave one ([`Board::walk`]): those trains stay on the
+//! board, in case they run for it. When the times don't all fit, the row ends in a dim
+//! `…`.
 //!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
@@ -97,6 +99,7 @@ const MAX_ALERTS: usize = 4;
 ///     headsign,
 ///     platform: "L08".to_owned(),
 ///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
+///     trip_id: None,
 /// };
 /// let arrivals = [
 ///     train(Direction::North, "8 Av", 0),
@@ -110,6 +113,7 @@ const MAX_ALERTS: usize = 4;
 ///     lines: &[],
 ///     direction: None,
 ///     window_minutes: 30,
+///     walk: None,
 ///     later: &[],
 ///     stale_minutes: None,
 ///     retrying_every: None,
@@ -148,6 +152,11 @@ pub struct Board<'a> {
     pub direction: Option<Direction>,
     /// How many minutes ahead the arrivals go, for "No trains in the next 30 min".
     pub window_minutes: u32,
+    /// How many minutes it takes the rider to reach the platform (`--walk`), if they
+    /// said: the times of trains due sooner, which they can't walk to in time, are
+    /// dimmed ([`Board::catchable`]). They're still shown, and the window still counts
+    /// from [`now`](Board::now). `None`, or `Some(0)`, dims none of them for this.
+    pub walk: Option<u32>,
     /// The first train in each direction after the window, if the feeds have one
     /// ([`first_after`](crate::arrivals::first_after)), for "next in 52 min" when no
     /// train is due sooner that way.
@@ -175,14 +184,25 @@ pub struct Board<'a> {
     pub hint: &'a str,
 }
 
-/// One direction's part of the board, before layout.
-struct Section<'a> {
+/// The heading of a direction whose platforms have no label for it, but with trains
+/// (BRD-3).
+fn unlabeled(direction: Direction) -> &'static str {
+    match direction {
+        Direction::North => "Northbound",
+        Direction::South => "Southbound",
+    }
+}
+
+/// One direction's part of the board, before layout: what [`Board::sections`] gives,
+/// for other ways of showing the board, such as JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section<'a> {
     /// The direction.
-    direction: Direction,
+    pub direction: Direction,
     /// The platform labels for the heading, never empty.
-    labels: Vec<&'a str>,
+    pub labels: Vec<&'a str>,
     /// The trains going that way, soonest first.
-    arrivals: Vec<&'a Arrival>,
+    pub arrivals: Vec<&'a Arrival>,
 }
 
 /// The widths shared by every row on the board (BRD-4), so times line up across both
@@ -297,8 +317,11 @@ impl Board<'_> {
         wanted
     }
 
-    /// The sections to show, north before south (BRD-2, BRD-3).
-    fn sections(&self) -> Vec<Section<'_>> {
+    /// The directions the board shows, north before south, each with its heading's
+    /// labels and its trains (BRD-2, BRD-3). A direction with no labels and no trains,
+    /// the onward side of a terminal, is left out.
+    #[must_use]
+    pub fn sections(&self) -> Vec<Section<'_>> {
         // A line counts as its route here: the F express stops at the F's platforms.
         let lines = self.wanted();
         let wanted: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
@@ -340,10 +363,7 @@ impl Board<'_> {
                         // The onward side of a terminal.
                         return None;
                     }
-                    labels.push(match direction {
-                        Direction::North => "Northbound",
-                        Direction::South => "Southbound",
-                    });
+                    labels.push(unlabeled(direction));
                 }
                 Some(Section {
                     direction,
@@ -352,6 +372,34 @@ impl Board<'_> {
                 })
             })
             .collect()
+    }
+
+    /// When the board has no [section](Board::sections) but still names the next train
+    /// after the window, as "No trains in the next 30 min · next in 52 min" under the
+    /// header (BRD-5): a section for that train's direction, headed with its platform's
+    /// label for that direction, or "Northbound" or "Southbound" if the platform has
+    /// none, with no trains in the window. That happens when the train is on a line
+    /// whose platform counts only once a train is due in the window, a reroute.
+    /// `None` if the board has sections, or names no next train.
+    #[must_use]
+    pub fn next_section(&self) -> Option<Section<'_>> {
+        if !self.sections().is_empty() {
+            return None;
+        }
+        let next = self.next_after_window(None)?;
+        let label = self
+            .station
+            .platforms
+            .iter()
+            .find(|platform| platform.stop_id == next.platform)
+            .map(|platform| platform.label(next.direction))
+            .filter(|label| !label.is_empty())
+            .unwrap_or(unlabeled(next.direction));
+        Some(Section {
+            direction: next.direction,
+            labels: vec![label],
+            arrivals: Vec::new(),
+        })
     }
 
     /// The station's name in bold, the `-l` routes' badges, and `updated HH:MM:SS`
@@ -422,16 +470,7 @@ impl Board<'_> {
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
         let none = format!("No trains in the next {} min", self.window_minutes);
-        let next = self
-            .later
-            .iter()
-            .filter(|a| {
-                direction
-                    .or(self.direction)
-                    .is_none_or(|d| a.direction == d)
-            })
-            .min_by_key(|a| a.time);
-        let message = match next {
+        let message = match self.next_after_window(direction) {
             None => none,
             Some(next) => {
                 let until = next.time.duration_since(self.now);
@@ -447,8 +486,34 @@ impl Board<'_> {
         Text::styled(message, Style::new().dimmed())
     }
 
+    /// The first train after the window going `direction`, or for `None`, the board's
+    /// direction, or either: the one that "No trains in the next 30 min · next in 52
+    /// min" names (BRD-5). `None` if the feeds have none ([`Board::later`]).
+    #[must_use]
+    pub fn next_after_window(&self, direction: Option<Direction>) -> Option<&Arrival> {
+        self.later
+            .iter()
+            .filter(|a| {
+                direction
+                    .or(self.direction)
+                    .is_none_or(|d| a.direction == d)
+            })
+            .min_by_key(|a| a.time)
+    }
+
+    /// Whether the rider can walk to `arrival` in time: whether the minutes until it,
+    /// as the board shows them, rounded down ([`Arrival::minutes`]), are at least
+    /// their [walking time](Board::walk). Always, without one.
+    #[must_use]
+    pub fn catchable(&self, arrival: &Arrival) -> bool {
+        self.walk
+            .is_none_or(|walk| arrival.minutes(self.now) >= i64::from(walk))
+    }
+
     /// One row: the badge, the destination and the minutes until each train, cut to
-    /// `width` with a dim `…` if they don't all fit (BRD-4).
+    /// `width` with a dim `…` if they don't all fit (BRD-4). A time is dimmed if it's a
+    /// minute or less, or if the train can't be walked to in time
+    /// ([`Board::catchable`]).
     fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> Text {
         let first = trains[0];
         let mut line = Text::from(" ".repeat(ROW_INDENT));
@@ -472,7 +537,7 @@ impl Board<'_> {
             } else {
                 minutes.to_string()
             };
-            let style = if minutes <= SOON_MINUTES {
+            let style = if minutes <= SOON_MINUTES || !self.catchable(train) {
                 Style::new().dimmed()
             } else {
                 Style::new()
@@ -595,6 +660,7 @@ mod tests {
             headsign,
             platform: platform.to_owned(),
             time: now() + SignedDuration::from_secs(minutes * 60 + 10),
+            trip_id: None,
         }
     }
 
@@ -612,6 +678,7 @@ mod tests {
             lines: &[],
             direction: None,
             window_minutes: 30,
+            walk: None,
             later: &[],
             stale_minutes: None,
             retrying_every: None,
@@ -774,6 +841,57 @@ mod tests {
         assert_eq!(spans[3].text(), "now   1 ");
         assert_eq!(spans[3].style(), dim);
         assert_eq!(spans[4].style(), Style::new());
+    }
+
+    /// The words of `line` in dim spans.
+    fn dim_words(line: &Text) -> Vec<String> {
+        line.spans()
+            .iter()
+            .filter(|span| span.style() == Style::new().dimmed())
+            .flat_map(|span| span.text().split_whitespace().map(str::to_owned))
+            .collect()
+    }
+
+    /// BRD-4: with a walking time, the times below it are dimmed, as the minutes shown
+    /// say, rounded down: a train 5 min 59 s away shows 5, so with 6 minutes' walk it's
+    /// dimmed, while one 6 minutes away isn't. The trains stay on the board. Without a
+    /// walking time, or with 0, only the times of a minute or less are dimmed.
+    #[test]
+    fn walking_time_dims_trains_you_cant_reach() {
+        let mut arrivals: Vec<Arrival> = [0, 2, 6, 9]
+            .into_iter()
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        let mut almost = l_train(Direction::North, "8 Av", 5);
+        almost.time = now() + SignedDuration::from_secs(5 * 60 + 59);
+        arrivals.insert(2, almost);
+        let row = "   L   8 Av now   2   5   6   9";
+        for (walk, dim) in [
+            (None, &["now"][..]),
+            (Some(0), &["now"]),
+            (Some(1), &["now"]),
+            (Some(3), &["now", "2"]),
+            (Some(6), &["now", "2", "5"]),
+            (Some(7), &["now", "2", "5", "6"]),
+            (Some(60), &["now", "2", "5", "6", "9"]),
+        ] {
+            let board = Board {
+                walk,
+                ..board("L08", &arrivals)
+            };
+            let lines = board.draw(80);
+            assert_eq!(lines[2].plain(), row, "{walk:?}");
+            assert_eq!(dim_words(&lines[2]), dim, "{walk:?}");
+            let catchable: Vec<bool> = arrivals.iter().map(|a| board.catchable(a)).collect();
+            let expected: Vec<bool> = (0..arrivals.len()).map(|i| i >= dim.len()).collect();
+            // The train due now is catchable without a walking time, though dimmed.
+            let expected = if walk.unwrap_or(0) == 0 {
+                vec![true; arrivals.len()]
+            } else {
+                expected
+            };
+            assert_eq!(catchable, expected, "{walk:?}");
+        }
     }
 
     /// BRD-4, BRD-12: on a narrow terminal, the destination column shrinks to leave
@@ -1028,8 +1146,9 @@ mod tests {
     #[test]
     fn last_stop_label_leaves_out_onward_direction() {
         let csv = "Complex ID,GTFS Stop ID,Line,Stop Name,Borough,Daytime Routes,\
-                   North Direction Label,South Direction Label\n\
-                   1,X01,Test Line,End St,Bk,L,Manhattan,Last Stop\n";
+                   North Direction Label,South Direction Label,ADA,ADA Northbound,\
+                   ADA Southbound,ADA Notes\n\
+                   1,X01,Test Line,End St,Bk,L,Manhattan,Last Stop,0,0,0,\n";
         let terminal = crate::stations::load_complexes(csv, &crate::stations::LabelTable::new());
         let mut end = board("L29", &[]);
         end.station = &terminal[0];
@@ -1037,6 +1156,53 @@ mod tests {
             plain(&end, 80)[1..],
             ["↑ Manhattan", "  No trains in the next 30 min"]
         );
+    }
+
+    /// BRD-5: with no section, but a next train named under the header, the next
+    /// section is that train's direction, headed as its platform is, or "Northbound"
+    /// or "Southbound" if the platform isn't the station's or has no label that way,
+    /// with no trains. There's none when the board has
+    /// sections, or names no next train.
+    #[test]
+    fn next_section() {
+        let lines = ["7".to_owned()];
+        let later = [l_train(Direction::North, "8 Av", 40)];
+        let mut board = board("L08", &[]);
+        board.lines = &lines;
+        assert_eq!(board.next_section(), None);
+        board.later = &later;
+        assert_eq!(board.sections(), []);
+        let section = board.next_section().unwrap();
+        assert_eq!(section.direction, Direction::North);
+        assert_eq!(section.labels, ["Manhattan"]);
+        assert_eq!(section.arrivals, Vec::<&Arrival>::new());
+
+        // A platform of another station, as a hostile feed could give: no label.
+        let elsewhere = [train("L", Direction::South, "8 Av", 40, "L03")];
+        board.later = &elsewhere;
+        assert_eq!(board.next_section().unwrap().labels, ["Southbound"]);
+
+        // The station's own platform, without a label that way: Canarsie's onward side.
+        let onward = [train("L", Direction::South, "Canarsie", 40, "L29")];
+        let canarsie = complex_for_stop("L29").unwrap();
+        assert_eq!(canarsie.platforms[0].label(Direction::South), "");
+        let terminal = Board {
+            station: canarsie,
+            later: &onward,
+            ..board
+        };
+        assert_eq!(terminal.next_section().unwrap().labels, ["Southbound"]);
+
+        // Only a train going the board's direction counts.
+        board.direction = Some(Direction::North);
+        assert_eq!(board.next_section(), None);
+
+        let arrivals = [l_train(Direction::North, "8 Av", 3)];
+        let board = Board {
+            later: &later,
+            ..self::board("L08", &arrivals)
+        };
+        assert_eq!(board.next_section(), None);
     }
 
     /// BRD-3: a direction with trains but no platform label is headed "Northbound" or

@@ -1,0 +1,41 @@
+---
+source: tests/cli.rs
+description: "subway canarsie --window 5 --walk 10 --no-alerts --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Canarsie-Rockaway Pkwy",
+    "stop_ids": ["L29"],
+    "lines": ["L"],
+    "borough": "Brooklyn"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Manhattan",
+      "service_change": false,
+      "arrivals": [],
+      "next": {
+        "line": "L",
+        "express": false,
+        "headsign": "8 Av",
+        "stop_id": "L29N",
+        "trip_id": "069200_L..N",
+        "time": "2026-11-14T11:32:00-05:00",
+        "minutes": 8,
+        "catchable": false
+      }
+    }
+  ],
+  "alerts": null,
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

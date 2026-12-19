@@ -90,7 +90,8 @@ pub fn run(from: Option<&Path>, stations_from: Option<&Path>) -> anyhow::Result<
     let warnings = refreshes
         .iter()
         .flat_map(|refresh| refresh.new.warnings.iter().cloned())
-        .chain(station_refresh.merged.coverage_warnings());
+        .chain(station_refresh.merged.coverage_warnings())
+        .chain(station_refresh.merged.accessibility_warnings());
     for warning in warnings {
         println!("warning: {warning}");
     }
@@ -261,7 +262,8 @@ fn column<'a>(row: &'a BTreeMap<String, String>, name: &str) -> anyhow::Result<&
 /// what realtime trip IDs carry; the `shape_id` column is used only when the trip ID
 /// has no such piece, and a disagreement between the two is reported. If one shape has
 /// several headsigns, the most common one wins (ties go to the alphabetically first),
-/// and the conflict is reported: the Python version assumed this never happens.
+/// and the conflict is reported, since a board would then show the same headsign for
+/// trains that go to different places.
 fn headsign_table(trips_txt: &str) -> anyhow::Result<Built> {
     let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     let mut warnings = Vec::new();

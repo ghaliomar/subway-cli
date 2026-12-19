@@ -1,16 +1,15 @@
 //! Tables for command output, such as `subway search`'s and `subway fav list`'s.
 //!
-//! The layout is the Python version's, which drew its tables with Rich and no
-//! borders: a bold, dim header row, then one row per item, each column as wide as its
-//! widest cell, with two spaces between columns. Cells are styled text, so they can
-//! hold route badges.
+//! Tables have no borders, which would only take up width: a bold, dim header row,
+//! then one row per item, each column as wide as its widest cell, with two spaces
+//! between columns. Cells are styled text, so they can hold route badges.
 //!
 //! # Fitting the output's width
 //!
 //! A table too wide for the output is narrowed to fit by wrapping cells within their
-//! columns, as Rich did (OUT-3). Cells wrap as the board's alert text does
-//! ([`wrap`]): between words and between badges, never inside a badge, with each
-//! continuation line starting at the column's left edge, in the cell's own styles.
+//! columns (OUT-3). Cells wrap as the board's alert text does ([`wrap`]): between
+//! words and between badges, never inside a badge, with each continuation line
+//! starting at the column's left edge, in the cell's own styles.
 //! The widest column gives way first, so a long row of badges wraps before a short
 //! name does, and columns about as wide as each other narrow together. Columns give
 //! way in three steps, each going only as far as it has to:
@@ -25,6 +24,11 @@
 //!    `Stop ID` becomes `Stop` over `ID` before any word is cut in half.
 //! 3. If even that isn't enough, words are split between characters, the widest
 //!    column first, as the board splits a word too long for its line.
+//!
+//! A cell can say where it had better break: a `\n` in it reads as a space while the
+//! cell fits on one line, and is where it breaks first when it doesn't, so a phrase
+//! after it, such as a favorite's `(6 min walk)`, moves to the next line whole, as long
+//! as the column is wide enough for it.
 //!
 //! Space a column was given but couldn't use, as when a column of badges narrows a
 //! whole badge at a time, goes back to the columns that gave way, `Keep` columns
@@ -215,14 +219,29 @@ fn column_width(cells: &[&Text], width: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// The lines of `cell` in a column `width` wide: the cell as it is if it fits, or else
-/// [wrapped](wrap) to the width.
+/// The lines of `cell` in a column `width` wide: the cell on one line if it fits, with
+/// a space for each `\n` in it, or else [wrapped](wrap) to the width, breaking at each
+/// `\n` first.
 fn cell_lines(cell: &Text, width: usize) -> Vec<Text> {
-    if cell.width() <= width {
-        vec![cell.clone()]
+    let line = one_line(cell);
+    if line.width() <= width {
+        vec![line]
     } else {
         wrap(cell, width, None)
     }
+}
+
+/// `cell` on one line: each `\n` in it, where it had better break, as a space.
+fn one_line(cell: &Text) -> Text {
+    let mut line = Text::new();
+    for span in cell.spans() {
+        if span.is_atomic() || !span.text().contains('\n') {
+            line.push_span(span.clone());
+        } else {
+            line.push(span.text().replace('\n', " "), span.style());
+        }
+    }
+    line
 }
 
 /// The lines of one row, whose cells are given as lines of their own, each cell padded
@@ -250,9 +269,9 @@ fn draw_row(cells: &[Vec<Text>], widths: &[usize]) -> Vec<Text> {
 }
 
 /// Badges for `lines` ([`line_name`](crate::arrivals::line_name)), one space apart,
-/// as in the Python version's tables. A line such as `FX` gets its express badge;
-/// one that isn't a subway line ([`is_line`]), from a hand-edited favorite, is drawn
-/// as read, white on grey, rather than as some express.
+/// where a cell too wide for its column can wrap. A line such as `FX` gets its
+/// express badge; one that isn't a subway line ([`is_line`]), from a hand-edited
+/// favorite, is drawn as read, white on grey, rather than as some express.
 pub(crate) fn badges(lines: &[String]) -> Text {
     let mut text = Text::new();
     for (index, line) in lines.iter().enumerate() {
@@ -352,6 +371,43 @@ mod tests {
                 "Stop ID  Station          Lines",
                 "R44      86 St             R ",
                 "626      86 St-Lexington   4   5   6 ",
+            ]
+        );
+    }
+
+    /// A `\n` in a cell is a space while the cell fits on one line, and where it
+    /// breaks first otherwise, so what follows it moves to the next line whole; in a
+    /// column too narrow for that, it wraps as any text does.
+    #[test]
+    fn preferred_breaks() {
+        let mut table = Table::new([("Name", Fit::Wrap), ("Station", Fit::Wrap)]);
+        table.push(vec!["home".into(), "Bedford Av\n(12 min walk)".into()]);
+        table.push(vec!["work".into(), "Union Sq".into()]);
+        assert_eq!(
+            plain(&table.lines(80)),
+            [
+                "Name  Station",
+                "home  Bedford Av (12 min walk)",
+                "work  Union Sq",
+            ]
+        );
+        assert_eq!(
+            plain(&table.lines(25)),
+            [
+                "Name  Station",
+                "home  Bedford Av",
+                "      (12 min walk)",
+                "work  Union Sq",
+            ]
+        );
+        assert_eq!(
+            plain(&table.lines(16)),
+            [
+                "Name  Station",
+                "home  Bedford Av",
+                "      (12 min",
+                "      walk)",
+                "work  Union Sq",
             ]
         );
     }

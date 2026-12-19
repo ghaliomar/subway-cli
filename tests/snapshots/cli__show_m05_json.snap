@@ -1,0 +1,80 @@
+---
+source: tests/cli.rs
+description: "subway M05 --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Forest Av",
+    "stop_ids": ["M05"],
+    "lines": ["M"],
+    "borough": "Queens"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Manhattan",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    },
+    {
+      "direction": "S",
+      "label": "Metropolitan Av",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    }
+  ],
+  "alerts": [
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "here",
+      "routes": ["M"],
+      "header": "In Queens, all [M] trains at Fresh Pond Rd, Forest Av and Seneca Av board from the Metropolitan Av-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00",
+      "when": "Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon 5:00 AM",
+      "description": "Please listen carefully to announcements and check the destination displayed on the train before boarding.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "In Brooklyn, transfer across the platform at Myrtle-Wyckoff Avs to continue your [M] trip",
+      "starts": null,
+      "when": "Nov 14 - 16 and Nov 21 - 23, Sat 12:01 AM to Mon 5:00 AM",
+      "description": "All Metropolitan Av-bound [M] trains at Myrtle-Wyckoff Avs will board/exit on the Metropolitan Av-bound platform.\nAll Myrtle Av-bound [M] trains at Myrtle-Wyckoff Avs will board/exit on the Manhattan-bound platform.\nPlease listen carefully to announcements and check the destination displayed on the train before boarding.\nNote: No [M] between Myrtle Av (Broadway) and Delancey St-Essex St during this time.\nWhat's happening?\nWe're replacing tracks"
+    },
+    {
+      "kind": "Planned - Part Suspended",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "No [M] between Myrtle Av (Broadway) and Delancey St-Essex St All trains at Myrtle Av (Broadway) board from the Manhattan-bound platform",
+      "starts": null,
+      "when": "Nov 13 - 16 and Nov 20 - 23, Fri 11:30 PM to Mon 5:00 AM",
+      "description": "[M] service operates in two sections every 20 minutes:\n1. Between Middle Village-Metropolitan Av and Myrtle-Wyckoff Avs\n2. Between Myrtle-Wyckoff Avs and Myrtle Av, the last stop\nTransfer at Myrtle-Wyckoff Avs to continue your trip.\nFree T432 shuttle buses run between Myrtle Av and Delancey St-Essex St.\nWhen exiting at Myrtle Av or Delancey St-Essex St, get a GO ticket to re-enter the subway.\nTravel tip:\nFor direct service to/from Manhattan, consider the [L] at Myrtle-Wyckoff Avs .\nNote: No [J] between Myrtle Av and Broad St during this time.\nWhat's happening?\nWe're replacing tracks\nThis service change affects one or more ADA accessible stations and these travel alternatives may not be fully accessible. Please contact 511 to plan your trip."
+    },
+    {
+      "kind": "Boarding Change",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["M"],
+      "header": "In Brooklyn, all [M] trains at Central Av and Knickerbocker Av board from the Manhattan-bound platform",
+      "starts": "2026-11-14T12:01:00-05:00",
+      "when": "Nov 14 - 16 and Nov 21 - 23, Sat 12:01 PM to Mon 5:00 AM",
+      "description": "Please listen carefully to announcements and check the destination displayed on the train before boarding.\nNote: No [M] between Myrtle Av (Broadway) and Delancey St-Essex St during this time.\nWhat's happening?\nWe're replacing tracks"
+    }
+  ],
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---

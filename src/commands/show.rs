@@ -33,6 +33,16 @@
 //! As that data ages, the board also says how old it is (ARR-7). Only if no feed has
 //! loaded since watching began does it end, as a single board would, with exit
 //! code 1 (ARR-2).
+//!
+//! # JSON
+//!
+//! With `--json`, the board is printed as [JSON](json::Board) instead: one object on
+//! one line, from the same data: the trains, the ⚠ on a direction, the alerts and the
+//! warnings, and the notes written to stderr too. It lists every alert in full, as
+//! `subway alerts` does, rather than the board's first four cut to two lines, and
+//! gives when they start as a time rather than as the board words it. With
+//! `--watch`, each refresh prints one more line (JSON Lines), even on a terminal:
+//! nothing is redrawn in place. Errors are the same as without `--json`, on stderr.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,36 +50,51 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::target::{Target, find_target};
+use super::target::{Target, Uses, Walk, find_target, read_config};
 use super::{CliError, Output, Sink, source};
 use crate::alerts::{Alert, AlertCache, board_routes, relevant};
 use crate::arrivals::{first_after, stale_minutes, upcoming};
 use crate::cli::ShowArgs;
-use crate::feeds::{FeedSet, FetchError};
+use crate::config::Settings;
+use crate::feeds::{FeedSet, FeedSource, FetchError};
+use crate::json::{self, FailedFeed};
 use crate::render::{Board, ColorMode, Text};
 use crate::term::{Screen, Stream};
 use crate::time::Timestamp;
 
-/// Shows the board for the station or favorite in `args`.
+/// Shows the board for the station or favorite in `args`, or with `--json`, prints it
+/// as JSON. Without a station, it's the default favorite's board, as if its name had
+/// been typed ([`UserConfig::default_favorite`](super::target::UserConfig::default_favorite)).
 ///
 /// # Errors
 ///
-/// The station errors of [`find_target`], [`CliError::FeedsUnavailable`] if no trip
-/// feed loads, and [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`];
-/// it never ends with `Ok`, since Ctrl-C ends the process. A config file that can't be
-/// read isn't an error: the board is shown after a note on stderr (CFG-3).
+/// The station errors of [`find_target`], the default favorite's errors without a
+/// station, [`CliError::FeedsUnavailable`] if no trip feed loads, and
+/// [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`]; it never ends
+/// with `Ok`, since Ctrl-C ends the process. A config file that can't be read isn't an
+/// error: the board is shown after a note on stderr (CFG-3). Neither is a setting
+/// that's left out, which gets a note too.
 pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
-    let target = find_target(&args.query(), &args.filters, &mut output.stderr)?;
+    let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
+    let settings = config.settings(&mut output.stderr);
+    let query = match args.query() {
+        Some(query) => query,
+        None => config.default_favorite()?,
+    };
+    let walk = Walk::Used(args.walk);
+    let target = find_target(&query, &args.filters, walk, config, &mut output.stderr)?;
     let request = Request {
         target: &target,
-        window_minutes: args.window,
-        hint: &args.alerts_hint(),
+        window_minutes: args.window_minutes(&settings),
+        hint: &args.alerts_hint(&query),
     };
-    let mut sources = Sources {
-        alerts: args.show_alerts().then(AlertCache::new),
-        feeds: None,
-        interval: args.watch.then(|| Duration::from_secs(args.interval)),
-    };
+    let mut sources = Sources::new(args, &settings);
+    if args.json {
+        return match sources.interval {
+            Some(interval) => Err(watch_json(&request, interval, sources, &mut output.stdout)),
+            None => Ok(output.stdout.write_all(&request.json(&mut sources)?)?),
+        };
+    }
     if let Some(interval) = sources.interval {
         return Err(watch(&request, interval, sources, &mut output.stdout));
     }
@@ -121,6 +146,44 @@ fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut S
     // Restore the cursor before the message about what went wrong.
     let _ = lock(&screen).finish();
     error
+}
+
+/// Prints the board as JSON on `stdout` every `interval`, one line each (JSON Lines),
+/// until Ctrl-C ends the process, or something fails, which it returns (BRD-11).
+///
+/// Nothing is redrawn, even on a terminal: each line follows the last. Ctrl-C waits
+/// for a line being written to be finished, so a program reading the lines never gets
+/// half of one.
+fn watch_json(
+    request: &Request,
+    interval: Duration,
+    mut sources: Sources,
+    stdout: &mut Sink,
+) -> CliError {
+    let writing = Arc::new(Mutex::new(()));
+    let on_interrupt = Arc::clone(&writing);
+    if let Err(error) = ctrlc::set_handler(move || {
+        // Held until the process exits, so no line is started after it.
+        let _writing = lock(&on_interrupt);
+        std::process::exit(0);
+    }) {
+        return CliError::Interrupt(error);
+    }
+    loop {
+        let started = Instant::now();
+        let line = match request.json(&mut sources) {
+            Ok(line) => line,
+            Err(error) => return error,
+        };
+        let written = {
+            let _writing = lock(&writing);
+            stdout.write_all(&line).and_then(|()| stdout.flush())
+        };
+        if let Err(error) = written {
+            return error.into();
+        }
+        std::thread::sleep(pause(interval, started.elapsed()));
+    }
 }
 
 /// Keeps the terminal usable when watching is suspended with Ctrl-Z (`SIGTSTP`), and
@@ -213,9 +276,10 @@ fn pause(interval: Duration, took: Duration) -> Duration {
     interval.saturating_sub(took)
 }
 
-/// Locks `screen`, even if a thread panicked while holding it: drawing is all it's
-/// locked for, and the next frame redraws everything anyway.
-fn lock<W>(screen: &Mutex<Screen<W>>) -> MutexGuard<'_, Screen<W>> {
+/// Locks `screen`, or in JSON watch mode, the right to write a line, even if a thread
+/// panicked while holding it: writing is all it's locked for, the next frame redraws
+/// everything anyway, and Ctrl-C never cuts a line of JSON short.
+fn lock<T>(screen: &Mutex<T>) -> MutexGuard<'_, T> {
     screen.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -241,6 +305,21 @@ struct Sources {
     interval: Option<Duration>,
 }
 
+impl Sources {
+    /// What the boards `args` ask for are drawn from, before anything is fetched:
+    /// alerts unless `--no-alerts`, or `alerts = false` in `settings`, leaves them out,
+    /// and with `--watch`, the interval from `--interval`, or else `settings` (CLI-11).
+    fn new(args: &ShowArgs, settings: &Settings) -> Self {
+        Sources {
+            alerts: args.show_alerts(settings).then(AlertCache::new),
+            feeds: None,
+            interval: args
+                .watch
+                .then(|| Duration::from_secs(args.interval_seconds(settings))),
+        }
+    }
+}
+
 impl Request<'_> {
     /// Fetches the trip feeds and, if `sources` keeps alerts, the alerts, both at once,
     /// and draws the board `width` columns wide (CLI-11).
@@ -253,17 +332,23 @@ impl Request<'_> {
         self.draw(sources, feeds, alerts, source::now(), width)
     }
 
-    /// Draws the board `width` columns wide at `now`, from the trip feeds just
-    /// `fetched` and the `alerts`, if they're shown: the alerts, or why there are none.
-    ///
-    /// If no feed was fetched in watch mode, the trains are from the last feeds in
-    /// `sources` that loaded, counted from `now`, and a warning says the feeds are
-    /// being retried (BRD-11). Otherwise the fetched feeds replace them.
+    /// Fetches the trip feeds and alerts as [`board`](Request::board) does, and gives
+    /// the board as a line of JSON (CLI-11).
     ///
     /// # Errors
     ///
-    /// [`CliError::FeedsUnavailable`] if no feed was fetched and there are none from
-    /// before, or it's a single board (ARR-2).
+    /// [`to_json`](Request::to_json)'s.
+    fn json(&self, sources: &mut Sources) -> Result<Vec<u8>, CliError> {
+        let (feeds, alerts) = fetch(sources.alerts.as_mut());
+        self.to_json(sources, feeds, alerts, source::now())
+    }
+
+    /// Draws the board `width` columns wide at `now`, from the trip feeds just
+    /// `fetched` and the `alerts`, if they're shown: the alerts, or why there are none.
+    ///
+    /// # Errors
+    ///
+    /// [`view`](Request::view)'s.
     fn draw(
         &self,
         sources: &mut Sources,
@@ -272,12 +357,61 @@ impl Request<'_> {
         now: Timestamp,
         width: usize,
     ) -> Result<Vec<Text>, CliError> {
+        self.view(sources, fetched, alerts, now, |board, _| board.draw(width))
+    }
+
+    /// The board at `now` as a line of JSON, from the same data as
+    /// [`draw`](Request::draw), with the notes written to stderr while finding the
+    /// station.
+    ///
+    /// # Errors
+    ///
+    /// [`view`](Request::view)'s.
+    fn to_json(
+        &self,
+        sources: &mut Sources,
+        fetched: FeedSet,
+        alerts: Option<Result<Vec<Alert>, FetchError>>,
+        now: Timestamp,
+    ) -> Result<Vec<u8>, CliError> {
+        let line = self.view(sources, fetched, alerts, now, |board, failed| {
+            json::line(&json::Board::new(board, failed, &self.target.notes))
+        })?;
+        Ok(line?)
+    }
+
+    /// Works out the board at `now` from the trip feeds just `fetched` and the
+    /// `alerts`, if they're shown: the alerts, or why there are none. Then gives it to
+    /// `show`, with the sources that couldn't be loaded on this refresh, for JSON.
+    ///
+    /// If no feed was fetched in watch mode, the trains are from the last feeds in
+    /// `sources` that loaded, counted from `now`, and the board warns that the feeds
+    /// are being retried (BRD-11). Otherwise the fetched feeds replace them.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::FeedsUnavailable`] if no feed was fetched and there are none from
+    /// before, or it's a single board (ARR-2).
+    fn view<T>(
+        &self,
+        sources: &mut Sources,
+        fetched: FeedSet,
+        alerts: Option<Result<Vec<Alert>, FetchError>>,
+        now: Timestamp,
+        show: impl FnOnce(&Board, &[FailedFeed]) -> T,
+    ) -> Result<T, CliError> {
+        // The trip feeds that failed on this refresh.
+        let failed_now: Vec<(&'static FeedSource, FetchError)>;
         let retrying_every = if fetched.all_failed() {
             match sources.interval {
-                Some(interval) if sources.feeds.is_some() => Some(interval.as_secs()),
+                Some(interval) if sources.feeds.is_some() => {
+                    failed_now = fetched.failures;
+                    Some(interval.as_secs())
+                }
                 _ => return Err(CliError::FeedsUnavailable(fetched.failures)),
             }
         } else {
+            failed_now = fetched.failures.clone();
             sources.feeds = Some(fetched);
             None
         };
@@ -293,21 +427,25 @@ impl Request<'_> {
         let later = first_after(feeds.messages(), &platforms, now, window, &filter);
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
-        // ALR-8). When none could be reached, the warning about retrying says so, and
-        // the failures of the last feeds that loaded are out of date.
+        // ALR-8). When none could be reached, the warning about retrying says so
+        // instead. The JSON names every source that failed on this refresh.
         let mut failures: Vec<String> = if retrying_every.is_some() {
             Vec::new()
         } else {
-            feeds
-                .failures
+            failed_now
                 .iter()
                 .map(|(source, error)| format!("{} ({error})", source.lines))
                 .collect()
         };
+        let mut failed: Vec<FailedFeed> = failed_now
+            .iter()
+            .map(|(source, error)| FailedFeed::trip_feed(source, error))
+            .collect();
         let alerts = match alerts {
             Some(Ok(alerts)) => Some(alerts),
             Some(Err(error)) => {
                 failures.push(format!("service alerts ({error})"));
+                failed.push(FailedFeed::alerts(&error));
                 None
             }
             None => None,
@@ -324,6 +462,7 @@ impl Request<'_> {
             lines: &target.lines,
             direction: target.direction,
             window_minutes: self.window_minutes,
+            walk: target.walk,
             later: &later,
             stale_minutes: stale_minutes(feeds.messages(), now),
             retrying_every,
@@ -331,7 +470,7 @@ impl Request<'_> {
             alerts: relevant.as_ref(),
             hint: self.hint,
         };
-        Ok(board.draw(width))
+        Ok(show(&board, &failed))
     }
 }
 
@@ -405,6 +544,8 @@ mod tests {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),
             direction: None,
+            walk: None,
+            notes: Vec::new(),
         }
     }
 
@@ -461,6 +602,148 @@ mod tests {
         assert_eq!(plain(&back), plain(&first));
     }
 
+    /// The words of `line` in dimmed spans.
+    fn dimmed(line: &Text) -> Vec<String> {
+        line.spans()
+            .iter()
+            .filter(|span| {
+                span.style()
+                    .get_effects()
+                    .contains(anstyle::Effects::DIMMED)
+            })
+            .flat_map(|span| span.text().split_whitespace().map(str::to_owned))
+            .collect()
+    }
+
+    /// BRD-11: in watch mode, which trains are dimmed for the walking time is worked
+    /// out again on every refresh, from the minutes counted then, on the board and in
+    /// the JSON; so is it from the last feeds that loaded, when none does.
+    #[test]
+    fn walking_time_in_watch_mode() {
+        let mut target = bedford();
+        target.walk = Some(6);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let first = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
+        assert_eq!(
+            plain(&first)[2],
+            "   L   8 Av                   now   3  11  16  23  26"
+        );
+        assert_eq!(dimmed(&first[2]), ["now", "3"]);
+
+        // Six minutes on, with the feeds down, the trains from the last feeds that
+        // loaded: the 3 has left, and the 11, now a 5, is dimmed.
+        let later = now + SignedDuration::from_mins(6);
+        let down = request
+            .draw(&mut sources, outage(), None, later, 80)
+            .unwrap();
+        assert_eq!(
+            plain(&down)[2],
+            "   L   8 Av                     5  10  17  20  25"
+        );
+        assert_eq!(dimmed(&down[2]), ["5"]);
+
+        // A minute more, with the feeds back, it's a 4, still dimmed.
+        let later = now + SignedDuration::from_mins(7);
+        let back = request
+            .draw(&mut sources, l_feed(), None, later, 80)
+            .unwrap();
+        assert_eq!(
+            plain(&back)[2],
+            "   L   8 Av                     4   9  16  19  24  29"
+        );
+        assert_eq!(dimmed(&back[2]), ["4"]);
+
+        let catchable = |now| {
+            let json = json_at(&request, &mut sources_for(Some(30)), l_feed(), None, now);
+            json["directions"][0]["arrivals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arrival| arrival["catchable"].as_bool().unwrap())
+                .collect::<Vec<bool>>()
+        };
+        assert_eq!(catchable(now), [false, false, true, true, true, true]);
+        assert_eq!(
+            catchable(now + SignedDuration::from_mins(7)),
+            [false, true, true, true, true, true]
+        );
+    }
+
+    /// The JSON line `request` gives at `now` from `fetched` and `alerts`, parsed.
+    fn json_at(
+        request: &Request,
+        sources: &mut Sources,
+        fetched: FeedSet,
+        alerts: Option<Result<Vec<Alert>, FetchError>>,
+        now: Timestamp,
+    ) -> serde_json::Value {
+        let line = request.to_json(sources, fetched, alerts, now).unwrap();
+        let text = String::from_utf8(line).unwrap();
+        assert_eq!(text.matches('\n').count(), 1, "{text}");
+        assert!(text.ends_with('\n'), "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// BRD-11, ARR-2, ALR-8, CFG-3: the JSON is the board's data: the same trains, the
+    /// feeds that failed on this refresh, and the target's notes. In watch mode, when no
+    /// feed loads, the trains come from the last feeds that did, and every feed that
+    /// failed is named, while the board says it's retrying instead.
+    #[test]
+    fn json_survives_an_outage() {
+        let mut target = bedford();
+        target.notes = vec!["Skipping favorites and settings.".to_owned()];
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let first = json_at(&request, &mut sources, l_feed(), None, now);
+        let trains = |json: &serde_json::Value| -> Vec<i64> {
+            json["directions"][0]["arrivals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arrival| arrival["minutes"].as_i64().unwrap())
+                .collect()
+        };
+        assert_eq!(trains(&first), [0, 3, 11, 16, 23, 26]);
+        assert_eq!(first["warnings"]["failed_feeds"], serde_json::json!([]));
+        assert_eq!(
+            first["warnings"]["notes"],
+            serde_json::json!(["Skipping favorites and settings."])
+        );
+
+        let later = now + SignedDuration::from_mins(5);
+        let alerts = Some(Err(FetchError::NoConnection));
+        let down = json_at(&request, &mut sources, outage(), alerts, later);
+        assert_eq!(trains(&down), [6, 11, 18, 21, 26]);
+        assert_eq!(down["warnings"]["stale_minutes"], 5);
+        let failed = down["warnings"]["failed_feeds"].as_array().unwrap();
+        assert_eq!(failed.len(), 9);
+        assert_eq!(
+            failed[6],
+            serde_json::json!({"feed": "gtfs-l", "lines": ["L"], "reason": "timed out"})
+        );
+        assert_eq!(
+            failed[8],
+            serde_json::json!({"feed": "alerts", "lines": [], "reason": "no connection"})
+        );
+        assert_eq!(down["alerts"], serde_json::Value::Null);
+        assert_eq!(down["warnings"]["notes"], first["warnings"]["notes"]);
+
+        // For a single board, no feed loading is an error, as without --json.
+        let result = request.to_json(&mut sources_for(None), outage(), None, now);
+        assert!(matches!(result, Err(CliError::FeedsUnavailable(_))));
+    }
+
     /// ARR-2: with nothing ever loaded, or for a single board, no feed loading is an
     /// error.
     #[test]
@@ -510,6 +793,39 @@ mod tests {
         );
         assert_eq!(pause(secs(10), secs(10)), Duration::ZERO);
         assert_eq!(pause(secs(10), secs(25)), Duration::ZERO);
+    }
+
+    /// CLI-11: the alerts and the interval come from the command line, or else the
+    /// config file's settings, or else the defaults; without `--watch`, there's no
+    /// interval.
+    #[test]
+    fn sources_follow_the_settings() {
+        use clap::Parser as _;
+
+        let args = |words: &[&str]| {
+            let cli = crate::cli::Cli::parse_from([&["subway", "show", "x"], words].concat());
+            match cli.command {
+                crate::cli::Command::Show(args) => args,
+                _ => unreachable!(),
+            }
+        };
+        let settings = Settings {
+            interval: Some(15),
+            alerts: Some(false),
+            ..Settings::default()
+        };
+        let none = Settings::default();
+        let sources = Sources::new(&args(&["-w"]), &settings);
+        assert_eq!(sources.interval, Some(Duration::from_secs(15)));
+        assert!(sources.alerts.is_none());
+        let sources = Sources::new(&args(&["-w", "--interval", "20", "--alerts"]), &settings);
+        assert_eq!(sources.interval, Some(Duration::from_secs(20)));
+        assert!(sources.alerts.is_some());
+        let sources = Sources::new(&args(&["-w"]), &none);
+        assert_eq!(sources.interval, Some(Duration::from_secs(30)));
+        assert!(sources.alerts.is_some());
+        let sources = Sources::new(&args(&[]), &settings);
+        assert_eq!(sources.interval, None);
     }
 
     /// BRD-7, ALR-8: during an outage, alerts that fail are still named.

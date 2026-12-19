@@ -1,5 +1,0 @@
-$ subway fav add home bedford av -d up
-exit: 0
---- stdout ---
-Saved home → Bedford Av ↑ Manhattan  cfg/subway/config.toml
---- stderr ---

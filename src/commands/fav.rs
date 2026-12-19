@@ -1,16 +1,26 @@
-//! `subway fav`: saving, removing and listing favorite stations (CLI-16 to CLI-18).
+//! `subway fav`: saving, removing and listing favorite stations (CLI-16 to CLI-18),
+//! and choosing the default one, which `subway` alone shows.
 //!
-//! A favorite is a short name for a station, optionally with some lines and one
-//! direction; see [`config`] for the file they're kept in.
+//! A favorite is a short name for a station, optionally with some lines, one
+//! direction and the minutes it takes to walk to the platform; see [`config`] for the
+//! file they're kept in. The default favorite is kept there too, as `default` in
+//! `[settings]`.
 
-use super::output::note;
+use std::path::Path;
+
+use super::output::{note, note_message};
 use super::table::{Fit, Table, badges};
-use super::target::{resolve_station, unknown_lines_note};
+use super::target::{
+    PathShown, hidden_favorite_notes, invalid_walk_note, resolve_station, unknown_lines_note,
+};
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
-use crate::cli::{FavAddArgs, FavCommand, FavRmArgs};
-use crate::config::{self, Favorite};
+use crate::cli::{
+    FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
+};
+use crate::config::{self, Change, Config, ConfigError, Favorite};
 use crate::direction::Direction;
+use crate::json;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex};
 
@@ -23,27 +33,64 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
     match command {
         FavCommand::Add(args) => add(args, output),
         FavCommand::Rm(args) => remove(args, output),
-        FavCommand::List => list(output),
+        FavCommand::List(args) => list(args, output),
+        FavCommand::Default(args) => default(args, output),
     }
 }
 
-/// Lists the favorites (CLI-18), sorted by name, as a table of name, station, lines
-/// and direction, followed by the config file's path. With no favorites, says how to
-/// add one. A favorite naming lines that don't exist gets a warning on stderr
-/// (CFG-2).
+/// Lists the favorites (CLI-18), sorted by name, as a table of name, station, with the
+/// walking time to it if there's one, lines and direction, followed by the config
+/// file's path. The default favorite's name is followed by `(default)`. With no
+/// favorites, says how to add one. A favorite hidden by a command gets a note on
+/// stderr (CFG-4), and so does one naming lines that don't exist (CFG-2), one whose
+/// `walk` isn't valid, and a default that isn't one of the favorites
+/// (`default_gone_note`). Other problems in `[settings]` don't, as only `show` uses
+/// the settings.
+///
+/// With `--json`, the favorites and the path are printed as
+/// [JSON](json::FavoriteList) instead, with the notes, which still go to stderr
+/// first. The JSON doesn't put the path above them, so they say it's in the JSON.
 ///
 /// # Errors
 ///
-/// [`CliError::Config`] if the config file can't be found or read, and
-/// [`CliError::Output`].
-pub fn list(output: &mut Output) -> Result<(), CliError> {
+/// [`CliError::Config`] if the config file can't be found or read, with `--json`
+/// too, and [`CliError::Output`].
+pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
-    let favorites = config::load_favorites(&path)?;
+    let config = config::load_config(&path)?;
+    let hidden = hidden_favorite_notes(&config, &path);
+    let gone = default_gone_note(&config);
+    let default = config.settings().default.clone();
+    let shown = |path| favorite_notes(&config, path);
+    let (in_json, above) = (shown(PathShown::InJson), shown(PathShown::Above));
+    let favorites = config.into_favorites();
+    if args.json {
+        let mut notes = Vec::new();
+        for note in &hidden {
+            // Not wrapped, so the path can be copied whole.
+            output.stderr.line(note)?;
+            notes.push(note_message(note));
+        }
+        for warning in &in_json {
+            output.stderr.wrapped(warning)?;
+            notes.push(note_message(warning));
+        }
+        if let Some(gone) = &gone {
+            output.stderr.wrapped(gone)?;
+            notes.push(note_message(gone));
+        }
+        let list = json::FavoriteList::new(&path, &favorites, default.as_deref(), &notes);
+        json::write_line(&mut output.stdout, &list)?;
+        return Ok(());
+    }
     if favorites.is_empty() {
         let mut hint = Text::from("No favorites yet. Add one with ");
         hint.push("subway fav add home bedford av", Style::new().bold())
             .push(".", Style::new());
         output.stdout.wrapped(&hint)?;
+        if let Some(gone) = &gone {
+            output.stderr.wrapped(gone)?;
+        }
         return Ok(());
     }
     let mut table = Table::new([
@@ -58,13 +105,20 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
         } else {
             &favorite.name
         };
+        // The walking time belongs to the station, so it goes with it, on the next
+        // line, whole, if they don't fit on one.
+        let station = match favorite.walk {
+            Some(minutes) => format!("{station}\n({minutes} min walk)"),
+            None => station.clone(),
+        };
         let lines = if favorite.lines.is_empty() {
             Text::from("all")
         } else {
             badges(&favorite.lines)
         };
         // A favorite written by hand may name its station rather than give a stop
-        // ID; its signs aren't looked up, as in the Python version.
+        // ID. The list doesn't search for it, so a name that's ambiguous or no longer
+        // matches can't get in the way; its direction gets the generic label.
         let direction = favorite.direction.map_or_else(
             || "both".to_owned(),
             |direction| {
@@ -72,9 +126,13 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
                 direction_label(station, direction, &favorite.known_lines())
             },
         );
+        let mut name_cell = Text::from(name.as_str());
+        if default.as_ref() == Some(name) {
+            name_cell.push(" (default)", Style::new());
+        }
         table.push(vec![
-            Text::from(name.as_str()),
-            Text::from(station.as_str()),
+            name_cell,
+            Text::from(station),
             lines,
             Text::from(direction),
         ]);
@@ -85,16 +143,163 @@ pub fn list(output: &mut Output) -> Result<(), CliError> {
     // Not wrapped with the table, so the path can be copied whole.
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
     output.stdout.line(&path)?;
-    for (name, favorite) in &favorites {
-        if let Some(warning) = unknown_lines_note(name, favorite, true) {
-            output.stderr.wrapped(&warning)?;
-        }
+    for note in &hidden {
+        // Not wrapped, so the path can be copied whole.
+        output.stderr.line(note)?;
+    }
+    for warning in &above {
+        output.stderr.wrapped(warning)?;
+    }
+    if let Some(gone) = &gone {
+        output.stderr.wrapped(gone)?;
     }
     Ok(())
 }
 
+/// The [note]s about the favorites in `config`, in the order of their names: for each,
+/// that it names lines that don't exist, and that its `walk` isn't valid, if so
+/// (CFG-2), saying the config file's path is where `path` says.
+fn favorite_notes(config: &Config, path: PathShown) -> Vec<Text> {
+    config
+        .favorites()
+        .iter()
+        .flat_map(|(name, favorite)| {
+            let walk = config
+                .invalid_walk(name)
+                .map(|value| invalid_walk_note(name, &value, path));
+            unknown_lines_note(name, favorite, path)
+                .into_iter()
+                .chain(walk)
+        })
+        .collect()
+}
+
+/// The [note] that the default favorite in `config` isn't one of its favorites, if
+/// it isn't, as after `default` is written by hand, or its favorite is removed by
+/// hand; `subway fav rm` clears it.
+///
+/// ```text
+/// Note: the default favorite "gone" isn't one of your favorites. Make another one the
+/// default with subway fav default <name>, or clear it with subway fav default --clear.
+/// ```
+///
+/// With no favorites at all, there's no other one to make the default yet, so the note
+/// says to clear it, or to make one the default once it's added.
+fn default_gone_note(config: &Config) -> Option<Text> {
+    let name = config.settings().default.as_ref()?;
+    if config.favorites().contains_key(name) {
+        return None;
+    }
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let mut text = note(&format!(
+        "the default favorite \"{name}\" isn't one of your favorites"
+    ));
+    if config.favorites().is_empty() {
+        text.push("; clear it with ", plain)
+            .push("subway fav default --clear", bold)
+            .push(", or make one the default with ", plain)
+            .push("subway fav default <name>", bold)
+            .push(" once you've added it.", plain);
+    } else {
+        text.push(". Make another one the default with ", plain)
+            .push("subway fav default <name>", bold)
+            .push(", or clear it with ", plain)
+            .push("subway fav default --clear", bold)
+            .push(".", plain);
+    }
+    Some(text)
+}
+
+/// Makes the favorite `args` names the default (named in any case and with any
+/// whitespace around the name, as in `subway fav rm`), or with `--clear`, clears the
+/// default, and says so. The default is `default` in the config file's `[settings]`
+/// table. Making the default favorite the default again, or clearing where there's no
+/// default, says so, and leaves the file alone, comments and all.
+///
+/// The config file is [locked](config::lock) from reading it until it's written back,
+/// so changes made at the same time aren't lost.
+///
+/// # Errors
+///
+/// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::HiddenFavorite`]
+/// if a command hides it (CFG-4), [`CliError::Config`] if the config file can't be
+/// locked, read or written, or its `settings` isn't a table to save the default in,
+/// and [`CliError::Output`].
+pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliError> {
+    let path = config::config_path()?;
+    let lock = config::lock(&path)?;
+    let mut config = config::load_config(&path)?;
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let mut message = Text::new();
+    if let Some(name) = &args.name {
+        let name = name.trim();
+        let key = name.to_lowercase();
+        if !config.favorites().contains_key(&key) {
+            return Err(CliError::NoFavorite {
+                name: name.to_owned(),
+            });
+        }
+        if subcommand_names().contains(&key) {
+            return Err(CliError::HiddenFavorite { name: key });
+        }
+        if config.settings().default.as_ref() == Some(&key) {
+            message
+                .push(key, bold)
+                .push(" is already the default: ", plain)
+                .push("subway", bold)
+                .push(" alone shows it.", plain);
+        } else {
+            save_default(&path, &mut config, Some(key.clone()))?;
+            message
+                .push("Made ", plain)
+                .push(key, bold)
+                .push(" the default: ", plain)
+                .push("subway", bold)
+                .push(" alone shows it.", plain);
+        }
+    } else if config.names_default() {
+        save_default(&path, &mut config, None)?;
+        message
+            .push("Cleared the default favorite: ", plain)
+            .push("subway", bold)
+            .push(" alone prints the help.", plain);
+    } else {
+        message.push("There's no default favorite to clear.", plain);
+    }
+    drop(lock);
+    output.stdout.wrapped(&message)?;
+    Ok(())
+}
+
+/// Makes `name` the default favorite in `config` ([`Config::set_default`]), or clears
+/// the default with `None` ([`Config::clear_default`]), and saves it to the config
+/// file at `path`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotRewritten`] if `settings` isn't a table to save the default in,
+/// and [`config::save_config`]'s errors, all saying what wasn't saved.
+fn save_default(path: &Path, config: &mut Config, name: Option<String>) -> Result<(), ConfigError> {
+    let change = if let Some(name) = name {
+        let change = Change::SetDefault(name.clone());
+        if let Err(reason) = config.set_default(name) {
+            return Err(ConfigError::NotRewritten {
+                path: path.to_owned(),
+                reason,
+                change: Some(change),
+            });
+        }
+        change
+    } else {
+        config.clear_default();
+        Change::ClearDefault
+    };
+    config::save_config(path, config).map_err(|error| error.for_change(change))
+}
+
 /// Removes a favorite, named in any case and with any whitespace around the name
-/// (CLI-17), and says so.
+/// (CLI-17), and says so. If it was the default favorite, the default is cleared too,
+/// with a note on stderr, rather than left naming a favorite that's gone.
 ///
 /// The config file is [locked](config::lock) from reading it until it's written back,
 /// so changes made at the same time aren't lost.
@@ -108,23 +313,41 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let key = name.to_lowercase();
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
-    let mut favorites = config::load_favorites(&path)?;
-    if favorites.remove(&key).is_none() {
+    let mut config = config::load_config(&path)?;
+    let written_as = config.key(&key).to_owned();
+    if !config.remove_favorite(&key) {
         return Err(CliError::NoFavorite {
             name: name.to_owned(),
         });
     }
-    config::save_favorites(&path, &favorites)?;
+    let was_default = config.settings().default.as_ref() == Some(&key);
+    if was_default {
+        config.clear_default();
+    }
+    config::save_config(&path, &config)
+        .map_err(|error| error.for_change(Change::Remove(written_as)))?;
     drop(lock);
     let mut removed = Text::from("Removed ");
     removed
-        .push(key, Style::new().bold())
+        .push(key.as_str(), Style::new().bold())
         .push(".", Style::new());
     output.stdout.wrapped(&removed)?;
+    if was_default {
+        let mut cleared = note(&format!(
+            "the favorite \"{key}\" was the default, so there's no default now; make \
+             another one the default with "
+        ));
+        cleared
+            .push("subway fav default <name>", Style::new().bold())
+            .push(".", Style::new());
+        output.stderr.wrapped(&cleared)?;
+    }
     Ok(())
 }
 
-/// Saves a favorite (CLI-16), replacing any of the same name, and says so.
+/// Saves a favorite (CLI-16), replacing any of the same name, and says so. It
+/// replaces the whole entry: lines, a direction or a walking time the old favorite had
+/// are dropped unless given again. `--walk 0` saves no walking time, as without it.
 ///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
 /// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
@@ -154,6 +377,7 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let station = resolve_station(&args.query())?;
     let lines = args.filters.lines();
     let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
+    let walk = args.walk.filter(|&minutes| minutes > 0);
 
     let elsewhere: Vec<String> = lines
         .iter()
@@ -168,17 +392,19 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
-    let mut favorites = config::load_favorites(&path)?;
-    favorites.insert(
+    let mut config = config::load_config(&path)?;
+    config.add_favorite(
         key.clone(),
         Favorite {
             station: station.first_stop_id().to_owned(),
             name: station.name.clone(),
             lines: lines.clone(),
             direction,
+            walk,
         },
     );
-    config::save_favorites(&path, &favorites)?;
+    config::save_config(&path, &config)
+        .map_err(|error| error.for_change(Change::Add(key.clone())))?;
     drop(lock);
 
     let mut saved = Text::from("Saved ");
@@ -193,6 +419,9 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
             format!(" {}", direction_label(Some(station), direction, &lines)),
             Style::new(),
         );
+    }
+    if let Some(minutes) = walk {
+        saved.push(format!(", {minutes} min walk"), Style::new());
     }
     saved.push("  ", Style::new());
     saved.push(path.display().to_string(), Style::new().dimmed());

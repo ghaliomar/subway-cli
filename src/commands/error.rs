@@ -4,8 +4,8 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found, network failure, config error, reserved name ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station ([`EXIT_USAGE`]) |
+//! | 1 | not found, network failure, config error, reserved name, a default favorite that's gone or hidden ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -51,7 +51,10 @@ pub enum CliError {
         stations: Vec<&'static Complex>,
     },
     /// `subway search` found nothing (CLI-15).
-    NoSearchResults,
+    NoSearchResults {
+        /// Whether it looked only for accessible stations (`--accessible`).
+        accessible: bool,
+    },
     /// A favorite's name can't be empty or only whitespace (CLI-16): `subway ''` would
     /// show it.
     EmptyName,
@@ -61,9 +64,37 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
-    /// There's no favorite to remove by this name (CLI-17).
+    /// There's no favorite to remove, or to make the default, by this name (CLI-17).
     NoFavorite {
         /// The name as typed.
+        name: String,
+    },
+    /// `subway fav default` was given a favorite that a command hides (CFG-4), so
+    /// `subway` alone couldn't show it either.
+    HiddenFavorite {
+        /// The favorite's name, in lowercase, which is the command's.
+        name: String,
+    },
+    /// `show` was given no station, and there's no default favorite to show instead
+    /// (CLI-3): options alone, as in `subway -w`, or `subway show`.
+    NoDefault {
+        /// Whether the config file was skipped because it couldn't be read (CFG-3), so
+        /// it may name a default: the note about the file then comes just before this
+        /// error.
+        favorites_skipped: bool,
+    },
+    /// The default favorite, which `show` shows without a station, isn't one of the
+    /// favorites: it was removed by hand, or the default was written by hand.
+    DefaultGone {
+        /// The default's name, in lowercase.
+        name: String,
+        /// Whether there are any favorites, one of which could be the default instead.
+        any_favorites: bool,
+    },
+    /// The default favorite is hidden by a command (CFG-4), as the note before this
+    /// error says.
+    DefaultHidden {
+        /// The favorite's name, in lowercase, which is the command's.
         name: String,
     },
     /// The config file couldn't be found, read, written or parsed (CFG-3). Only
@@ -93,12 +124,15 @@ impl CliError {
             // A reader that stops early, as `subway search st | head` does, isn't a
             // failure.
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
-            CliError::AmbiguousStation { .. } => EXIT_USAGE,
+            CliError::AmbiguousStation { .. } | CliError::NoDefault { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
-            | CliError::NoSearchResults
+            | CliError::NoSearchResults { .. }
             | CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
+            | CliError::HiddenFavorite { .. }
+            | CliError::DefaultGone { .. }
+            | CliError::DefaultHidden { .. }
             | CliError::Config(_)
             | CliError::FeedsUnavailable(_)
             | CliError::AlertsUnavailable(_)
@@ -157,7 +191,12 @@ impl CliError {
                 ]));
                 lines
             }
-            CliError::NoSearchResults => vec![Text::from("No matching stations.")],
+            CliError::NoSearchResults { accessible: false } => {
+                vec![Text::from("No matching stations.")]
+            }
+            CliError::NoSearchResults { accessible: true } => {
+                vec![Text::from("No matching accessible stations.")]
+            }
             CliError::EmptyName => vec![line(&[
                 ("A favorite needs a name, such as ", plain),
                 ("home", bold),
@@ -172,6 +211,10 @@ impl CliError {
                 (name, bold),
                 (".", plain),
             ])],
+            CliError::HiddenFavorite { .. }
+            | CliError::NoDefault { .. }
+            | CliError::DefaultGone { .. }
+            | CliError::DefaultHidden { .. } => vec![self.default_message()],
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::FeedsUnavailable(failures) => vec![feeds_unavailable(failures)],
             CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
@@ -182,6 +225,74 @@ impl CliError {
             CliError::Interrupt(error) => vec![Text::from(format!(
                 "Couldn't start watching: Ctrl-C can't be caught ({error})."
             ))],
+        }
+    }
+
+    /// The message for the errors about the default favorite, which `subway` alone
+    /// shows: one line before wrapping.
+    fn default_message(&self) -> Text {
+        let bold = Style::new().bold();
+        let plain = Style::new();
+        match self {
+            CliError::HiddenFavorite { name } => line(&[
+                ("The favorite \"", plain),
+                (name, bold),
+                (
+                    &format!(
+                        "\" is hidden by the command `subway {name}`, so it can't be the \
+                         default. Rename it in the config file (`subway fav list` shows \
+                         where) first."
+                    ),
+                    plain,
+                ),
+            ]),
+            CliError::NoDefault {
+                favorites_skipped: true,
+            } => Text::from(
+                "No station given, and the config file, which may name a default favorite, \
+                 was skipped (see the note above). Name a station, as in \
+                 `subway union sq -w`, or fix the file.",
+            ),
+            CliError::NoDefault {
+                favorites_skipped: false,
+            } => Text::from(
+                "No station given, and there's no default favorite to show. Name a station, \
+                 as in `subway union sq -w`, or make a favorite the default with \
+                 `subway fav default <name>`.",
+            ),
+            CliError::DefaultGone {
+                name,
+                any_favorites,
+            } => {
+                let fix = if *any_favorites {
+                    "\" isn't one of your favorites. Make another one the default with \
+                     `subway fav default <name>`, or clear it with \
+                     `subway fav default --clear`."
+                } else {
+                    "\" isn't one of your favorites, and there are none yet. Save one with \
+                     `subway fav add <name> <station>`, then make it the default with \
+                     `subway fav default <name>`, or clear the default with \
+                     `subway fav default --clear`."
+                };
+                line(&[
+                    ("The default favorite \"", plain),
+                    (name, bold),
+                    (fix, plain),
+                ])
+            }
+            CliError::DefaultHidden { name } => line(&[
+                ("The default favorite \"", plain),
+                (name, bold),
+                (
+                    &format!(
+                        "\" is hidden by the command `subway {name}`. Rename it as the note \
+                         above says, then make it the default again with \
+                         `subway fav default <name>`."
+                    ),
+                    plain,
+                ),
+            ]),
+            _ => Text::new(),
         }
     }
 }
@@ -266,7 +377,8 @@ pub fn report(error: &CliError, stderr: &mut Sink) -> ExitCode {
 ///
 /// Errors go to stderr, help and the version to stdout, each in its stream's color
 /// mode (OUT-1, OUT-2). Help asked for by giving no arguments goes to stdout too,
-/// though it exits with [`EXIT_USAGE`] (CLI-3), as in the Python version.
+/// though it exits with [`EXIT_USAGE`] (CLI-3): the command was incomplete, so a
+/// script that ran it shouldn't see success.
 ///
 /// If the help or version can't be written to stdout, that's reported like any other
 /// output error ([`CliError::Output`]): a message on stderr and exit code 1, so
@@ -391,6 +503,90 @@ mod tests {
         assert_eq!(
             lines[0].render(ColorMode::TrueColor),
             "No station matches \x1b[1mxyzzy\x1b[0m. Try a stop ID, or `subway search <words>`."
+        );
+    }
+
+    /// CLI-3, OUT-5: without a station or a default favorite, the error says how to
+    /// set one, or to fix the config file if it was skipped, and exits 2 as a usage
+    /// error. A default that's gone or hidden by a command says how to fix it, with
+    /// the favorite's name in quotes, and exits 1, as `fav default` with a hidden
+    /// favorite does. With no favorites at all, it says to save one first.
+    #[test]
+    fn default_favorite_errors() {
+        let name = || "home".to_owned();
+        let search = || "search".to_owned();
+        for (error, code, expected) in [
+            (
+                CliError::NoDefault {
+                    favorites_skipped: false,
+                },
+                EXIT_USAGE,
+                "No station given, and there's no default favorite to show. Name a station, \
+                 as in `subway union sq -w`, or make a favorite the default with \
+                 `subway fav default <name>`.",
+            ),
+            (
+                CliError::NoDefault {
+                    favorites_skipped: true,
+                },
+                EXIT_USAGE,
+                "No station given, and the config file, which may name a default favorite, \
+                 was skipped (see the note above). Name a station, as in \
+                 `subway union sq -w`, or fix the file.",
+            ),
+            (
+                CliError::DefaultGone {
+                    name: name(),
+                    any_favorites: true,
+                },
+                EXIT_FAILURE,
+                "The default favorite \"home\" isn't one of your favorites. Make another one \
+                 the default with `subway fav default <name>`, or clear it with \
+                 `subway fav default --clear`.",
+            ),
+            (
+                CliError::DefaultGone {
+                    name: name(),
+                    any_favorites: false,
+                },
+                EXIT_FAILURE,
+                "The default favorite \"home\" isn't one of your favorites, and there are none \
+                 yet. Save one with `subway fav add <name> <station>`, then make it the \
+                 default with `subway fav default <name>`, or clear the default with \
+                 `subway fav default --clear`.",
+            ),
+            (
+                CliError::DefaultHidden { name: search() },
+                EXIT_FAILURE,
+                "The default favorite \"search\" is hidden by the command `subway search`. \
+                 Rename it as the note above says, then make it the default again with \
+                 `subway fav default <name>`.",
+            ),
+            (
+                CliError::HiddenFavorite { name: search() },
+                EXIT_FAILURE,
+                "The favorite \"search\" is hidden by the command `subway search`, so it can't \
+                 be the default. Rename it in the config file (`subway fav list` shows where) \
+                 first.",
+            ),
+        ] {
+            assert_eq!(error.exit_code(), code, "{error:?}");
+            let lines = error.message();
+            assert_eq!(lines.len(), 1, "{error:?}");
+            assert_eq!(lines[0].plain(), expected);
+        }
+        // The favorite's name is bold too, where the stream has colors.
+        let lines = CliError::DefaultGone {
+            name: name(),
+            any_favorites: true,
+        }
+        .message();
+        assert!(
+            lines[0]
+                .render(ColorMode::TrueColor)
+                .starts_with("The default favorite \"\x1b[1mhome\x1b[0m\" isn't"),
+            "{:?}",
+            lines[0]
         );
     }
 
@@ -553,7 +749,7 @@ mod tests {
     /// the exit code and what was written to stderr.
     fn usage_reported(args: &[&str], kind: io::ErrorKind) -> (ExitCode, String) {
         let args = args.iter().map(std::ffi::OsString::from);
-        let error = crate::cli::parse(args, 80).unwrap_err();
+        let error = crate::cli::parse(args, 80, || false).unwrap_err();
         let mut stderr = Vec::new();
         let mut output = Output {
             stdout: Sink::new(Failing(kind), ColorMode::Off, 80),

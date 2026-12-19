@@ -92,8 +92,14 @@ struct Watching {
 impl Watching {
     /// Starts `subway` with `args`, its stdout a pseudo-terminal [`COLUMNS`] wide and
     /// [`ROWS`] high, with colors allowed and `COLUMNS=200`, which the terminal's own
-    /// width beats (OUT-3). Stderr is piped, to check nothing went wrong.
+    /// width beats (OUT-3). Stderr is piped, to check nothing went wrong. There's no
+    /// config file.
     fn start(args: &[&str]) -> Self {
+        Watching::start_with_config(args, None)
+    }
+
+    /// [`Watching::start`], with a config file holding `config`, if it's given.
+    fn start_with_config(args: &[&str], config_text: Option<&str>) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         // Not inherited by other tests' processes, which would keep it open.
         rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
@@ -109,6 +115,11 @@ impl Watching {
         tcsetwinsize(&terminal, winsize(COLUMNS, ROWS)).unwrap();
 
         let config = tempfile::tempdir().unwrap();
+        if let Some(text) = config_text {
+            let dir = config.path().join("subway");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.toml"), text).unwrap();
+        }
         let fixtures = feeds_with_an_l_alert();
         let child = Command::new(env!("CARGO_BIN_EXE_subway"))
             .args(args)
@@ -294,6 +305,38 @@ fn watch_on_a_terminal() {
     let last = &output[first.len()..];
     assert!(last.starts_with("\x1b[7A\r\x1b[J"), "{last:?}");
     assert!(last.contains("we fix a signal"), "{last:?}");
+}
+
+/// BRD-11, CLI-3: `subway -w` alone watches the default favorite, as
+/// `subway <favorite> -w` would.
+#[test]
+fn watch_the_default_favorite() {
+    let config = "[settings]\ndefault = \"home\"\n\n[favorites.home]\nstation = \"L08\"\n";
+    let mut watching = Watching::start_with_config(&["-w", "--interval", "10"], Some(config));
+    watching.wait_until(first_frame_drawn);
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert!(output.contains("\x1b[1mBedford Av\x1b[0m"), "{output:?}");
+}
+
+/// BRD-11: with `--json`, watch mode prints one JSON object per refresh, each on a
+/// line of its own, even on a terminal: no colors, no control codes, nothing redrawn
+/// in place or fitted to the width, until Ctrl-C, which exits 0.
+#[test]
+fn json_on_a_terminal() {
+    let mut watching = Watching::start(&["bedford av", "--json", "--watch", "--interval", "10"]);
+    watching.wait_until(|output| output.matches("\r\n").count() >= 2);
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert!(!output.contains('\x1b'), "{output:?}");
+    let lines: Vec<&str> = output.split_terminator("\r\n").collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    assert_eq!(lines[0], lines[1]);
+    assert!(display_width(lines[0]) > usize::from(COLUMNS), "{output:?}");
+    let json: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(json["station"]["name"], "Bedford Av");
 }
 
 /// BRD-11: being asked to stop, or the terminal closing, ends watching as Ctrl-C

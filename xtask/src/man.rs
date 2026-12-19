@@ -38,7 +38,8 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     (
         "NO_COLOR",
         "Set to anything but an empty string to turn colors off. Colors are also off \
-         when the output isn't a terminal.",
+         when the output isn't a terminal. Without colors, dimmed times, such as those \
+         of the trains --walk says you can't walk to in time, look like the others.",
     ),
     (
         "COLORTERM",
@@ -67,17 +68,27 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 const FILES: &[(&str, &str)] = &[
     (
         "~/.config/subway/config.toml",
-        "Favorites, on macOS and Linux (see XDG_CONFIG_HOME). It's TOML, with one \
-         [favorites.<name>] table per favorite: station (a stop ID or a station name), \
-         name (for people to read), lines (a list) and direction (N or S, or any word \
-         -d accepts; leave it out for both). subway fav add and subway fav rm rewrite \
-         the file, dropping any comments. If the file can't be read or isn't valid \
-         TOML, showing a station's trains or alerts goes on without favorites, after a \
-         note on stderr; subway fav stops.",
+        "Favorites and settings, on macOS and Linux (see XDG_CONFIG_HOME). It's TOML, \
+         with one [favorites.<name>] table per favorite: station (a stop ID or a station \
+         name), name (for people to read), lines (a list), direction (N or S, or any \
+         word -d accepts; leave it out for both) and walk (the minutes it takes to walk \
+         to the platform, 0 to 60, like --walk). A line that doesn't exist, or a walk \
+         out of range, gets a note on stderr and is left out. An optional [settings] \
+         table sets the defaults of some options, which the command line overrides: \
+         window (like \
+         --window), interval (like --interval) and alerts (false is like --no-alerts); \
+         and default, the favorite that subway without a station shows, which subway fav \
+         default sets. A key that isn't a setting, or a setting with a bad value, gets a \
+         note on stderr and is ignored: the built-in default applies, or for default, \
+         there's no default favorite. subway fav add, subway fav rm \
+         and subway fav default rewrite the file, keeping everything else in it but \
+         comments. If the file can't be read or isn't \
+         valid TOML, showing a station's trains or alerts goes on without favorites or \
+         settings, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
-        "Favorites, on Windows, in the same format.",
+        "Favorites and settings, on Windows, in the same format.",
     ),
 ];
 
@@ -87,12 +98,15 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "1",
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
-         read or write the config file, or a favorite's name is taken by a command.",
+         read or write the config file, a favorite's name is taken by a command, or the \
+         default favorite isn't there or is hidden by a command.",
     ),
     (
         "2",
-        "A usage error, such as an unknown option or a bad value, or a station name that \
-         matches several stations.",
+        "A usage error, such as an unknown option or a bad value, options without a \
+         station when there's no default favorite, or a station name that matches several \
+         stations. subway with no arguments and no default favorite prints the help and \
+         exits 2 too.",
     ),
 ];
 

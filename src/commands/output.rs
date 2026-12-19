@@ -94,8 +94,8 @@ impl Write for Sink<'_> {
     }
 }
 
-/// The color of the "Note:" before a [note].
-const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
+/// The color of the "Note:" before a [note], and of warnings.
+pub(super) const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColor::Yellow);
 
 /// A note for stderr: `message` after a yellow "Note:". A note is about something
 /// that's wrong, or looks wrong, but doesn't stop the command, which goes on as the
@@ -104,6 +104,16 @@ pub(super) fn note(message: &str) -> Text {
     let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
     note.push(format!(" {message}"), Style::new());
     note
+}
+
+/// The text of a [note], plain and without its "Note:", for output that repeats the
+/// notes written to stderr, such as JSON.
+pub(super) fn note_message(note: &Text) -> String {
+    let text = note.plain();
+    match text.strip_prefix("Note: ") {
+        Some(message) => message.to_owned(),
+        None => text,
+    }
 }
 
 /// Both output streams.
@@ -155,6 +165,15 @@ mod tests {
             .line(&text)
             .unwrap();
         assert_eq!(colored, b"\x1b[1mSaved\x1b[0m\n");
+    }
+
+    /// A note's message is its plain text after "Note:".
+    #[test]
+    fn note_messages() {
+        let text = note("Skipping favorites.");
+        assert_eq!(text.plain(), "Note: Skipping favorites.");
+        assert_eq!(note_message(&text), "Skipping favorites.");
+        assert_eq!(note_message(&Text::from("Other text")), "Other text");
     }
 
     /// OUT-3: messages wrap to the sink's width, between words.

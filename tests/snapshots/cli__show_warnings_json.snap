@@ -1,0 +1,53 @@
+---
+source: tests/cli.rs
+description: "subway home --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "Bedford Av",
+    "stop_ids": ["L08"],
+    "lines": ["L"],
+    "borough": "Brooklyn"
+  },
+  "updated": "2026-11-14T11:28:55-05:00",
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Manhattan",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    },
+    {
+      "direction": "S",
+      "label": "Canarsie - Rockaway Parkway",
+      "service_change": false,
+      "arrivals": [],
+      "next": null
+    }
+  ],
+  "alerts": null,
+  "warnings": {
+    "stale_minutes": 5,
+    "failed_feeds": [
+      {
+        "feed": "gtfs-l",
+        "lines": ["L"],
+        "reason": "bad data"
+      },
+      {
+        "feed": "alerts",
+        "lines": [],
+        "reason": "no connection"
+      }
+    ],
+    "notes": ["Favorite \"home\" names ZZ, which isn't a subway line; it's left out. Fix the favorite in the config file (subway fav list shows where), or save it again with subway fav add."]
+  }
+}
+--- stderr ---
+Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix
+the favorite in the config file (subway fav list shows where), or save it again
+with subway fav add.

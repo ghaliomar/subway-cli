@@ -1,0 +1,60 @@
+---
+source: tests/cli.rs
+description: "subway alerts -l FX -d down --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": null,
+  "lines": ["F"],
+  "direction": "S",
+  "updated": "2026-11-14T11:23:55-05:00",
+  "days": null,
+  "alerts": [
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": "line",
+      "routes": ["E", "F", "R"],
+      "header": "Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Delays",
+      "urgent": true,
+      "group": "line",
+      "routes": ["F"],
+      "header": "Uptown [F] trains are running with delays while we conduct track maintenance in Brooklyn.",
+      "starts": null,
+      "when": null,
+      "description": null
+    },
+    {
+      "kind": "Planned - Stops Skipped",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["F"],
+      "header": "In Brooklyn, Coney Island-bound [F] runs express from Smith-9 Sts to Kings Hwy",
+      "starts": null,
+      "when": "Nov 13 - 16, Fri 9:45 PM to Mon 5:00 AM",
+      "description": "All trains at 18 Av and Kings Hwy board from the Manhattan-bound platform.\nTrains stop at 7 Av, Church Av and 18 Av.\nFor 4 Av-9 St, 15 St-Prospect Park and Fort Hamilton Pkwy, take the [F] to 7 Av or Church Av and transfer to a Manhattan-bound [F] or Court Square-bound [G].\nFor service from these stations, take the [F] or [G] to 7 Av or Smith-9 Sts and transfer to a Coney Island-bound [F].\nFor service to Ditmas Av, Avenue I, Bay Pkwy, Avenue N and Avenue P, take the [F] to 18 Av or Kings Hwy and transfer to a Manhattan-bound [F].\nFor service from these stations, take the [F] to 18 Av or Church Av and transfer to a Coney Island-bound [F].\nWhat's happening?\nWe're making communications improvements"
+    },
+    {
+      "kind": "Station Notice",
+      "urgent": false,
+      "group": "elsewhere",
+      "routes": ["E", "F"],
+      "header": "Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only",
+      "starts": null,
+      "when": "Through 2026",
+      "description": "What's happening?\nWe're replacing escalators"
+    }
+  ],
+  "warnings": {
+    "notes": []
+  }
+}
+--- stderr ---
