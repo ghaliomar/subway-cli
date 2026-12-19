@@ -7,6 +7,8 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - `--json` on `subway <station>`, `subway alerts`, `subway search` and
@@ -30,11 +32,11 @@ versions may change the command-line interface.
   looks the same. With `--json`, each train has a new `catchable` field, `false` for
   those the board dims, and always `true` without a walking time. A favorite can save
   one: `subway fav add home bedford av --walk 6` stores `walk = 6`, which `--walk`
-  overrides, and `--walk 0` turns off for one run. Saving the favorite again without
-  `--walk` drops it, as it does its lines and direction. `subway fav list` shows it
-  with the station, as does its JSON, in a new `walk` field of each favorite's
-  `station`. A `walk` in the config file that isn't a whole number from 0 to 60 is
-  ignored, with a note, and kept as written when the file is rewritten.
+  overrides, and `--walk 0` turns it off for one run. Saving the favorite again
+  without `--walk` drops it, as it does its lines and direction. `subway fav list`
+  shows it with the station, as does its JSON, in a new `walk` field of each
+  favorite's `station`. A `walk` in the config file that isn't a whole number from 0
+  to 60 is ignored, with a note, and kept as written when the file is rewritten.
 
 - `subway alerts --upcoming` lists the alerts starting in the next 7 days that
   aren't under way yet, such as planned weekend work, under the day each next
@@ -97,10 +99,12 @@ versions may change the command-line interface.
 - `subway fav add` and `subway fav rm` keep everything in the config file besides
   the favorite they change, such as `[settings]`, tables a later release reads, keys
   and values in a favorite that `subway` doesn't read or can't use, and entries of
-  `[favorites]` it doesn't read as favorites; they used to keep only the favorites, as
-  `subway` read them. Comments are still dropped. In the rare case where the file
-  wouldn't read the same written back, would grow many times bigger, or has a
-  `favorites` that isn't a table of favorites, they leave it as it was and say why.
+  `[favorites]` it doesn't read as favorites; they used to keep only the favorites,
+  as `subway` read them, so adding or removing one also rewrote the others' names in
+  lowercase, their lines in capitals and their directions as `N` or `S`. Comments
+  are still dropped. In the rare case where the file wouldn't read the same written
+  back, would grow many times bigger, or has a `favorites` that isn't a table of
+  favorites, they leave it as it was and say why.
 - `-l` with a line that doesn't exist, such as `-l AX` or a typo, is now a usage
   error (exit 2) that lists the lines there are; it used to show no trains. A
   favorite that already names such a line (by hand, or saved by 0.1.0) still works:
@@ -120,6 +124,8 @@ versions may change the command-line interface.
   Railway: `GS`, `FS` and `H` are the S, and `SI` and `SS` are the SIR.
 - A favorite's `lines` entries are read as `-l` values are, so `["4 5"]` is the 4
   and the 5, and `[" 4"]` the 4; both showed no trains.
+- A line break in a favorite's name or station, written by hand, no longer breaks
+  the table of `subway fav list`: it shows as a space, or as where the cell wraps.
 
 ### Security
 
@@ -186,5 +192,6 @@ Python tool, whose favorites it reads as they are.
   the terminal, write to the clipboard or clear the screen. Oversized alerts
   are cut down to a sane length.
 
-[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ghaliomar/subway-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ghaliomar/subway-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ghaliomar/subway-cli/releases/tag/v0.1.0
