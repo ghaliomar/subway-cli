@@ -30,8 +30,10 @@
 //! Each row is a route and destination, with the minutes until each train across. The
 //! badge and destination columns are as wide as the widest on the whole board, so the
 //! times line up in both sections. A time of a minute or less is dimmed: that train is
-//! probably leaving before you get there. When the times don't all fit, the row ends in
-//! a dim `…`.
+//! probably leaving before you get there. So is any time below the rider's walking
+//! time to the platform, if they gave one ([`Board::walk`]): those trains stay on the
+//! board, in case they run for it. When the times don't all fit, the row ends in a dim
+//! `…`.
 //!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
@@ -111,6 +113,7 @@ const MAX_ALERTS: usize = 4;
 ///     lines: &[],
 ///     direction: None,
 ///     window_minutes: 30,
+///     walk: None,
 ///     later: &[],
 ///     stale_minutes: None,
 ///     retrying_every: None,
@@ -149,6 +152,11 @@ pub struct Board<'a> {
     pub direction: Option<Direction>,
     /// How many minutes ahead the arrivals go, for "No trains in the next 30 min".
     pub window_minutes: u32,
+    /// How many minutes it takes the rider to reach the platform (`--walk`), if they
+    /// said: the times of trains due sooner, which they can't walk to in time, are
+    /// dimmed ([`Board::catchable`]). They're still shown, and the window still counts
+    /// from [`now`](Board::now). `None`, or `Some(0)`, dims none of them for this.
+    pub walk: Option<u32>,
     /// The first train in each direction after the window, if the feeds have one
     /// ([`first_after`](crate::arrivals::first_after)), for "next in 52 min" when no
     /// train is due sooner that way.
@@ -493,8 +501,19 @@ impl Board<'_> {
             .min_by_key(|a| a.time)
     }
 
+    /// Whether the rider can walk to `arrival` in time: whether the minutes until it,
+    /// as the board shows them, rounded down ([`Arrival::minutes`]), are at least
+    /// their [walking time](Board::walk). Always, without one.
+    #[must_use]
+    pub fn catchable(&self, arrival: &Arrival) -> bool {
+        self.walk
+            .is_none_or(|walk| arrival.minutes(self.now) >= i64::from(walk))
+    }
+
     /// One row: the badge, the destination and the minutes until each train, cut to
-    /// `width` with a dim `…` if they don't all fit (BRD-4).
+    /// `width` with a dim `…` if they don't all fit (BRD-4). A time is dimmed if it's a
+    /// minute or less, or if the train can't be walked to in time
+    /// ([`Board::catchable`]).
     fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> Text {
         let first = trains[0];
         let mut line = Text::from(" ".repeat(ROW_INDENT));
@@ -518,7 +537,7 @@ impl Board<'_> {
             } else {
                 minutes.to_string()
             };
-            let style = if minutes <= SOON_MINUTES {
+            let style = if minutes <= SOON_MINUTES || !self.catchable(train) {
                 Style::new().dimmed()
             } else {
                 Style::new()
@@ -659,6 +678,7 @@ mod tests {
             lines: &[],
             direction: None,
             window_minutes: 30,
+            walk: None,
             later: &[],
             stale_minutes: None,
             retrying_every: None,
@@ -821,6 +841,57 @@ mod tests {
         assert_eq!(spans[3].text(), "now   1 ");
         assert_eq!(spans[3].style(), dim);
         assert_eq!(spans[4].style(), Style::new());
+    }
+
+    /// The words of `line` in dim spans.
+    fn dim_words(line: &Text) -> Vec<String> {
+        line.spans()
+            .iter()
+            .filter(|span| span.style() == Style::new().dimmed())
+            .flat_map(|span| span.text().split_whitespace().map(str::to_owned))
+            .collect()
+    }
+
+    /// BRD-4: with a walking time, the times below it are dimmed, as the minutes shown
+    /// say, rounded down: a train 5 min 59 s away shows 5, so with 6 minutes' walk it's
+    /// dimmed, while one 6 minutes away isn't. The trains stay on the board. Without a
+    /// walking time, or with 0, only the times of a minute or less are dimmed.
+    #[test]
+    fn walking_time_dims_trains_you_cant_reach() {
+        let mut arrivals: Vec<Arrival> = [0, 2, 6, 9]
+            .into_iter()
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        let mut almost = l_train(Direction::North, "8 Av", 5);
+        almost.time = now() + SignedDuration::from_secs(5 * 60 + 59);
+        arrivals.insert(2, almost);
+        let row = "   L   8 Av now   2   5   6   9";
+        for (walk, dim) in [
+            (None, &["now"][..]),
+            (Some(0), &["now"]),
+            (Some(1), &["now"]),
+            (Some(3), &["now", "2"]),
+            (Some(6), &["now", "2", "5"]),
+            (Some(7), &["now", "2", "5", "6"]),
+            (Some(60), &["now", "2", "5", "6", "9"]),
+        ] {
+            let board = Board {
+                walk,
+                ..board("L08", &arrivals)
+            };
+            let lines = board.draw(80);
+            assert_eq!(lines[2].plain(), row, "{walk:?}");
+            assert_eq!(dim_words(&lines[2]), dim, "{walk:?}");
+            let catchable: Vec<bool> = arrivals.iter().map(|a| board.catchable(a)).collect();
+            let expected: Vec<bool> = (0..arrivals.len()).map(|i| i >= dim.len()).collect();
+            // The train due now is catchable without a walking time, though dimmed.
+            let expected = if walk.unwrap_or(0) == 0 {
+                vec![true; arrivals.len()]
+            } else {
+                expected
+            };
+            assert_eq!(catchable, expected, "{walk:?}");
+        }
     }
 
     /// BRD-4, BRD-12: on a narrow terminal, the destination column shrinks to leave

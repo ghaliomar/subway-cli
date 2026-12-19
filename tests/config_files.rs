@@ -29,6 +29,7 @@ fn favorite(station: &str, name: &str, lines: &[&str], direction: Option<Directi
         name: name.to_owned(),
         lines: lines.iter().map(|&line| line.to_owned()).collect(),
         direction,
+        walk: None,
     }
 }
 

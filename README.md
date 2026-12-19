@@ -84,6 +84,7 @@ subway union sq -d up            # one direction: N/up or S/down (also uptown/do
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
+subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
 subway search bedford            # find stations and their stop IDs
 subway search bedford --json     # the same, as JSON for scripts
 subway 626                       # a stop ID works anywhere a name does
@@ -135,6 +136,17 @@ Each row is one line and destination, soonest first, with the minutes until each
 running across; `now` means it's due within the minute. `…` at the end of a row means
 more trains didn't fit the terminal's width. Trains that end their trip at the station
 aren't shown. A terminal 120 or more columns wide shows the two directions side by side.
+
+**Walking time:** `--walk 6` says it takes you 6 minutes to reach the platform. The
+trains due sooner, which you can't walk to in time, stay on the board, in case you run
+for it, but their times are dimmed, as times of a minute or less always are. A time is
+dimmed when the minutes it shows are below your walking time: `5` with `--walk 6`,
+but not `6`. The window still counts from now, so `--window 30 --walk 6` shows the
+same trains as `--window 30`. It takes 0 to 60 minutes. A [favorite](#favorites) can
+save a walking time, which `--walk` overrides; `--walk 0` turns it off for one run.
+Dimming needs colors: without them (`NO_COLOR`, or output to a file or a pipe), the
+dimmed times look like the others, so scripts should read `catchable` in the
+[JSON](#json-output) instead.
 
 A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
 express in Brooklyn. `-l 6` shows every 6, express or not; `-l 6X` only the express.
@@ -283,7 +295,8 @@ Sun Nov 15
 subway fav add home bedford av             # save a station under a short name
 subway fav add work union sq -l 4,5,6      # ...optionally with only some lines
 subway fav add commute bedford av -d up    # ...and/or one direction
-subway home                                # -l and -d on the command line override what's saved
+subway fav add home bedford av --walk 6    # ...and/or the minutes it takes you to walk there
+subway home                                # -l, -d and --walk on the command line override what's saved
 subway commute -d both                     # e.g. both directions just this once
 subway fav default home                    # make home the default: `subway` alone shows it
 subway fav list
@@ -311,21 +324,31 @@ station = "L08"
 name = "Bedford Av"
 lines = ["L"]
 direction = "N"                  # N/up/uptown or S/down/downtown; leave it out for both
+walk = 6                         # minutes to walk to the platform, like --walk; leave it out for none
 ```
 
 `lines` takes what `-l` takes, `FX` for the F express included. A line in it that
 doesn't exist, such as a typo, is left out, with a warning whenever the favorite is
 used and in `subway fav list`; the favorite still works, and one left with no line
-shows all of them. A `direction` other than N/up/uptown or S/down/downtown is
-ignored without a warning, so the favorite shows both directions. Either way,
-`subway fav add` and `subway fav rm` keep what you wrote when they rewrite the file.
+shows all of them. A `walk` that isn't a whole number of minutes from 0 to 60, such
+as `90` or `"6"`, is ignored, with a warning whenever the favorite's board is shown
+without `--walk` and in `subway fav list`. A `direction` other than N/up/uptown or
+S/down/downtown is ignored without a warning, so the favorite shows both directions.
+Either way, `subway fav add` and `subway fav rm` keep what you wrote when they
+rewrite the file.
+
+`walk` belongs to the station: it's how long it takes you to get to that station's
+platform. `subway fav list` shows it next to the station, and its JSON in the
+station's object. `subway fav add` with a name that's taken replaces that favorite
+whole, so `subway fav add home bedford av` without `--walk` saves `home` without a
+walking time, whatever it had before; so does `--walk 0`.
 
 `subway fav add` and `subway fav rm` rewrite the file. They keep everything else in
 it as it was, even keys and values in favorites that `subway` doesn't read or can't
 use, but not comments, and they write it in their own layout: everything but the
 favorites first, such as `[settings]` and tables a later release reads, wherever it
 was in the file, with its keys in alphabetical order; then each favorite, with its
-`station`, `name`, `lines` and `direction` first, then any other keys. In the rare
+`station`, `name`, `lines`, `direction` and `walk` first, then any other keys. In the rare
 case where the file wouldn't read the same written that way, would grow many times
 bigger, or has a `favorites` that isn't a table of favorites, they leave it as it was
 and say why.
@@ -376,8 +399,8 @@ default = "home"   # the favorite `subway` alone shows; see "The default favorit
 ```
 
 Each is optional. The command line comes first, then the favorite, for what a
-favorite saves (its lines and direction), then `[settings]`, then the built-in
-default. So with `alerts = false`, `subway union sq --alerts` shows the alerts
+favorite saves (its lines, direction and walking time), then `[settings]`, then the
+built-in default. So with `alerts = false`, `subway union sq --alerts` shows the alerts
 anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
 
 Settings are read as leniently as favorites. A key that isn't a setting, a value of
@@ -475,7 +498,7 @@ object with these fields:
 
 ```
 $ subway bedford av -d up --window 4 --json
-{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -492,7 +515,7 @@ $ subway bedford av -d up --window 4 --json
 | `alerts` | The service alerts for the station and the lines on the board, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the board warns about it; otherwise `null` |
 | `warnings.failed_feeds` | The feeds that couldn't be loaded on this refresh, as described below; empty when all loaded |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite is hidden by a command or names a line that doesn't exist, or that a [setting](#settings) is left out |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite is hidden by a command, names a line that doesn't exist or has a `walk` out of range, or that a [setting](#settings) is left out |
 
 A train, in `arrivals` or `next`:
 
@@ -505,6 +528,7 @@ A train, in `arrivals` or `next`:
 | `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
+| `catchable` | Whether you can walk to it in time: `true` when `minutes` is at least the walking time given with `--walk` or saved with the favorite, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down, while the board's `next in 52 min` rounds up. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |
 
 A failed feed, in `failed_feeds`:
 
@@ -570,7 +594,7 @@ $ subway search 86 st lex --json
 
 ```
 $ subway fav list --json
-{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08"},"lines":[],"unknown_lines":[],"direction":"N","default":true},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20"},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false}],"warnings":{"notes":[]}}
+{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N","default":true},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false}],"warnings":{"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -582,11 +606,12 @@ $ subway fav list --json
 | `favorites[].station` | The station as the config file saves it. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
 | `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
 | `favorites[].station.stop_id` | The stop ID the favorite is saved with, such as `"L08"`, which names the station in any command. `null` when the file gives the station by name, which is only looked up when the favorite is used. |
+| `favorites[].station.walk` | How many minutes it takes to walk to the station's platform, as saved with `--walk`, from `0` to `60`. `null` when it's saved without one, or the file's `walk` isn't valid, which a note warns about. |
 | `favorites[].lines` | The lines it shows, as `-l` takes them, such as `["4", "5", "6"]`, or `["FX"]` for the F express. Empty for every line: when it's saved without lines, or none of those saved exists. |
 | `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
 | `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
-| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then one for each favorite that names lines that don't exist, then one if the default names no favorite |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then for each favorite, one if it names lines that don't exist and one if its `walk` isn't valid, then one if the default names no favorite |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
@@ -599,7 +624,8 @@ prints whatever the file holds.
 ## Colors and width
 
 - Colors are used only when the output is a terminal, and never when `NO_COLOR` is set
-  to anything but an empty string.
+  to anything but an empty string. Without them, dimmed times, such as those of
+  trains you can't [walk](#reading-the-board) to in time, look like the others.
 - Terminals that set `COLORTERM` to `truecolor` or `24bit` get the lines' exact
   colors, and so does Windows Terminal. Others get the nearest of the standard 256
   colors.

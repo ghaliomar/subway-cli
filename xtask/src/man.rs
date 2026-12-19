@@ -38,7 +38,8 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     (
         "NO_COLOR",
         "Set to anything but an empty string to turn colors off. Colors are also off \
-         when the output isn't a terminal.",
+         when the output isn't a terminal. Without colors, dimmed times, such as those \
+         of the trains --walk says you can't walk to in time, look like the others.",
     ),
     (
         "COLORTERM",
@@ -69,9 +70,12 @@ const FILES: &[(&str, &str)] = &[
         "~/.config/subway/config.toml",
         "Favorites and settings, on macOS and Linux (see XDG_CONFIG_HOME). It's TOML, \
          with one [favorites.<name>] table per favorite: station (a stop ID or a station \
-         name), name (for people to read), lines (a list) and direction (N or S, or any \
-         word -d accepts; leave it out for both). An optional [settings] table sets the \
-         defaults of some options, which the command line overrides: window (like \
+         name), name (for people to read), lines (a list), direction (N or S, or any \
+         word -d accepts; leave it out for both) and walk (the minutes it takes to walk \
+         to the platform, 0 to 60, like --walk). A line that doesn't exist, or a walk \
+         out of range, gets a note on stderr and is left out. An optional [settings] \
+         table sets the defaults of some options, which the command line overrides: \
+         window (like \
          --window), interval (like --interval) and alerts (false is like --no-alerts); \
          and default, the favorite that subway without a station shows, which subway fav \
          default sets. A key that isn't a setting, or a setting with a bad value, gets a \

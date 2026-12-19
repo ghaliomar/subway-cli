@@ -63,7 +63,8 @@ pub enum Command {
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
-    /// A favorite's saved lines and direction apply unless -l or -d is given.
+    /// A favorite's saved lines, direction and walking time apply unless -l, -d or
+    /// --walk is given.
     ///
     /// Without a station, it shows the default favorite, which `subway fav default`
     /// sets; without one of those either, it's an error.
@@ -74,6 +75,7 @@ Examples:
   subway union sq                 Both directions, all lines
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
+  subway bedford av --walk 6      Dim the trains due in under 6 minutes
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
   subway union sq --json          The board as JSON, for scripts")]
@@ -125,7 +127,8 @@ Examples:
     /// Manage favorite stations
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
-    /// one direction: `subway home` instead of `subway bedford av -l L -d up`. One
+    /// one direction, and with the minutes it takes you to walk to the platform:
+    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. One
     /// favorite can be the default, which `subway` alone shows. Favorites are kept in
     /// a config file; `subway fav list` shows where.
     #[command(
@@ -249,6 +252,17 @@ pub struct ShowArgs {
     /// table; `subway fav list` shows where the file is.
     #[arg(long = "window", value_name = "MINUTES", value_parser = parse_window)]
     pub window: Option<u32>,
+
+    /// Minutes to walk to the platform; sooner trains are dimmed (0 to 60)
+    ///
+    /// Trains due in fewer minutes than this stay on the board, in case you run for
+    /// it, but their times are dimmed, which only shows where there are colors.
+    /// --window still counts from now. A favorite can save a walking time (`subway
+    /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
+    /// usual (`now` and 1 always are), and turns a favorite's off. With --json, each
+    /// train's `catchable` says whether it's due in this many minutes or more.
+    #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
+    pub walk: Option<u32>,
 
     /// Show service alerts under the board (the default, unless the config file says
     /// `alerts = false`)
@@ -416,16 +430,19 @@ impl SearchArgs {
 pub enum FavCommand {
     /// Save a station under a short name
     ///
-    /// Optionally with only some lines (-l) and one direction (-d), which then apply
-    /// whenever the favorite is used. The station can be a name or a stop ID, but not
-    /// another favorite. Saving under a name that's taken replaces that favorite.
+    /// Optionally with only some lines (-l), one direction (-d) and the minutes it
+    /// takes you to walk to the platform (--walk), which then apply whenever the
+    /// favorite is used. The station can be a name or a stop ID, but not another
+    /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
+    /// a direction or a walking time it had are dropped unless given again.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
     /// alerts, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
-  subway fav add work union sq -l 4,5,6")]
+  subway fav add work union sq -l 4,5,6
+  subway fav add home bedford av --walk 6")]
     Add(FavAddArgs),
 
     /// Remove a favorite
@@ -438,8 +455,8 @@ Examples:
 
     /// List favorites
     ///
-    /// Shows each favorite's station, lines and direction, sorted by name, and then
-    /// where the config file is. The default favorite is marked.
+    /// Shows each favorite's station, lines, direction and walking time, if any, sorted
+    /// by name, and then where the config file is. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list
@@ -474,6 +491,13 @@ pub struct FavAddArgs {
     /// Lines and direction to save with the favorite.
     #[command(flatten)]
     pub filters: Filters,
+
+    /// Minutes to walk to the platform, saved to dim sooner trains (0 to 60)
+    ///
+    /// Saved with the favorite as `walk = 6`: whenever it's shown, trains due in fewer
+    /// minutes are dimmed, as with show's --walk, which overrides it. 0 saves none.
+    #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
+    pub walk: Option<u32>,
 }
 
 impl FavAddArgs {
@@ -628,6 +652,10 @@ pub const DEFAULT_WINDOW: u32 = 30;
 /// than this.
 pub const MAX_WINDOW: u32 = 90;
 
+/// The longest walking time `--walk` takes, in minutes: an hour, as far ahead as a
+/// board usually looks.
+pub const MAX_WALK: u32 = 60;
+
 /// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
 /// plan the coming weekend whatever the day.
 const DEFAULT_DAYS: u32 = 7;
@@ -661,6 +689,28 @@ fn parse_window(value: &str) -> Result<u32, String> {
         Ok(minutes) if (1..=MAX_WINDOW).contains(&minutes) => Ok(minutes),
         _ => Err(format!(
             "use a whole number of minutes from 1 to {MAX_WINDOW}"
+        )),
+    }
+}
+
+/// Parses a `--walk` value: a whole number of minutes from 0 to [`MAX_WALK`].
+///
+/// ```
+/// use subway::cli::parse_walk;
+///
+/// assert_eq!(parse_walk("6"), Ok(6));
+/// assert_eq!(parse_walk("0"), Ok(0));
+/// assert_eq!(parse_walk("61").unwrap_err(), "use a whole number of minutes from 0 to 60");
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error, for anything else.
+pub fn parse_walk(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(minutes) if minutes <= MAX_WALK => Ok(minutes),
+        _ => Err(format!(
+            "use a whole number of minutes from 0 to {MAX_WALK}"
         )),
     }
 }
@@ -935,6 +985,7 @@ mod tests {
         assert_eq!(args.window_minutes(&none), 30);
         assert!(args.show_alerts(&none));
         assert!(!args.json);
+        assert_eq!(args.walk, None);
         assert!(show(&["x", "--json", "-w"]).json);
         assert!(show(&["--json", "x"]).json);
 
@@ -943,6 +994,9 @@ mod tests {
         assert_eq!(args.interval_seconds(&none), 10);
         assert_eq!(args.window_minutes(&none), 90);
         assert_eq!(show(&["x", "--window", "1"]).window_minutes(&none), 1);
+        assert_eq!(show(&["x", "--walk", "6"]).walk, Some(6));
+        assert_eq!(show(&["x", "--walk", "0"]).walk, Some(0));
+        assert_eq!(show(&["--walk", "60", "x"]).walk, Some(60));
 
         assert!(!show(&["x", "--no-alerts"]).show_alerts(&none));
         assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts(&none));
@@ -954,10 +1008,22 @@ mod tests {
             &["x", "--window", "0"],
             &["x", "--window", "91"],
             &["x", "--window", "-5"],
+            &["x", "--walk", "61"],
+            &["x", "--walk", "-1"],
+            &["x", "--walk", "6.5"],
+            &["x", "--walk", "six"],
+            &["x", "--walk", ""],
         ] {
             let error = parse_args(bad).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{bad:?}");
         }
+        let error = parse_args(&["x", "--walk", "90"]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("use a whole number of minutes from 0 to 60"),
+            "{error}"
+        );
     }
 
     /// CLI-11: an option given on the command line wins over the config
@@ -1142,6 +1208,16 @@ mod tests {
         };
         assert_eq!(args.name, "Home");
         assert_eq!(args.query(), "bedford av");
+        assert_eq!(args.walk, None);
+        let cli = parse_args(&["fav", "add", "home", "bedford", "av", "--walk", "6"]).unwrap();
+        let Command::Fav(FavCommand::Add(args)) = cli.command else {
+            panic!("not fav add");
+        };
+        assert_eq!((args.query().as_str(), args.walk), ("bedford av", Some(6)));
+        for bad in ["61", "six", "-1"] {
+            let error = parse_args(&["fav", "add", "home", "bedford", "--walk", bad]).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{bad}");
+        }
 
         let cli = parse_args(&["fav", "rm", "home"]).unwrap();
         assert!(matches!(cli.command, Command::Fav(FavCommand::Rm(args)) if args.name == "home"));

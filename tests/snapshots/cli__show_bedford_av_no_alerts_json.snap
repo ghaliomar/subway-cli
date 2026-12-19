@@ -26,7 +26,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "065600_L..N",
           "time": "2026-11-14T11:24:24-05:00",
-          "minutes": 0
+          "minutes": 0,
+          "catchable": true
         },
         {
           "line": "L",
@@ -35,7 +36,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "066200_L..N",
           "time": "2026-11-14T11:27:40-05:00",
-          "minutes": 3
+          "minutes": 3,
+          "catchable": true
         },
         {
           "line": "L",
@@ -44,7 +46,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "066800_L..N",
           "time": "2026-11-14T11:35:38-05:00",
-          "minutes": 11
+          "minutes": 11,
+          "catchable": true
         },
         {
           "line": "L",
@@ -53,7 +56,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "067400_L..N",
           "time": "2026-11-14T11:40:42-05:00",
-          "minutes": 16
+          "minutes": 16,
+          "catchable": true
         },
         {
           "line": "L",
@@ -62,7 +66,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "067850_L..N",
           "time": "2026-11-14T11:47:33-05:00",
-          "minutes": 23
+          "minutes": 23,
+          "catchable": true
         },
         {
           "line": "L",
@@ -71,7 +76,8 @@ exit: 0
           "stop_id": "L08N",
           "trip_id": "068300_L..N",
           "time": "2026-11-14T11:50:42-05:00",
-          "minutes": 26
+          "minutes": 26,
+          "catchable": true
         }
       ],
       "next": null
@@ -88,7 +94,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "067700_L..S",
           "time": "2026-11-14T11:25:25-05:00",
-          "minutes": 1
+          "minutes": 1,
+          "catchable": true
         },
         {
           "line": "L",
@@ -97,7 +104,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "068150_L..S",
           "time": "2026-11-14T11:29:57-05:00",
-          "minutes": 6
+          "minutes": 6,
+          "catchable": true
         },
         {
           "line": "L",
@@ -106,7 +114,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "068600_L..S",
           "time": "2026-11-14T11:34:45-05:00",
-          "minutes": 10
+          "minutes": 10,
+          "catchable": true
         },
         {
           "line": "L",
@@ -115,7 +124,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "069050_L..S",
           "time": "2026-11-14T11:39:15-05:00",
-          "minutes": 15
+          "minutes": 15,
+          "catchable": true
         },
         {
           "line": "L",
@@ -124,7 +134,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "069500_L..S",
           "time": "2026-11-14T11:43:45-05:00",
-          "minutes": 19
+          "minutes": 19,
+          "catchable": true
         },
         {
           "line": "L",
@@ -133,7 +144,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "069950_L..S",
           "time": "2026-11-14T11:48:15-05:00",
-          "minutes": 24
+          "minutes": 24,
+          "catchable": true
         },
         {
           "line": "L",
@@ -142,7 +154,8 @@ exit: 0
           "stop_id": "L08S",
           "trip_id": "070400_L..S",
           "time": "2026-11-14T11:52:45-05:00",
-          "minutes": 28
+          "minutes": 28,
+          "catchable": true
         }
       ],
       "next": null

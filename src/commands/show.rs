@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::target::{Target, Uses, find_target, read_config};
+use super::target::{Target, Uses, Walk, find_target, read_config};
 use super::{CliError, Output, Sink, source};
 use crate::alerts::{Alert, AlertCache, board_routes, relevant};
 use crate::arrivals::{first_after, stale_minutes, upcoming};
@@ -81,7 +81,8 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         Some(query) => query,
         None => config.default_favorite()?,
     };
-    let target = find_target(&query, &args.filters, config, &mut output.stderr)?;
+    let walk = Walk::Used(args.walk);
+    let target = find_target(&query, &args.filters, walk, config, &mut output.stderr)?;
     let request = Request {
         target: &target,
         window_minutes: args.window_minutes(&settings),
@@ -461,6 +462,7 @@ impl Request<'_> {
             lines: &target.lines,
             direction: target.direction,
             window_minutes: self.window_minutes,
+            walk: target.walk,
             later: &later,
             stale_minutes: stale_minutes(feeds.messages(), now),
             retrying_every,
@@ -542,6 +544,7 @@ mod tests {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),
             direction: None,
+            walk: None,
             notes: Vec::new(),
         }
     }
@@ -597,6 +600,79 @@ mod tests {
         // Back again: no more warnings.
         let back = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
         assert_eq!(plain(&back), plain(&first));
+    }
+
+    /// The words of `line` in dimmed spans.
+    fn dimmed(line: &Text) -> Vec<String> {
+        line.spans()
+            .iter()
+            .filter(|span| {
+                span.style()
+                    .get_effects()
+                    .contains(anstyle::Effects::DIMMED)
+            })
+            .flat_map(|span| span.text().split_whitespace().map(str::to_owned))
+            .collect()
+    }
+
+    /// BRD-11: in watch mode, which trains are dimmed for the walking time is worked
+    /// out again on every refresh, from the minutes counted then, on the board and in
+    /// the JSON; so is it from the last feeds that loaded, when none does.
+    #[test]
+    fn walking_time_in_watch_mode() {
+        let mut target = bedford();
+        target.walk = Some(6);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let first = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
+        assert_eq!(
+            plain(&first)[2],
+            "   L   8 Av                   now   3  11  16  23  26"
+        );
+        assert_eq!(dimmed(&first[2]), ["now", "3"]);
+
+        // Six minutes on, with the feeds down, the trains from the last feeds that
+        // loaded: the 3 has left, and the 11, now a 5, is dimmed.
+        let later = now + SignedDuration::from_mins(6);
+        let down = request
+            .draw(&mut sources, outage(), None, later, 80)
+            .unwrap();
+        assert_eq!(
+            plain(&down)[2],
+            "   L   8 Av                     5  10  17  20  25"
+        );
+        assert_eq!(dimmed(&down[2]), ["5"]);
+
+        // A minute more, with the feeds back, it's a 4, still dimmed.
+        let later = now + SignedDuration::from_mins(7);
+        let back = request
+            .draw(&mut sources, l_feed(), None, later, 80)
+            .unwrap();
+        assert_eq!(
+            plain(&back)[2],
+            "   L   8 Av                     4   9  16  19  24  29"
+        );
+        assert_eq!(dimmed(&back[2]), ["4"]);
+
+        let catchable = |now| {
+            let json = json_at(&request, &mut sources_for(Some(30)), l_feed(), None, now);
+            json["directions"][0]["arrivals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arrival| arrival["catchable"].as_bool().unwrap())
+                .collect::<Vec<bool>>()
+        };
+        assert_eq!(catchable(now), [false, false, true, true, true, true]);
+        assert_eq!(
+            catchable(now + SignedDuration::from_mins(7)),
+            [false, true, true, true, true, true]
+        );
     }
 
     /// The JSON line `request` gives at `now` from `fetched` and `alerts`, parsed.

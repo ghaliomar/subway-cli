@@ -15,8 +15,9 @@
 //! # Favorites
 //!
 //! A favorite is a short name for a station, optionally limited to some lines and one
-//! direction: `subway home` instead of `subway bedford av -l L -d up`. The file is
-//! TOML, with one table per favorite:
+//! direction, and with the minutes it takes to walk to the platform: `subway home`
+//! instead of `subway bedford av -l L -d up --walk 6`. The file is TOML, with one
+//! table per favorite:
 //!
 //! ```toml
 //! [favorites."home"]
@@ -24,14 +25,19 @@
 //! name = "Bedford Av"    # for people reading the file; not used for lookup
 //! lines = ["L"]          # optional: only these lines
 //! direction = "N"        # optional: N/up or S/down; both when missing
+//! walk = 6               # optional: minutes to the platform, like --walk (0 to 60)
 //! ```
+//!
+//! The walking time belongs to the station: today a favorite is one station, so it
+//! sits in the favorite's table.
 //!
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
 //! favorite without a `station` is skipped, an unknown direction means both, a line
 //! that doesn't exist is left out with a warning where the favorite is used
-//! ([`Favorite::known_lines`]), and other values of the wrong type are ignored. Only a
-//! file that isn't TOML at all is an error ([`ConfigError::Malformed`]), and it says
-//! where the problem is.
+//! ([`Favorite::known_lines`]), and so is a `walk` that isn't a whole number of
+//! minutes from 0 to [`MAX_WALK`] ([`Config::invalid_walk`]). Other values of the
+//! wrong type are ignored. Only a file that isn't TOML at all is an error
+//! ([`ConfigError::Malformed`]), and it says where the problem is.
 //!
 //! # Settings
 //!
@@ -77,7 +83,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arrivals::{is_line, line_names};
-use crate::cli::{MAX_WINDOW, MIN_INTERVAL};
+use crate::cli::{MAX_WALK, MAX_WINDOW, MIN_INTERVAL};
 use crate::direction::{self, Direction};
 
 /// The config directory's name, inside the user's config directory.
@@ -266,7 +272,8 @@ fn at_position(position: Option<(usize, usize)>) -> String {
     })
 }
 
-/// A saved station, with the lines and direction to show there (CFG-2).
+/// A saved station, with the lines and direction to show there, and the time it takes
+/// to walk to its platform (CFG-2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Favorite {
     /// A stop ID or a station query. The command line saves the first stop ID of the
@@ -281,6 +288,11 @@ pub struct Favorite {
     pub lines: Vec<String>,
     /// Only show this direction. `None` means both.
     pub direction: Option<Direction>,
+    /// How many minutes it takes to walk to the station's platform, from 0 to
+    /// [`MAX_WALK`], so trains due sooner are dimmed, as with `--walk`, which overrides
+    /// it. `None` if not given, or if the file's value isn't valid
+    /// ([`Config::invalid_walk`]).
+    pub walk: Option<u32>,
 }
 
 impl Favorite {
@@ -462,6 +474,17 @@ impl Config {
         self.entries
             .get(name)
             .map_or(name, |entry| entry.key.as_str())
+    }
+
+    /// The `walk` of the favorite `name`, as TOML, if the file gives one that isn't a
+    /// whole number of minutes from 0 to [`MAX_WALK`], such as `90` or `"6"`, so the
+    /// favorite has no walking time. It's written back as it was, as the file's other
+    /// values the favorite can't use are, and like them it's plain ASCII, with any
+    /// control character escaped, and safe to show on a terminal.
+    #[must_use]
+    pub fn invalid_walk(&self, name: &str) -> Option<String> {
+        let entry = self.entries.get(name)?;
+        entry.kept.get("walk").map(toml_value)
     }
 
     /// The settings from the `[settings]` table.
@@ -699,7 +722,7 @@ fn parse_settings(settings_table: &toml::Value) -> (Settings, Vec<SettingProblem
 }
 
 /// The keys of a favorite's entry that the reader knows.
-const FAVORITE_KEYS: [&str; 4] = ["station", "name", "lines", "direction"];
+const FAVORITE_KEYS: [&str; 5] = ["station", "name", "lines", "direction", "walk"];
 
 /// Reads the favorites from the entries of the config file's `[favorites]` table, and
 /// keeps the rest of it, for a config without anything else.
@@ -752,11 +775,18 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
         Some(toml::Value::String(word)) => direction::parse(word).unwrap_or(None),
         _ => None,
     };
+    // Out of range or of the wrong type, it's left out, and kept as written.
+    let walk = entry
+        .get("walk")
+        .and_then(toml::Value::as_integer)
+        .and_then(|minutes| u32::try_from(minutes).ok())
+        .filter(|&minutes| minutes <= MAX_WALK);
     let favorite = Favorite {
         station: station.clone(),
         name: entry.get("name").and_then(text_of).unwrap_or_default(),
         lines: line_names(lines.iter().map(String::as_str)),
         direction,
+        walk,
     };
     let written = favorite_fields(&favorite);
     let kept = written
@@ -776,7 +806,7 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
 
 /// The fields of `favorite`, in [`FAVORITE_KEYS`] order, as they're written: each with
 /// its value, or `None` for an empty one, which is left out.
-fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>); 4] {
+fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>); 5] {
     let text = |text: &str| toml::Value::String(text.to_owned());
     [
         ("station", Some(text(&favorite.station))),
@@ -792,6 +822,12 @@ fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>);
         (
             "direction",
             favorite.direction.map(|direction| text(direction.letter())),
+        ),
+        (
+            "walk",
+            favorite
+                .walk
+                .map(|minutes| toml::Value::Integer(minutes.into())),
         ),
     ]
 }
@@ -1077,7 +1113,7 @@ fn sync_parent(path: &Path) {
 /// The layout is fixed, so the same config always gives the same text: a header
 /// comment and a blank line, then whatever the file held besides `[favorites]`
 /// (`push_rest`), then `[favorites]` (`push_favorites`): a table per favorite, sorted
-/// by key, with fields in the order station, name, lines, direction, leaving out
+/// by key, with fields in the order station, name, lines, direction, walk, leaving out
 /// empty ones, then anything else the entry held, and a blank line after each. A file
 /// with only favorites is written as before there was anything else, so files written
 /// by earlier releases are written back the same.
@@ -1160,11 +1196,11 @@ fn push_favorites(lines: &mut Vec<String>, config: &Config) {
 }
 
 /// Adds the lines for `favorite`, written as `entry`, at the dotted key `path`, to
-/// `lines`: its header, its fields in the order station, name, lines, direction, each
-/// as the entry [kept](FavoriteEntry::kept) it, or else from the favorite, leaving out
-/// empty ones; then the values of the keys the reader doesn't know that aren't
-/// tables, and a blank line; then those that are tables, as [`push_table`] writes
-/// them.
+/// `lines`: its header, its fields in the order station, name, lines, direction, walk,
+/// each as the entry [kept](FavoriteEntry::kept) it, or else from the favorite,
+/// leaving out empty ones; then the values of the keys the reader doesn't know that
+/// aren't tables, and a blank line; then those that are tables, as [`push_table`]
+/// writes them.
 fn push_favorite(
     lines: &mut Vec<String>,
     path: &[String],
@@ -1506,13 +1542,14 @@ mod tests {
     fn all_fields() {
         let favorites = load_ok(
             "[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
-             lines = [\"L\"]\ndirection = \"N\"\n",
+             lines = [\"L\"]\ndirection = \"N\"\nwalk = 6\n",
         );
         let expected = Favorite {
             station: "L08".to_owned(),
             name: "Bedford Av".to_owned(),
             lines: vec!["L".to_owned()],
             direction: Some(Direction::North),
+            walk: Some(6),
         };
         assert_eq!(favorites, Favorites::from([("home".to_owned(), expected)]));
     }
@@ -1705,8 +1742,8 @@ mod tests {
     }
 
     /// Favorites for the round-trip and layout tests: one with every field, one without
-    /// lines or a direction, and one with quotes to escape in its name and its
-    /// station's name.
+    /// lines or a direction but with a walking time of 0, and one with quotes to escape
+    /// in its name and its station's name, without a walking time.
     fn round_trip_favorites() -> Favorites {
         Favorites::from([
             (
@@ -1716,12 +1753,14 @@ mod tests {
                     name: "Bedford Av".to_owned(),
                     lines: vec!["L".to_owned()],
                     direction: Some(Direction::North),
+                    walk: Some(6),
                 },
             ),
             (
                 "work".to_owned(),
                 Favorite {
                     name: "14 St-Union Sq".to_owned(),
+                    walk: Some(0),
                     ..at("635")
                 },
             ),
@@ -1758,6 +1797,7 @@ mod tests {
              name = \"Bedford Av\"\n\
              lines = [\"L\"]\n\
              direction = \"N\"\n\
+             walk = 6\n\
              \n\
              [favorites.\"odd \\\"name\\\"\"]\n\
              station = \"R20\"\n\
@@ -1766,7 +1806,8 @@ mod tests {
              \n\
              [favorites.\"work\"]\n\
              station = \"635\"\n\
-             name = \"14 St-Union Sq\"\n"
+             name = \"14 St-Union Sq\"\n\
+             walk = 0\n"
         );
     }
 
@@ -2147,7 +2188,7 @@ literal_closing = '"] [favorites.evil] station = "x"'
     }
 
     /// A `[favorites]` table with what the reader doesn't know: keys it doesn't read
-    /// in a favorite (`walk`, a typo, a table), an entry that isn't a table, an entry
+    /// in a favorite (`platform`, a typo, a table), an entry that isn't a table, an entry
     /// shaped as a later release might write a favorite with several stations, one
     /// whose station isn't a string, and two entries whose names differ only in case.
     const ODD_FAVORITES: &str = r#"
@@ -2156,7 +2197,7 @@ bare = 3
 
 [favorites.home]
 station = "L08"
-walk = 6
+platform = "front"
 statoin = "typo"
 
 [favorites.home.extra]
@@ -2203,8 +2244,8 @@ station = 635
              \n\
              [favorites.\"home\"]\n\
              station = \"L08\"\n\
+             platform = \"front\"\n\
              statoin = \"typo\"\n\
-             walk = 6\n\
              \n\
              [favorites.\"home\".extra]\n\
              deep = true\n\
@@ -2260,13 +2301,14 @@ station = 635
             written.contains("\n[favorites.\"home\"]\nstation = \"R20\"\n\n"),
             "{written}"
         );
-        for gone in ["statoin", "extra", "deep"] {
+        for gone in ["platform", "statoin", "extra", "deep"] {
             assert!(!written.contains(gone), "{gone}: {written}");
         }
     }
 
     /// CLI-16: a favorite saved over one whose fields were kept as written gets its own
-    /// fields, not the old ones, and none of the old entry's other keys.
+    /// fields, not the old ones, and none of the old entry's other keys; without a
+    /// walking time of its own, it has none, whatever the old one had.
     #[test]
     fn favorites_replace_fields_kept_as_written() {
         let mut config = parse_config(
@@ -2275,11 +2317,13 @@ station = 635
         )
         .unwrap();
         assert_eq!(config.entries["home"].kept.len(), 3);
+        assert_eq!(config.favorites["home"].walk, Some(6));
         let new = Favorite {
             station: "R20".to_owned(),
             name: "14 St-Union Sq".to_owned(),
             lines: vec!["N".to_owned()],
             direction: Some(Direction::South),
+            walk: None,
         };
         config.add_favorite("home".to_owned(), new);
         assert_eq!(
@@ -2547,6 +2591,107 @@ station = 635
         );
     }
 
+    /// CFG-2, CFG-5: a `walk` from 0 to 60 minutes is the favorite's walking time.
+    /// Anything else, out of range or of the wrong type, leaves it without one, is what
+    /// [`Config::invalid_walk`] gives, as TOML and escaped, for the note, and is written
+    /// back as it was, so the file reads the same. A favorite without a walking time
+    /// has no `walk` written.
+    #[test]
+    fn walking_times() {
+        let entries = [
+            ("a", "6"),
+            ("b", "0"),
+            ("c", "60"),
+            ("d", "61"),
+            ("e", "-1"),
+            ("f", "\"6\""),
+            ("g", "6.0"),
+            ("h", "\"\\u001b[2J\""),
+            ("i", "4294967302"),
+            ("j", "[6]"),
+        ];
+        let mut text = String::new();
+        for (name, walk) in entries {
+            writeln!(text, "[favorites.{name}]\nstation = \"L08\"\nwalk = {walk}").unwrap();
+        }
+        text.push_str("[favorites.k]\nstation = \"L08\"\n");
+        let mut config = parse_config(&text).unwrap();
+        let walks: Vec<Option<u32>> = config.favorites.values().map(|f| f.walk).collect();
+        assert_eq!(
+            walks,
+            [
+                Some(6),
+                Some(0),
+                Some(60),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        let invalid: Vec<Option<String>> = config
+            .favorites
+            .keys()
+            .map(|name| config.invalid_walk(name))
+            .collect();
+        let expected: Vec<Option<String>> = entries
+            .iter()
+            .map(|&(name, walk)| ("defghij".contains(name)).then(|| walk.to_owned()))
+            .chain([None])
+            .collect();
+        assert_eq!(invalid, expected);
+        assert_eq!(config.invalid_walk("gone"), None);
+
+        config.add_favorite("z".to_owned(), at("L03"));
+        let written = round_trip_text(&config);
+        for (name, walk) in entries {
+            let entry = format!("[favorites.\"{name}\"]\nstation = \"L08\"\nwalk = {walk}\n\n");
+            assert!(written.contains(&entry), "{entry}: {written}");
+        }
+        assert!(
+            written.ends_with(
+                "[favorites.\"k\"]\nstation = \"L08\"\n\n[favorites.\"z\"]\nstation = \"L03\"\n"
+            ),
+            "{written}"
+        );
+        let read = parse_config(&written).unwrap();
+        assert!(read.same_as(&config));
+        assert_eq!(read.invalid_walk("h").as_deref(), Some("\"\\u001b[2J\""));
+    }
+
+    /// CFG-5: a file in which a release that didn't read `walk` kept it as a key it
+    /// didn't know, after the favorite's fields and among its other unknown keys in
+    /// sorted order, now reads it as the walking time, keeps the other keys, and is
+    /// written back with `walk` after the other fields, before the unknown keys: the
+    /// same favorites and values, in another order.
+    #[test]
+    fn walk_kept_as_an_unknown_key() {
+        let older = "[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+                     direction = \"N\"\ncolor = \"red\"\nwalk = 6\nzone = 1\n\n\
+                     [favorites.\"work\"]\nstation = \"635\"\nwalk = 90\n";
+        let config = parse_config(older).unwrap();
+        assert_eq!(config.favorites["home"].walk, Some(6));
+        assert_eq!(config.favorites["work"].walk, None);
+        assert_eq!(config.invalid_walk("work").as_deref(), Some("90"));
+        let unknown: Vec<&String> = config.entries["home"].unknown.keys().collect();
+        assert_eq!(unknown, ["color", "zone"]);
+        let written = round_trip_text(&config);
+        assert!(
+            written.ends_with(
+                "[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+                 direction = \"N\"\nwalk = 6\ncolor = \"red\"\nzone = 1\n\n\
+                 [favorites.\"work\"]\nstation = \"635\"\nwalk = 90\n"
+            ),
+            "{written}"
+        );
+        let values = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(values(&written), values(older));
+    }
+
     /// CFG-5: `same_as` tells apart configs that differ anywhere: in a value outside
     /// `[favorites]`, an entry it doesn't read, an entry's key, a favorite's key the
     /// reader doesn't know, a field kept as written, a favorite, or a float's bits; and
@@ -2555,8 +2700,8 @@ station = 635
     fn same_as() {
         /// A change to a config.
         type Edit = fn(&mut Config);
-        let text = "x = 1\nf = 0.0\nnan = nan\n[favorites.Home]\nstation = \"L08\"\nwalk = 6\n\
-                    direction = \"up\"\n[favorites.old]\nstation = 635\n";
+        let text = "x = 1\nf = 0.0\nnan = nan\n[favorites.Home]\nstation = \"L08\"\n\
+                    platform = \"front\"\ndirection = \"up\"\n[favorites.old]\nstation = 635\n";
         let config = parse_config(text).unwrap();
         assert!(config.same_as(&config));
         assert!(config.same_as(&config.clone()));
@@ -2576,7 +2721,7 @@ station = 635
             }),
             ("an unknown key", |c| {
                 let unknown = &mut c.entries.get_mut("home").unwrap().unknown;
-                unknown.insert("walk".to_owned(), toml::Value::Integer(7));
+                unknown.insert("platform".to_owned(), toml::Value::Integer(7));
             }),
             ("a field kept as written", |c| {
                 let kept = &mut c.entries.get_mut("home").unwrap().kept;

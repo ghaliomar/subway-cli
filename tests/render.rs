@@ -73,6 +73,8 @@ struct Scenario {
     direction: Option<&'static str>,
     /// Whether to show alerts (`--alerts`, the default) or not (`--no-alerts`).
     alerts: bool,
+    /// The `--walk` minutes, if any.
+    walk: Option<u32>,
 }
 
 impl Scenario {
@@ -84,6 +86,7 @@ impl Scenario {
             lines: Vec::new(),
             direction: None,
             alerts: false,
+            walk: None,
         }
     }
 
@@ -102,6 +105,12 @@ impl Scenario {
     /// With alerts.
     fn with_alerts(mut self) -> Self {
         self.alerts = true;
+        self
+    }
+
+    /// With `--walk <minutes>`.
+    fn walk(mut self, minutes: u32) -> Self {
+        self.walk = Some(minutes);
         self
     }
 
@@ -169,6 +178,7 @@ impl Scenario {
             lines: &self.lines,
             direction: self.parsed_direction(),
             window_minutes: WINDOW,
+            walk: self.walk,
             later: &later,
             stale_minutes: stale_minutes(&feeds, now),
             retrying_every: None,
@@ -268,6 +278,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         lines: &[],
         direction: None,
         window_minutes: WINDOW,
+        walk: None,
         later: &later,
         stale_minutes: stale,
         retrying_every: None,
@@ -368,6 +379,29 @@ fn color_snapshots() {
             omit_expression => true,
         }, {
             insta::assert_snapshot!(format!("board_86_st_lex_alerts_80_{name}"), text);
+        });
+    }
+}
+
+/// BRD-4: `subway union sq --walk 6` in color, at 80 columns and side by side at 120:
+/// the times below 6 minutes are dimmed, as those of a minute or less always are, and
+/// the trains are the same as without `--walk`. The escape character is shown as `␛`.
+#[test]
+fn walk_snapshots() {
+    let without = Scenario::new("635", "union sq");
+    let with = Scenario::new("635", "union sq").walk(6);
+    for width in [80, 120] {
+        let lines = with.draw(width);
+        assert_eq!(plain(&lines), plain(&without.draw(width)), "{width}");
+        let text: String = lines
+            .iter()
+            .map(|line| line.render(ColorMode::TrueColor).replace('\u{1b}', "␛") + "\n")
+            .collect();
+        insta::with_settings!({
+            description => format!("subway union sq --walk 6 at {width} columns, TrueColor"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_union_sq_walk_6_{width}_truecolor"), text);
         });
     }
 }

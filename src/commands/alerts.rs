@@ -20,7 +20,7 @@
 //! the same order, each with its group, and with what the title says: the station,
 //! the lines and the direction.
 
-use super::target::{Target, Uses, find_target, read_config};
+use super::target::{Target, Uses, Walk, find_target, read_config};
 use super::{CliError, Output, source};
 use crate::alerts::{self, Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
@@ -46,6 +46,7 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
             Some(find_target(
                 &query,
                 &args.filters,
+                Walk::Unused,
                 config,
                 &mut output.stderr,
             )?)

@@ -23,6 +23,19 @@ versions may change the command-line interface.
   whenever a field is removed, renamed or changes meaning. Errors are still text on
   stderr, with the same exit codes.
 
+- `--walk 6` on `subway <station>` dims the times of the trains due in less than 6
+  minutes, which you can't walk to in time; they stay on the board, in case you run
+  for it, and `--window` still counts from now. It takes 0 to 60 minutes; anything
+  else is a usage error (exit 2). Dimming needs colors, so without them the board
+  looks the same. With `--json`, each train has a new `catchable` field, `false` for
+  those the board dims, and always `true` without a walking time. A favorite can save
+  one: `subway fav add home bedford av --walk 6` stores `walk = 6`, which `--walk`
+  overrides, and `--walk 0` turns off for one run. Saving the favorite again without
+  `--walk` drops it, as it does its lines and direction. `subway fav list` shows it
+  with the station, as does its JSON, in a new `walk` field of each favorite's
+  `station`. A `walk` in the config file that isn't a whole number from 0 to 60 is
+  ignored, with a note, and kept as written when the file is rewritten.
+
 - `subway alerts --upcoming` lists the alerts starting in the next 7 days that
   aren't under way yet, such as planned weekend work, under the day each next
   starts, in order of that start, each in full. It covers the whole system, or a
