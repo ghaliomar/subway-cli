@@ -85,8 +85,9 @@ subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
-subway search bedford            # find stations and their stop IDs
+subway search bedford            # find stations, their stop IDs and accessibility
 subway search bedford --json     # the same, as JSON for scripts
+subway search 86 st --accessible # only the stations with step-free access
 subway 626                       # a stop ID works anywhere a name does
 subway                           # your default favorite, once you've set one
 subway -w                        # ...options work without a station then
@@ -160,6 +161,60 @@ The `updated` clock, like every time `subway` shows, is New York time, whatever 
 computer's time zone. If the MTA's data is more than two minutes old, or some of its
 feeds couldn't be loaded, the board says so in yellow under the trains, and shows
 what did load.
+
+### Accessibility
+
+`subway search` says which stations riders who need step-free access can use, from
+the MTA's station data, in its Access column:
+
+```
+$ subway search union sq
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.
+Stop ID  Station         Lines                        Borough    Access
+R20      14 St-Union Sq   N   Q   R   W   L   4   5   Manhattan  accessible
+                          6                                      (N Q R W L),
+                                                                 no
+                                                                 (4 5 6)
+R32      Union St         R                           Brooklyn   no
+R16      Times Sq-42 St   N   Q   R   W   A   C   E   Manhattan  accessible
+                          1   2   3   7   S
+```
+
+The MTA's data says it platform by platform, and direction by direction:
+
+- `accessible`: accessible in both directions.
+- `↑ only` or `↓ only`: accessible for trains going one way only, the board's ↑ or ↓
+  (see [arrows](#reading-the-board)). At 50 St on the C and E, `↓ only` means the
+  downtown platform.
+- `partial`: partly accessible, in a way the MTA's data doesn't spell out.
+- `no`: not accessible.
+- `unknown`: the MTA's data has a value its documentation doesn't list (`null` in
+  the [JSON](#subway-search---json)).
+
+The MTA's notes follow in parentheses when it has any. They say which trains a
+platform accessible one way only is for, which can be narrower than the arrow:
+`↑ only (Uptown local only)` at 86 St on the Lexington Av line means the uptown
+local platform, not the express one.
+
+When a station's platforms differ, it gives each word with the lines it's for, and
+any notes after a colon, as at 14 St-Union Sq above, or `↓ only (E F:
+Manhattan-bound only), accessible (G 7)` at Court Sq. When that's too wide for the
+terminal, it breaks between them and before each parenthesis first, so each line
+reads on its own.
+
+`--accessible` lists only the stations accessible on at least one line, even if only
+one way or partly, so `subway search 86 st --accessible` leaves out the 86 Sts with
+no step-free access.
+
+This is how each station was built. Whether an elevator is working today is another
+matter: `subway` can't see the MTA's elevator and escalator outages yet, since the
+MTA's feed of them needs an API key, which `subway` does without. So every search
+says so on stderr, in yellow, and in its [JSON](#subway-search---json), and nothing
+turns the note off. Check the MTA's
+[elevator and escalator status](https://www.mta.info/elevator-escalator-status)
+before you travel.
 
 ## Service alerts
 
@@ -582,13 +637,22 @@ as for the disruptions.
 
 ```
 $ subway search 86 st lex --json
-{"schema":1,"stations":[{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},{"name":"86 St","stop_ids":["N10"],"lines":["N"],"borough":"Brooklyn"},{"name":"86 St","stop_ids":["A20"],"lines":["C","B"],"borough":"Manhattan"}]}
+{"schema":1,"stations":[{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan","accessibility":{"access":"north_only","platforms":[{"stop_id":"626","lines":["4","5","6"],"access":"north_only","northbound":true,"southbound":false,"notes":"Uptown local only"}]}},{"name":"86 St","stop_ids":["N10"],"lines":["N"],"borough":"Brooklyn","accessibility":{"access":"no","platforms":[{"stop_id":"N10","lines":["N"],"access":"no","northbound":false,"southbound":false,"notes":null}]}},{"name":"86 St","stop_ids":["A20"],"lines":["C","B"],"borough":"Manhattan","accessibility":{"access":"no","platforms":[{"stop_id":"A20","lines":["C","B"],"access":"no","northbound":false,"southbound":false,"notes":null}]}}],"warnings":{"notes":["accessibility shows how each station was built. subway can't see elevator or escalator outages yet, so an elevator may be out of service. Check https://www.mta.info/elevator-escalator-status before you travel."]}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `schema` | `1` |
-| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
+| `stations` | The [stations](#stations) that match, best first, as the table lists them: up to 10, and with `--accessible`, only those accessible on at least one line. Never empty: when nothing matches, `subway` says so on stderr and exits 1. |
+| `stations[].accessibility` | How [accessible](#accessibility) the station is, from the MTA's station data |
+| `stations[].accessibility.access` | The whole station's accessibility, as the table's Access column says it: `"accessible"`, `"north_only"` (the table's `↑ only`), `"south_only"` (`↓ only`), `"partial"` or `"no"`. `"partial"` too when its platforms differ, which the table spells out line by line. `null` if the MTA's data doesn't say for some platform. |
+| `stations[].accessibility.platforms` | Each platform, in the order of `stop_ids` |
+| `stations[].accessibility.platforms[].stop_id` | The platform's stop ID |
+| `stations[].accessibility.platforms[].lines` | The lines that normally stop there, such as `["4", "5", "6"]` |
+| `stations[].accessibility.platforms[].access` | The platform's accessibility, as for the station: `"partial"` here means partly accessible in a way the MTA's data doesn't spell out. `null` if the MTA's data doesn't say. |
+| `stations[].accessibility.platforms[].northbound`, `southbound` | Whether it's accessible for trains going railroad north (the board's ↑) or south (↓), as the MTA's data says; `null` if it doesn't. `access` goes by the MTA's overall value for the platform, and these only say which way a platform accessible one way only is. |
+| `stations[].accessibility.platforms[].notes` | The MTA's note on which way a platform accessible one way only is accessible, such as `"Uptown local only"`, or `null` if there's none |
+| `warnings.notes` | The notes written to stderr, without `Note:`: always the one that accessibility shows how each station was built, not which elevators are out of service |
 
 ### `subway fav list --json`
 
@@ -672,9 +736,10 @@ From a clone of this repository, you can build it with
 - **Service alerts:** the MTA's subway alerts feed.
 - **Stations:** the MTA's
   [Subway Stations](https://data.ny.gov/Transportation/MTA-Subway-Stations/39hk-dx4f/about_data)
-  dataset, bundled with `subway`: station names, lines, boroughs and routes. The
-  direction labels come from a table kept with `subway` instead, matched to the
-  platform signs, since the dataset's labels are mostly generic ("Uptown", "Outbound").
+  dataset, bundled with `subway`: station names, lines, boroughs, routes and
+  accessibility. The direction labels come from a table kept with `subway` instead,
+  matched to the platform signs, since the dataset's labels are mostly generic
+  ("Uptown", "Outbound").
 - **Destinations:** the MTA's static GTFS subway schedule, from which `subway` bundles
   each trip pattern's destination and every stop's name.
 

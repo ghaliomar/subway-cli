@@ -73,6 +73,20 @@ versions may change the command-line interface.
   Showing a station's trains or alerts, and `subway fav list`, now say so in a note
   on stderr, and in the JSON's notes, until it's renamed.
 
+- `subway search` shows how accessible each station is to riders who need step-free
+  access, from the MTA's station data, in a new Access column: `accessible`, `↑ only`
+  or `↓ only` for one direction, `partial`, `no`, or `unknown` for a value the MTA
+  doesn't document. Any of them can be followed by the MTA's notes, such as
+  `↑ only (Uptown local only)`, and when a station's platforms differ, the column
+  gives each word with the lines it's for, as at 14 St-Union Sq. It's how the
+  station was built, not whether its elevators are working today, which `subway`
+  can't see yet, so every search says so in a yellow note on stderr, with a link to
+  the MTA's elevator and escalator status; the note can't be turned off.
+  `subway search --accessible` lists only the stations accessible on at least one
+  line, even if only one way. With `--json`, each station has a new `accessibility`
+  field, for the station and each platform, by direction, and the output has
+  `warnings` with the note.
+
 - When no train is due within the window, the board says when the next one is, if
   the feeds have one in the next three hours: `No trains in the next 30 min · next in
   52 min`, or past an hour, `· next at 5:22 PM`. With `-l` and `-d`, it's the next

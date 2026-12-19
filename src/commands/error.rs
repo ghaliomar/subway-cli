@@ -51,7 +51,10 @@ pub enum CliError {
         stations: Vec<&'static Complex>,
     },
     /// `subway search` found nothing (CLI-15).
-    NoSearchResults,
+    NoSearchResults {
+        /// Whether it looked only for accessible stations (`--accessible`).
+        accessible: bool,
+    },
     /// A favorite's name can't be empty or only whitespace (CLI-16): `subway ''` would
     /// show it.
     EmptyName,
@@ -123,7 +126,7 @@ impl CliError {
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
             CliError::AmbiguousStation { .. } | CliError::NoDefault { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
-            | CliError::NoSearchResults
+            | CliError::NoSearchResults { .. }
             | CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
@@ -188,7 +191,12 @@ impl CliError {
                 ]));
                 lines
             }
-            CliError::NoSearchResults => vec![Text::from("No matching stations.")],
+            CliError::NoSearchResults { accessible: false } => {
+                vec![Text::from("No matching stations.")]
+            }
+            CliError::NoSearchResults { accessible: true } => {
+                vec![Text::from("No matching accessible stations.")]
+            }
             CliError::EmptyName => vec![line(&[
                 ("A favorite needs a name, such as ", plain),
                 ("home", bold),

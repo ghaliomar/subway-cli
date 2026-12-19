@@ -11,38 +11,122 @@ exit: 0
       "name": "86 St",
       "stop_ids": ["R44"],
       "lines": ["R"],
-      "borough": "Brooklyn"
+      "borough": "Brooklyn",
+      "accessibility": {
+        "access": "accessible",
+        "platforms": [
+          {
+            "stop_id": "R44",
+            "lines": ["R"],
+            "access": "accessible",
+            "northbound": true,
+            "southbound": true,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "86 St",
       "stop_ids": ["N10"],
       "lines": ["N"],
-      "borough": "Brooklyn"
+      "borough": "Brooklyn",
+      "accessibility": {
+        "access": "no",
+        "platforms": [
+          {
+            "stop_id": "N10",
+            "lines": ["N"],
+            "access": "no",
+            "northbound": false,
+            "southbound": false,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "86 St",
       "stop_ids": ["A20"],
       "lines": ["C", "B"],
-      "borough": "Manhattan"
+      "borough": "Manhattan",
+      "accessibility": {
+        "access": "no",
+        "platforms": [
+          {
+            "stop_id": "A20",
+            "lines": ["C", "B"],
+            "access": "no",
+            "northbound": false,
+            "southbound": false,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "86 St",
       "stop_ids": ["121"],
       "lines": ["1"],
-      "borough": "Manhattan"
+      "borough": "Manhattan",
+      "accessibility": {
+        "access": "no",
+        "platforms": [
+          {
+            "stop_id": "121",
+            "lines": ["1"],
+            "access": "no",
+            "northbound": false,
+            "southbound": false,
+            "notes": null
+          }
+        ]
+      }
     },
     {
       "name": "86 St",
       "stop_ids": ["626"],
       "lines": ["4", "5", "6"],
-      "borough": "Manhattan"
+      "borough": "Manhattan",
+      "accessibility": {
+        "access": "north_only",
+        "platforms": [
+          {
+            "stop_id": "626",
+            "lines": ["4", "5", "6"],
+            "access": "north_only",
+            "northbound": true,
+            "southbound": false,
+            "notes": "Uptown local only"
+          }
+        ]
+      }
     },
     {
       "name": "86 St",
       "stop_ids": ["Q04"],
       "lines": ["Q"],
-      "borough": "Manhattan"
+      "borough": "Manhattan",
+      "accessibility": {
+        "access": "accessible",
+        "platforms": [
+          {
+            "stop_id": "Q04",
+            "lines": ["Q"],
+            "access": "accessible",
+            "northbound": true,
+            "southbound": true,
+            "notes": null
+          }
+        ]
+      }
     }
-  ]
+  ],
+  "warnings": {
+    "notes": ["accessibility shows how each station was built. subway can't see elevator or escalator outages yet, so an elevator may be out of service. Check https://www.mta.info/elevator-escalator-status before you travel."]
+  }
 }
 --- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

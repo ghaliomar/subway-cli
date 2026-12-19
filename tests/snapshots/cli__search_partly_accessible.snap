@@ -1,0 +1,18 @@
+---
+source: tests/cli.rs
+description: subway search union sq at 80 columns
+---
+exit: 0
+--- stdout ---
+Stop ID  Station         Lines                        Borough    Access
+R20      14 St-Union Sq   N   Q   R   W   L   4   5   Manhattan  accessible
+                          6                                      (N Q R W L),
+                                                                 no
+                                                                 (4 5 6)
+R32      Union St         R                           Brooklyn   no
+R16      Times Sq-42 St   N   Q   R   W   A   C   E   Manhattan  accessible
+                          1   2   3   7   S 
+--- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

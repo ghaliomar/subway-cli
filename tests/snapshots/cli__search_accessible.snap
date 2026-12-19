@@ -1,0 +1,17 @@
+---
+source: tests/cli.rs
+description: subway search astoria blvd at 80 columns
+---
+exit: 0
+--- stdout ---
+Stop ID  Station                             Lines        Borough  Access
+R03      Astoria Blvd                         N   W       Queens   accessible
+R01      Astoria-Ditmars Blvd                 N   W       Queens   no
+F03      Parsons Blvd                         F           Queens   no
+F04      Sutphin Blvd                         F           Queens   no
+G06      Sutphin Blvd-Archer Av-JFK Airport   E   J   Z   Queens   accessible
+721      Vernon Blvd-Jackson Av               7           Queens   no
+--- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

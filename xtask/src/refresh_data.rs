@@ -90,7 +90,8 @@ pub fn run(from: Option<&Path>, stations_from: Option<&Path>) -> anyhow::Result<
     let warnings = refreshes
         .iter()
         .flat_map(|refresh| refresh.new.warnings.iter().cloned())
-        .chain(station_refresh.merged.coverage_warnings());
+        .chain(station_refresh.merged.coverage_warnings())
+        .chain(station_refresh.merged.accessibility_warnings());
     for warning in warnings {
         println!("warning: {warning}");
     }

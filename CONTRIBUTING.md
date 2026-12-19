@@ -200,7 +200,9 @@ The binary carries these tables in `data/`:
 
 - `stations.csv`: the stations, one row per platform, from the MTA's "MTA Subway
   Stations" dataset on data.ny.gov, with the direction labels from
-  `direction-labels.tsv`.
+  `direction-labels.tsv`. It keeps the dataset's accessibility columns, `ADA`, `ADA
+  Northbound`, `ADA Southbound` and `ADA Notes`, as published, except that a `NaN`
+  note, the dataset's way of writing none, is left empty.
 - `direction-labels.tsv`: what the platform signs say for each direction, by stop ID,
   kept by hand. The MTA's own labels are mostly generic ("Uptown", "Outbound"). To fix
   or add a label, edit this table to match the signs, then regenerate as below.
@@ -220,10 +222,12 @@ It downloads the MTA's regular subway GTFS and its station data, rewrites
 `headsigns.tsv`, `stops.tsv`, `stations.csv` and `station-labels-upstream.tsv`, and
 prints a summary of what changed. It also warns about any stop the label table is
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
-no longer has. `--from <zip>` and `--stations-from <csv>` read copies you already have
-instead. The diff is readable: review it, run the tests (snapshots and golden files
-may change where names, routes or headsigns did), and commit it like any other
-change. Don't edit the generated files by hand.
+no longer has, and about accessibility values that are outside the dataset's data
+dictionary or disagree with each other, or notes over 100 characters. A value with a
+control or bidi character is an error, and nothing is written. `--from <zip>` and
+`--stations-from <csv>` read copies you already have instead. The diff is readable:
+review it, run the tests (snapshots and golden files may change where names, routes
+or headsigns did), and commit it like any other change. Don't edit the generated files by hand.
 
 To find out whether the MTA has changed anything `subway` relies on:
 

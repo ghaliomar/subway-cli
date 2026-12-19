@@ -4,11 +4,14 @@ description: subway search 86 st at 80 columns
 ---
 exit: 0
 --- stdout ---
-Stop ID  Station  Lines        Borough
-R44      86 St     R           Brooklyn
-N10      86 St     N           Brooklyn
-A20      86 St     C   B       Manhattan
-121      86 St     1           Manhattan
-626      86 St     4   5   6   Manhattan
-Q04      86 St     Q           Manhattan
+Stop ID  Station  Lines        Borough    Access
+R44      86 St     R           Brooklyn   accessible
+N10      86 St     N           Brooklyn   no
+A20      86 St     C   B       Manhattan  no
+121      86 St     1           Manhattan  no
+626      86 St     4   5   6   Manhattan  ↑ only (Uptown local only)
+Q04      86 St     Q           Manhattan  accessible
 --- stderr ---
+Note: accessibility shows how each station was built. subway can't see elevator
+or escalator outages yet, so an elevator may be out of service. Check
+https://www.mta.info/elevator-escalator-status before you travel.

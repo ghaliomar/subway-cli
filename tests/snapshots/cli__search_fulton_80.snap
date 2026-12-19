@@ -2,12 +2,13 @@
 source: tests/cli.rs
 description: subway search fulton at 80 columns
 ---
-Stop ID  Station                 Lines                                Borough
-M22      Fulton St                J   Z   A   C   2   3   4   5       Manhattan
-G36      Fulton St                G                                   Brooklyn
-A44      Clinton-Washington Avs   C                                   Brooklyn
-A28      34 St-Penn Station       A   C   E                           Manhattan
-S01      Franklin Av              S   C                               Brooklyn
-A47      Kingston-Throop Avs      C                                   Brooklyn
-R16      Times Sq-42 St           N   Q   R   W   A   C   E   1   2   Manhattan
-                                  3   7   S
+Stop ID  Station                 Lines                    Borough    Access
+M22      Fulton St                J   Z   A   C   2   3   Manhattan  accessible
+                                  4   5 
+G36      Fulton St                G                       Brooklyn   no
+A44      Clinton-Washington Avs   C                       Brooklyn   no
+A28      34 St-Penn Station       A   C   E               Manhattan  accessible
+S01      Franklin Av              S   C                   Brooklyn   accessible
+A47      Kingston-Throop Avs      C                       Brooklyn   no
+R16      Times Sq-42 St           N   Q   R   W   A   C   Manhattan  accessible
+                                  E   1   2   3   7   S
