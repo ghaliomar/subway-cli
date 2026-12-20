@@ -1283,6 +1283,29 @@ fn fav_add_stop_id_name() {
         .stderr("");
 }
 
+/// CLI-16, OUT-5: a name starting with `-`, which `subway` would read as an option,
+/// is a usage error (exit 2) saying so, and nothing is written; a `-` further in is
+/// fine.
+#[test]
+fn fav_add_option_name() {
+    let sandbox = Sandbox::new();
+    for (name, shown) in [("-w", "-w"), (" --json", "--json"), ("-", "-")] {
+        sandbox
+            .run(&["fav", "add", "--", name, "635"])
+            .code(2)
+            .stdout("")
+            .stderr(format!(
+                "{shown} starts with -, so subway would read it as an option; pick another \
+                 name.\n"
+            ));
+    }
+    assert!(!sandbox.config_path().exists());
+    sandbox
+        .run(&["fav", "add", "work-2", "635"])
+        .success()
+        .stderr("");
+}
+
 /// CLI-16, OUT-5: a name with an invisible character, a bidi control, a control
 /// character, a space other than the plain one or a look-alike that shows nothing is a
 /// usage error (exit 2) naming it, and nothing is written, to a new config file or one

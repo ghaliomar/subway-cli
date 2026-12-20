@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself or that's a stop ID, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself, that's a stop ID or that starts with `-`, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -165,6 +165,13 @@ pub enum CliError {
         stop_id: String,
         /// The station whose stop ID it is, by name.
         station: String,
+    },
+    /// A favorite's name can't start with `-` (CLI-16): `subway -w` reads it as an
+    /// option, and so would the commands `subway` suggests with the name in them,
+    /// quoted or not.
+    OptionName {
+        /// The name as typed, trimmed.
+        name: String,
     },
     /// There's no favorite to remove, or to make the default, by this name (CLI-17).
     NoFavorite {
@@ -354,6 +361,7 @@ impl CliError {
             | CliError::BellWithoutWatch
             | CliError::HiddenCharacters { .. }
             | CliError::StopIdName { .. }
+            | CliError::OptionName { .. }
             | CliError::DirectionWithoutTarget { .. }
             | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
@@ -436,7 +444,8 @@ impl CliError {
             CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::HiddenCharacters { .. }
-            | CliError::StopIdName { .. } => vec![self.name_message()],
+            | CliError::StopIdName { .. }
+            | CliError::OptionName { .. } => vec![self.name_message()],
             CliError::NoFavorite { name } => vec![line(&[
                 ("No favorite named ", plain),
                 (name, bold),
@@ -493,6 +502,13 @@ impl CliError {
                 (" is a subway command; pick another name.", plain),
             ]),
             CliError::HiddenCharacters { found } => hidden_characters(found),
+            CliError::OptionName { name } => line(&[
+                (name, bold),
+                (
+                    " starts with -, so subway would read it as an option; pick another name.",
+                    plain,
+                ),
+            ]),
             CliError::StopIdName { stop_id, station } => line(&[
                 (stop_id, bold),
                 (
@@ -1205,6 +1221,19 @@ mod tests {
                 .render(ColorMode::TrueColor)
                 .starts_with("\x1b[1mL08\x1b[0m is"),
             "{lines:?}"
+        );
+    }
+
+    /// CLI-16, OUT-5: a name starting with `-` is a usage error, exit 2, that says why.
+    #[test]
+    fn option_name() {
+        let error = CliError::OptionName {
+            name: "-w".to_owned(),
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        assert_eq!(
+            error.message()[0].plain(),
+            "-w starts with -, so subway would read it as an option; pick another name."
         );
     }
 

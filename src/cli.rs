@@ -645,11 +645,11 @@ pub enum FavCommand {
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
     /// alerts, follow, search, fav, completions or help. Nor can they be a stop ID, such
-    /// as L08, which always means its station, or have characters that don't show as
-    /// themselves: control characters, line breaks, bidi controls, invisible characters
-    /// such as a zero-width space, or spaces other than the plain one. A station's name
-    /// is fine, after a note: `subway <name>` then shows the favorite, and the station is
-    /// still there by its stop ID.
+    /// as L08, which always means its station, start with -, or have characters that
+    /// don't show as themselves: control characters, line breaks, bidi controls,
+    /// invisible characters such as a zero-width space, or spaces other than the plain
+    /// one. A station's name is fine, after a note: `subway <name>` then shows the
+    /// favorite, and the station is still there by its stop ID.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up

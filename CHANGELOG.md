@@ -137,6 +137,10 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` refuses a name that starts with `-`, such as `-w`, with a usage
+  error (exit 2), and saves nothing: `subway -w` reads it as an option, and so would
+  the commands `subway` suggests with the name in them. It took `subway fav add --
+  -w …` to save one.
 - `subway fav add "union sq" 635 -l 6` still saves a favorite named like a station,
   but now after a note on stderr: `subway union sq` will now show the favorite, and
   the station is still there by its stop ID, as in `subway R20`, or for a name of

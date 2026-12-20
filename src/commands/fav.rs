@@ -572,20 +572,19 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 ///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
 /// since `subway ''` would then show it, have a character that doesn't show as itself
-/// (`hidden_characters`), be a [reserved name](config::RESERVED_NAMES), or be a stop
-/// ID, in any case, since a stop ID always means its station
-/// ([`station_by_stop_id`]).
-/// The station is resolved as a station only, never as another favorite. Lines that
-/// don't normally stop there are saved anyway, after a note on stderr, since trains
-/// are sometimes rerouted. The favorite keeps the station's first stop ID, which
-/// names it exactly, and its name, for people reading the config file. The config
-/// file is [locked](config::lock) from reading it until it's written back, so changes
-/// made at the same time aren't lost.
+/// (`hidden_characters`), be a [reserved name](config::RESERVED_NAMES), be a stop ID,
+/// in any case, since a stop ID always means its station ([`station_by_stop_id`]), or
+/// start with `-`, which `subway` would read as an option. The station is resolved as
+/// a station only, never as another favorite. Lines that don't normally stop there
+/// are saved anyway, after a note on stderr, since trains are sometimes rerouted. The
+/// favorite keeps the station's first stop ID, which names it exactly, and its name,
+/// for people reading the config file. The config file is [locked](config::lock) from
+/// reading it until it's written back, so changes made at the same time aren't lost.
 ///
 /// # Errors
 ///
 /// [`CliError::EmptyName`], [`CliError::HiddenCharacters`], [`CliError::ReservedName`],
-/// [`CliError::StopIdName`], [`resolve_station`]'s errors,
+/// [`CliError::StopIdName`], [`CliError::OptionName`], [`resolve_station`]'s errors,
 /// [`CliError::Config`] if the config file can't be locked, read or written, and
 /// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
@@ -692,8 +691,9 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 ///
 /// [`CliError::EmptyName`] if nothing's left, [`CliError::HiddenCharacters`] if it has
 /// characters that don't show as themselves ([`hidden_characters`]),
-/// [`CliError::ReservedName`] for a command's name, and [`CliError::StopIdName`] for a
-/// stop ID ([`station_by_stop_id`]), all checked before the config file is touched.
+/// [`CliError::ReservedName`] for a command's name, [`CliError::StopIdName`] for a
+/// stop ID ([`station_by_stop_id`]), and [`CliError::OptionName`] for one that starts
+/// with `-`, all checked before the config file is touched.
 fn check_name(name: &str) -> Result<String, CliError> {
     let name = name.trim();
     if name.is_empty() {
@@ -713,6 +713,11 @@ fn check_name(name: &str) -> Result<String, CliError> {
         return Err(CliError::StopIdName {
             stop_id: name.to_uppercase(),
             station: station.name.clone(),
+        });
+    }
+    if name.starts_with('-') {
+        return Err(CliError::OptionName {
+            name: name.to_owned(),
         });
     }
     Ok(key)
