@@ -1173,6 +1173,62 @@ fn fav_changes_keep_what_favorites_hold() {
         .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
 }
 
+/// CFG-2, CFG-5: favorites that list their stations are kept as they are when `fav
+/// add` and `fav rm` change another one: each station's table, what's in it that
+/// `subway` doesn't read, a station in the favorite's own table that the list
+/// overrides, entries of the list without a station, and entries whose list has no
+/// station at all. `fav list` notes what's ignored or left out of them, with the
+/// path above.
+#[test]
+fn fav_changes_keep_lists_of_stations() {
+    let sandbox = Sandbox::new();
+    let config = "[favorites.commute]\nstation = \"635\"\n\n\
+                [[favorites.commute.stations]]\nstation = \"L08\"\nwalk = 6\nplatform = \"front\"\n\n\
+                [[favorites.commute.stations]]\nstop = \"x\"\n\n\
+                [[favorites.commute.stations]]\nstation = \"G28\"\nlines = [\"G\"]\n\n\
+                [favorites.empty]\nstations = []\n";
+    sandbox.write_config(config);
+    let values = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let before = values();
+    sandbox
+        .run(&["fav", "add", "work", "union sq"])
+        .success()
+        .stderr("");
+    let written = std::fs::read_to_string(sandbox.config_path())
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        written.contains(
+            "\n[favorites.\"commute\"]\nstation = \"635\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"L08\"\nwalk = 6\nplatform = \"front\"\n\n\
+             [[favorites.\"commute\".stations]]\nstop = \"x\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\nlines = [\"G\"]\n\n"
+        ),
+        "{written}"
+    );
+    sandbox.run(&["fav", "rm", "work"]).success().stderr("");
+    assert_eq!(values(), before);
+
+    let fix = " Fix the favorite in the config file above, or save it again with subway fav \
+               add.";
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!(
+            "Note: Favorite \"commute\" lists its stations, so station in its own table is \
+             ignored.{fix} \
+             Note: Favorite \"commute\" has an entry in stations without a station; it's left \
+             out.{fix} \
+             Note: Favorite \"empty\" has no station in stations, so it's skipped.{fix} "
+        )
+    );
+}
+
 /// CFG-5, OUT-5: a config file that `fav add` couldn't write back so it reads the
 /// same, here because its tables are nested so deeply that written back, they'd be
 /// too deep to read, is left as it was, and `fav add` says so, exiting 1.

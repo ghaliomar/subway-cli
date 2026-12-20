@@ -7,6 +7,29 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Added
+
+- A favorite can list several stations, such as the two you choose between on the
+  way to work, in a `stations` array of tables in the config file
+  (`[[favorites.commute.stations]]`), each with its own `station`, `name`, `lines`,
+  `direction` and `walk`, in the order you want them. A favorite of one station is
+  still written in its own table, as before. If a favorite has both a list and a
+  station in its own table, the list wins, and an entry of the list without a
+  `station` is left out, each with a note on stderr, and in the JSON's notes; a
+  favorite whose list has no station, such as `stations = []`, is skipped, with a
+  note when its name is used and in `subway fav list`. `subway fav add` and
+  `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
+  they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
+  didn't know now reads it.
+
+### Changed
+
+- A favorite edited by hand with both a usable `station` and a `stations` that
+  `subway` can't use, such as a `[favorites.home.stations]` table rather than an
+  array of tables, was shown from its `station` by 0.2.0, which didn't read
+  `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
+  name is used and in `subway fav list`, until it's fixed.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

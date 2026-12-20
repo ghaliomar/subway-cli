@@ -11,7 +11,7 @@ use std::path::Path;
 use super::output::{note, note_message};
 use super::table::{Fit, Table, badges};
 use super::target::{
-    PathShown, hidden_favorite_notes, invalid_walk_note, resolve_station, unknown_lines_note,
+    PathShown, Used, favorite_notes, hidden_favorite_notes, resolve_station, stationless_note,
 };
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
@@ -61,7 +61,7 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let hidden = hidden_favorite_notes(&config, &path);
     let gone = default_gone_note(&config);
     let default = config.settings().default.clone();
-    let shown = |path| favorite_notes(&config, path);
+    let shown = |path| config_notes(&config, path);
     let (in_json, above) = (shown(PathShown::InJson), shown(PathShown::Above));
     let favorites = config.into_favorites();
     if args.json {
@@ -159,23 +159,23 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
 }
 
 /// The [note]s about the favorites in `config`, in the order of their names: for each,
-/// that it names lines that don't exist, and that its `walk` isn't valid, if so
-/// (CFG-2), saying the config file's path is where `path` says.
-fn favorite_notes(config: &Config, path: PathShown) -> Vec<Text> {
-    config
-        .favorites()
-        .iter()
-        .flat_map(|(name, favorite)| {
-            let walk = config
-                .invalid_walk(name)
-                .map(|value| invalid_walk_note(name, &value, path));
-            let lines = favorite
-                .stations
-                .iter()
-                .filter_map(move |stop| unknown_lines_note(name, stop, path));
-            lines.chain(walk)
-        })
-        .collect()
+/// what the reader left out or ignored of it, such as lines that don't exist and a
+/// `walk` that isn't valid (CFG-2); then for each entry skipped because its `stations`
+/// has no station, that it's skipped. Each says the config file's path is where `path`
+/// says.
+fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
+    let used = Used {
+        lines: true,
+        walk: true,
+    };
+    let favorites = config.favorites().iter().flat_map(|(name, favorite)| {
+        favorite_notes(name, favorite, &config.favorite_problems(name), path, used)
+    });
+    let stationless = config
+        .stationless()
+        .into_iter()
+        .map(|key| stationless_note(key, path));
+    favorites.chain(stationless).collect()
 }
 
 /// The [note] that the default favorite in `config` isn't one of its favorites, if

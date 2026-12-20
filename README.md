@@ -392,6 +392,32 @@ S/down/downtown is ignored without a warning, so the favorite shows both directi
 Either way, `subway fav add` and `subway fav rm` keep what you wrote when they
 rewrite the file.
 
+A favorite can also list several stations, such as the two you choose between on the
+way to work, in an array of tables named `stations`, each with the same keys as above,
+in the order you want them, and as many as you like:
+
+```toml
+[[favorites.commute.stations]]
+station = "L08"
+name = "Bedford Av"
+lines = ["L"]
+direction = "N"
+walk = 6
+
+[[favorites.commute.stations]]
+station = "G28"
+name = "Nassau Av"
+lines = ["G"]
+```
+
+A favorite of one station is written in its own table, as above, and one that lists
+its stations keeps its list, even of one. If a favorite has both, a `stations` list and
+a `station` (or `name`, `lines`, `direction` or `walk`) in its own table, the list wins:
+the others are ignored, with a warning whenever the favorite is used and in `subway
+fav list`. So is an entry of the list without a `station`, which is left out. A
+favorite whose `stations` has no station at all, such as `stations = []`, is skipped,
+with a warning when its name is used and in `subway fav list`.
+
 `walk` belongs to the station: it's how long it takes you to get to that station's
 platform. `subway fav list` shows it next to the station, and its JSON in the
 station's object. `subway fav add` with a name that's taken replaces that favorite
@@ -403,7 +429,8 @@ it as it was, even keys and values in favorites that `subway` doesn't read or ca
 use, but not comments, and they write it in their own layout: everything but the
 favorites first, such as `[settings]` and tables a later release reads, wherever it
 was in the file, with its keys in alphabetical order; then each favorite, with its
-`station`, `name`, `lines`, `direction` and `walk` first, then any other keys. In the rare
+`station`, `name`, `lines`, `direction` and `walk` first, then any other keys, and
+then its list of stations, each written the same way. In the rare
 case where the file wouldn't read the same written that way, would grow many times
 bigger, or has a `favorites` that isn't a table of favorites, they leave it as it was
 and say why.

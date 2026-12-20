@@ -72,8 +72,11 @@ const FILES: &[(&str, &str)] = &[
          with one [favorites.<name>] table per favorite: station (a stop ID or a station \
          name), name (for people to read), lines (a list), direction (N or S, or any \
          word -d accepts; leave it out for both) and walk (the minutes it takes to walk \
-         to the platform, 0 to 60, like --walk). A line that doesn't exist, or a walk \
-         out of range, gets a note on stderr and is left out. An optional [settings] \
+         to the platform, 0 to 60, like --walk). A favorite of several stations lists \
+         them instead, as [[favorites.<name>.stations]] tables with the same keys, each \
+         with its own walk; if it has both, the list wins. A line that doesn't exist, a \
+         walk out of range, or a stations entry without a station gets a note on stderr \
+         and is left out. An optional [settings] \
          table sets the defaults of some options, which the command line overrides: \
          window (like \
          --window), interval (like --interval) and alerts (false is like --no-alerts); \
