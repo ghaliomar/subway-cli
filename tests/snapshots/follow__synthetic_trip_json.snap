@@ -9,9 +9,11 @@ description: "subway follow --trip 130600_6..S01R --json, indented"
   "status": "running",
   "successor_of": null,
   "trip": {
+    "assigned": true,
     "direction": "S",
     "express": false,
     "headsign": "Brooklyn Bridge-City Hall",
+    "likely_ghost": false,
     "line": "6",
     "stops": [
       {

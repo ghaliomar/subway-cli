@@ -415,7 +415,7 @@ impl Session {
             return Err(CliError::FeedsUnavailable(fetched.failures));
         }
         let trip_id = pick.trip_id(&fetched, now)?;
-        let Some((index, trip)) = trip_stops(fetched.messages(), &trip_id) else {
+        let Some((index, trip)) = trip_stops(fetched.messages(), &trip_id, now) else {
             return Err(CliError::TripNotFound {
                 trip_id,
                 failures: failures(&fetched.failures),
@@ -449,7 +449,7 @@ impl Session {
         self.failed.clone_from(&fetched.failures);
         let trip_id = self.followed.trip.trip_id.as_str();
         let own = fetched.feeds.iter().find(|feed| feed.source == self.source);
-        let has = |feed: &&Feed| trip_stops([&feed.message], trip_id).is_some();
+        let has = |feed: &&Feed| trip_stops([&feed.message], trip_id, now).is_some();
         let elsewhere = fetched
             .feeds
             .iter()

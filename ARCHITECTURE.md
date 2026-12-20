@@ -283,6 +283,12 @@ train ID, in its extension of the trip descriptor, isn't a better key: its exact
 changes along the trip, and its normalized form is shared by a train and its
 schedule's copy, and used again the next day.
 
+The trip's own warnings come from the same facts as the board's `?`: a trip that's a
+likely ghost (`arrivals::likely_ghost`, by the feed's clock), or else one no train is
+assigned to (`arrivals::Trip::assigned`), gets one line saying it may not come. A feed
+that never says whether trains are assigned says nothing either way, rather than
+warning about every trip.
+
 ### How alerts are grouped
 
 Service alerts come from a separate feed, in JSON: the MTA's extensions, which carry

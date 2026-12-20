@@ -105,6 +105,10 @@ versions may change the command-line interface.
   moves to another line's feed is followed there. With `--json`, one line per
   refresh, each with new `status`, `missing_since` and `successor_of` fields, and the
   notes about the settings in `warnings.notes`.
+- `subway follow` warns, in one line, when the train may not come: when it hasn't
+  left its first stop on time, as the board marks with `?`, or else when no train is
+  assigned to its trip yet. The JSON's trip has new `assigned` and `likely_ghost`
+  fields.
 
 ### Changed
 

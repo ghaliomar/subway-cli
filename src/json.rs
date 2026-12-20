@@ -508,6 +508,12 @@ struct FollowedTrip<'a> {
     headsign: Option<&'a str>,
     /// The stops still ahead of it, in order.
     stops: Vec<FollowedStop>,
+    /// Whether a train is assigned to it ([`arrivals::Trip::assigned`]), or `None` if
+    /// the feed doesn't say for any trip.
+    assigned: Option<bool>,
+    /// Whether it hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
 }
 
 /// One of the stops still ahead of a followed trip.
@@ -572,6 +578,8 @@ impl<'a> Follow<'a> {
                         at_station: view.at_station(stop),
                     })
                     .collect(),
+                assigned: trip.assigned,
+                likely_ghost: trip.likely_ghost,
             },
             status: match followed.status {
                 trips::Status::Running => "running",

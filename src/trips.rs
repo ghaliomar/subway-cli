@@ -170,7 +170,7 @@ impl Followed {
         }
         let at = feed_clock(snapshot, now);
         let trip_id = self.trip.trip_id.as_str();
-        if let Some((_, trip)) = trip_stops([snapshot], trip_id) {
+        if let Some((_, trip)) = trip_stops([snapshot], trip_id, now) {
             return Self::seen(trip, snapshot, now, self.successor_of.clone());
         }
         let new = |candidate: &str| candidate != trip_id && !self.neighbors.contains(candidate);
@@ -178,7 +178,7 @@ impl Followed {
         // MTA's usual rename, which can overlap the old ID briefly. (A trip that is the
         // bare base was found under its own ID above.)
         let renamed = base_trip_id(trip_id).and_then(|base| {
-            trip_with_base(snapshot, base, |candidate| {
+            trip_with_base(snapshot, base, now, |candidate| {
                 !(new(candidate) || candidate == base)
             })
         });
@@ -191,7 +191,7 @@ impl Followed {
                 ..self.clone()
             };
         }
-        let candidates = feed_trips(snapshot)
+        let candidates = feed_trips(snapshot, now)
             .into_iter()
             .filter(|trip| new(&trip.trip_id));
         if let Some(trip) = self.continuation(candidates) {
@@ -341,7 +341,7 @@ mod tests {
     /// The downtown 6 `023950_6..S01R`, followed from the snapshot at [`START`].
     fn followed() -> Followed {
         let first = snapshot(0, vec![six("023950_6..S01R", 100)]);
-        let (_, trip) = trip_stops([&first], "023950_6..S01R").unwrap();
+        let (_, trip) = trip_stops([&first], "023950_6..S01R", at(0)).unwrap();
         Followed::new(trip, at(0))
     }
 
@@ -525,7 +525,7 @@ mod tests {
         let twin = || six("023950_6..S03R", 110);
         let close = || six("024100_6..S01R", 150);
         let first = snapshot(0, vec![six("023950_6..S01R", 100), twin(), close()]);
-        let (_, trip) = trip_stops([&first], "023950_6..S01R").unwrap();
+        let (_, trip) = trip_stops([&first], "023950_6..S01R", at(0)).unwrap();
         let start = Followed::found(trip, &first, at(0));
         assert!(start.neighbors.contains("023950_6..S03R"));
         assert_eq!(start.seen_at, at(0));
@@ -576,7 +576,7 @@ mod tests {
                 six("124450_6..N03R", 160),
             ],
         );
-        let (_, trip) = trip_stops([&first], "124450_6..N01R").unwrap();
+        let (_, trip) = trip_stops([&first], "124450_6..N01R", at(0)).unwrap();
         let followed = Followed::found(trip, &first, at(0));
         let next = followed.next(
             &snapshot(30, vec![six("124450_6..N", 70), six("124450_6..N03R", 130)]),
@@ -587,7 +587,7 @@ mod tests {
         let suffixed = followed.next(&snapshot(30, vec![six("124450_6..N03R", 130)]), at(30));
         assert_eq!(suffixed.status, Status::Missing);
 
-        let (_, bare) = trip_stops([&first], "124450_6..N").unwrap();
+        let (_, bare) = trip_stops([&first], "124450_6..N", at(0)).unwrap();
         let bare = Followed::found(bare, &first, at(0));
         let next = bare.next(&snapshot(30, vec![six("124450_6..N01R", 70)]), at(30));
         assert_eq!(

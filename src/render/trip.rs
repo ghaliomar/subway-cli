@@ -16,6 +16,8 @@
 //! board's rows; stops it was due at before now are one row, the last, as `now`. The station the train was picked at, if one was named, is marked
 //! with `›` and bold, so it shows without colors too.
 //!
+//! A train that may not come gets a warning: one that hasn't left its first stop on
+//! time, as the board marks with `?`, or one whose trip no train is assigned to yet.
 //! Warnings, in yellow as under a board, come between the header and the stops,
 //! rather than under them: a trip can have forty stops, more than a terminal has rows,
 //! and watch mode cuts a frame at the bottom. So does what became of a trip that's no
@@ -35,6 +37,13 @@ use crate::trips::{Followed, Status};
 /// Columns for a stop's minutes, right-aligned: `now`, or up to 999 minutes. Longer
 /// times, which only a broken feed gives, take what they need.
 const TIME_WIDTH: usize = 3;
+
+/// The warning for a train that hasn't left its first stop on time
+/// ([`Trip::likely_ghost`]).
+const GHOST_WARNING: &str = "This train hasn't left its first stop on time, so it may not come";
+
+/// The warning for a trip no train is assigned to yet ([`Trip::assigned`]).
+const UNASSIGNED_WARNING: &str = "No train is assigned to this trip yet, so it may not come";
 
 /// Columns for a stop's time of day, right-aligned, for a trip that's over:
 /// `12:59 PM` is the widest.
@@ -149,10 +158,12 @@ impl TripView<'_> {
         lines
     }
 
-    /// Warnings in yellow: that the data is old, then that no feed could be reached on
-    /// this refresh, in watch mode, then each source that couldn't be loaded, as under
-    /// a board. A warning too long for the line wraps under its text.
+    /// Warnings in yellow: that the train may not come ([`TripView::doubt`]), then that
+    /// the data is old, then that no feed could be reached on this refresh, in watch
+    /// mode, then each source that couldn't be loaded, as under a board. A warning too
+    /// long for the line wraps under its text.
     fn warnings(&self, width: usize) -> Vec<Text> {
+        let doubt = self.doubt().map(str::to_owned);
         let stale = self
             .stale_minutes
             .map(|minutes| format!("Data is {minutes} min old; times may be off"));
@@ -164,12 +175,32 @@ impl TripView<'_> {
             .iter()
             .map(|failure| format!("Couldn't load {failure}"));
         let mark = Text::styled("⚠ ", yellow());
-        stale
+        doubt
             .into_iter()
+            .chain(stale)
             .chain(retrying)
             .chain(failed)
             .flat_map(|warning| wrap_hanging(&mark, &Text::styled(warning, yellow()), width, None))
             .collect()
+    }
+
+    /// Why the train may not come, if it may not, while it's followed: it hasn't left
+    /// its first stop on time ([`Trip::likely_ghost`]), as the board marks with `?`, or
+    /// else no train is assigned to its trip yet ([`Trip::assigned`]), which the feeds
+    /// say of the schedule's trips that no train may ever run. One line at most, the
+    /// first that applies. Nothing once the trip is over.
+    #[must_use]
+    pub fn doubt(&self) -> Option<&'static str> {
+        let trip = self.trip();
+        if self.over() {
+            None
+        } else if trip.likely_ghost {
+            Some(GHOST_WARNING)
+        } else if trip.assigned == Some(false) {
+            Some(UNASSIGNED_WARNING)
+        } else {
+            None
+        }
     }
 
     /// Whether `stop` is at the [station](TripView::station) the train was picked at:
@@ -304,6 +335,8 @@ mod tests {
                 stop("640S", 1250),
             ],
             at_first_stop: false,
+            assigned: Some(true),
+            likely_ghost: false,
         }
     }
 
@@ -535,5 +568,50 @@ mod tests {
             ..stale
         };
         assert_eq!(plain(&view(&ended), 60).len(), 7);
+    }
+
+    /// A train that may not come says why, once, first among the warnings: that it
+    /// hasn't left its first stop on time, or else that no train is assigned to its
+    /// trip; nothing when a train is, or the feed doesn't say, or once the trip is
+    /// over.
+    #[test]
+    fn trains_that_may_not_run() {
+        let doubt = |assigned, likely_ghost, status| {
+            let mut followed = running(Trip {
+                assigned,
+                likely_ghost,
+                ..six()
+            });
+            followed.status = status;
+            let stale = TripView {
+                stale_minutes: Some(3),
+                ..view(&followed)
+            };
+            let lines: Vec<String> = stale.draw(80).iter().map(Text::plain).collect();
+            (stale.doubt(), lines[2].clone())
+        };
+        let ghost = "This train hasn't left its first stop on time, so it may not come";
+        let unassigned = "No train is assigned to this trip yet, so it may not come";
+        let stale = "⚠ Data is 3 min old; times may be off".to_owned();
+        assert_eq!(
+            doubt(Some(false), true, Status::Running),
+            (Some(ghost), format!("⚠ {ghost}"))
+        );
+        assert_eq!(
+            doubt(Some(true), true, Status::Running),
+            (Some(ghost), format!("⚠ {ghost}"))
+        );
+        assert_eq!(doubt(None, true, Status::Missing).0, Some(ghost));
+        assert_eq!(
+            doubt(Some(false), false, Status::Running),
+            (Some(unassigned), format!("⚠ {unassigned}"))
+        );
+        assert_eq!(
+            doubt(Some(true), false, Status::Running),
+            (None, stale.clone())
+        );
+        assert_eq!(doubt(None, false, Status::Running), (None, stale));
+        assert_eq!(doubt(Some(false), true, Status::Ended).0, None);
+        assert_eq!(doubt(Some(false), true, Status::Lost).0, None);
     }
 }

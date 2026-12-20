@@ -7,7 +7,9 @@
 //! - **Feeds built here** ([`synthetic_feeds`]) for the precise cases: at 14 St-Union
 //!   Sq, three downtown 6s, the third listed twice, as the 1 to 7 feed lists a trip a
 //!   train runs and its schedule's copy that no train runs, still at its first stop;
-//!   an uptown 6; and a downtown L, so the station has several lines.
+//!   three uptown 6s, one with a train assigned, and two without, still at Brooklyn
+//!   Bridge, 6 minutes late, a likely ghost, and 3 minutes late; and a downtown L, so
+//!   the station has several lines.
 //! - **Real snapshots**: the one in `fixtures/ghosts/` (see `tests/ghosts.rs`), whose
 //!   1 to 7 feed lists the trip `124450_6..N` twice, a train two stops from Pelham Bay
 //!   Park and its schedule's copy, frozen at Brooklyn Bridge for an hour; the main
@@ -168,6 +170,28 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 stop("631N", minute(10)),
             ],
         ),
+        // No train assigned, 6 minutes late leaving Brooklyn Bridge: a likely ghost.
+        trip(
+            "129900_6..N03R",
+            "6",
+            None,
+            vec![
+                origin("640N", -360),
+                stop("635N", minute(4)),
+                stop("631N", minute(9)),
+            ],
+        ),
+        // No train assigned, 3 minutes late: not a likely ghost yet.
+        trip(
+            "130300_6..N03R",
+            "6",
+            None,
+            vec![
+                origin("640N", -180),
+                stop("635N", minute(8)),
+                stop("631N", minute(13)),
+            ],
+        ),
     ]);
     let l = feed(vec![trip(
         "130200_L..S",
@@ -288,8 +312,8 @@ fn follow(fixtures: &Path, now: i64, args: &[&str], width: usize) -> String {
 /// at the station with stop `station`, if given.
 fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> Vec<Text> {
     let feeds = synthetic_feeds();
-    let (_, trip) = trip_stops(feeds.iter().map(|(_, feed)| feed), trip_id).unwrap();
     let now = Timestamp::from_second(NOW).unwrap();
+    let (_, trip) = trip_stops(feeds.iter().map(|(_, feed)| feed), trip_id, now).unwrap();
     let followed = Followed::new(trip, now);
     let view = TripView {
         followed: &followed,
@@ -845,7 +869,7 @@ fn recorded_feed(path: &str) -> FeedMessage {
 fn recorded_reassignment() {
     let at = |seconds| Timestamp::from_second(seconds).unwrap();
     let before = recorded_feed("follow/4/gtfs.pb");
-    let (_, trip) = trip_stops([&before], "008600_1..S03R").unwrap();
+    let (_, trip) = trip_stops([&before], "008600_1..S03R", at(REASSIGNED[0])).unwrap();
     let followed = Followed::found(trip, &before, at(REASSIGNED[0]));
     let after = recorded_feed("follow/5/gtfs.pb");
     let next = followed.next(&after, at(REASSIGNED[1]));
@@ -867,7 +891,7 @@ fn recorded_reassignment() {
 fn recorded_twin_never_takes_over() {
     let at = Timestamp::from_second(NOW).unwrap();
     let snapshot = recorded_feed("ghosts/gtfs.pb");
-    let (_, trip) = trip_stops([&snapshot], "130600_6..N").unwrap();
+    let (_, trip) = trip_stops([&snapshot], "130600_6..N", at).unwrap();
     let followed = Followed::found(trip, &snapshot, at);
     assert!(followed.neighbors.contains("130600_6..N01R"));
     let mut without = snapshot.clone();
@@ -878,7 +902,7 @@ fn recorded_twin_never_takes_over() {
             .and_then(|trip| trip.trip.trip_id.as_deref())
             != Some("130600_6..N")
     });
-    assert!(trip_stops([&without], "130600_6..N01R").is_some());
+    assert!(trip_stops([&without], "130600_6..N01R", at).is_some());
     let gap = followed.next(&without, at);
     assert_eq!(
         (gap.status, gap.trip.trip_id.as_str()),
@@ -923,4 +947,89 @@ fn watch_honors_the_interval_setting() {
         assert_eq!(notes.len(), 1, "{json}");
         assert!(notes[0].as_str().unwrap().contains("windw"), "{json}");
     }
+}
+
+/// A train that may not come says why, on a line of its own under its trip ID: one
+/// that hasn't left its first stop on time, as the board marks with `?`, here picked
+/// as the next uptown 6 at Union Sq, or one no train is assigned to yet. A train with
+/// one assigned has no such line. The JSON says `assigned` and `likely_ghost`. As the
+/// library draws it, with color off and in color; the escape character is shown as
+/// `␛`.
+#[test]
+fn trains_that_may_not_run() {
+    let dir = synthetic_fixtures();
+    let ghost = follow(
+        dir.path(),
+        NOW,
+        &["follow", "union sq", "-l", "6", "-d", "up"],
+        80,
+    );
+    let lines = synthetic_view_lines("129900_6..N03R", Some("635"), 80);
+    assert_eq!(ghost, plain(&lines));
+    assert_eq!(
+        ghost.lines().nth(2),
+        Some("⚠ This train hasn't left its first stop on time, so it may not come")
+    );
+    insta::with_settings!({
+        description => "subway follow union sq -l 6 -d up at 80 columns, a likely ghost",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("synthetic_ghost_80", ghost);
+    });
+    insta::with_settings!({
+        description => "subway follow union sq -l 6 -d up at 80 columns, a likely ghost, TrueColor",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("synthetic_ghost_80_truecolor", truecolor(&lines));
+    });
+
+    let unassigned = follow(dir.path(), NOW, &["follow", "--trip", "130300_6..N03R"], 80);
+    assert_eq!(
+        unassigned.lines().nth(2),
+        Some("⚠ No train is assigned to this trip yet, so it may not come")
+    );
+    let assigned = follow(dir.path(), NOW, &["follow", "--trip", "130100_6..N01R"], 80);
+    assert!(!assigned.contains('⚠'), "{assigned}");
+
+    let json = |trip_id: &str| {
+        let json = parse(&follow(
+            dir.path(),
+            NOW,
+            &["follow", "--trip", trip_id, "--json"],
+            80,
+        ));
+        (
+            json["trip"]["assigned"].clone(),
+            json["trip"]["likely_ghost"].clone(),
+        )
+    };
+    assert_eq!(json("129900_6..N03R"), (false.into(), true.into()));
+    assert_eq!(json("130300_6..N03R"), (false.into(), false.into()));
+    assert_eq!(json("130100_6..N01R"), (true.into(), false.into()));
+}
+
+/// In the recorded snapshot of `fixtures/ghosts/`, the Parkchester 6 that the
+/// recording saw sit at Brooklyn Bridge and vanish, 7½ minutes late with no train
+/// assigned, is a likely ghost; the Pelham Bay Park 6 there, 1½ minutes late with no
+/// train assigned, isn't yet, but has no train; and the Woodlawn 4 held at its
+/// terminal 4½ minutes, a real train with one assigned, has no warning.
+#[test]
+fn recorded_trains_that_may_not_run() {
+    let ghosts = fixtures("ghosts");
+    let warning = |trip_id: &str| {
+        let text = follow(&ghosts, NOW, &["follow", "--trip", trip_id], 80);
+        text.lines()
+            .nth(2)
+            .filter(|line| line.starts_with('⚠'))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        warning("130000_6..N03R").as_deref(),
+        Some("⚠ This train hasn't left its first stop on time, so it may not come")
+    );
+    assert_eq!(
+        warning("130600_6..N01R").as_deref(),
+        Some("⚠ No train is assigned to this trip yet, so it may not come")
+    );
+    assert_eq!(warning("130300_4..N06R"), None);
 }
