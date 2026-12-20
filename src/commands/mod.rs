@@ -16,6 +16,7 @@ pub mod show;
 pub mod source;
 mod table;
 pub mod target;
+mod watch;
 
 pub use error::{CliError, EXIT_FAILURE, EXIT_USAGE, TrainChoices, report, report_usage};
 pub use output::{Output, Sink};

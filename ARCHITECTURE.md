@@ -57,8 +57,8 @@ src/
 ├── lib.rs            crate docs and the module list
 ├── cli.rs            clap definitions; makes `show` the default command
 ├── commands/         one module per command (show, alerts, follow, search, fav,
-│                     completions),
-│                     plus where output goes, errors and exit codes, and the test hooks
+│                     completions), plus where output goes, errors and exit
+│                     codes, watch mode, and the test hooks
 ├── stations.rs       the bundled station list: complexes, normalization, search, resolve
 ├── fuzzy.rs          the Indel similarity ratio used by search
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
