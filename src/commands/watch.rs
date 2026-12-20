@@ -19,6 +19,9 @@
 //!   with `fg`, the screen is cleared and the frame drawn again from the top.
 //! - The interval counts from the start of each refresh, fetching included
 //!   ([`pause`]).
+//! - A frame can ring the terminal's bell ([`Frame::bell`]), right after it's drawn,
+//!   but only when stdout is a terminal: never into a pipe or a file, and never in
+//!   JSON.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use super::{CliError, Sink};
 use crate::render::{ColorMode, Text};
-use crate::term::{Screen, Stream};
+use crate::term::{BELL, Screen, Stream};
 
 /// What one refresh gives: what to show, and whether it's the last, after which
 /// watching ends with success, leaving it on the screen.
@@ -35,6 +38,42 @@ pub(super) struct Frame<T> {
     pub content: T,
     /// Whether watching ends after this frame.
     pub last: bool,
+    /// Whether to ring the terminal's bell with it (`--bell`). It rings only when
+    /// stdout is a terminal, and never with a line of JSON.
+    pub bell: bool,
+}
+
+/// How a frame's bell is rung, if at all ([`Frame::bell`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    /// It isn't: stdout isn't a terminal, so a bell would only be a stray byte in a
+    /// file or a pipe.
+    Never,
+    /// On the [`Screen`], which writes straight to the terminal.
+    OnScreen,
+    /// Straight to the process's stdout, on a terminal whose frames go through the
+    /// [`Sink`], as on a legacy Windows console: with colors off, the sink strips
+    /// control characters, the bell included.
+    Stdout,
+}
+
+impl Ring {
+    /// Rings the bell, after the frame just drawn on `screen`, as this says.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    fn ring<W: Write>(self, screen: &mut Screen<W>) -> io::Result<()> {
+        match self {
+            Ring::Never => Ok(()),
+            Ring::OnScreen => screen.ring(),
+            Ring::Stdout => {
+                let mut stdout = io::stdout();
+                stdout.write_all(BELL.as_bytes())?;
+                stdout.flush()
+            }
+        }
+    }
 }
 
 /// Draws the frames `frame` lays out for a width on `stdout`, every `interval`, until
@@ -43,11 +82,13 @@ pub(super) struct Frame<T> {
 ///
 /// On a terminal, the frames are drawn in place, laid out for the terminal's size at
 /// the time, and written straight to the process's stdout, so the control codes reach
-/// the terminal even when colors are off. Anywhere else, they're written to `stdout`
+/// the terminal even when colors are off, and so does the bell of a frame that rings
+/// it. Anywhere else, they're written to `stdout`
 /// one after the other, laid out for its width: so are they on a legacy Windows
 /// console, which can't be redrawn ([`Stream::redraws_in_place`]), but there the width
-/// is the console's at the time. On a Windows console, the frames are a column
-/// narrower than it ([`frame_width`]).
+/// is the console's at the time, and the bell still rings there. Off a terminal, it
+/// never does. On a Windows console, the frames are a column narrower than it
+/// ([`frame_width`]).
 ///
 /// # Errors
 ///
@@ -65,8 +106,13 @@ pub(super) fn watch(
         ctrlc::set_handler(|| std::process::exit(0)).map_err(CliError::Interrupt)?;
         let width = stdout.width();
         let size = move || (terminal.map_or(width, Stream::width), None);
+        let ring = if terminal.is_some() {
+            Ring::Stdout
+        } else {
+            Ring::Never
+        };
         let screen = Mutex::new(Screen::new(stdout, false));
-        return redraw(interval, frame, &screen, mode, size, console);
+        return redraw(interval, frame, &screen, mode, size, console, ring);
     };
     let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
     let on_interrupt = Arc::clone(&screen);
@@ -82,7 +128,15 @@ pub(super) fn watch(
     #[cfg(unix)]
     on_suspend(Arc::clone(&screen));
     let size = || (stream.width(), stream.height());
-    let result = redraw(interval, frame, &screen, mode, size, console);
+    let result = redraw(
+        interval,
+        frame,
+        &screen,
+        mode,
+        size,
+        console,
+        Ring::OnScreen,
+    );
     // Restore the cursor before the message about what went wrong, if anything did.
     let _ = lock(&screen).finish();
     result
@@ -92,9 +146,9 @@ pub(super) fn watch(
 /// (JSON Lines), until one is the last, Ctrl-C ends the process, or something fails,
 /// which it returns (BRD-11).
 ///
-/// Nothing is redrawn, even on a terminal: each line follows the last. Ctrl-C waits
-/// for a line being written to be finished, so a program reading the lines never gets
-/// half of one.
+/// Nothing is redrawn, even on a terminal: each line follows the last, and no bell is
+/// rung ([`Frame::bell`] is ignored). Ctrl-C waits for a line being written to be
+/// finished, so a program reading the lines never gets half of one.
 ///
 /// # Errors
 ///
@@ -115,7 +169,7 @@ pub(super) fn watch_json(
     .map_err(CliError::Interrupt)?;
     loop {
         let started = Instant::now();
-        let Frame { content, last } = line()?;
+        let Frame { content, last, .. } = line()?;
         {
             let _writing = lock(&writing);
             stdout.write_all(&content)?;
@@ -163,11 +217,12 @@ fn on_suspend(screen: Arc<Mutex<Screen<io::Stdout>>>) {
 /// Draws the frames `frame` lays out on `screen` every `interval`, in color mode
 /// `mode`, at the `(width, height)` that `size` gives each time, until one is the
 /// last, or something fails, which it returns. On a Windows `console`, the frames are
-/// a column narrower ([`frame_width`]).
+/// a column narrower ([`frame_width`]). A frame that rings the bell rings it after
+/// it's drawn, as `ring` says.
 ///
-/// The screen is locked while each frame is drawn, so the Ctrl-C handler can wait for
-/// it to be finished. The interval counts from the start of each refresh, fetching
-/// included ([`pause`]).
+/// The screen is locked while each frame is drawn, and its bell rung, so the Ctrl-C
+/// handler can wait for it to be finished. The interval counts from the start of
+/// each refresh, fetching included ([`pause`]).
 fn redraw<W: Write>(
     interval: Duration,
     mut frame: impl FnMut(usize) -> Result<Frame<Vec<Text>>, CliError>,
@@ -175,12 +230,23 @@ fn redraw<W: Write>(
     mode: ColorMode,
     size: impl Fn() -> (usize, Option<usize>),
     console: bool,
+    ring: Ring,
 ) -> Result<(), CliError> {
     loop {
         let started = Instant::now();
         let (width, height) = size();
-        let Frame { content, last } = frame(frame_width(width, console))?;
-        lock(screen).frame(&content, mode, width, height)?;
+        let Frame {
+            content,
+            last,
+            bell,
+        } = frame(frame_width(width, console))?;
+        {
+            let mut screen = lock(screen);
+            screen.frame(&content, mode, width, height)?;
+            if bell {
+                ring.ring(&mut screen)?;
+            }
+        }
         if last {
             return Ok(());
         }
@@ -267,12 +333,14 @@ mod tests {
                 Ok(Frame {
                     content: vec![Text::from(format!("frame {count} at {width}"))],
                     last: count == 3,
+                    bell: false,
                 })
             },
             &screen,
             ColorMode::Off,
             || (40, None),
             false,
+            Ring::OnScreen,
         );
         assert!(result.is_ok());
         drop(screen);
@@ -290,7 +358,41 @@ mod tests {
             ColorMode::Off,
             || (40, None),
             false,
+            Ring::OnScreen,
         );
         assert!(matches!(result, Err(CliError::NoTripId)));
+    }
+
+    /// The bell of a frame that rings it comes right after the frame, and only from
+    /// those frames; where it's never rung, as off a terminal, no frame rings it.
+    #[test]
+    fn frames_ring_the_bell() {
+        for (ring, expected) in [
+            (Ring::OnScreen, "frame 1\n\x07\nframe 2\n\nframe 3\n\x07"),
+            (Ring::Never, "frame 1\n\nframe 2\n\nframe 3\n"),
+        ] {
+            let mut out = Vec::new();
+            let screen = Mutex::new(Screen::new(&mut out, false));
+            let mut count = 0;
+            let result = redraw(
+                Duration::ZERO,
+                |_| {
+                    count += 1;
+                    Ok(Frame {
+                        content: vec![Text::from(format!("frame {count}"))],
+                        last: count == 3,
+                        bell: count != 2,
+                    })
+                },
+                &screen,
+                ColorMode::Off,
+                || (40, None),
+                false,
+                ring,
+            );
+            assert!(result.is_ok());
+            drop(screen);
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "{ring:?}");
+        }
     }
 }

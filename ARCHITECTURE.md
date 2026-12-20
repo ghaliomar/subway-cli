@@ -66,6 +66,7 @@ src/
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
 ├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
 │                     names, trains that may not come, stale data
+├── bell.rs           which trains watch mode rings the terminal bell for, once each
 ├── trips.rs          following one trip from one refresh to the next: renamed,
 │                     missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
@@ -76,6 +77,7 @@ src/
 │                     settings
 ├── json.rs           `--json` output: its own types, built from the core's
 ├── term.rs           color decisions, terminal width, watch mode's in-place redraw
+│                     and bell
 └── render/
     ├── styled.rs     styled text measured in terminal columns, with atomic spans
     ├── badge.rs      route badges in official colors
@@ -151,7 +153,12 @@ as JSON.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
-them at most every 2½ minutes and keeps the last good copy when a fetch fails.
+them at most every 2½ minutes and keeps the last good copy when a fetch fails. With
+`--bell`, `bell::should_ring` decides from each refresh's trains, a pure function of
+them, the time and the trains that have rung, whether a train has come within reach;
+the frame then rings the bell (`term::Screen::ring`), on a terminal only, and
+`bell::status` says where it stands, for a line in the board's footer
+(`render::Board::bell`).
 
 ## The domain, for newcomers
 

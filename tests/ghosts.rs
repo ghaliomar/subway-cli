@@ -234,6 +234,7 @@ fn board<'a>(
         hint: "",
         footer: true,
         trips: false,
+        bell: None,
     }
 }
 

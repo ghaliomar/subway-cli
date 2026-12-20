@@ -60,6 +60,8 @@ impl Terminal {
             match c {
                 '\n' => self.line_feed(),
                 '\r' => self.column = 0,
+                // The bell takes no room on the screen.
+                '\x07' => {}
                 '\x1b' => {
                     // `ESC [`, the parameters, then a final letter.
                     chars.next();

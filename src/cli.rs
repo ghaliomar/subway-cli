@@ -79,6 +79,7 @@ Examples:
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
   subway bedford av --walk 6      Dim the trains due in under 6 minutes
+  subway home -d up -w --bell 5   Ring the bell when a train is 5 minutes away
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
   subway union sq --json          The board as JSON, for scripts
@@ -314,6 +315,30 @@ pub struct ShowArgs {
     /// in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
+
+    /// With --watch, ring the terminal bell when a train gets this close (1 to 60)
+    ///
+    /// Rings once per train, when the minutes the board shows for it come down to
+    /// this many, counted from when you have to leave: with a walking time (--walk, or
+    /// the favorite's), --walk 6 --bell 2 rings for a train 8 minutes away. A train
+    /// already that close when watching starts rings at once; one you can't walk to in
+    /// time doesn't ring, nor one marked `?`, which may not come, until it's no longer
+    /// marked. It looks beyond --window if it must. It needs one direction, from -d,
+    /// the favorite, or a station at the end of a line, which shows one; -l narrows
+    /// which trains count. A favorite of several stations needs one direction at each,
+    /// and counts each station's walking time. The bell is written only when the
+    /// output is a terminal, never to a pipe or a file, and --json can't be used with
+    /// it. What it does is the terminal's choice: a sound, a flash, a notification or a
+    /// mark on the window. On a terminal, a line under the trains says where it
+    /// stands: counting down to the next train that will ring it, or when it rang, and
+    /// whether that train has left.
+    #[arg(
+        long = "bell",
+        value_name = "MINUTES",
+        value_parser = parse_bell,
+        conflicts_with = "json"
+    )]
+    pub bell: Option<u32>,
 
     /// Show service alerts under the board (the default, unless the config file says
     /// `alerts = false`)
@@ -891,6 +916,10 @@ pub const MAX_WINDOW: u32 = 90;
 /// board usually looks.
 pub const MAX_WALK: u32 = 60;
 
+/// The most minutes ahead `--bell` can ring, counted from when the rider has to leave:
+/// an hour, as for [`MAX_WALK`].
+pub const MAX_BELL: u32 = 60;
+
 /// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
 /// plan the coming weekend whatever the day.
 const DEFAULT_DAYS: u32 = 7;
@@ -980,6 +1009,30 @@ pub fn parse_walk(value: &str) -> Result<u32, String> {
         Ok(minutes) if minutes <= MAX_WALK => Ok(minutes),
         _ => Err(format!(
             "use a whole number of minutes from 0 to {MAX_WALK}"
+        )),
+    }
+}
+
+/// Parses a `--bell` value: a whole number of minutes from 1 to [`MAX_BELL`]. Not 0:
+/// the board's minutes are rounded down, so a train shows each number for a minute,
+/// and a bell for one number only could fall between two refreshes.
+///
+/// ```
+/// use subway::cli::parse_bell;
+///
+/// assert_eq!(parse_bell("5"), Ok(5));
+/// assert_eq!(parse_bell("0").unwrap_err(), "use a whole number of minutes from 1 to 60");
+/// assert!(parse_bell("61").is_err());
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error, for anything else.
+pub fn parse_bell(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(minutes) if (1..=MAX_BELL).contains(&minutes) => Ok(minutes),
+        _ => Err(format!(
+            "use a whole number of minutes from 1 to {MAX_BELL}"
         )),
     }
 }
@@ -1264,6 +1317,7 @@ mod tests {
         assert!(!args.json);
         assert!(!args.trips);
         assert_eq!(args.walk, None);
+        assert_eq!(args.bell, None);
         assert!(show(&["x", "--json", "-w"]).json);
         assert!(show(&["--trips", "x"]).trips);
         assert!(show(&["--json", "x"]).json);
@@ -1276,6 +1330,9 @@ mod tests {
         assert_eq!(show(&["x", "--walk", "6"]).walk, Some(6));
         assert_eq!(show(&["x", "--walk", "0"]).walk, Some(0));
         assert_eq!(show(&["--walk", "60", "x"]).walk, Some(60));
+        assert_eq!(show(&["x", "-w", "--bell", "5"]).bell, Some(5));
+        assert_eq!(show(&["--bell", "1", "--watch", "x"]).bell, Some(1));
+        assert_eq!(show(&["x", "-w", "--bell", "60"]).bell, Some(60));
 
         assert!(!show(&["x", "--no-alerts"]).show_alerts(&none));
         assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts(&none));
@@ -1292,10 +1349,19 @@ mod tests {
             &["x", "--walk", "6.5"],
             &["x", "--walk", "six"],
             &["x", "--walk", ""],
+            &["x", "-w", "--bell", "0"],
+            &["x", "-w", "--bell", "61"],
+            &["x", "-w", "--bell", "five"],
+            &["x", "-w", "--bell", "-1"],
+            &["x", "-w", "--json", "--bell", "5"],
         ] {
             let error = parse_args(bad).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{bad:?}");
         }
+        // --bell never rings in JSON. Without --watch, `show` says it needs it.
+        assert_eq!(show(&["x", "--bell", "5"]).bell, Some(5));
+        let error = parse_args(&["x", "-w", "--json", "--bell", "5"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         let error = parse_args(&["x", "--walk", "90"]).unwrap_err();
         assert!(
             error

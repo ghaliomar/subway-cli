@@ -15,6 +15,7 @@ compile_error!("the `test-hooks` feature is for tests only; don't enable it in r
 
 pub mod alerts;
 pub mod arrivals;
+pub mod bell;
 pub mod cli;
 pub mod commands;
 pub mod config;

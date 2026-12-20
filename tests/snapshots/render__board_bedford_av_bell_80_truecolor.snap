@@ -1,0 +1,15 @@
+---
+source: tests/render.rs
+description: "subway bedford av -d up --walk 2 --bell 1 -w at 80 columns, counting down, then just rung, TrueColor"
+---
+␛[1mBedford Av␛[0m                                         ␛[2m2 min walk · updated 11:28:55␛[0m
+␛[1m↑ Manhattan␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  8 Av   6  11  18  21  26
+␛[2mBell in ␛[0m␛[2m3 min,␛[0m␛[2m for the L to 8 Av␛[0m
+␛[33m⚠ Data is 5 min old; times may be off␛[0m
+
+␛[1mBedford Av␛[0m                                         ␛[2m2 min walk · updated 11:31:55␛[0m
+␛[1m↑ Manhattan␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  8 Av   3   8  15  18  23  28
+␛[1mBell rang just now! The L to 8 Av is due in ␛[0m␛[1m3 min␛[0m
+␛[33m⚠ Data is 8 min old; times may be off␛[0m

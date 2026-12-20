@@ -70,6 +70,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
                 Ok(Frame {
                     content: current.json(now)?,
                     last: current.followed.is_over(),
+                    bell: false,
                 })
             });
         }
@@ -78,6 +79,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
             Ok(Frame {
                 content: current.draw(now, width),
                 last: current.followed.is_over(),
+                bell: false,
             })
         });
     }

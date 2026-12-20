@@ -55,6 +55,15 @@
 //! the destinations uncut, as on a narrow terminal, each goes on the line below its
 //! row instead, under the destination, as the header's walking time moves below the
 //! time when it doesn't fit beside it. A train the feed gives no usable ID has none.
+//!
+//! # The bell
+//!
+//! In watch mode with `--bell`, on a terminal, the footer has a line saying where the
+//! bell stands ([`Board::bell`], [`bell::status`](crate::bell::status)), after what `?`
+//! means and before the warnings: dim while it counts down, "Bell in 4 min, for the 6 to
+//! Pelham Bay Park", or is set, "Bell set for 5 min"; bold once it has rung, "Bell rang
+//! 2 min ago! The 6 to Pelham Bay Park is due in 3 min", so a muted terminal still shows
+//! the bell at work. Stacked boards have one, under the last.
 
 use std::collections::HashSet;
 
@@ -62,6 +71,7 @@ use super::alerts::{alert_line, yellow};
 use super::{Span, Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{Arrival, line_names, line_route, route_name};
+use crate::bell::{Status, Walking};
 use crate::direction::Direction;
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock, time_of_day};
@@ -145,6 +155,7 @@ const MAX_ALERTS: usize = 4;
 ///     hint: "subway alerts bedford av",
 ///     footer: true,
 ///     trips: false,
+///     bell: None,
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -220,6 +231,116 @@ pub struct Board<'a> {
     /// or under the destination on the line below if the IDs don't fit beside the
     /// times with the destinations uncut. The JSON always has them.
     pub trips: bool,
+    /// Where watch mode's bell stands (`--bell`), for a line in the
+    /// [footer](Board::footer), or `None` for no line: without `--bell`, or when the
+    /// output isn't a terminal, where the bell never rings. It's drawn with the footer
+    /// only, so stacked boards, which may each have it, show it once, under the last.
+    pub bell: Option<&'a Status<'a>>,
+}
+
+/// The footer's line about the bell (`--bell`), `width` columns wide, wrapped with a
+/// hanging indent: dim while it counts down or is set, bold once it has rung.
+fn bell_lines(status: &Status, width: usize) -> Vec<Text> {
+    // A number and its unit are joined by a no-break space here, so they wrap as one
+    // ([`together`]).
+    let ago = |minutes: i64| {
+        if minutes == 0 {
+            "just now".to_owned()
+        } else {
+            format!("{minutes}\u{a0}min ago")
+        }
+    };
+    let (text, style) = match *status {
+        Status::Countdown { minutes, train } => (
+            format!("Bell in {minutes}\u{a0}min, for {}", train.describe()),
+            Style::new().dimmed(),
+        ),
+        Status::Set { minutes, walking } => {
+            let counting = match walking {
+                Walking::None => String::new(),
+                Walking::Same(walk) => format!(", counting your {walk}\u{a0}min walk"),
+                Walking::One { minutes, station } => {
+                    format!(", counting your {minutes}\u{a0}min walk to {station}")
+                }
+                Walking::Several => ", counting your walks".to_owned(),
+            };
+            (
+                format!("Bell set for {minutes}\u{a0}min{counting}"),
+                Style::new().dimmed(),
+            )
+        }
+        Status::Rang {
+            ago: minutes,
+            due,
+            train,
+        } => {
+            let at = train
+                .station
+                .map_or_else(String::new, |station| format!(" at {station}"));
+            let due = match due {
+                0 => "now".to_owned(),
+                due => format!("in {due}\u{a0}min"),
+            };
+            // "the 6 …", at the start of a sentence.
+            let mut name = train.train();
+            name.replace_range(..1, "T");
+            (
+                format!("Bell rang {}! {name} is due{at} {due}", ago(minutes)),
+                Style::new().bold(),
+            )
+        }
+        Status::Left {
+            ago: minutes,
+            several,
+            next,
+        } => {
+            let left = if several {
+                "Those trains have left."
+            } else {
+                "That train has left."
+            };
+            let next = next.map_or_else(String::new, |wait| {
+                format!(" Next bell in {wait}\u{a0}min.")
+            });
+            (
+                format!("Bell rang {}! {left}{next}", ago(minutes)),
+                Style::new().bold(),
+            )
+        }
+    };
+    let mut lines = wrap(
+        &together(&text, style),
+        width.saturating_sub(BELL_INDENT).max(1),
+        None,
+    );
+    for line in lines.iter_mut().skip(1) {
+        let mut indented = Text::from(" ".repeat(BELL_INDENT));
+        indented.append(line.clone());
+        *line = indented;
+    }
+    lines
+}
+
+/// How far the bell's line is indented where it wraps, so it reads as one note.
+const BELL_INDENT: usize = 2;
+
+/// `text` in `style`, with each word holding a no-break space, such as a number and
+/// its unit, `4 min`, made an atomic span, with a plain space instead, so that
+/// wrapping never splits it: "Next bell in 1" at the end of one line and "min." on the
+/// next would read wrong.
+fn together(text: &str, style: Style) -> Text {
+    let mut out = Text::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(" ", style);
+        }
+        if word.contains('\u{a0}') {
+            out.push_span(Span::atomic(word.replace('\u{a0}', " "), style));
+        } else {
+            out.push(word, style);
+        }
+    }
+    out
 }
 
 /// The heading of a direction whose platforms have no label for it, but with trains
@@ -329,6 +450,9 @@ impl Board<'_> {
                 width,
                 None,
             ));
+        }
+        if let Some(status) = self.bell {
+            notes.extend(bell_lines(status, width));
         }
         notes.extend(self.warnings(width));
         if apart && !notes.is_empty() {
@@ -926,6 +1050,7 @@ mod tests {
             hint: "",
             footer: true,
             trips: false,
+            bell: None,
         }
     }
 
@@ -2157,6 +2282,283 @@ mod tests {
         assert_eq!(
             plain(&without, 80)[2],
             "  No trains in the next 30 min · next in 52 min"
+        );
+    }
+
+    /// The effects of the spans of `line` with text in them, as a list.
+    fn effects(line: &Text) -> Vec<anstyle::Effects> {
+        line.spans()
+            .iter()
+            .filter(|span| !span.text().trim().is_empty())
+            .map(|span| span.style().get_effects())
+            .collect()
+    }
+
+    /// The bell's line before it rings: dim, counting down to a train, at its station
+    /// on a board of several, or set, with the walking time it counts from.
+    #[test]
+    fn bell_lines_in_each_state() {
+        use crate::bell::{Named, Status, Walking};
+
+        let six = Arrival {
+            route: "6".to_owned(),
+            headsign: "Pelham Bay Park",
+            ..train("6", Direction::North, "x", 7, "626")
+        };
+        let named = Named {
+            arrival: &six,
+            station: None,
+        };
+        let at_union_sq = Named {
+            arrival: &six,
+            station: Some("14 St-Union Sq"),
+        };
+        let dim = anstyle::Effects::DIMMED;
+        for (status, text, effect) in [
+            (
+                Status::Countdown {
+                    minutes: 4,
+                    train: named,
+                },
+                "Bell in 4 min, for the 6 to Pelham Bay Park",
+                dim,
+            ),
+            (
+                Status::Countdown {
+                    minutes: 1,
+                    train: at_union_sq,
+                },
+                "Bell in 1 min, for the 6 to Pelham Bay Park at 14 St-Union Sq",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 5,
+                    walking: Walking::None,
+                },
+                "Bell set for 5 min",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 5,
+                    walking: Walking::Same(6),
+                },
+                "Bell set for 5 min, counting your 6 min walk",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 2,
+                    walking: Walking::One {
+                        minutes: 4,
+                        station: "Bedford Av",
+                    },
+                },
+                "Bell set for 2 min, counting your 4 min walk to Bedford Av",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 2,
+                    walking: Walking::Several,
+                },
+                "Bell set for 2 min, counting your walks",
+                dim,
+            ),
+        ] {
+            let lines = bell_lines(&status, 120);
+            assert_eq!(lines.len(), 1, "{status:?}");
+            assert_eq!(lines[0].plain(), text);
+            assert!(
+                effects(&lines[0]).iter().all(|effects| *effects == effect),
+                "{status:?}"
+            );
+        }
+    }
+
+    /// The bell's line once it has rung: bold, "just now" for 0 minutes, the train due
+    /// "now" at 0, and at its station on a board of several; then whether it, or they,
+    /// have left, and when a train will ring it next.
+    #[test]
+    fn bell_lines_after_ringing() {
+        use crate::bell::{Named, Status};
+
+        let six = Arrival {
+            route: "6".to_owned(),
+            headsign: "Pelham Bay Park",
+            ..train("6", Direction::North, "x", 7, "626")
+        };
+        let named = Named {
+            arrival: &six,
+            station: None,
+        };
+        let at_union_sq = Named {
+            arrival: &six,
+            station: Some("14 St-Union Sq"),
+        };
+        let bold = anstyle::Effects::BOLD;
+        for (status, text, effect) in [
+            (
+                Status::Rang {
+                    ago: 0,
+                    due: 5,
+                    train: named,
+                },
+                "Bell rang just now! The 6 to Pelham Bay Park is due in 5 min",
+                bold,
+            ),
+            (
+                Status::Rang {
+                    ago: 2,
+                    due: 0,
+                    train: named,
+                },
+                "Bell rang 2 min ago! The 6 to Pelham Bay Park is due now",
+                bold,
+            ),
+            (
+                Status::Rang {
+                    ago: 1,
+                    due: 3,
+                    train: at_union_sq,
+                },
+                "Bell rang 1 min ago! The 6 to Pelham Bay Park is due at 14 St-Union Sq in 3 min",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 8,
+                    several: false,
+                    next: None,
+                },
+                "Bell rang 8 min ago! That train has left.",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 8,
+                    several: true,
+                    next: None,
+                },
+                "Bell rang 8 min ago! Those trains have left.",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 0,
+                    several: false,
+                    next: Some(6),
+                },
+                "Bell rang just now! That train has left. Next bell in 6 min.",
+                bold,
+            ),
+        ] {
+            let lines = bell_lines(&status, 120);
+            assert_eq!(lines.len(), 1, "{status:?}");
+            assert_eq!(lines[0].plain(), text);
+            assert!(
+                effects(&lines[0]).iter().all(|effects| *effects == effect),
+                "{status:?}"
+            );
+        }
+    }
+
+    /// Where the bell's line wraps, a number stays with its unit: never "in 1" at the
+    /// end of a line and "min." at the start of the next.
+    #[test]
+    fn bell_line_keeps_numbers_with_units() {
+        use crate::bell::Status;
+
+        let status = Status::Left {
+            ago: 12,
+            several: false,
+            next: Some(1),
+        };
+        for width in 20..60 {
+            let lines: Vec<String> = bell_lines(&status, width).iter().map(Text::plain).collect();
+            assert!(
+                lines.iter().any(|line| line.contains("12 min")),
+                "{width}: {lines:?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.contains("1 min.")),
+                "{width}: {lines:?}"
+            );
+        }
+        let lines: Vec<String> = bell_lines(&status, 44).iter().map(Text::plain).collect();
+        assert_eq!(
+            lines,
+            [
+                "Bell rang 12 min ago! That train has left.",
+                "  Next bell in 1 min.",
+            ]
+        );
+    }
+
+    /// The bell's line wraps with a hanging indent, never wider than the board, and
+    /// comes in the footer after what `?` means and before the warnings, under the last
+    /// of stacked boards only.
+    #[test]
+    fn bell_line_in_the_footer() {
+        use crate::bell::{Named, Status};
+
+        let l = Arrival {
+            trip_id: Some("065600_L..N".to_owned()),
+            likely_ghost: true,
+            ..l_train(Direction::North, "8 Av", 9)
+        };
+        let arrivals = [l.clone()];
+        let status = Status::Rang {
+            ago: 3,
+            due: 9,
+            train: Named {
+                arrival: &l,
+                station: Some("Bedford Av"),
+            },
+        };
+        let failures = ["L (timed out)".to_owned()];
+        let with = Board {
+            bell: Some(&status),
+            failures: &failures,
+            ..board("L08", &arrivals)
+        };
+        let lines = plain(&with, 40);
+        let bell = lines
+            .iter()
+            .position(|line| line.starts_with("Bell"))
+            .unwrap();
+        assert!(lines[bell - 1].ends_with("so it may not come"), "{lines:?}");
+        assert_eq!(
+            lines[bell..],
+            [
+                "Bell rang 3 min ago! The L to 8 Av is",
+                "  due at Bedford Av in 9 min",
+                "⚠ Couldn't load L (timed out)",
+            ]
+        );
+        for line in with.draw(40) {
+            assert!(line.width() <= 40, "{:?}", line.plain());
+        }
+        let without = plain(&board("L08", &arrivals), 40);
+        assert!(!without.iter().any(|line| line.contains("Bell")));
+
+        // Stacked, each board with it, only the last, which has the footer, draws it.
+        let first = Board {
+            footer: false,
+            bell: Some(&status),
+            ..board("L08", &arrivals)
+        };
+        let stacked: Vec<String> = draw_boards(&[first, with], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(
+            stacked
+                .iter()
+                .filter(|line| line.starts_with("Bell rang"))
+                .count(),
+            1
         );
     }
 }

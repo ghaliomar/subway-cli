@@ -113,6 +113,27 @@ versions may change the command-line interface.
   left its first stop on time, as the board marks with `?`, or else when no train is
   assigned to its trip yet. The JSON's trip has new `assigned` and `likely_ghost`
   fields.
+- `subway home -d up --watch --bell 5` rings the terminal's bell when a train on the
+  board gets to 5 minutes away, once per train: a prediction going from 5 to 6 and
+  back doesn't ring again, and a train already that close when watching starts rings
+  at once. With a walking time, from `--walk` or the favorite, the minutes count from
+  when you have to leave, so `--walk 6 --bell 2` rings at 8 minutes, looking beyond
+  the board's window if it must, and a train you can't walk to in time doesn't ring;
+  nor does one marked `?` until it's no longer marked. A trip the MTA renames by
+  dropping the end of its ID doesn't ring twice. It needs one direction, from `-d`,
+  the favorite or a station at the end of a line, which shows one, at every station,
+  each counting its own walking time for a favorite of several; without one, or
+  without `--watch`, or with `--json`, it's a usage error (exit 2). `-l` narrows which
+  trains count. Refreshing too seldom for the bell's minutes gets a note on stderr.
+  The bell is written only when the output is a terminal; what it does, a sound, a
+  flash, a notification or a mark on the window, is the terminal's choice, as the
+  README says. There, a line under the trains says where it stands, so a muted
+  terminal still shows it working: `Bell in 4 min, for the 6 to Pelham Bay Park`, or
+  `Bell set for 5 min` with no train coming within reach yet, dim; then, in bold,
+  `Bell rang 2 min ago! The 6 to Pelham Bay Park is due in 3 min`, naming the
+  soonest still coming when several rang at once, and once they have left, `Bell
+  rang 8 min ago! That train has left.` (or `Those trains have left.`), with `Next
+  bell in 6 min.` if another train will ring it.
 
 ### Changed
 

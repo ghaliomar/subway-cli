@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -17,7 +17,7 @@ use super::{Output, Sink};
 use crate::config::ConfigError;
 use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
-use crate::render::{Style, Text, terminal_safe};
+use crate::render::{Span, Style, Text, terminal_safe};
 use crate::stations::Complex;
 
 /// The most of a favorite's stations [`CliError::NotInFavorite`]'s message lists; it
@@ -161,6 +161,25 @@ pub enum CliError {
         /// How many stations it has.
         stations: usize,
     },
+    /// `--bell` was given without `--watch`: it rings when a train gets close, which
+    /// only a board that stays up can see.
+    BellWithoutWatch,
+    /// `--bell` was given where a station shows trains both ways: it rings for one
+    /// direction, since a bell for either platform would help no one.
+    BellBothWays {
+        /// The favorite's name, in lowercase, if the stations are a favorite's, which
+        /// can save a direction.
+        favorite: Option<String>,
+        /// The stations that show both directions, by name.
+        stations: Vec<String>,
+        /// Whether the favorite has several stations: `-d` then applies to all of
+        /// them, and each can save its own direction.
+        several: bool,
+        /// For a favorite of one station, a command that saves it again with a
+        /// direction, its lines and its walking time: `subway fav add home L08 -l L -d
+        /// up --walk 3`.
+        example: Option<String>,
+    },
     /// `subway fav rm --station` was given a station the favorite doesn't have
     /// (CLI-17).
     NotInFavorite {
@@ -298,7 +317,9 @@ impl CliError {
             | CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoDefault { .. }
             | CliError::SeveralEntries { .. }
-            | CliError::WalkForSeveral { .. } => EXIT_USAGE,
+            | CliError::WalkForSeveral { .. }
+            | CliError::BellWithoutWatch
+            | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
             | CliError::EmptyName
@@ -394,6 +415,11 @@ impl CliError {
             | CliError::OnlyStation { .. }
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. } => vec![self.station_message()],
+            CliError::BellBothWays { .. } => self.bell_message(),
+            CliError::BellWithoutWatch => vec![Text::from(
+                "--bell works only with --watch (-w), which keeps the board up to ring when \
+                 a train gets close.",
+            )],
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
@@ -486,6 +512,81 @@ impl CliError {
                 ),
             ]),
             _ => Text::new(),
+        }
+    }
+
+    /// The message for [`CliError::BellBothWays`]: one line before wrapping.
+    fn bell_message(&self) -> Vec<Text> {
+        let bold = Style::new().bold();
+        let plain = Style::new();
+        match self {
+            CliError::BellBothWays {
+                favorite: None,
+                stations,
+                ..
+            } => vec![line(&[
+                ("--bell rings for one direction, and ", plain),
+                (&listed(stations), bold),
+                (
+                    " shows trains both ways. Pick one with -d up or -d down.",
+                    plain,
+                ),
+            ])],
+            CliError::BellBothWays {
+                favorite: Some(name),
+                stations,
+                several: false,
+                example,
+            } => {
+                let end = if example.is_some() {
+                    ", or save one with the favorite:"
+                } else {
+                    "."
+                };
+                let mut lines = vec![line(&[
+                    ("--bell rings for one direction, and ", plain),
+                    (name, bold),
+                    (
+                        &format!(
+                            " shows trains both ways at {}. Pick one with -d up or -d \
+                             down{end}",
+                            listed(stations)
+                        ),
+                        plain,
+                    ),
+                ])];
+                // On a line of its own, and never wrapped, so it can be copied whole.
+                if let Some(example) = example {
+                    let mut command = Text::from("  ");
+                    command.push_span(Span::atomic(example.as_str(), plain));
+                    lines.push(command);
+                }
+                lines
+            }
+            CliError::BellBothWays {
+                favorite: Some(name),
+                stations,
+                several: true,
+                ..
+            } => vec![line(&[
+                (
+                    "--bell rings for one direction at each station, and ",
+                    plain,
+                ),
+                (name, bold),
+                (
+                    &format!(
+                        " shows trains both ways at {}. Pick one for all of them with -d up \
+                         or -d down, or save one for a station with `subway fav add {name} \
+                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
+                         replaces that station's entry, so give its lines and walking time \
+                         again.",
+                        listed(stations)
+                    ),
+                    plain,
+                ),
+            ])],
+            _ => Vec::new(),
         }
     }
 
@@ -979,6 +1080,80 @@ mod tests {
              walking time. Leave it out, or change a station's with `subway fav add commute \
              <station> -l <lines> -d <direction> --walk <minutes> --append`, which replaces \
              that station's entry, so give its lines and direction again."
+        );
+    }
+
+    /// `--bell` where a station shows trains both ways is a usage error, exit 2, that
+    /// says how to pick one direction: with -d, or for a favorite, saved with it; for a
+    /// favorite of several stations, with -d for all of them or a direction saved for
+    /// each station that has none. So is `--bell` without `--watch`.
+    #[test]
+    fn bell_both_ways() {
+        let error = CliError::BellBothWays {
+            favorite: None,
+            stations: vec!["Bedford Av".to_owned()],
+            several: false,
+            example: None,
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        let lines = error.message();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].plain(),
+            "--bell rings for one direction, and Bedford Av shows trains both ways. Pick \
+             one with -d up or -d down."
+        );
+
+        let error = CliError::BellBothWays {
+            favorite: Some("home".to_owned()),
+            stations: vec!["Bedford Av".to_owned()],
+            several: false,
+            example: Some("subway fav add home L08 -l L -d up --walk 3".to_owned()),
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        let lines = error.message();
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>(),
+            [
+                "--bell rings for one direction, and home shows trains both ways at Bedford \
+                 Av. Pick one with -d up or -d down, or save one with the favorite:",
+                "  subway fav add home L08 -l L -d up --walk 3",
+            ]
+        );
+        // The command is never cut across lines, even on a narrow terminal.
+        let mut out = Vec::new();
+        let mut stderr = Sink::new(&mut out, crate::render::ColorMode::Off, 30);
+        let _ = report(&error, &mut stderr);
+        drop(stderr);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.lines()
+                .any(|line| line.trim() == "subway fav add home L08 -l L -d up --walk 3"),
+            "{out}"
+        );
+
+        let error = CliError::BellBothWays {
+            favorite: Some("commute".to_owned()),
+            stations: vec!["Bedford Av".to_owned(), "Nassau Av".to_owned()],
+            several: true,
+            example: None,
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        assert_eq!(CliError::BellWithoutWatch.exit_code(), EXIT_USAGE);
+        assert_eq!(
+            CliError::BellWithoutWatch.message()[0].plain(),
+            "--bell works only with --watch (-w), which keeps the board up to ring when a \
+             train gets close."
+        );
+        let lines = error.message();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].plain(),
+            "--bell rings for one direction at each station, and commute shows trains both \
+             ways at Bedford Av and Nassau Av. Pick one for all of them with -d up or -d \
+             down, or save one for a station with `subway fav add commute <station> -l \
+             <lines> -d <direction> --walk <minutes> --append`, which replaces that \
+             station's entry, so give its lines and walking time again."
         );
     }
 
