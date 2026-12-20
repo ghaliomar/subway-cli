@@ -1145,6 +1145,105 @@ fn fav_add_empty_name() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-16: a new name that also names a station in full, as `search` normalizes it,
+/// is saved, after a note on stderr saying that `subway <name>` now shows the
+/// favorite and the station is still there by its stop ID; or for a name of several
+/// stations, by the stop IDs `subway search` lists. A name that only resembles a
+/// station's, as `work` does York St, or is a word or a number of one, gets no note,
+/// and nor does saving the favorite again or adding a station to it. The note comes
+/// only once the favorite is saved: a save that fails gets none.
+#[test]
+fn fav_add_station_name() {
+    let sandbox = Sandbox::new();
+    let flat = |stream: &[u8]| words(&text(stream)).join(" ");
+    for (name, saved) in [("union sq", "union sq"), ("Union Square", "union square")] {
+        let run = sandbox
+            .run(&["fav", "add", name, "635", "-l", "6"])
+            .success()
+            .stdout(predicate::str::starts_with(format!(
+                "Saved {saved} → 14 St-Union Sq (6)  "
+            )))
+            .get_output()
+            .clone();
+        assert_eq!(
+            flat(&run.stderr),
+            format!(
+                "Note: {saved} also names a station, 14 St-Union Sq, so subway '{saved}' will \
+                 now show this favorite; the station is still there by its stop ID, as in \
+                 subway R20."
+            )
+        );
+    }
+    let several = sandbox
+        .run(&["fav", "add", "86 st", "626"])
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(
+        flat(&several.stderr),
+        "Note: 86 st also names several stations, so subway '86 st' will now show this \
+         favorite; they're still there by their stop IDs, which subway search '86 st' lists."
+    );
+    for name in [
+        "86th street",
+        "14 st",
+        "court sq",
+        "times sq",
+        "grand central",
+    ] {
+        let run = sandbox
+            .run(&["fav", "add", name, "635"])
+            .success()
+            .get_output()
+            .clone();
+        let saved = name.to_lowercase();
+        assert!(
+            flat(&run.stderr).starts_with(&format!("Note: {saved} also names ")),
+            "{name}: {}",
+            flat(&run.stderr)
+        );
+    }
+    for name in [
+        "work", "home", "unoin sq", "union", "court", "st", "86", "6", "times",
+    ] {
+        sandbox
+            .run(&["fav", "add", name, "york st"])
+            .success()
+            .stderr("");
+    }
+    // Saved again, or given another station: the name took the station's place
+    // already.
+    sandbox
+        .run(&["fav", "add", "union sq", "635", "-l", "L"])
+        .success()
+        .stderr("");
+    sandbox
+        .run(&["fav", "add", "union sq", "bedford av", "--append"])
+        .success()
+        .stderr("");
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    for name in ["union sq", "union square", "86 st", "work", "union"] {
+        assert!(
+            config.contains(&format!("[favorites.\"{name}\"]"))
+                || config.contains(&format!("[[favorites.\"{name}\".stations]]")),
+            "{config}"
+        );
+    }
+
+    // A save that fails says why, and nothing about the station.
+    let broken = Sandbox::new();
+    broken.write_config("favorites = 3\n");
+    let run = broken
+        .run(&["fav", "add", "union sq", "635"])
+        .code(1)
+        .stdout("")
+        .get_output()
+        .clone();
+    let stderr = flat(&run.stderr);
+    assert!(stderr.starts_with("Couldn't save union sq:"), "{stderr}");
+    assert!(!stderr.contains("also names"), "{stderr}");
+}
+
 /// CLI-8, CLI-16, OUT-5: a stop ID can't be a favorite's name, in any case or with
 /// spaces around it, since a stop ID always means its station: a usage error (exit 2)
 /// saying so, and nothing is written, to a new config file or one that's there. A

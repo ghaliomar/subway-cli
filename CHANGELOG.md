@@ -137,6 +137,16 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add "union sq" 635 -l 6` still saves a favorite named like a station,
+  but now after a note on stderr: `subway union sq` will now show the favorite, and
+  the station is still there by its stop ID, as in `subway R20`, or for a name of
+  several stations, such as `86 st`, by the stop IDs `subway search 86 st` lists.
+  Favorites are looked up before station names, so the station was hidden without a
+  word. Only a new favorite whose name is a station's in full, or a part of one such
+  as `union sq` of 14 St-Union Sq, read as `subway search` reads it, so `union
+  square` counts too, gets the note: one that only resembles a station's, as `work`
+  resembles York St, or is a word of one, as `union`, doesn't, and nor does saving a
+  favorite again or adding a station to it.
 - `subway fav add` refuses a name that's a stop ID, such as `l08` or `635`, in any
   case, with a usage error (exit 2) saying that a stop ID always means its station,
   and saves nothing, as it refuses a command's name. Such a favorite could never be

@@ -553,6 +553,15 @@ rely on it. `subway fav add l08 …` is a usage error (exit 2), and nothing is s
 favorite named like a stop ID, written by hand, is hidden by it, with a note, as one
 named after a command is.
 
+A favorite's name can be a station's, though, as in `subway fav add "union sq" union
+sq -l 4,5,6`, for your own Union Sq with your lines: names are looked up as favorites
+before stations, so `subway union sq` then shows the favorite. `subway fav add` says
+so in a note when it saves a new favorite whose name is a station's in full, or a
+part of one between `-` or `/` such as `union sq` of 14 St-Union Sq, read as
+`subway search` reads it, so `union square` counts too, and how to reach the station
+still: by its stop ID, as in `subway R20`. A name that only resembles a station's,
+as `work` resembles York St, or is a word of one, as `union`, gets no note.
+
 Nor can a name have characters that don't show as themselves: control characters,
 line breaks, bidi controls, invisible characters, such as the zero-width space or a
 variation selector where it isn't part of an emoji, and spaces other than the plain

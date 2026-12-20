@@ -563,6 +563,13 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 /// is. A name that fits several stations, one of which is the favorite's, is that
 /// one. Without a favorite of that name, it's saved as without `--append`.
 ///
+/// A new name that also names a station in full, as `union sq` does
+/// ([`stations::named_exactly`]), is saved after a note saying the favorite now takes
+/// the station's place (`station_name_note`): some riders want just that, their own
+/// Union Sq with their lines. One that only resembles a station's, as `work` does York
+/// St, or is a word of a name, as `union`, gets none, and so does a favorite saved
+/// again or given another station, whose name took the station's place already.
+///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
 /// since `subway ''` would then show it, have a character that doesn't show as itself
 /// (`hidden_characters`), be a [reserved name](config::RESERVED_NAMES), or be a stop
@@ -586,6 +593,8 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
+    // The note about a station's name is for a name new to the favorites.
+    let is_new = !config.favorites().contains_key(&key);
     let favorite = config.favorites().get(&key).filter(|_| args.append);
     let station = resolve_among(&args.query(), favorite)?;
     let lines = args.filters.lines();
@@ -622,6 +631,11 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     };
     config::save_config(&path, &config).map_err(|error| error.for_change(change))?;
     drop(lock);
+
+    let named = stations::named_exactly(&key);
+    if is_new && !named.is_empty() {
+        output.stderr.wrapped(&station_name_note(&key, &named))?;
+    }
 
     let mut what = vec![station.name.clone()];
     if !lines.is_empty() {
@@ -842,6 +856,47 @@ fn line_label(line: &str) -> String {
     }
 }
 
+/// The [note] that the favorite `name` also names `stations` in full
+/// ([`stations::named_exactly`]), so `subway <name>` now shows the favorite rather than
+/// them, and how to get to them still: by stop ID, as in `subway R20`, or for several,
+/// by the stop IDs `subway search` lists. The commands are bold, with the name quoted
+/// for the shell where it isn't a plain word ([`shell_word`]).
+///
+/// ```text
+/// Note: union sq also names a station, 14 St-Union Sq, so subway 'union sq' will now
+/// show this favorite; the station is still there by its stop ID, as in subway R20.
+/// ```
+fn station_name_note(name: &str, stations: &[&Complex]) -> Text {
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let shown = format!("subway {}", shell_word(name));
+    let mut text = if let [station] = stations {
+        let mut text = note(&format!(
+            "{name} also names a station, {}, so ",
+            station.name
+        ));
+        text.push(shown, bold)
+            .push(
+                " will now show this favorite; the station is still there by its stop ID, as \
+                 in ",
+                plain,
+            )
+            .push(format!("subway {}", station.first_stop_id()), bold);
+        text
+    } else {
+        let mut text = note(&format!("{name} also names several stations, so "));
+        text.push(shown, bold)
+            .push(
+                " will now show this favorite; they're still there by their stop IDs, which ",
+                plain,
+            )
+            .push(format!("subway search {}", shell_word(name)), bold)
+            .push(" lists", plain);
+        text
+    };
+    text.push(".", plain);
+    text
+}
+
 /// The [note] that `lines` don't normally stop at `station` (CLI-16).
 fn elsewhere_note(lines: &[String], station: &Complex) -> Text {
     note(&format!(
@@ -991,6 +1046,42 @@ mod tests {
         ] {
             assert_eq!(hidden_characters(name), [], "{name}");
         }
+    }
+
+    /// CLI-16: the note about a name that also names stations says the favorite now
+    /// takes their place, and how to reach them: by stop ID for one, by the stop IDs
+    /// `subway search` lists for several. The commands are bold, the name quoted for
+    /// the shell where it isn't a plain word.
+    #[test]
+    fn station_name_notes() {
+        let union_sq = complex_for_stop("635").unwrap();
+        let note = station_name_note("union sq", &[union_sq]);
+        assert_eq!(
+            note.plain(),
+            "Note: union sq also names a station, 14 St-Union Sq, so subway 'union sq' will \
+             now show this favorite; the station is still there by its stop ID, as in subway \
+             R20."
+        );
+        let bold: Vec<&str> = note
+            .spans()
+            .iter()
+            .filter(|span| span.style().get_effects().contains(anstyle::Effects::BOLD))
+            .map(crate::render::Span::text)
+            .collect();
+        assert_eq!(bold, ["subway 'union sq'", "subway R20"]);
+        let several = stations::named_exactly("86 st");
+        assert_eq!(
+            station_name_note("86 st", &several).plain(),
+            "Note: 86 st also names several stations, so subway '86 st' will now show this \
+             favorite; they're still there by their stop IDs, which subway search '86 st' \
+             lists."
+        );
+        let york = complex_for_stop("F18").unwrap();
+        assert_eq!(
+            station_name_note("york", &[york]).plain(),
+            "Note: york also names a station, York St, so subway york will now show this \
+             favorite; the station is still there by its stop ID, as in subway F18."
+        );
     }
 
     /// CLI-16, OUT-2: the note about lines that don't stop at the station starts with
