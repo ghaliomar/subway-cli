@@ -232,13 +232,16 @@ impl Board<'_> {
     /// destinations are cut, and rows show fewer times.
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
-        self.draw_apart(width, false)
+        let mut lines = self.body(width);
+        if self.footer {
+            lines.extend(self.footer_lines(width, false));
+        }
+        lines
     }
 
-    /// The board as [`draw`](Board::draw) lays it out, with a blank line before its
-    /// warnings too, if `apart`, as under the last of several boards, whose warnings
-    /// are about all of them rather than the last station's trains.
-    fn draw_apart(&self, width: usize, apart: bool) -> Vec<Text> {
+    /// The board's header and trains, `width` columns wide, without its
+    /// [footer](Board::footer).
+    fn body(&self, width: usize) -> Vec<Text> {
         let sections = self.sections();
         let mut lines = self.header(width);
         let side_by_side = sections.len() == 2 && width >= SIDE_BY_SIDE_WIDTH;
@@ -266,9 +269,15 @@ impl Board<'_> {
                 }
             }
         }
-        if !self.footer {
-            return lines;
-        }
+        lines
+    }
+
+    /// The board's [footer](Board::footer), `width` columns wide: the warnings and the
+    /// alerts. If `apart`, as under the last of several boards, whose footer is about
+    /// all of them rather than the last station's trains, with a blank line before the
+    /// warnings, as before the alerts.
+    fn footer_lines(&self, width: usize, apart: bool) -> Vec<Text> {
+        let mut lines = Vec::new();
         let warnings = self.warnings(width);
         if apart && !warnings.is_empty() {
             lines.push(Text::new());
@@ -632,7 +641,10 @@ pub fn draw_boards(boards: &[Board], width: usize) -> Vec<Text> {
         if index > 0 {
             lines.push(Text::new());
         }
-        lines.extend(board.draw_apart(width, boards.len() > 1));
+        lines.extend(board.body(width));
+        if board.footer {
+            lines.extend(board.footer_lines(width, boards.len() > 1));
+        }
     }
     lines
 }
