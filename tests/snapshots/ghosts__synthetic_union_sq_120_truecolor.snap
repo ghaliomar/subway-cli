@@ -1,0 +1,9 @@
+---
+source: tests/ghosts.rs
+description: "ghosts built in the test at Union Sq, at 120 columns, TrueColor"
+---
+␛[1m14 St-Union Sq␛[0m                                                                                          ␛[2mupdated 21:47:32␛[0m
+␛[1m↑ Uptown & Queens · 8 Av · Uptown & The Bronx␛[0m                 ␛[1m↓ Downtown & Brooklyn · Brooklyn␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Parkchester              ␛[2m  4?␛[0m  7                         ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha…   2
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Woodlawn                  15                             ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Crown Hts-Utica Av       ␛[2m  9?␛[0m
+␛[2m? train hasn't left its first stop on time, so it may not come␛[0m

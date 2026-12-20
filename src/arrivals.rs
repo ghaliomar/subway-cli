@@ -30,6 +30,15 @@
 //! - Every feed is searched, not just those of the station's usual routes, so trains
 //!   rerouted through the station show up too.
 //!
+//! # Trains that may not come
+//!
+//! The MTA's 1 to 7 feed carries scheduled trips that no train runs: they sit at their
+//! first stop with frozen predictions, for an hour or more, while trains run past,
+//! and then disappear. A board shows them as coming, "2 min", then "now", then gone.
+//! [`likely_ghost`] picks them out from one snapshot, so the board can mark them with
+//! `?` rather than hide them: the rule also catches a few real trains that left very
+//! late (see its docs for the thresholds and how they were measured).
+//!
 //! # Stale data
 //!
 //! Each feed says when it was generated. If the MTA stops updating a feed, its
@@ -274,6 +283,9 @@ pub struct Arrival {
     /// train from one refresh to the next. `None` if the feed gives none, or one that
     /// isn't 1 to [`MAX_TRIP_ID_LEN`] printable ASCII characters ([`feed_trip_id`]).
     pub trip_id: Option<String>,
+    /// Whether the train hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`]). The board marks its time with `?`.
+    pub likely_ghost: bool,
 }
 
 impl Arrival {
@@ -312,9 +324,14 @@ pub fn upcoming<'a>(
     let lines = line_names(filter.lines.iter().map(String::as_str));
     let mut arrivals: Vec<Arrival> = feeds
         .into_iter()
-        .flat_map(|feed| &feed.entity)
-        .filter_map(|entity| entity.trip_update.as_ref())
-        .filter_map(|trip| {
+        .flat_map(|feed| {
+            let clock = feed_clock(feed, now);
+            feed.entity
+                .iter()
+                .filter_map(|entity| entity.trip_update.as_ref())
+                .map(move |trip| (trip, clock))
+        })
+        .filter_map(|(trip, clock)| {
             let (route, express) = feed_route(trip.trip.route_id.as_deref().unwrap_or(""))
                 .unwrap_or((UNKNOWN_ROUTE, false));
             if !lines.is_empty() && !lines.iter().any(|line| line_matches(line, route, express)) {
@@ -338,6 +355,7 @@ pub fn upcoming<'a>(
                 platform: platform.to_owned(),
                 time,
                 trip_id: trip_id.and_then(feed_trip_id).map(str::to_owned),
+                likely_ghost: likely_ghost(trip, clock),
             })
         })
         .collect();
@@ -347,6 +365,80 @@ pub fn upcoming<'a>(
         arrivals.retain(|arrival| arrival.direction == direction);
     }
     arrivals
+}
+
+/// How late a trip no train is assigned to can be leaving its first stop before it's
+/// a [likely ghost](likely_ghost).
+pub const UNASSIGNED_GHOST_AFTER: SignedDuration = SignedDuration::from_mins(5);
+
+/// How late any trip can be leaving its first stop before it's a [likely
+/// ghost](likely_ghost), assigned or not.
+pub const GHOST_AFTER: SignedDuration = SignedDuration::from_mins(10);
+
+/// Whether `trip` looks like a scheduled trip that no train will run, a "ghost", at
+/// `now`: it hasn't left its first stop, and either no train is assigned to it and it
+/// was due to leave at least [`UNASSIGNED_GHOST_AFTER`] ago, or it was due to leave at
+/// least [`GHOST_AFTER`] ago.
+///
+/// A trip hasn't left its first stop when its first stop time update has a departure
+/// time but no arrival: the 1 to 7 feed lists a trip's origin that way until the train
+/// leaves, and then drops it, so the first stop listed has an arrival. (The L's lists
+/// some origins with an arrival too, which this doesn't count.) Whether a train is
+/// assigned is the MTA's `is_assigned`
+/// ([`NyctTripDescriptor`](crate::gtfs_rt::NyctTripDescriptor)); a trip without it
+/// counts as not assigned.
+///
+/// The thresholds come from a 24-hour recording of the 1 to 7, L and A C E feeds
+/// (December 18 to 19, 2026, every 30 seconds). Every one of the 2,352 real trains
+/// that left a 1 to 7 terminal had a train assigned, nearly always while still there,
+/// a median of 6 minutes before its departure time; only 16 left 5 minutes or more
+/// after their predicted departure, and 2 after 10. The rule catches 137 of the 210
+/// ghost trips, and marks 6 real trains a day network-wide, which still came, late;
+/// so the board marks these trips rather than hiding them. A ghost can't be told from a real train until
+/// it's late, so near its first stop it's marked only in the last minutes before it's
+/// due, if at all. A real train held at its terminal for a few minutes isn't marked:
+/// it has a train assigned. The L and A C E feeds drop the trips no train runs at
+/// about their time, and A C E trips never list their origin with only a departure,
+/// so the rule hardly ever applies there.
+///
+/// It needs nothing but the snapshot, so a one-off board can use it. `now` should be
+/// the time the feed is for, [`feed_clock`], as [`upcoming`] passes it: lateness
+/// counts by the feed's own clock, so a feed that has stopped updating, whose trains
+/// all look later and later by the wall clock, doesn't mark real trains.
+#[must_use]
+pub fn likely_ghost(trip: &TripUpdate, now: Timestamp) -> bool {
+    let Some(first) = trip.stop_time_update.first() else {
+        return false;
+    };
+    if first.arrival.and_then(|event| event.time).is_some() {
+        return false;
+    }
+    let Some(departure) = first
+        .departure
+        .and_then(|event| event.time)
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+    else {
+        return false;
+    };
+    let late = now.duration_since(departure);
+    // The extension is decoded only for a trip late enough for it to matter.
+    late >= GHOST_AFTER || (late >= UNASSIGNED_GHOST_AFTER && trip.trip.is_assigned() != Some(true))
+}
+
+/// The time `feed` is for, by which [`likely_ghost`] counts lateness: the time it was
+/// generated, from its header, or `now` if that's earlier or the header doesn't say.
+///
+/// A feed's predictions are as of its header's time. If the MTA stops updating it,
+/// or `subway` keeps showing the last one it got (watch mode, while the feeds can't be
+/// reached), the wall clock moves on but the trips don't, and every trip still at
+/// its first stop would look later and later.
+#[must_use]
+pub fn feed_clock(feed: &FeedMessage, now: Timestamp) -> Timestamp {
+    feed.header
+        .timestamp
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .map_or(now, |generated| generated.min(now))
 }
 
 /// How far ahead [`first_after`] looks. Predictions further out are rare, mostly
@@ -446,8 +538,12 @@ pub fn stale_minutes<'a>(
 
 #[cfg(test)]
 mod tests {
+    use prost::Message as _;
+
     use super::*;
-    use crate::gtfs_rt::{FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor};
+    use crate::gtfs_rt::{
+        FeedEntity, FeedHeader, NyctTripDescriptor, StopTimeEvent, StopTimeUpdate, TripDescriptor,
+    };
 
     /// "Now" in these tests: 2026-11-14 11:23:55 New York time.
     const NOW: i64 = 1_794_673_435;
@@ -477,6 +573,7 @@ mod tests {
             trip: TripDescriptor {
                 trip_id: Some(trip_id.to_owned()),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: stops,
         }
@@ -525,6 +622,7 @@ mod tests {
                 platform: "635".to_owned(),
                 time: at(300),
                 trip_id: Some("063100_6..S01R".to_owned()),
+                likely_ghost: false,
             }]
         );
     }
@@ -869,6 +967,144 @@ mod tests {
         assert_eq!(arrivals[0].direction, Direction::North);
     }
 
+    /// A stop time update at `stop_id` with only a departure, `offset` seconds after
+    /// [`NOW`]: how the MTA lists a trip's origin until it leaves.
+    fn origin(stop_id: &str, offset: i64) -> StopTimeUpdate {
+        StopTimeUpdate {
+            stop_id: Some(stop_id.to_owned()),
+            arrival: None,
+            departure: Some(StopTimeEvent {
+                time: Some(NOW + offset),
+            }),
+        }
+    }
+
+    /// A 6 from Brooklyn Bridge (`640N`), due to leave there `late` seconds before
+    /// [`NOW`] and at Union Sq in 6 minutes, with `is_assigned` as given.
+    fn waiting(late: i64, assigned: Option<bool>) -> TripUpdate {
+        let mut trip = trip(
+            "1_6..N",
+            "6",
+            vec![origin("640N", -late), stop("635N", 360), stop("631N", 600)],
+        );
+        trip.trip.nyct = Some(
+            NyctTripDescriptor {
+                is_assigned: assigned,
+            }
+            .encode_to_vec(),
+        );
+        trip
+    }
+
+    /// A trip that hasn't left its first stop is a likely ghost from 5 minutes late
+    /// without a train assigned, and from 10 minutes late with one, never earlier.
+    #[test]
+    fn likely_ghost_thresholds() {
+        for (late, assigned, expected) in [
+            (180, None, false),
+            (299, None, false),
+            (300, None, true),
+            (300, Some(false), true),
+            (3600, None, true),
+            (299, Some(false), false),
+            (300, Some(true), false),
+            (540, Some(true), false),
+            (599, Some(true), false),
+            (600, Some(true), true),
+            (-120, None, false),
+        ] {
+            assert_eq!(
+                likely_ghost(&waiting(late, assigned), at(0)),
+                expected,
+                "{late} s late, assigned {assigned:?}"
+            );
+        }
+        let mut bare = waiting(300, Some(true));
+        bare.trip.nyct = None;
+        assert!(likely_ghost(&bare, at(0)), "no extension is not assigned");
+        assert!(!likely_ghost(&waiting(299, Some(true)), at(0)));
+    }
+
+    /// A trip whose first stop has an arrival has left its origin, however late, and a
+    /// trip with no departure time, or no stops, is never a likely ghost.
+    #[test]
+    fn likely_ghost_needs_a_waiting_origin() {
+        let mut departed = waiting(3600, None);
+        departed.stop_time_update.remove(0);
+        assert!(!likely_ghost(&departed, at(0)));
+        let mut both = waiting(3600, None);
+        both.stop_time_update[0].arrival = Some(StopTimeEvent {
+            time: Some(NOW - 3600),
+        });
+        assert!(!likely_ghost(&both, at(0)), "the L lists some origins so");
+        let mut timeless = waiting(3600, None);
+        timeless.stop_time_update[0].departure = Some(StopTimeEvent { time: None });
+        assert!(!likely_ghost(&timeless, at(0)));
+        let mut empty_arrival = waiting(3600, None);
+        empty_arrival.stop_time_update[0].arrival = Some(StopTimeEvent { time: None });
+        assert!(
+            likely_ghost(&empty_arrival, at(0)),
+            "an arrival without a time is none"
+        );
+        let mut nothing = waiting(3600, None);
+        nothing.stop_time_update.clear();
+        assert!(!likely_ghost(&nothing, at(0)));
+    }
+
+    /// ARR-4, ARR-7: lateness counts by the feed's clock: a feed generated 10 minutes
+    /// ago, whose trips are as they were then, doesn't mark a trip that was only 3
+    /// minutes late then, though it's 13 by the wall clock; a fresh one does. A header
+    /// in the future, or none, counts as now.
+    #[test]
+    fn lateness_counts_by_the_feed_clock() {
+        let marked_late = |late: i64, generated: Option<i64>| -> Vec<bool> {
+            let mut trips = feed(vec![waiting(late, None)]);
+            trips.header.timestamp = generated.map(|offset| (NOW + offset).unsigned_abs());
+            at_635(&trips, &Filter::default())
+                .iter()
+                .map(|a| a.likely_ghost)
+                .collect()
+        };
+        let marked = |generated| marked_late(780, generated);
+        assert_eq!(marked(Some(-600)), [false]);
+        assert_eq!(marked(Some(-480)), [true]);
+        assert_eq!(marked(Some(0)), [true]);
+        assert_eq!(marked(Some(600)), [true]);
+        assert_eq!(marked(None), [true]);
+        // A trip 3 minutes late stays unmarked under a header 10 minutes ahead, which
+        // would make it 13 minutes late if the header counted.
+        assert_eq!(marked_late(180, Some(600)), [false]);
+        let mut stale = feed(Vec::new());
+        stale.header.timestamp = Some((NOW - 600).unsigned_abs());
+        assert_eq!(feed_clock(&stale, at(0)), at(-600));
+        stale.header.timestamp = Some((NOW + 600).unsigned_abs());
+        assert_eq!(feed_clock(&stale, at(0)), at(0));
+        stale.header.timestamp = Some(u64::MAX);
+        assert_eq!(feed_clock(&stale, at(0)), at(0));
+    }
+
+    /// ARR-4: `upcoming` and `first_after` say which trains are likely ghosts, and
+    /// still list them.
+    #[test]
+    fn arrivals_say_likely_ghost() {
+        let trips = feed(vec![
+            waiting(420, None),
+            waiting(120, None),
+            trip("b_6..N", "6", vec![stop("635N", 2400), stop("631N", 2600)]),
+        ]);
+        let ghosts: Vec<bool> = at_635(&trips, &Filter::default())
+            .iter()
+            .map(|a| a.likely_ghost)
+            .collect();
+        assert_eq!(ghosts, [true, false]);
+        let mut later = waiting(1200, Some(true));
+        later.stop_time_update[1] = stop("635N", 2000);
+        let trips = feed(vec![later]);
+        let after = first_after([&trips], &["635"], at(0), WINDOW, &Filter::default());
+        assert_eq!(after.len(), 1);
+        assert!(after[0].likely_ghost);
+    }
+
     /// ARR-7: the oldest feed's age decides, and only more than two minutes is stale.
     #[test]
     fn staleness() {
@@ -911,6 +1147,7 @@ mod tests {
             platform: "635".to_owned(),
             time: at(offset),
             trip_id: None,
+            likely_ghost: false,
         };
         assert_eq!(arrival(-25).minutes(at(0)), 0);
         assert_eq!(arrival(0).minutes(at(0)), 0);

@@ -4448,6 +4448,24 @@ fn board_json_snapshots() {
     }
 }
 
+/// CLI-11, ARR-4: on the recorded snapshot in `fixtures/ghosts/` (described in
+/// `tests/ghosts.rs`), at its time, each train at Union Sq says whether it's a
+/// `likely_ghost`: `true` for the two ghosts, a 6 due now and one in 27 minutes, and
+/// `false` for the others, among them two trips still at their first stop that
+/// aren't late enough: a real Woodlawn 4 held at its terminal, due in 21 minutes, and
+/// a Pelham Bay Park 6, due in 5, 1½ minutes late.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn ghost_json_snapshot() {
+    let sandbox = Sandbox::with_fixtures(&fixtures().join("ghosts"));
+    assert_json_snapshot_with(
+        &sandbox,
+        "show_union_sq_ghosts_json",
+        "union sq -l 4,5,6 --no-alerts --json",
+        &[("SUBWAY_NOW", "1797648452")],
+    );
+}
+
 /// BRD-2, BRD-3: `directions` is empty when the board has no direction to show: for
 /// lines that don't stop at the station, or towards a terminal's onward side.
 #[cfg(feature = "test-hooks")]

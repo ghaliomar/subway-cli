@@ -62,7 +62,8 @@ src/
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, route and line names, stale data
+├── arrivals.rs       upcoming trains at a station, route and line names, trains that
+│                     may not come, stale data
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -211,6 +212,29 @@ schedule doesn't know, often one added in real time, shows the name of its last 
 instead. The tables are regenerated with `cargo xtask refresh-data` (see
 CONTRIBUTING.md), not downloaded at run time.
 
+### Trains that never leave their first stop
+
+The 1 to 7 feed carries scheduled trips that no train runs, mostly trips the MTA never
+assigned a train to. They sit at their first stop with frozen predictions for an hour
+or more, while their times at the stations down the line count down to `now` and pass.
+A trip lists only the stops still ahead of it, and its first stop only with a
+departure until it leaves, so one snapshot is enough to tell that a trip hasn't left
+(`arrivals::likely_ghost`): its first stop has a departure and no arrival. Whether a
+train is assigned is the MTA's `is_assigned`, in its extension of the trip descriptor.
+A trip that hasn't left 5 minutes after its departure time, with no train assigned, or
+10 minutes after in any case, is marked `?` on the board and `likely_ghost` in the
+JSON. Lateness counts by the feed's own clock, its header's time if that's earlier than
+now (`arrivals::feed_clock`): a feed's trips are as of that time, so a feed the MTA
+has stopped updating, or the last one watch mode keeps showing while the feeds can't
+be reached, would otherwise make every trip at its first stop look later and later.
+The thresholds come from a 24-hour recording of the feeds, in which hardly any real
+train left that late (`likely_ghost`'s docs give the numbers). Since a few did, the
+board marks these trains rather than hiding them. The L and A C E feeds drop the trips
+no train runs, so the rule hardly ever applies there. The rule runs on all eight feeds,
+but was measured only on the three recorded, the 1 to 7, L and A C E; of the others,
+the saved N Q R W fixture lists no trip's first stop with only a departure, so the rule
+doesn't apply to it.
+
 ### How alerts are grouped
 
 Service alerts come from a separate feed, in JSON: the MTA's extensions, which carry
@@ -311,11 +335,27 @@ break `cargo install`. Generating code in an xtask would work, but adds a genera
 maintain and about a thousand undocumented lines for fields nobody reads.
 
 The board needs a handful of fields: the trip ID, the route ID, the stop time updates
-and the feed header's timestamp. `gtfs_rt.rs` declares just those messages with
-`#[derive(prost::Message)]`, which is what the generator would emit for them, with
-field numbers from the official `gtfs-realtime.proto`. The decoder skips fields a
-message doesn't declare, so everything else in the feed, the MTA's extensions
-included, is ignored. If more fields are needed, add them the same way.
+and the feed header's timestamp, and of the MTA's extensions, only `is_assigned`, for
+[trains that never leave their first stop](#trains-that-never-leave-their-first-stop).
+`gtfs_rt.rs` declares just those messages with `#[derive(prost::Message)]`, which is
+what the generator would emit for them, with field numbers from the official
+`gtfs-realtime.proto`. The decoder skips fields a message doesn't declare, so
+everything else in the feed is ignored. If more fields are needed, add them the same
+way.
+
+The MTA's extensions are proto2 extensions: its `nyct-subway.proto` extends the trip
+descriptor with a `NyctTripDescriptor` at field 1001. On the wire, an extension is an
+ordinary field with its number, so `gtfs_rt::TripDescriptor` declares it as one,
+`nyct`, without any extension support from `prost`. It's declared as bytes and decoded
+only when `TripDescriptor::is_assigned` reads it, so an extension that doesn't decode,
+garbage or an `is_assigned` of the wrong type, counts as no extension rather than
+failing the whole feed, which would take every 1 to 7 train off the board. Of that
+message, only `is_assigned` is declared, not the train's ID, a string nothing reads.
+One case can't be tolerated without a hand-written decoder: a field 1001 that isn't
+length-delimited at all, such as a varint, fails the feed as bad data, as any declared
+field with the wrong wire type does in `prost`, where it was skipped before. Tests in
+`gtfs_rt.rs` pin both behaviors. Every snapshot of the 24-hour recording of the 1 to
+7, L and A C E feeds carries it as declared.
 
 ### Fuzzy matching: a hand-rolled Indel ratio
 

@@ -2355,6 +2355,7 @@ mod tests {
             platform: "635".to_owned(),
             time: now(),
             trip_id: None,
+            likely_ghost: false,
         }
     }
 

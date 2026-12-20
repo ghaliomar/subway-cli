@@ -28,7 +28,8 @@ exit: 0
           "trip_id": "064850_6..S01X035",
           "time": "2026-11-14T11:24:50-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -38,7 +39,8 @@ exit: 0
           "trip_id": "065550_4..S06R",
           "time": "2026-11-14T11:27:24-05:00",
           "minutes": 3,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -48,7 +50,8 @@ exit: 0
           "trip_id": "065650_6..S01X035",
           "time": "2026-11-14T11:31:15-05:00",
           "minutes": 7,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -58,7 +61,8 @@ exit: 0
           "trip_id": "066350_4..S06R",
           "time": "2026-11-14T11:37:02-05:00",
           "minutes": 13,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -68,7 +72,8 @@ exit: 0
           "trip_id": "066450_6..S01X035",
           "time": "2026-11-14T11:40:19-05:00",
           "minutes": 16,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "5",
@@ -78,7 +83,8 @@ exit: 0
           "trip_id": "066200_5..S08X050",
           "time": "2026-11-14T11:41:58-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -88,7 +94,8 @@ exit: 0
           "trip_id": "067150_4..S06R",
           "time": "2026-11-14T11:42:53-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -98,7 +105,8 @@ exit: 0
           "trip_id": "067250_6..S01X035",
           "time": "2026-11-14T11:46:47-05:00",
           "minutes": 22,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -108,7 +116,8 @@ exit: 0
           "trip_id": "067950_4..S06R",
           "time": "2026-11-14T11:49:57-05:00",
           "minutes": 26,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         }
       ],
       "next": null
@@ -137,7 +146,8 @@ exit: 0
               "trip_id": "064850_6..S01X035",
               "time": "2026-11-14T11:24:50-05:00",
               "minutes": 0,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "4",
@@ -147,7 +157,8 @@ exit: 0
               "trip_id": "065550_4..S06R",
               "time": "2026-11-14T11:27:24-05:00",
               "minutes": 3,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "6",
@@ -157,7 +168,8 @@ exit: 0
               "trip_id": "065650_6..S01X035",
               "time": "2026-11-14T11:31:15-05:00",
               "minutes": 7,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "4",
@@ -167,7 +179,8 @@ exit: 0
               "trip_id": "066350_4..S06R",
               "time": "2026-11-14T11:37:02-05:00",
               "minutes": 13,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "6",
@@ -177,7 +190,8 @@ exit: 0
               "trip_id": "066450_6..S01X035",
               "time": "2026-11-14T11:40:19-05:00",
               "minutes": 16,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "5",
@@ -187,7 +201,8 @@ exit: 0
               "trip_id": "066200_5..S08X050",
               "time": "2026-11-14T11:41:58-05:00",
               "minutes": 18,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "4",
@@ -197,7 +212,8 @@ exit: 0
               "trip_id": "067150_4..S06R",
               "time": "2026-11-14T11:42:53-05:00",
               "minutes": 18,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "6",
@@ -207,7 +223,8 @@ exit: 0
               "trip_id": "067250_6..S01X035",
               "time": "2026-11-14T11:46:47-05:00",
               "minutes": 22,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             },
             {
               "line": "4",
@@ -217,7 +234,8 @@ exit: 0
               "trip_id": "067950_4..S06R",
               "time": "2026-11-14T11:49:57-05:00",
               "minutes": 26,
-              "catchable": true
+              "catchable": true,
+              "likely_ghost": false
             }
           ],
           "next": null

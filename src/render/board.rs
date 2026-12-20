@@ -36,6 +36,13 @@
 //! so the dimming has a reason, even without colors, where it doesn't show. When the
 //! times don't all fit, the row ends in a dim `…`.
 //!
+//! A train that hasn't left its first stop on time, and so may not come
+//! ([`Arrival::likely_ghost`]), has its time dimmed and followed by `?`: `9?`, `now?`.
+//! The `?` takes the space after the minutes, so they stay aligned with the other
+//! times, and it shows without colors too. A board that shows one says what it means
+//! on a line of its own under the trains, once ([`GHOST_NOTE`]); stacked boards say
+//! it once, under the last, with the warnings.
+//!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
 
@@ -75,6 +82,10 @@ const ROW_INDENT: usize = 2;
 /// The gap between a row's badge and its destination (BRD-4).
 const BADGE_GAP: usize = 2;
 
+/// What the board says under the trains when it marks one with `?`, as a likely ghost
+/// ([`Arrival::likely_ghost`]), after a dim `?`.
+const GHOST_NOTE: &str = "train hasn't left its first stop on time, so it may not come";
+
 /// The most alerts under the board (BRD-8). The board is about trains; the rest are a
 /// `subway alerts` away, and the board says how many there are.
 const MAX_ALERTS: usize = 4;
@@ -101,6 +112,7 @@ const MAX_ALERTS: usize = 4;
 ///     platform: "L08".to_owned(),
 ///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
 ///     trip_id: None,
+///     likely_ghost: false,
 /// };
 /// let arrivals = [
 ///     train(Direction::North, "8 Av", 0),
@@ -188,8 +200,9 @@ pub struct Board<'a> {
     /// Whether the board ends with its warnings and alerts (BRD-7, BRD-8): `true` for a
     /// board on its own. Boards stacked for a favorite's stations ([`draw_boards`])
     /// share them, since they come from the same fetch, so all but the last leave
-    /// them out, and the last has the alerts of every station. The direction
-    /// headings are flagged with ⚠ from [`alerts`](Board::alerts) either way.
+    /// them out, and the last has the alerts of every station, and says what `?`
+    /// means if any of them marks a train with it. The direction headings are flagged
+    /// with ⚠ from [`alerts`](Board::alerts) either way.
     pub footer: bool,
 }
 
@@ -232,13 +245,17 @@ impl Board<'_> {
     /// destinations are cut, and rows show fewer times.
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
-        self.draw_apart(width, false)
+        let (mut lines, marked) = self.body(width);
+        if self.footer {
+            lines.extend(self.footer_lines(width, false, marked));
+        }
+        lines
     }
 
-    /// The board as [`draw`](Board::draw) lays it out, with a blank line before its
-    /// warnings too, if `apart`, as under the last of several boards, whose warnings
-    /// are about all of them rather than the last station's trains.
-    fn draw_apart(&self, width: usize, apart: bool) -> Vec<Text> {
+    /// The board's header and trains, `width` columns wide, without its
+    /// [footer](Board::footer), and whether they mark a train with `?`
+    /// ([`Arrival::likely_ghost`]): only a train whose time is shown counts.
+    fn body(&self, width: usize) -> (Vec<Text>, bool) {
         let sections = self.sections();
         let mut lines = self.header(width);
         let side_by_side = sections.len() == 2 && width >= SIDE_BY_SIDE_WIDTH;
@@ -248,12 +265,20 @@ impl Board<'_> {
             width
         };
         let columns = Columns::new(&sections, column_width);
+        let mut marked = false;
         let drawn: Vec<Vec<Text>> = sections
             .iter()
-            .map(|section| self.section(section, columns, column_width))
+            .map(|section| {
+                let (lines, shows) = self.section(section, columns, column_width);
+                marked |= shows;
+                lines
+            })
             .collect();
         match drawn.as_slice() {
-            [] => lines.extend(wrap(&self.no_trains(None), width, None)),
+            [] => {
+                marked |= self.next_is_marked(None);
+                lines.extend(wrap(&self.no_trains(None), width, None));
+            }
             [left, right] if side_by_side => {
                 lines.extend(beside(left, right, column_width + COLUMN_GAP));
             }
@@ -266,14 +291,31 @@ impl Board<'_> {
                 }
             }
         }
-        if !self.footer {
-            return lines;
+        (lines, marked)
+    }
+
+    /// The board's [footer](Board::footer), `width` columns wide: what `?` means, if
+    /// `marked`, then the warnings and the alerts. If `apart`, as under the last of
+    /// several boards, whose footer is about all of them rather than the last
+    /// station's trains, with a blank line before what `?` means and the warnings, as
+    /// before the alerts.
+    fn footer_lines(&self, width: usize, apart: bool, marked: bool) -> Vec<Text> {
+        let mut lines = Vec::new();
+        let mut notes = Vec::new();
+        if marked {
+            let dim = Style::new().dimmed();
+            notes.extend(wrap_hanging(
+                &Text::styled("? ", dim),
+                &Text::styled(GHOST_NOTE, dim),
+                width,
+                None,
+            ));
         }
-        let warnings = self.warnings(width);
-        if apart && !warnings.is_empty() {
+        notes.extend(self.warnings(width));
+        if apart && !notes.is_empty() {
             lines.push(Text::new());
         }
-        lines.extend(warnings);
+        lines.extend(notes);
         if let Some(alerts) = self.alerts {
             let block = self.alerts_block(alerts, width);
             if !block.is_empty() {
@@ -489,10 +531,10 @@ impl Board<'_> {
         self.walk.filter(|&minutes| minutes > 0)
     }
 
-    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5). The
-    /// heading ends with a yellow ⚠ if an alert changes service at the station in that
-    /// direction now.
-    fn section(&self, section: &Section, columns: Columns, width: usize) -> Vec<Text> {
+    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5), and
+    /// whether they mark a train with `?`. The heading ends with a yellow ⚠ if an alert
+    /// changes service at the station in that direction now.
+    fn section(&self, section: &Section, columns: Columns, width: usize) -> (Vec<Text>, bool) {
         let bold = Style::new().bold();
         let arrow = match section.direction {
             Direction::North => "↑ ",
@@ -510,14 +552,23 @@ impl Board<'_> {
             let indent = Text::styled("  ", Style::new().dimmed());
             let message = self.no_trains(Some(section.direction));
             lines.extend(wrap_hanging(&indent, &message, width, None));
-            return lines;
+            return (lines, self.next_is_marked(Some(section.direction)));
         }
-        lines.extend(
-            rows(&section.arrivals)
-                .into_iter()
-                .map(|trains| self.row(&trains, columns, width)),
-        );
-        lines
+        let mut marked = false;
+        for trains in rows(&section.arrivals) {
+            let (row, shows) = self.row(&trains, columns, width);
+            marked |= shows;
+            lines.push(row);
+        }
+        (lines, marked)
+    }
+
+    /// Whether the train that "No trains in the next 30 min · next in 52 min" names
+    /// for `direction`, as [`next_after_window`](Board::next_after_window) finds it,
+    /// is marked with `?` ([`Arrival::likely_ghost`]).
+    fn next_is_marked(&self, direction: Option<Direction>) -> bool {
+        self.next_after_window(direction)
+            .is_some_and(|next| next.likely_ghost)
     }
 
     /// "No trains in the next 30 min", dim, then when the next train going `direction`
@@ -531,6 +582,9 @@ impl Board<'_> {
     /// rounding down could put it inside, "No trains in the next 30 min · next in 30
     /// min", or with a 90-minute window at 8:00:30, "· next at 9:30 AM".
     ///
+    /// A likely ghost ([`Arrival::likely_ghost`]) is marked as in the rows, with `?`
+    /// after its time: "· next in 52 min?". The whole line is dim anyway.
+    ///
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
         let none = format!("No trains in the next {} min", self.window_minutes);
@@ -540,10 +594,12 @@ impl Board<'_> {
                 let until = next.time.duration_since(self.now);
                 let seconds = until.as_secs() + i64::from(until.subsec_nanos() > 0);
                 let minutes = (seconds + 59) / 60;
+                let mark = if next.likely_ghost { "?" } else { "" };
                 if minutes <= 60 {
-                    format!("{none} · next in {minutes} min")
+                    format!("{none} · next in {minutes} min{mark}")
                 } else {
-                    format!("{none} · next at {}", time_of_day(minute_up(next.time)))
+                    let at = time_of_day(minute_up(next.time));
+                    format!("{none} · next at {at}{mark}")
                 }
             }
         };
@@ -575,10 +631,12 @@ impl Board<'_> {
     }
 
     /// One row: the badge, the destination and the minutes until each train, cut to
-    /// `width` with a dim `…` if they don't all fit (BRD-4). A time is dimmed if it's a
-    /// minute or less, or if the train can't be walked to in time
-    /// ([`Board::catchable`]).
-    fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> Text {
+    /// `width` with a dim `…` if they don't all fit (BRD-4), and whether it marks a
+    /// train with `?`. A time is dimmed if it's a minute or less, if the train can't be
+    /// walked to in time ([`Board::catchable`]), or if it's a likely ghost
+    /// ([`Arrival::likely_ghost`]), whose time is followed by `?` in the space after
+    /// it, so the minutes stay where they'd be without it.
+    fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> (Text, bool) {
         let first = trains[0];
         let mut line = Text::from(" ".repeat(ROW_INDENT));
         let route = badge(&first.route, first.express);
@@ -594,6 +652,7 @@ impl Board<'_> {
         } else {
             fits - 1
         };
+        let mut marked = false;
         for train in &trains[..shown] {
             let minutes = train.minutes(self.now);
             let cell = if minutes == 0 {
@@ -601,12 +660,15 @@ impl Board<'_> {
             } else {
                 minutes.to_string()
             };
-            let style = if minutes <= SOON_MINUTES || !self.catchable(train) {
+            let ghost = train.likely_ghost;
+            marked |= ghost;
+            let style = if ghost || minutes <= SOON_MINUTES || !self.catchable(train) {
                 Style::new().dimmed()
             } else {
                 Style::new()
             };
-            line.push(format!("{cell:>w$} ", w = TIME_CELL - 1), style);
+            let mark = if ghost { '?' } else { ' ' };
+            line.push(format!("{cell:>w$}{mark}", w = TIME_CELL - 1), style);
         }
         if shown < trains.len() {
             line.push(
@@ -615,7 +677,7 @@ impl Board<'_> {
             );
         }
         line.trim_end();
-        line
+        (line, marked)
     }
 }
 
@@ -624,15 +686,24 @@ impl Board<'_> {
 /// stations (BRD-1 to BRD-8). Each is drawn as it is on its own, its heading
 /// included; whether it ends with warnings and alerts is up to its
 /// [`footer`](Board::footer). Of several boards, the last has a blank line before
-/// its warnings as well as its alerts, since they're about all the boards.
+/// its warnings as well as its alerts, since they're about all the boards. A footer
+/// says what `?` means if its board, or one before it since the last footer, marks a
+/// train with it, so stacked boards say it once, under the last.
 #[must_use]
 pub fn draw_boards(boards: &[Board], width: usize) -> Vec<Text> {
     let mut lines = Vec::new();
+    let mut marked = false;
     for (index, board) in boards.iter().enumerate() {
         if index > 0 {
             lines.push(Text::new());
         }
-        lines.extend(board.draw_apart(width, boards.len() > 1));
+        let (body, shows) = board.body(width);
+        marked |= shows;
+        lines.extend(body);
+        if board.footer {
+            lines.extend(board.footer_lines(width, boards.len() > 1, marked));
+            marked = false;
+        }
     }
     lines
 }
@@ -645,6 +716,8 @@ impl Columns {
     /// so rows still fit. If a row has more than one train, it also leaves room for the
     /// `…` after that time: a row shows `fits - 1` times when they don't all fit, with
     /// `fits` counting whole cells, so it takes two cells to show one time and `…`.
+    /// Otherwise it leaves room for one time, without the space after it, or with the
+    /// `?` there if any train is a likely ghost ([`Arrival::likely_ghost`]).
     fn new(sections: &[Section], width: usize) -> Self {
         let trains = || sections.iter().flat_map(|s| s.arrivals.iter());
         let badge = trains()
@@ -658,8 +731,14 @@ impl Columns {
         let more = sections
             .iter()
             .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
-        // A lone time's trailing space is trimmed.
-        let times = if more { 2 * TIME_CELL } else { TIME_CELL - 1 };
+        // A lone time's trailing space is trimmed, but not a `?` in its place.
+        let times = if more {
+            2 * TIME_CELL
+        } else if trains().any(|a| a.likely_ghost) {
+            TIME_CELL
+        } else {
+            TIME_CELL - 1
+        };
         let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + times);
         Columns {
             badge,
@@ -743,6 +822,7 @@ mod tests {
             platform: platform.to_owned(),
             time: now() + SignedDuration::from_secs(minutes * 60 + 10),
             trip_id: None,
+            likely_ghost: false,
         }
     }
 
@@ -1690,5 +1770,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `train`, as a likely ghost.
+    fn ghost(train: Arrival) -> Arrival {
+        Arrival {
+            likely_ghost: true,
+            ..train
+        }
+    }
+
+    /// The board's note on `?`, as drawn.
+    const NOTE: &str = "? train hasn't left its first stop on time, so it may not come";
+
+    /// BRD-4, BRD-7: a likely ghost's time is followed by `?`, in the space after it, so
+    /// the minutes stay aligned, `now?` too, and dimmed with its `?`; the board then
+    /// says once, after the trains and before the warnings, what `?` means.
+    #[test]
+    fn likely_ghosts_are_marked() {
+        let arrivals = [
+            ghost(l_train(Direction::North, "8 Av", 0)),
+            l_train(Direction::North, "8 Av", 4),
+            ghost(l_train(Direction::North, "8 Av", 9)),
+            l_train(Direction::North, "8 Av", 15),
+            ghost(l_train(Direction::South, "Canarsie", 12)),
+        ];
+        let mut bedford = board("L08", &arrivals);
+        bedford.stale_minutes = Some(5);
+        let lines = bedford.draw(80);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av     now?  4   9? 15",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "   L   Canarsie  12?",
+                NOTE,
+                "⚠ Data is 5 min old; times may be off",
+            ]
+        );
+        let dim = Style::new().dimmed();
+        let spans = lines[2].spans();
+        let styled: Vec<(&str, bool)> = spans[3..]
+            .iter()
+            .map(|span| (span.text(), span.style() == dim))
+            .collect();
+        assert_eq!(
+            styled,
+            [
+                ("now?", true),
+                ("  4 ", false),
+                ("  9?", true),
+                (" 15", false)
+            ]
+        );
+        assert!(lines[6].spans().iter().all(|span| span.style() == dim));
+    }
+
+    /// BRD-7: the note is there only when a marked time is: not without a likely
+    /// ghost, nor when the row is cut before it, nor without a footer.
+    #[test]
+    fn note_only_with_a_mark_shown() {
+        let plain_trains: Vec<Arrival> = (0..3)
+            .map(|m| l_train(Direction::North, "8 Av", m * 5))
+            .collect();
+        assert!(!plain(&board("L08", &plain_trains), 80).contains(&NOTE.to_owned()));
+
+        let mut cut: Vec<Arrival> = (0..30)
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        cut[29].likely_ghost = true;
+        let narrow = plain(&board("L08", &cut), 50);
+        assert!(!narrow.iter().any(|line| line.contains('?')), "{narrow:#?}");
+        let mut north = board("L08", &cut);
+        north.direction = Some(Direction::North);
+        let wide = plain(&north, 200);
+        assert!(wide.contains(&NOTE.to_owned()), "{wide:#?}");
+
+        north.footer = false;
+        assert!(!plain(&north, 200).contains(&NOTE.to_owned()));
+    }
+
+    /// BRD-5, BRD-7: a likely ghost named as the next train is marked too, in minutes
+    /// or at a clock time, and the board says what `?` means.
+    #[test]
+    fn next_likely_ghost_is_marked() {
+        let later = [
+            ghost(l_train(Direction::North, "8 Av", 52)),
+            ghost(l_train(Direction::South, "Canarsie", 75)),
+        ];
+        let mut bedford = board("L08", &[]);
+        bedford.later = &later;
+        assert_eq!(
+            plain(&bedford, 80)[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min · next in 53 min?",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "  No trains in the next 30 min · next at 9:16 AM?",
+                NOTE,
+            ]
+        );
+    }
+
+    /// BRD-4, BRD-10: a lone marked time, whose `?` isn't trimmed as a space is, still
+    /// fits, however long the destination and narrow the terminal: the destination is
+    /// cut shorter to make room for the `?`, which matters below about 36 columns. The
+    /// header and headings only promise to fit from 40, so below that only the row is
+    /// checked.
+    #[test]
+    fn lone_marked_time_fits() {
+        let arrivals = [ghost(train(
+            "6",
+            Direction::South,
+            "Brooklyn Bridge-City Hall",
+            12,
+            "635",
+        ))];
+        for width in 20..=120 {
+            let lines = board("635", &arrivals).draw(width);
+            for line in &lines {
+                if width >= 40 || line.plain().ends_with("12?") {
+                    assert!(line.width() <= width, "{width}: {:?}", line.plain());
+                }
+            }
+            assert!(
+                lines.iter().any(|line| line.plain().ends_with("12?")),
+                "{width}"
+            );
+        }
+    }
+
+    /// BRD-5, BRD-7: a board with no direction to show, which only names the next
+    /// train, "No trains in the next 30 min · next in 41 min?", says what `?` means
+    /// when that train is a likely ghost, and not when it isn't.
+    #[test]
+    fn next_without_a_section_is_explained() {
+        let lines = ["7".to_owned()];
+        let marked = [ghost(l_train(Direction::North, "8 Av", 40))];
+        let mut bedford = board("L08", &[]);
+        bedford.lines = &lines;
+        bedford.later = &marked;
+        assert_eq!(bedford.sections(), []);
+        let drawn = plain(&bedford, 80);
+        assert_eq!(
+            drawn[1..],
+            ["No trains in the next 30 min · next in 41 min?", NOTE]
+        );
+        let unmarked = [l_train(Direction::North, "8 Av", 40)];
+        bedford.later = &unmarked;
+        assert!(!plain(&bedford, 80).contains(&NOTE.to_owned()));
+    }
+
+    /// BRD-1, BRD-7: stacked boards say what `?` means once, under the last board,
+    /// after a blank line, when an earlier one marks a train; a footer says it for the
+    /// boards since the last footer only.
+    #[test]
+    fn stacked_boards_note_once() {
+        let marked = [ghost(l_train(Direction::North, "8 Av", 9))];
+        let mut first = board("L08", &marked);
+        first.footer = false;
+        let second = board("L08", &[]);
+        let lines: Vec<String> = draw_boards(&[first, second], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(lines.iter().filter(|line| *line == NOTE).count(), 1);
+        assert_eq!(lines[lines.len() - 2..], ["", NOTE]);
+
+        let both_footers: Vec<String> = draw_boards(&[board("L08", &marked), second], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(both_footers.iter().filter(|line| *line == NOTE).count(), 1);
+        assert_ne!(both_footers.last().unwrap(), NOTE);
     }
 }

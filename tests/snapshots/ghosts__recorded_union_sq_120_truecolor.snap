@@ -1,0 +1,12 @@
+---
+source: tests/ghosts.rs
+description: "recorded snapshot of Dec 18, 2026, 21:47:32, union sq at 120 columns, TrueColor"
+---
+␛[1m14 St-Union Sq␛[0m                                                                                          ␛[2mupdated 21:47:32␛[0m
+␛[1m↑ Uptown & Queens · 8 Av · Uptown & The Bronx␛[0m                 ␛[1m↓ Downtown & Brooklyn · Brooklyn␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Parkchester              ␛[2mnow?␛[0m  5                         ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  Canarsie-Rockaway Pkwy   ␛[2mnow ␛[0m  5   9  14  19 ␛[2m  …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Woodlawn                 ␛[2mnow ␛[0m 21                         ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Bowling Green              7
+  ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  8 Av                       3   8  12  16  23  27         ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha…   8  13  21 ␛[2m 27?␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Eastchester-Dyre Av        5  15  25                     ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  New Lots Av                9  18
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Pelham Bay Park            5  12  18  24
+␛[2m? train hasn't left its first stop on time, so it may not come␛[0m

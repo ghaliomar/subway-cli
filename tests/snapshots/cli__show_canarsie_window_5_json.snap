@@ -28,7 +28,8 @@ exit: 0
         "trip_id": "069200_L..N",
         "time": "2026-11-14T11:32:00-05:00",
         "minutes": 8,
-        "catchable": true
+        "catchable": true,
+        "likely_ghost": false
       }
     }
   ],
@@ -55,7 +56,8 @@ exit: 0
             "trip_id": "069200_L..N",
             "time": "2026-11-14T11:32:00-05:00",
             "minutes": 8,
-            "catchable": true
+            "catchable": true,
+            "likely_ghost": false
           }
         }
       ]

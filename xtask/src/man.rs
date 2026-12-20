@@ -40,7 +40,8 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "Set to anything but an empty string to turn colors off. Colors are also off \
          when the output isn't a terminal. Without colors, dimmed times, such as those \
          of the trains --walk says you can't walk to in time, look like the others; \
-         the board's header still says the walking time (\"6 min walk\").",
+         the board's header still says the walking time (\"6 min walk\"), and a \
+         train that may not come still has its ? after its time.",
     ),
     (
         "COLORTERM",

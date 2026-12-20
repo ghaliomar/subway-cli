@@ -81,6 +81,7 @@ fn trip_feed() -> Vec<u8> {
             trip: TripDescriptor {
                 trip_id: Some(format!("{HOSTILE}{id}")),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: vec![
                 stop(&format!("635{direction}"), 120),
@@ -333,6 +334,7 @@ fn json_leaves_out_untrusted_trip_ids() {
                     trip: TripDescriptor {
                         trip_id: Some(trip_id.clone()),
                         route_id: Some("6".to_owned()),
+                        nyct: None,
                     },
                     stop_time_update: vec![
                         stop("635S", 60 * i64::try_from(index + 1).unwrap()),

@@ -1,0 +1,13 @@
+---
+source: tests/ghosts.rs
+description: "ghosts built in the test at Union Sq, at 80 columns"
+---
+14 St-Union Sq                                                  updated 21:47:32
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   6   Parkchester                4?  7
+   4   Woodlawn                  15
+
+↓ Downtown & Brooklyn · Brooklyn
+   6   Brooklyn Bridge-City Ha…   2
+   4   Crown Hts-Utica Av         9?
+? train hasn't left its first stop on time, so it may not come
