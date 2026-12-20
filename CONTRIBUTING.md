@@ -102,6 +102,11 @@ changing their line endings.
 The maintainer refreshes these files. A refresh changes many snapshots and golden
 files, so it's a deliberate change of its own.
 
+`tests/fixtures/ghosts/` holds one more set, a snapshot of the `1 2 3 4 5 6 7 S`, `L`
+and `A C E` feeds taken from a 24-hour recording because it shows trains that never
+leave their first stop, which the main fixtures don't. `tests/ghosts.rs` says where
+the files come from and what they show. Like the others, they're kept as recorded.
+
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
 favorites it was written for, and that `subway` writes exactly the same text for them,

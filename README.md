@@ -168,6 +168,41 @@ data has one in the next three hours: `No trains in the next 30 min · next in 5
 or past an hour, `· next at 5:22 PM`. It's the next train `-l` and `-d` let through, so
 with `-l FX`, the next F express.
 
+**Trains that may not come:** a time followed by `?`, as in `9?` or `now?`, is a train
+that hasn't left its first stop on time, so it may not come. The MTA's data has
+scheduled trips that no train runs: they sit at their first stop while trains run past,
+count down to `now` on the boards down the line, and disappear. `subway` marks a trip
+that's still at its first stop 5 minutes after it was due to leave, if no train has been
+assigned to it yet, and any trip still there 10 minutes after; its time is dimmed, and
+the `?` takes the space after it, so the times stay lined up. Lateness counts by the
+time the MTA's data is from, not the clock, so data that has stopped updating doesn't
+mark more trains as it ages. A board that marks a train says what `?` means, once,
+under the trains (under the last board, for a favorite of several stations):
+
+```
+14 St-Union Sq                                                  updated 21:47:32
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   6   Parkchester              now?  5
+   4   Woodlawn                 now  21
+   L   8 Av                       3   8  12  16  23  27
+   5   Eastchester-Dyre Av        5  15  25
+   6   Pelham Bay Park            5  12  18  24
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now   5   9  14  19  24  29
+   5   Bowling Green              7
+   6   Brooklyn Bridge-City Ha…   8  13  21  27?
+   4   New Lots Av                9  18
+? train hasn't left its first stop on time, so it may not come
+```
+
+The next train after the window can be marked too: `next in 52 min?`. Marked trains
+aren't hidden, since a few real trains a day leave that late and still come. Nor are all
+such trips marked: one can't be told from a real train until it's late, so near its first
+stop it may be marked only in its last minutes, or not at all. It's mostly the 1 2 3 4 5
+6 7 trains: the L and A C E drop the trips they won't run. The `?` shows without colors
+too; in the [JSON](#json-output), it's `likely_ghost`.
+
 The `updated` clock, like every time `subway` shows, is New York time, whatever your
 computer's time zone. If the MTA's data is more than two minutes old, or some of its
 feeds couldn't be loaded, the board says so in yellow under the trains, and shows
@@ -644,7 +679,7 @@ object with these fields:
 
 ```
 $ subway bedford av -d up --window 4 --json
-{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -677,6 +712,7 @@ A train, in `arrivals` or `next`:
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
 | `catchable` | Whether you can walk to it in time: `true` when `minutes` is at least the walking time given with `--walk` or saved with the favorite, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down, while the board's `next in 52 min` rounds up. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |
+| `likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, which the board marks with `?` (`9?`, `next in 52 min?`): it's still at its first stop 5 minutes after it was due to leave there with no train assigned to it, or 10 minutes after in any case, counting by the time the MTA's data is from. Otherwise `false`. For `next` too. It says nothing about `catchable`: a likely ghost can be either. |
 
 A failed feed, in `failed_feeds`:
 
@@ -785,7 +821,8 @@ prints whatever the file holds.
 - Colors are used only when the output is a terminal, and never when `NO_COLOR` is set
   to anything but an empty string. Without them, dimmed times, such as those of
   trains you can't [walk](#reading-the-board) to in time, look like the others; the
-  header still says the walking time, as `6 min walk`.
+  header still says the walking time, as `6 min walk`, and a train that may not come
+  still has its `?`.
 - Terminals that set `COLORTERM` to `truecolor` or `24bit` get the lines' exact
   colors, and so does Windows Terminal. Others get the nearest of the standard 256
   colors.

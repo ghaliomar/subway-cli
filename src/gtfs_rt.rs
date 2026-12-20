@@ -117,7 +117,7 @@ pub struct NyctTripDescriptor {
     /// Whether a train has been assigned to the trip. The 1 to 7 and A C E feeds give
     /// it only once one has, and the L's gives `false` until then, so `None` means not
     /// yet, as `Some(false)` does. A trip no train is assigned to is only a schedule:
-    /// it may never run.
+    /// it may never run ([`likely_ghost`](crate::arrivals::likely_ghost)).
     #[prost(bool, optional, tag = "2")]
     pub is_assigned: Option<bool>,
 }

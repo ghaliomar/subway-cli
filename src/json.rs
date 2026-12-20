@@ -433,6 +433,9 @@ struct Arrival<'a> {
     /// walked to in time, and isn't dimmed for it on the board
     /// ([`catchable`](render::Board::catchable)). Always `true` without a walking time.
     catchable: bool,
+    /// Whether the train hasn't left its first stop on time, so it may not come, which
+    /// the board marks with `?` ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
 }
 
 impl<'a> Arrival<'a> {
@@ -448,6 +451,7 @@ impl<'a> Arrival<'a> {
             time: rfc3339(arrival.time),
             minutes: arrival.minutes(now),
             catchable: board.catchable(arrival),
+            likely_ghost: arrival.likely_ghost,
         }
     }
 }
@@ -868,6 +872,7 @@ mod tests {
             platform: "L08".to_owned(),
             time: now() + jiff::SignedDuration::from_secs(seconds),
             trip_id: trip_id.map(str::to_owned),
+            likely_ghost: false,
         }
     }
 
@@ -961,20 +966,20 @@ mod tests {
                 r#""updated":"2026-11-14T11:23:55-05:00","walk":null,"#,
                 r#""directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true,"likely_ghost":false},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true,"likely_ghost":false}"#,
                 r#"],"next":null},"#,
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
-                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true,"likely_ghost":false}"#,
                 r#"}],"#,
                 r#""boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
                 r#""walk":null,"directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true,"likely_ghost":false},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true,"likely_ghost":false}"#,
                 r#"],"next":null},"#,
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
-                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true,"likely_ghost":false}"#,
                 r#"}]}],"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
                 r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
@@ -1093,7 +1098,7 @@ mod tests {
         let json = line(&Arrival::new(&train, &bedford(&[], &[], None)));
         assert_eq!(
             json,
-            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2,"catchable":true}"#
+            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2,"catchable":true,"likely_ghost":false}"#
         );
     }
 

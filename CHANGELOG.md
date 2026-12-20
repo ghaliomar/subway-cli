@@ -61,6 +61,17 @@ versions may change the command-line interface.
   new `walk` field, the walking time in minutes, or `null` without one or with 0,
   and so does each board in `boards`, with its station's own; the top-level one is
   the first station's.
+- The board marks a train that hasn't left its first stop on time, so it may not
+  come: one still there 5 minutes after it was due to leave if no train has been
+  assigned to it, or 10 minutes after in any case, by the time of the MTA's data, so
+  data that stops updating doesn't mark more. The MTA's data has scheduled trips
+  that no train runs, mostly on the 1 2 3 4 5 6 7, which used to count down to `now`
+  and vanish. Their times are dimmed and followed by `?`, as in `9?`, `now?` or
+  `next in 52 min?`, which shows without colors too, and keeps the times lined up;
+  a board that marks one adds a line under the trains saying what `?` means, once,
+  under the last board for a favorite of several stations. They're marked rather than
+  hidden, since a few real trains a day leave that late and still come. With
+  `--json`, each train has a new `likely_ghost` field, `true` for those.
 
 ### Changed
 

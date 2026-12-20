@@ -1,0 +1,467 @@
+---
+source: tests/cli.rs
+description: "subway union sq -l 4,5,6 --no-alerts --json, indented"
+---
+exit: 0
+--- stdout ---
+{
+  "schema": 1,
+  "station": {
+    "name": "14 St-Union Sq",
+    "stop_ids": ["R20", "L03", "635"],
+    "lines": ["N", "Q", "R", "W", "L", "4", "5", "6"],
+    "borough": "Manhattan"
+  },
+  "updated": "2026-12-18T21:47:32-05:00",
+  "walk": null,
+  "directions": [
+    {
+      "direction": "N",
+      "label": "Uptown & The Bronx",
+      "service_change": false,
+      "arrivals": [
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Parkchester",
+          "stop_id": "635N",
+          "trip_id": "130000_6..N03R",
+          "time": "2026-12-18T21:47:30-05:00",
+          "minutes": 0,
+          "catchable": true,
+          "likely_ghost": true
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Woodlawn",
+          "stop_id": "635N",
+          "trip_id": "128300_4..N06R",
+          "time": "2026-12-18T21:47:57-05:00",
+          "minutes": 0,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "5",
+          "express": false,
+          "headsign": "Eastchester-Dyre Av",
+          "stop_id": "635N",
+          "trip_id": "130400_5..N52R",
+          "time": "2026-12-18T21:52:37-05:00",
+          "minutes": 5,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Parkchester",
+          "stop_id": "635N",
+          "trip_id": "130600_6..N",
+          "time": "2026-12-18T21:52:47-05:00",
+          "minutes": 5,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Pelham Bay Park",
+          "stop_id": "635N",
+          "trip_id": "130600_6..N01R",
+          "time": "2026-12-18T21:53:30-05:00",
+          "minutes": 5,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Pelham Bay Park",
+          "stop_id": "635N",
+          "trip_id": "131250_6..N01R",
+          "time": "2026-12-18T22:00:00-05:00",
+          "minutes": 12,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "5",
+          "express": false,
+          "headsign": "Eastchester-Dyre Av",
+          "stop_id": "635N",
+          "trip_id": "131400_5..N52R",
+          "time": "2026-12-18T22:03:00-05:00",
+          "minutes": 15,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Pelham Bay Park",
+          "stop_id": "635N",
+          "trip_id": "131850_6..N01R",
+          "time": "2026-12-18T22:06:00-05:00",
+          "minutes": 18,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "Woodlawn",
+          "stop_id": "635N",
+          "trip_id": "130300_4..N06R",
+          "time": "2026-12-18T22:09:00-05:00",
+          "minutes": 21,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Pelham Bay Park",
+          "stop_id": "635N",
+          "trip_id": "132450_6..N01R",
+          "time": "2026-12-18T22:12:00-05:00",
+          "minutes": 24,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "5",
+          "express": false,
+          "headsign": "Eastchester-Dyre Av",
+          "stop_id": "635N",
+          "trip_id": "132400_5..N52R",
+          "time": "2026-12-18T22:13:00-05:00",
+          "minutes": 25,
+          "catchable": true,
+          "likely_ghost": false
+        }
+      ],
+      "next": null
+    },
+    {
+      "direction": "S",
+      "label": "Downtown & Brooklyn",
+      "service_change": false,
+      "arrivals": [
+        {
+          "line": "5",
+          "express": false,
+          "headsign": "Bowling Green",
+          "stop_id": "635S",
+          "trip_id": "126500_5..S38R",
+          "time": "2026-12-18T21:55:25-05:00",
+          "minutes": 7,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "635S",
+          "trip_id": "126150_6..S01R",
+          "time": "2026-12-18T21:56:05-05:00",
+          "minutes": 8,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "New Lots Av",
+          "stop_id": "635S",
+          "trip_id": "127700_4..S01R",
+          "time": "2026-12-18T21:56:52-05:00",
+          "minutes": 9,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "635S",
+          "trip_id": "126850_6..S01R",
+          "time": "2026-12-18T22:00:40-05:00",
+          "minutes": 13,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "4",
+          "express": false,
+          "headsign": "New Lots Av",
+          "stop_id": "635S",
+          "trip_id": "128700_4..S01R",
+          "time": "2026-12-18T22:05:44-05:00",
+          "minutes": 18,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "635S",
+          "trip_id": "127550_6..S01R",
+          "time": "2026-12-18T22:09:30-05:00",
+          "minutes": 21,
+          "catchable": true,
+          "likely_ghost": false
+        },
+        {
+          "line": "6",
+          "express": false,
+          "headsign": "Brooklyn Bridge-City Hall",
+          "stop_id": "635S",
+          "trip_id": "128300_6..S01R",
+          "time": "2026-12-18T22:15:00-05:00",
+          "minutes": 27,
+          "catchable": true,
+          "likely_ghost": true
+        }
+      ],
+      "next": null
+    }
+  ],
+  "boards": [
+    {
+      "station": {
+        "name": "14 St-Union Sq",
+        "stop_ids": ["R20", "L03", "635"],
+        "lines": ["N", "Q", "R", "W", "L", "4", "5", "6"],
+        "borough": "Manhattan"
+      },
+      "walk": null,
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Uptown & The Bronx",
+          "service_change": false,
+          "arrivals": [
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Parkchester",
+              "stop_id": "635N",
+              "trip_id": "130000_6..N03R",
+              "time": "2026-12-18T21:47:30-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": true
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "128300_4..N06R",
+              "time": "2026-12-18T21:47:57-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Eastchester-Dyre Av",
+              "stop_id": "635N",
+              "trip_id": "130400_5..N52R",
+              "time": "2026-12-18T21:52:37-05:00",
+              "minutes": 5,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Parkchester",
+              "stop_id": "635N",
+              "trip_id": "130600_6..N",
+              "time": "2026-12-18T21:52:47-05:00",
+              "minutes": 5,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "130600_6..N01R",
+              "time": "2026-12-18T21:53:30-05:00",
+              "minutes": 5,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "131250_6..N01R",
+              "time": "2026-12-18T22:00:00-05:00",
+              "minutes": 12,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Eastchester-Dyre Av",
+              "stop_id": "635N",
+              "trip_id": "131400_5..N52R",
+              "time": "2026-12-18T22:03:00-05:00",
+              "minutes": 15,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "131850_6..N01R",
+              "time": "2026-12-18T22:06:00-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "130300_4..N06R",
+              "time": "2026-12-18T22:09:00-05:00",
+              "minutes": 21,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "132450_6..N01R",
+              "time": "2026-12-18T22:12:00-05:00",
+              "minutes": 24,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Eastchester-Dyre Av",
+              "stop_id": "635N",
+              "trip_id": "132400_5..N52R",
+              "time": "2026-12-18T22:13:00-05:00",
+              "minutes": 25,
+              "catchable": true,
+              "likely_ghost": false
+            }
+          ],
+          "next": null
+        },
+        {
+          "direction": "S",
+          "label": "Downtown & Brooklyn",
+          "service_change": false,
+          "arrivals": [
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Bowling Green",
+              "stop_id": "635S",
+              "trip_id": "126500_5..S38R",
+              "time": "2026-12-18T21:55:25-05:00",
+              "minutes": 7,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "126150_6..S01R",
+              "time": "2026-12-18T21:56:05-05:00",
+              "minutes": 8,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "New Lots Av",
+              "stop_id": "635S",
+              "trip_id": "127700_4..S01R",
+              "time": "2026-12-18T21:56:52-05:00",
+              "minutes": 9,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "126850_6..S01R",
+              "time": "2026-12-18T22:00:40-05:00",
+              "minutes": 13,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "New Lots Av",
+              "stop_id": "635S",
+              "trip_id": "128700_4..S01R",
+              "time": "2026-12-18T22:05:44-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "127550_6..S01R",
+              "time": "2026-12-18T22:09:30-05:00",
+              "minutes": 21,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "128300_6..S01R",
+              "time": "2026-12-18T22:15:00-05:00",
+              "minutes": 27,
+              "catchable": true,
+              "likely_ghost": true
+            }
+          ],
+          "next": null
+        }
+      ]
+    }
+  ],
+  "alerts": null,
+  "warnings": {
+    "stale_minutes": null,
+    "failed_feeds": [],
+    "notes": []
+  }
+}
+--- stderr ---
