@@ -18,17 +18,27 @@
 //!
 //! Warnings, in yellow as under a board, come between the header and the stops,
 //! rather than under them: a trip can have forty stops, more than a terminal has rows,
-//! and watch mode cuts a frame at the bottom.
+//! and watch mode cuts a frame at the bottom. So does what became of a trip that's no
+//! longer in the feed ([`Status`]): missing for now, ended or lost, each with its last
+//! known stops under it, those of a trip that has ended or is lost with the times
+//! they were due, as the minutes would all be `now`. A trip found under another ID
+//! than before
+//! ([`Followed::successor_of`]) says the ID it had, after its own.
 
 use super::alerts::yellow;
 use super::{Span, Style, Text, badge, wrap, wrap_hanging};
 use crate::arrivals::{Trip, TripStop};
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock, time_of_day};
+use crate::trips::{Followed, Status};
 
 /// Columns for a stop's minutes, right-aligned: `now`, or up to 999 minutes. Longer
 /// times, which only a broken feed gives, take what they need.
 const TIME_WIDTH: usize = 3;
+
+/// Columns for a stop's time of day, right-aligned, for a trip that's over:
+/// `12:59 PM` is the widest.
+const CLOCK_WIDTH: usize = 8;
 
 /// What `subway follow` shows: one trip, and what the rider asked for.
 /// [`draw`](TripView::draw) lays it out for a terminal width.
@@ -36,8 +46,8 @@ const TIME_WIDTH: usize = 3;
 /// Every field is an input, including `now`, so drawing is a pure function.
 #[derive(Debug, Clone, Copy)]
 pub struct TripView<'a> {
-    /// The trip, with the stops still ahead of it.
-    pub trip: &'a Trip,
+    /// The trip, with the stops still ahead of it as last seen, and what became of it.
+    pub followed: &'a Followed,
     /// The time the view is for: the minutes count from here, and the header says
     /// "updated" at this time.
     pub now: Timestamp,
@@ -47,6 +57,10 @@ pub struct TripView<'a> {
     /// How old the data is, in whole minutes, if it's old enough to warn about
     /// ([`stale_minutes`](crate::arrivals::stale_minutes)).
     pub stale_minutes: Option<i64>,
+    /// Set in watch mode when no feed loaded on this refresh, so the trip is as the
+    /// last feeds that did have it: how many seconds until the next try. It gets a
+    /// warning: "Couldn't reach the MTA's realtime feeds; retrying every 30 s".
+    pub retrying_every: Option<u64>,
     /// The sources that couldn't be loaded, each as what it is and why, such as
     /// `L (timed out)`. Each gets a warning: "Couldn't load …".
     pub failures: &'a [String],
@@ -60,22 +74,69 @@ impl TripView<'_> {
     /// long for the line, which is never cut: stop names are cut instead, with `…`.
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
+        let dim = Style::new().dimmed();
         let mut lines = self.header(width);
-        let mut id = Text::styled("trip ", Style::new().dimmed());
-        id.push_span(Span::atomic(&self.trip.trip_id, Style::new().dimmed()));
+        let mut id = Text::styled("trip ", dim);
+        id.push_span(Span::atomic(&self.trip().trip_id, dim));
+        if let Some(successor) = &self.followed.successor_of {
+            id.push(" (was ", dim);
+            id.push_span(Span::atomic(&successor.trip_id, dim));
+            id.push(")", dim);
+        }
         lines.extend(wrap(&id, width, None));
+        lines.extend(self.status(width));
         lines.extend(self.warnings(width));
         lines.extend(self.stops(width));
         lines
+    }
+
+    /// The trip, as last seen.
+    fn trip(&self) -> &Trip {
+        &self.followed.trip
+    }
+
+    /// What became of a trip that's no longer in the feed: missing since it was last
+    /// seen, or lost since then, in yellow as a warning; or ended, in plain text. Each
+    /// says the stops under it are the last known. Nothing for a trip that's running.
+    fn status(&self, width: usize) -> Vec<Text> {
+        let seen = clock(self.followed.seen_at);
+        let (mark, message, style) = match self.followed.status {
+            Status::Running => return Vec::new(),
+            Status::Missing => (
+                "⚠ ",
+                format!("Not in the MTA's data since {seen}; these are its last known stops"),
+                yellow(),
+            ),
+            Status::Lost => (
+                "⚠ ",
+                format!(
+                    "Gone from the MTA's data since {seen}, and no train took over its trip; \
+                     these were its last known stops"
+                ),
+                yellow(),
+            ),
+            Status::Ended => (
+                "",
+                "This trip has ended; these were its last stops".to_owned(),
+                Style::new(),
+            ),
+        };
+        wrap_hanging(
+            &Text::styled(mark, style),
+            &Text::styled(message, style),
+            width,
+            None,
+        )
     }
 
     /// The route's badge and where the train is going, in bold, with `updated
     /// HH:MM:SS` (dim, New York time) on the right. A destination too long for the line
     /// wraps beside the time.
     fn header(&self, width: usize) -> Vec<Text> {
-        let mut title = Text::from(badge(&self.trip.route, self.trip.express));
+        let trip = self.trip();
+        let mut title = Text::from(badge(&trip.route, trip.express));
         title.push("  ", Style::new());
-        title.push(self.trip.headsign, Style::new().bold());
+        title.push(trip.headsign, Style::new().bold());
         let updated = Text::styled(
             format!("updated {}", clock(self.now)),
             Style::new().dimmed(),
@@ -88,12 +149,16 @@ impl TripView<'_> {
         lines
     }
 
-    /// Warnings in yellow: that the data is old, then each source that couldn't be
-    /// loaded, as under a board. A warning too long for the line wraps under its text.
+    /// Warnings in yellow: that the data is old, then that no feed could be reached on
+    /// this refresh, in watch mode, then each source that couldn't be loaded, as under
+    /// a board. A warning too long for the line wraps under its text.
     fn warnings(&self, width: usize) -> Vec<Text> {
         let stale = self
             .stale_minutes
             .map(|minutes| format!("Data is {minutes} min old; times may be off"));
+        let retrying = self.retrying_every.map(|seconds| {
+            format!("Couldn't reach the MTA's realtime feeds; retrying every {seconds} s")
+        });
         let failed = self
             .failures
             .iter()
@@ -101,6 +166,7 @@ impl TripView<'_> {
         let mark = Text::styled("⚠ ", yellow());
         stale
             .into_iter()
+            .chain(retrying)
             .chain(failed)
             .flat_map(|warning| wrap_hanging(&mark, &Text::styled(warning, yellow()), width, None))
             .collect()
@@ -123,20 +189,33 @@ impl TripView<'_> {
         (stop.time.duration_since(self.now).as_secs() / 60).max(0)
     }
 
+    /// Whether the trip is over: it has ended, or it's lost. Its last known stops are
+    /// then in the past, and their rows give their times rather than minutes, all of
+    /// which would be `now`.
+    fn over(&self) -> bool {
+        self.followed.is_over()
+    }
+
     /// A row for each stop: a marker, `›` at the station picked at, the minutes until
-    /// the train is due there, and the stop's name, cut with `…` if it doesn't fit.
+    /// the train is due there, or for a trip that's over, the time it was due there,
+    /// and the stop's name, cut with `…` if it doesn't fit.
     ///
-    /// Stops the train was due at before now, which a train held at its first stop
-    /// with stale times can have several of, are one row, as `now`, since the feed
-    /// lists them as still ahead: the trip's first stop, if it hasn't left it
-    /// ([`Trip::at_first_stop`]), where the train is; otherwise the last of them,
-    /// which it's at or near. The station picked at keeps its row among them, so its
-    /// `›` stays; while the train is still at its first stop, that row says when it
-    /// was due there, `-` and `due 9:45 PM`, rather than `now`, since it isn't there.
+    /// While the trip runs, stops the train was due at before now, which a train held
+    /// at its first stop with stale times can have several of, are one row, as `now`,
+    /// since the feed lists them as still ahead: the trip's first stop, if it hasn't
+    /// left it ([`Trip::at_first_stop`]), where the train is; otherwise the last of
+    /// them, which it's at or near. The station picked at keeps its row among them, so
+    /// its `›` stays; while the train is still at its first stop, that row says when it
+    /// was due there, `-` and `due 9:45 PM`, rather than `now`, since it isn't there. A
+    /// trip that's over shows them all, each with its time.
     fn stops(&self, width: usize) -> Vec<Text> {
-        let stops = &self.trip.stops;
-        let passed = stops.iter().take_while(|stop| stop.time < self.now).count();
-        let shown = if self.trip.at_first_stop {
+        let stops = &self.trip().stops;
+        let passed = if self.over() {
+            0
+        } else {
+            stops.iter().take_while(|stop| stop.time < self.now).count()
+        };
+        let shown = if self.trip().at_first_stop {
             0
         } else {
             passed.saturating_sub(1)
@@ -155,15 +234,7 @@ impl TripView<'_> {
                 // A stop kept among those passed, the station picked at, while the
                 // train is still at its first stop: it isn't there now, so the row
                 // says when it was due instead.
-                let behind = self.trip.at_first_stop && index > 0 && index < passed;
-                let minutes = self.minutes(stop);
-                let time = if behind {
-                    "-".to_owned()
-                } else if minutes == 0 {
-                    "now".to_owned()
-                } else {
-                    minutes.to_string()
-                };
+                let behind = self.trip().at_first_stop && index > 0 && index < passed;
                 let due = behind.then(|| {
                     Text::styled(
                         format!(", due {}", time_of_day(stop.time)),
@@ -171,7 +242,17 @@ impl TripView<'_> {
                     )
                 });
                 let marker = if here { '›' } else { ' ' };
-                let mut row = Text::styled(format!(" {marker} {time:>TIME_WIDTH$}  "), style);
+                let cell = if self.over() {
+                    format!("{:>CLOCK_WIDTH$}", time_of_day(stop.time))
+                } else if behind {
+                    format!("{:>TIME_WIDTH$}", "-")
+                } else {
+                    match self.minutes(stop) {
+                        0 => format!("{:>TIME_WIDTH$}", "now"),
+                        minutes => format!("{minutes:>TIME_WIDTH$}"),
+                    }
+                };
+                let mut row = Text::styled(format!(" {marker} {cell}  "), style);
                 let mut name = Text::styled(stop.name, style);
                 let after = due.as_ref().map_or(0, Text::width);
                 name.truncate(width.saturating_sub(row.width() + after).max(1));
@@ -191,6 +272,7 @@ mod tests {
     use crate::direction::Direction;
     use crate::headsigns::known_stop;
     use crate::stations::complex_for_stop;
+    use crate::trips::{Match, Successor};
 
     /// The tests' "now": 2026-11-14 08:00 in New York.
     fn now() -> Timestamp {
@@ -225,13 +307,19 @@ mod tests {
         }
     }
 
-    /// A view of `trip` at [`now`], with nothing to warn about.
-    fn view(trip: &Trip) -> TripView<'_> {
+    /// `trip`, running, as seen at [`now`].
+    fn running(trip: Trip) -> Followed {
+        Followed::new(trip, now())
+    }
+
+    /// A view of `followed` at [`now`], with nothing to warn about.
+    fn view(followed: &Followed) -> TripView<'_> {
         TripView {
-            trip,
+            followed,
             now: now(),
             station: None,
             stale_minutes: None,
+            retrying_every: None,
             failures: &[],
         }
     }
@@ -246,7 +334,7 @@ mod tests {
     /// within the minute or a little past it.
     #[test]
     fn layout() {
-        let trip = six();
+        let trip = running(six());
         assert_eq!(
             plain(&view(&trip), 60),
             [
@@ -263,7 +351,7 @@ mod tests {
     /// The station picked at is marked with `›`, in bold, and nothing else is.
     #[test]
     fn station_is_marked() {
-        let trip = six();
+        let trip = running(six());
         let marked = TripView {
             station: complex_for_stop("635"),
             ..view(&trip)
@@ -294,30 +382,99 @@ mod tests {
     /// Warnings come in yellow under the trip ID, before the stops.
     #[test]
     fn warnings_before_the_stops() {
-        let trip = six();
+        let trip = running(six());
         let failures = ["L (timed out)".to_owned()];
         let warned = TripView {
             stale_minutes: Some(5),
+            retrying_every: Some(30),
             failures: &failures,
             ..view(&trip)
         };
-        let lines = warned.draw(60);
+        let lines = warned.draw(80);
         assert_eq!(
-            lines[2..4].iter().map(Text::plain).collect::<Vec<_>>(),
+            lines[2..5].iter().map(Text::plain).collect::<Vec<_>>(),
             [
                 "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
                 "⚠ Couldn't load L (timed out)"
             ]
         );
         assert!(lines[2].spans().iter().all(|span| span.style() == yellow()));
-        assert_eq!(lines[4].plain(), "   now  86 St");
+        assert_eq!(lines[5].plain(), "   now  86 St");
+    }
+
+    /// A trip no longer in the feed says what became of it, before its last known
+    /// stops: missing since it was last seen, or lost since then, in yellow, or ended,
+    /// in plain text. A trip found under another ID says the ID it had.
+    #[test]
+    fn what_became_of_it() {
+        let mut followed = running(six());
+        followed.seen_at = now() - SignedDuration::from_secs(95);
+        let status = |status| {
+            let followed = Followed {
+                status,
+                ..followed.clone()
+            };
+            let lines = view(&followed).draw(80);
+            (
+                lines[2].plain(),
+                lines[2].spans()[0].style(),
+                lines[3].plain(),
+            )
+        };
+        assert_eq!(
+            status(Status::Missing),
+            (
+                "⚠ Not in the MTA's data since 07:58:25; these are its last known stops".to_owned(),
+                yellow(),
+                "   now  86 St".to_owned()
+            )
+        );
+        let (lost, style, _) = status(Status::Lost);
+        assert_eq!(
+            lost,
+            "⚠ Gone from the MTA's data since 07:58:25, and no train took over its trip;"
+        );
+        assert_eq!(style, yellow());
+        assert_eq!(
+            status(Status::Ended),
+            (
+                "This trip has ended; these were its last stops".to_owned(),
+                Style::new(),
+                "    7:59 AM  86 St".to_owned()
+            )
+        );
+        let ended = Followed {
+            status: Status::Ended,
+            ..followed.clone()
+        };
+        assert_eq!(
+            plain(&view(&ended), 80)[3..],
+            [
+                "    7:59 AM  86 St",
+                "    8:01 AM  77 St",
+                "    8:10 AM  14 St-Union Sq",
+                "    8:20 AM  Brooklyn Bridge-City Hall",
+            ]
+        );
+        assert_eq!(plain(&view(&followed), 80)[2], "   now  86 St");
+
+        followed.successor_of = Some(Successor {
+            trip_id: "023950_6..S01R".to_owned(),
+            by: Match::BaseId,
+        });
+        followed.trip.trip_id = "023950_6..S".to_owned();
+        assert_eq!(
+            plain(&view(&followed), 80)[1],
+            "trip 023950_6..S (was 023950_6..S01R)"
+        );
     }
 
     /// On a narrow terminal, the destination wraps beside the time, and stop names are
     /// cut with `…`; a trip ID too long for the line is never cut.
     #[test]
     fn narrow() {
-        let mut trip = six();
+        let mut trip = running(six());
         assert_eq!(
             plain(&view(&trip), 40)[..3],
             [
@@ -327,7 +484,7 @@ mod tests {
             ]
         );
         assert_eq!(plain(&view(&trip), 30)[7], "    20  Brooklyn Bridge-City …");
-        trip.trip_id = "1".repeat(64);
+        trip.trip.trip_id = "1".repeat(64);
         let lines = plain(&view(&trip), 40);
         assert!(lines.contains(&"1".repeat(64)), "{lines:?}");
     }
@@ -337,10 +494,10 @@ mod tests {
     /// moving train, due at its next stop in a moment, is shown as it is.
     #[test]
     fn passed_stops_are_one_row() {
-        let mut stale = six();
-        stale.stops[0].time = now() - SignedDuration::from_mins(9);
-        stale.stops[1].time = now() - SignedDuration::from_mins(7);
-        stale.stops[2].time = now() - SignedDuration::from_secs(1);
+        let mut stale = running(six());
+        stale.trip.stops[0].time = now() - SignedDuration::from_mins(9);
+        stale.trip.stops[1].time = now() - SignedDuration::from_mins(7);
+        stale.trip.stops[2].time = now() - SignedDuration::from_secs(1);
         let lines = plain(&view(&stale), 60);
         assert_eq!(
             lines[2..],
@@ -351,10 +508,8 @@ mod tests {
         );
         // Held at its first stop, the train is there, not at the last stop it was due
         // at; and the station picked at keeps its row, though it was due before now.
-        let held = Trip {
-            at_first_stop: true,
-            ..stale.clone()
-        };
+        let mut held = stale.clone();
+        held.trip.at_first_stop = true;
         let marked = TripView {
             station: complex_for_stop("627"),
             ..view(&held)
@@ -367,12 +522,18 @@ mod tests {
                 "    20  Brooklyn Bridge-City Hall"
             ]
         );
-        let moving = six();
+        let moving = running(six());
         assert_eq!(
             plain(&view(&moving), 60)[2],
             "   now  86 St",
             "due 10 s ago"
         );
         assert_eq!(plain(&view(&moving), 60).len(), 6);
+        // A trip that's over shows them all, each with its time.
+        let ended = Followed {
+            status: Status::Ended,
+            ..stale
+        };
+        assert_eq!(plain(&view(&ended), 60).len(), 7);
     }
 }

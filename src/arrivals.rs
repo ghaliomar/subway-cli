@@ -53,7 +53,7 @@
 //! predictions go stale without any error, so the board warns when the oldest feed is
 //! more than two minutes old ([`stale_minutes`], ARR-7).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -596,6 +596,101 @@ pub fn trip_stops<'a>(
             .filter(|trip| trip.trip.trip_id.as_deref() == Some(trip_id));
         preferred_copy(copies).map(|trip| (index, trip_of(trip, trip_id)))
     })
+}
+
+/// Every trip in `feed` whose trip ID is one a feed may give ([`feed_trip_id`]), each
+/// once, in the feed's order, as [`trip_stops`] would give it: of a trip listed more
+/// than once, the copy it takes. For finding a trip again under another ID
+/// ([`Followed::next`](crate::trips::Followed::next)).
+#[must_use]
+pub fn feed_trips(feed: &FeedMessage) -> Vec<Trip> {
+    let mut order: Vec<&str> = Vec::new();
+    let mut copies: HashMap<&str, Vec<&TripUpdate>> = HashMap::new();
+    for trip in feed
+        .entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+    {
+        let Some(trip_id) = trip.trip.trip_id.as_deref().and_then(feed_trip_id) else {
+            continue;
+        };
+        copies
+            .entry(trip_id)
+            .or_insert_with(|| {
+                order.push(trip_id);
+                Vec::new()
+            })
+            .push(trip);
+    }
+    order
+        .into_iter()
+        .filter_map(|trip_id| {
+            let copy = preferred_copy(copies.get(trip_id)?.iter().copied())?;
+            Some(trip_of(copy, trip_id))
+        })
+        .collect()
+}
+
+/// Of the trips in `feed` whose trip ID has the base `base` ([`base_trip_id`]), but
+/// that `skip` doesn't leave out, the one [`trip_stops`]'s rule takes, as if they
+/// were copies of one trip: one that has left its first stop over one still at it,
+/// then the one due at its last stop later, then the first. `None` if there's none.
+#[must_use]
+pub fn trip_with_base(feed: &FeedMessage, base: &str, skip: impl Fn(&str) -> bool) -> Option<Trip> {
+    let matching = feed
+        .entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .filter(|trip| {
+            trip.trip
+                .trip_id
+                .as_deref()
+                .and_then(feed_trip_id)
+                .is_some_and(|trip_id| base_trip_id(trip_id) == Some(base) && !skip(trip_id))
+        });
+    let copy = preferred_copy(matching)?;
+    Some(trip_of(copy, copy.trip.trip_id.as_deref()?))
+}
+
+/// The trip IDs in `feed` that a feed may give ([`feed_trip_id`]).
+#[must_use]
+pub fn trip_ids(feed: &FeedMessage) -> HashSet<String> {
+    feed.entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref()?.trip.trip_id.as_deref())
+        .filter_map(feed_trip_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A trip ID's base: everything up to and including the direction letter after its
+/// route, such as `105400_2..N` for `105400_2..N14R`. `None` if it has none: no `_`,
+/// or no `N` or `S` after the route and its dots.
+///
+/// The MTA changes a trip's ID mid-trip, now and then, by dropping what follows the
+/// direction letter, the trip's stopping pattern: in a 24-hour recording, 76 of the 80
+/// changes on the 1 to 7. The base stays, and names the same trip.
+///
+/// ```
+/// use subway::arrivals::base_trip_id;
+///
+/// assert_eq!(base_trip_id("105400_2..N14R"), Some("105400_2..N"));
+/// assert_eq!(base_trip_id("105400_2..N"), Some("105400_2..N"));
+/// assert_eq!(base_trip_id("068400_GS.S01R"), Some("068400_GS.S"));
+/// assert_eq!(base_trip_id("105400_2..X"), None);
+/// assert_eq!(base_trip_id("105400"), None);
+/// ```
+#[must_use]
+pub fn base_trip_id(trip_id: &str) -> Option<&str> {
+    let start = trip_id.find('_')? + 1;
+    let shape = &trip_id[start..];
+    let dots = shape.find('.')?;
+    let after = shape[dots..].trim_start_matches('.');
+    let letter = shape.len() - after.len();
+    match after.bytes().next()? {
+        b'N' | b'S' => Some(&trip_id[..=start + letter]),
+        _ => None,
+    }
 }
 
 /// Of the `copies` of one trip in a feed, the one [`trip_stops`] takes: one that has
@@ -1482,6 +1577,57 @@ mod tests {
             names(vec![twin, running]),
             ["Middletown Rd", "Pelham Bay Park"]
         );
+    }
+
+    /// Every trip in a feed, each once, in the feed's order, as `trip_stops` gives it:
+    /// a trip listed twice is the copy it takes, and a trip whose ID a feed may not
+    /// give is left out.
+    #[test]
+    fn every_trip_once() {
+        let ghost = trip(
+            "124450_6..N",
+            "6",
+            vec![origin("640N", -3780), stop("601N", -750)],
+        );
+        let running = trip(
+            "124450_6..N",
+            "6",
+            vec![stop("602N", 78), stop("601N", 228)],
+        );
+        let trips = feed(vec![
+            ghost,
+            trip("066150_L..S", "L", vec![stop("L03S", 120)]),
+            trip("6\u{1b}[2J", "6", vec![stop("635S", 300)]),
+            running,
+        ]);
+        let found = feed_trips(&trips);
+        let ids: Vec<&str> = found.iter().map(|trip| trip.trip_id.as_str()).collect();
+        assert_eq!(ids, ["124450_6..N", "066150_L..S"]);
+        assert_eq!(
+            Some(&found[0]),
+            trip_stops([&trips], "124450_6..N").map(|(_, t)| t).as_ref()
+        );
+        assert_eq!(found[0].stops[0].name, "Buhre Av");
+    }
+
+    /// A base ID is everything up to the direction letter after the route, however
+    /// many dots come before it; without one, there's none.
+    #[test]
+    fn base_trip_ids() {
+        for (trip_id, base) in [
+            ("105400_2..N14R", Some("105400_2..N")),
+            ("063250_6..S01X035", Some("063250_6..S")),
+            ("125650_L..N", Some("125650_L..N")),
+            ("068400_GS.S01R", Some("068400_GS.S")),
+            ("113800_H..N21R", Some("113800_H..N")),
+            ("105400_2..", None),
+            ("105400_2N", None),
+            ("_2..S", Some("_2..S")),
+            ("105400_2..s01", None),
+            ("", None),
+        ] {
+            assert_eq!(base_trip_id(trip_id), base, "{trip_id:?}");
+        }
     }
 
     /// ARR-7: the oldest feed's age decides, and only more than two minutes is stale.

@@ -86,8 +86,18 @@ struct Watching {
     master: File,
     /// The empty config directory the process uses.
     _config: TempDir,
-    /// The feeds and alerts the process reads.
-    _fixtures: TempDir,
+    /// The temporary directories of feeds and alerts the process reads.
+    _fixtures: Vec<TempDir>,
+}
+
+/// Where the feeds and alerts of each refresh come from, and the time of each.
+struct Sequence {
+    /// The directory of each refresh's feeds, the last staying.
+    dirs: Vec<std::path::PathBuf>,
+    /// The time of each refresh, in Unix seconds, the last staying.
+    times: Vec<u64>,
+    /// Those of the directories that are temporary, kept until the process is done.
+    temporary: Vec<TempDir>,
 }
 
 impl Watching {
@@ -106,6 +116,24 @@ impl Watching {
 
     /// [`Watching::start_with_config`], on a terminal `columns` wide and `rows` high.
     fn start_sized(args: &[&str], config_text: Option<&str>, columns: u16, rows: u16) -> Self {
+        let fixtures = feeds_with_an_l_alert();
+        let sequence = Sequence {
+            dirs: vec![fixtures.path().to_owned()],
+            times: vec![snapshot_now()],
+            temporary: vec![fixtures],
+        };
+        Watching::start_on(args, config_text, columns, rows, sequence)
+    }
+
+    /// [`Watching::start_sized`], with the feeds of each refresh in the next of the
+    /// `sequence`'s directories, at the next of its times, as the test hooks read them.
+    fn start_on(
+        args: &[&str],
+        config_text: Option<&str>,
+        columns: u16,
+        rows: u16,
+        sequence: Sequence,
+    ) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         // Not inherited by other tests' processes, which would keep it open.
         rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
@@ -126,12 +154,15 @@ impl Watching {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("config.toml"), text).unwrap();
         }
-        let fixtures = feeds_with_an_l_alert();
+        let times: Vec<String> = sequence.times.iter().map(ToString::to_string).collect();
         let child = Command::new(env!("CARGO_BIN_EXE_subway"))
             .args(args)
             .env("XDG_CONFIG_HOME", config.path())
-            .env("SUBWAY_FIXTURES", fixtures.path())
-            .env("SUBWAY_NOW", snapshot_now().to_string())
+            .env(
+                "SUBWAY_FIXTURES",
+                std::env::join_paths(&sequence.dirs).unwrap(),
+            )
+            .env("SUBWAY_NOW", times.join(","))
             .env("COLUMNS", "200")
             .env_remove("NO_COLOR")
             .env_remove("COLORTERM")
@@ -160,7 +191,7 @@ impl Watching {
             output: Vec::new(),
             master,
             _config: config,
-            _fixtures: fixtures,
+            _fixtures: sequence.temporary,
         }
     }
 
@@ -220,10 +251,24 @@ impl Watching {
         self.end()
     }
 
-    /// Waits for the process to exit, and returns its exit code, all its output, and
-    /// what it wrote to stderr.
+    /// Waits for the process to exit, for at most a minute and a half, and returns its
+    /// exit code, all its output, and what it wrote to stderr. If it hasn't exited by
+    /// then, it's killed, and the test fails rather than hang.
     fn end(mut self) -> (Option<i32>, String, String) {
-        let status = self.child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                self.child.kill().unwrap();
+                panic!(
+                    "the process didn't exit, with {:?}",
+                    String::from_utf8_lossy(&self.output)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         self.output.extend(self.chunks.iter().flatten());
         let mut stderr = String::new();
         self.child
@@ -491,5 +536,61 @@ fn resized_terminal() {
     assert!(
         second.ends_with("we fix a signal\r\n\x1b[?25h"),
         "{second:?}"
+    );
+}
+
+/// BRD-11: `subway follow --watch` ends by itself when the train's trip does, exit 0,
+/// leaving its last view on the screen, drawn in full, and the cursor shown: here, a
+/// downtown 6 from the recording in `fixtures/follow/`, then a refresh after it
+/// reached Brooklyn Bridge, without it.
+#[test]
+fn follow_ends_with_the_trip() {
+    let start = 1_797_672_544;
+    let end = start + 1800;
+    let after = tempfile::tempdir().unwrap();
+    let empty = subway::gtfs_rt::FeedMessage {
+        header: subway::gtfs_rt::FeedHeader {
+            gtfs_realtime_version: "1.0".to_owned(),
+            timestamp: Some(end),
+        },
+        entity: Vec::new(),
+    };
+    std::fs::write(
+        after.path().join("gtfs.pb"),
+        prost::Message::encode_to_vec(&empty),
+    )
+    .unwrap();
+    let sequence = Sequence {
+        dirs: vec![fixtures().join("follow/2"), after.path().to_owned()],
+        times: vec![start, end],
+        temporary: vec![after],
+    };
+    let watching = Watching::start_on(
+        &["follow", "--trip", "023950_6..S", "-w", "--interval", "10"],
+        None,
+        COLUMNS,
+        ROWS,
+        sequence,
+    );
+    let (code, output, stderr) = watching.end();
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert!(output.starts_with("\x1b[?25l"), "{output:?}");
+    assert!(
+        output.ends_with("Brooklyn Bridge-City Hall\r\n\x1b[?25h"),
+        "{output:?}"
+    );
+    let lines = plain_lines(&output);
+    let ended = lines
+        .iter()
+        .position(|line| line.starts_with("This trip has ended"))
+        .unwrap();
+    // The last view, drawn in full though it's taller than the terminal.
+    assert!(
+        lines[ended..]
+            .iter()
+            .filter(|line| line.contains(" AM "))
+            .count()
+            >= 20,
+        "{lines:?}"
     );
 }

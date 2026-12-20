@@ -1,0 +1,598 @@
+//! Following one trip from one refresh to the next, as `subway follow --watch` does.
+//!
+//! A train is followed by its trip ID, which a 24-hour recording of the feeds found
+//! steady enough: a train picked from a board kept its ID until it reached the
+//! station 92 to 99% of the time, depending on the line. When the ID does go missing,
+//! [`Followed::next`] decides what became of the trip, from the state before and the
+//! new snapshot of the trip's feed:
+//!
+//! - **It's there**, under its ID: it's running ([`Status::Running`]). A trip listed
+//!   twice is the copy [`trip_stops`] takes.
+//! - **It was renamed.** The usual change, 76 of the 80 mid-trip changes on the 1 to 7
+//!   in the recording, drops what follows the direction letter, `105400_2..N14R`
+//!   becoming `105400_2..N`. A trip with the same base ID ([`base_trip_id`]) is the
+//!   same trip, so it's followed at once ([`Match::BaseId`]).
+//! - **It has ended**: its last stop was due, so the train got there and its trip left
+//!   the feed ([`Status::Ended`]).
+//! - **Something took over.** A trip on the same route, express or not alike, in the
+//!   same direction, whose next stop is one of the missing trip's, due there within
+//!   [`CONTINUITY`] of when the missing trip was, continues it ([`Match::Continuity`]):
+//!   a train given a new trip, mid-trip or at a terminal, as the recording saw a 1 at
+//!   Sat 03:26, renamed `008600_1..S03R` to `020700_1..S03R` between two refreshes.
+//! - **It's missing for now.** Trips drop out of the feed and come back under the same
+//!   ID, a median of 2½ minutes later in the recording. For up to [`MISSING_FOR`], it's
+//!   missing ([`Status::Missing`]), and its last known stops stand, while each refresh
+//!   looks for a trip that took over.
+//! - **It's lost**: none did ([`Status::Lost`]).
+//!
+//! A trip that was in the feed at the same time as the followed trip, in the last
+//! snapshot that had it ([`Followed::neighbors`]), is another train, so it doesn't
+//! take over: the trip a schedule lists beside a train with the train's base ID, or
+//! an express already ahead of a local. The recording saw a changed ID overlap the old
+//! one in 5 of 97 changes. One overlap is allowed, as it's the usual rename: a trip
+//! whose ID is the bare base, such as `124450_6..N`, takes over by its base ID from a
+//! followed trip whose ID had more, such as `124450_6..N01R`, as the recording saw at
+//! 20:39 on December 18, the two IDs side by side for a minute first. The reverse,
+//! following the bare base with a suffixed twin beside it, is a schedule's copy.
+//!
+//! Times are the feed's own ([`feed_clock`]): how long a trip has been missing counts
+//! from the snapshot it was last in to this one, so a feed that stops updating doesn't
+//! make a trip look missing longer and longer.
+
+use std::collections::{HashMap, HashSet};
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::arrivals::{
+    Trip, base_trip_id, feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
+};
+use crate::gtfs_rt::FeedMessage;
+
+/// How long a trip can be missing from its feed before it's taken for gone, unless
+/// another trip continues it ([`Followed::next`]). Trips come back under the same ID
+/// after a median of 2½ minutes, in a 24-hour recording; most gaps are shorter than
+/// this, though some last an hour.
+pub const MISSING_FOR: SignedDuration = SignedDuration::from_mins(5);
+
+/// How close a trip's time at its next stop must be to the time a missing trip was
+/// due there for it to continue the missing trip ([`Match::Continuity`]).
+pub const CONTINUITY: SignedDuration = SignedDuration::from_mins(2);
+
+/// How long before its last stop was due a trip can leave its feed and still count as
+/// ended there ([`Status::Ended`]), as predictions run a little late.
+pub const ENDS_WITHIN: SignedDuration = SignedDuration::from_mins(2);
+
+/// What became of a followed trip, as of the latest snapshot of its feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// It's in the snapshot.
+    Running,
+    /// It isn't, since it was last seen at [`Followed::seen_at`], for no longer than
+    /// [`MISSING_FOR`]; its last known stops stand.
+    Missing,
+    /// It left the feed when its last stop was due: it got there.
+    Ended,
+    /// It left the feed longer than [`MISSING_FOR`] ago, and no trip continues it.
+    Lost,
+}
+
+/// How a trip under another ID was found to continue the one followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match {
+    /// The same base ID ([`base_trip_id`]): the same trip, renamed.
+    BaseId,
+    /// The same route and direction, its next stop one of the followed trip's, due
+    /// there about when the followed trip was ([`CONTINUITY`]).
+    Continuity,
+}
+
+/// The trip that the followed trip continues, when it was found under another ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successor {
+    /// The ID it had before.
+    pub trip_id: String,
+    /// How it was found.
+    pub by: Match,
+}
+
+/// A trip being followed, as of the latest snapshot of its feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    /// The trip as last seen, with its stops then.
+    pub trip: Trip,
+    /// The time of the snapshot it was last seen in ([`feed_clock`]).
+    pub seen_at: Timestamp,
+    /// What became of it.
+    pub status: Status,
+    /// The trip it continues, if it was last found under another ID than before.
+    pub successor_of: Option<Successor>,
+    /// The trip IDs in the last snapshot that had the trip: other trains, which never
+    /// take over from it.
+    pub neighbors: HashSet<String>,
+}
+
+impl Followed {
+    /// The trip `trip`, just found in a snapshot of time `seen_at`, with no trips
+    /// known beside it.
+    #[must_use]
+    pub fn new(trip: Trip, seen_at: Timestamp) -> Self {
+        Followed {
+            trip,
+            seen_at,
+            status: Status::Running,
+            successor_of: None,
+            neighbors: HashSet::new(),
+        }
+    }
+
+    /// The trip `trip`, just found in `snapshot` at `now`, beside the trips in it.
+    #[must_use]
+    pub fn found(trip: Trip, snapshot: &FeedMessage, now: Timestamp) -> Self {
+        Followed {
+            neighbors: trip_ids(snapshot),
+            ..Followed::new(trip, feed_clock(snapshot, now))
+        }
+    }
+
+    /// The trip followed from now on: `trip`, found in `snapshot` at `now`, which
+    /// continues the one before as `successor_of` says.
+    fn seen(
+        trip: Trip,
+        snapshot: &FeedMessage,
+        now: Timestamp,
+        successor_of: Option<Successor>,
+    ) -> Followed {
+        Followed {
+            successor_of,
+            ..Followed::found(trip, snapshot, now)
+        }
+    }
+
+    /// Whether there's nothing more to follow: the trip has ended, or it's lost.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        matches!(self.status, Status::Ended | Status::Lost)
+    }
+
+    /// What became of the trip, as of `snapshot`, a newer snapshot of its feed, at
+    /// `now` (see the [module docs](self)): under its ID, the trip as it is there;
+    /// otherwise a new trip with its base ID, or the bare base if the trip's ID had
+    /// more, new or not; otherwise ended if its last stop was due;
+    /// otherwise a new trip that continues it; otherwise missing for up to
+    /// [`MISSING_FOR`], or lost. A new trip is one that wasn't beside it before
+    /// ([`Followed::neighbors`]).
+    ///
+    /// A trip that has ended or is lost stays so.
+    #[must_use]
+    pub fn next(&self, snapshot: &FeedMessage, now: Timestamp) -> Followed {
+        if self.is_over() {
+            return self.clone();
+        }
+        let at = feed_clock(snapshot, now);
+        let trip_id = self.trip.trip_id.as_str();
+        if let Some((_, trip)) = trip_stops([snapshot], trip_id) {
+            return Self::seen(trip, snapshot, now, self.successor_of.clone());
+        }
+        let new = |candidate: &str| candidate != trip_id && !self.neighbors.contains(candidate);
+        // By its base ID, a new trip takes over; so does the bare base beside it, the
+        // MTA's usual rename, which can overlap the old ID briefly. (A trip that is the
+        // bare base was found under its own ID above.)
+        let renamed = base_trip_id(trip_id).and_then(|base| {
+            trip_with_base(snapshot, base, |candidate| {
+                !(new(candidate) || candidate == base)
+            })
+        });
+        if let Some(trip) = renamed {
+            return self.continued_by(trip, snapshot, now, Match::BaseId);
+        }
+        if self.ended_by(at) {
+            return Followed {
+                status: Status::Ended,
+                ..self.clone()
+            };
+        }
+        let candidates = feed_trips(snapshot)
+            .into_iter()
+            .filter(|trip| new(&trip.trip_id));
+        if let Some(trip) = self.continuation(candidates) {
+            return self.continued_by(trip, snapshot, now, Match::Continuity);
+        }
+        let status = if at.duration_since(self.seen_at) <= MISSING_FOR {
+            Status::Missing
+        } else {
+            Status::Lost
+        };
+        Followed {
+            status,
+            ..self.clone()
+        }
+    }
+
+    /// The trip followed from now on: `trip`, found in `snapshot` at `now` to continue
+    /// this one `by` a match of IDs or of where and when it stops.
+    fn continued_by(
+        &self,
+        trip: Trip,
+        snapshot: &FeedMessage,
+        now: Timestamp,
+        by: Match,
+    ) -> Followed {
+        let successor = Successor {
+            trip_id: self.trip.trip_id.clone(),
+            by,
+        };
+        Self::seen(trip, snapshot, now, Some(successor))
+    }
+
+    /// Whether the trip, gone from its feed at `at`, has ended: its last stop was due
+    /// by [`ENDS_WITHIN`] after `at`, or it had no stops left.
+    fn ended_by(&self, at: Timestamp) -> bool {
+        self.trip
+            .stops
+            .last()
+            .is_none_or(|last| last.time.duration_since(at) <= ENDS_WITHIN)
+    }
+
+    /// Of `trips`, the one that continues the trip ([`Match::Continuity`]): on the same
+    /// route, express or not alike, in the same direction, its first stop one of the
+    /// trip's, due there within [`CONTINUITY`] of the trip's time there; the closest in
+    /// time if several are.
+    fn continuation(&self, trips: impl Iterator<Item = Trip>) -> Option<Trip> {
+        let old = &self.trip;
+        old.direction?;
+        // When the trip was due at each of its stops, the first time if it stops twice.
+        let mut due: HashMap<&str, Timestamp> = HashMap::new();
+        for stop in &old.stops {
+            if let Some(stop_id) = stop.stop_id {
+                due.entry(stop_id).or_insert(stop.time);
+            }
+        }
+        trips
+            .filter(|trip| {
+                trip.trip_id != old.trip_id
+                    && trip.route == old.route
+                    && trip.express == old.express
+                    && trip.direction == old.direction
+            })
+            .filter_map(|trip| {
+                let next = trip.stops.first()?;
+                let then = due.get(next.stop_id?)?;
+                let apart = next.time.duration_since(*then).abs();
+                (apart <= CONTINUITY).then_some((apart, trip))
+            })
+            .min_by_key(|(apart, _)| *apart)
+            .map(|(_, trip)| trip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gtfs_rt::{
+        FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+    };
+
+    /// The time of the first snapshot in these tests: 2026-12-19 04:28:38 New York
+    /// time, as in the recording.
+    const START: i64 = 1_797_672_518;
+
+    /// An instant `offset` seconds after [`START`].
+    fn at(offset: i64) -> Timestamp {
+        Timestamp::from_second(START + offset).unwrap()
+    }
+
+    /// A stop time update at `stop_id`, `offset` seconds after [`START`].
+    fn stop(stop_id: &str, offset: i64) -> StopTimeUpdate {
+        StopTimeUpdate {
+            stop_id: Some(stop_id.to_owned()),
+            arrival: Some(StopTimeEvent {
+                time: Some(START + offset),
+            }),
+            departure: None,
+        }
+    }
+
+    /// A trip update.
+    fn trip(trip_id: &str, route_id: &str, stops: Vec<StopTimeUpdate>) -> TripUpdate {
+        TripUpdate {
+            trip: TripDescriptor {
+                trip_id: Some(trip_id.to_owned()),
+                route_id: Some(route_id.to_owned()),
+                nyct: None,
+            },
+            stop_time_update: stops,
+        }
+    }
+
+    /// A snapshot generated `offset` seconds after [`START`], holding `trips`.
+    fn snapshot(offset: i64, trips: Vec<TripUpdate>) -> FeedMessage {
+        FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some((START + offset).unsigned_abs()),
+            },
+            entity: trips
+                .into_iter()
+                .enumerate()
+                .map(|(i, trip)| FeedEntity {
+                    id: i.to_string(),
+                    trip_update: Some(trip),
+                })
+                .collect(),
+        }
+    }
+
+    /// A downtown 6 at 125 St in `first` seconds and on down the line to Brooklyn
+    /// Bridge, under `trip_id`.
+    fn six(trip_id: &str, first: i64) -> TripUpdate {
+        trip(
+            trip_id,
+            "6",
+            vec![
+                stop("621S", first),
+                stop("622S", first + 90),
+                stop("623S", first + 180),
+                stop("635S", first + 1200),
+                stop("640S", first + 1740),
+            ],
+        )
+    }
+
+    /// The downtown 6 `023950_6..S01R`, followed from the snapshot at [`START`].
+    fn followed() -> Followed {
+        let first = snapshot(0, vec![six("023950_6..S01R", 100)]);
+        let (_, trip) = trip_stops([&first], "023950_6..S01R").unwrap();
+        Followed::new(trip, at(0))
+    }
+
+    /// The stop IDs of `followed`'s trip.
+    fn stop_ids(followed: &Followed) -> Vec<&str> {
+        followed
+            .trip
+            .stops
+            .iter()
+            .filter_map(|stop| stop.stop_id)
+            .collect()
+    }
+
+    /// Under its ID, the trip is running, with its stops as they are now, seen at the
+    /// snapshot's time.
+    #[test]
+    fn still_there() {
+        let mut moved = six("023950_6..S01R", 40);
+        moved.stop_time_update.remove(0);
+        let next = followed().next(&snapshot(30, vec![moved]), at(31));
+        assert_eq!(next.status, Status::Running);
+        assert_eq!(next.seen_at, at(30));
+        assert_eq!(next.trip.trip_id, "023950_6..S01R");
+        assert_eq!(stop_ids(&next), ["622S", "623S", "635S", "640S"]);
+        assert_eq!(next.successor_of, None);
+    }
+
+    /// Renamed to its base ID, as the recording saw this very trip at 04:29:08, it's
+    /// followed at once under its new ID; and back from it, as the base matches too.
+    /// Another trip with another base isn't taken for it.
+    #[test]
+    fn renamed() {
+        let next = followed().next(
+            &snapshot(30, vec![six("024000_6..S01R", 400), six("023950_6..S", 36)]),
+            at(30),
+        );
+        assert_eq!(next.status, Status::Running);
+        assert_eq!(next.trip.trip_id, "023950_6..S");
+        assert_eq!(
+            next.successor_of,
+            Some(Successor {
+                trip_id: "023950_6..S01R".to_owned(),
+                by: Match::BaseId,
+            })
+        );
+        assert_eq!(next.trip.stops[0].time, at(36));
+        // It stays the trip it continues until another change.
+        let later = next.next(&snapshot(60, vec![six("023950_6..S", 10)]), at(60));
+        assert_eq!(later.successor_of, next.successor_of);
+        let back = next.next(&snapshot(90, vec![six("023950_6..S01R", 0)]), at(90));
+        assert_eq!(back.trip.trip_id, "023950_6..S01R");
+        assert_eq!(back.successor_of.unwrap().trip_id, "023950_6..S");
+    }
+
+    /// Gone for up to five minutes, by the feed's clock, it's missing, with its last
+    /// known stops and the time it was last seen; then lost, if nothing continues it.
+    /// Back within the five minutes, it's running again.
+    #[test]
+    fn missing_then_lost() {
+        let start = followed();
+        let other = || vec![six("024500_6..S01R", 300)];
+        let missing = start.next(&snapshot(30, other()), at(30));
+        assert_eq!(missing.status, Status::Missing);
+        assert_eq!(
+            (missing.seen_at, &missing.trip),
+            (start.seen_at, &start.trip)
+        );
+        let still = missing.next(&snapshot(300, other()), at(300));
+        assert_eq!(still.status, Status::Missing, "five minutes exactly");
+        // The wall clock doesn't count: a feed that stopped updating keeps it missing.
+        let stale = missing.next(&snapshot(30, other()), at(3600));
+        assert_eq!(stale.status, Status::Missing);
+        let lost = still.next(&snapshot(301, other()), at(301));
+        assert_eq!(lost.status, Status::Lost);
+        assert!(lost.is_over());
+        assert_eq!(lost.seen_at, start.seen_at);
+        // A lost trip stays lost, even if it comes back.
+        let again = lost.next(&snapshot(330, vec![six("023950_6..S01R", 0)]), at(330));
+        assert_eq!(again.status, Status::Lost);
+
+        let back = missing.next(&snapshot(120, vec![six("023950_6..S01R", 0)]), at(120));
+        assert_eq!((back.status, back.seen_at), (Status::Running, at(120)));
+    }
+
+    /// A trip that leaves its feed when its last stop is due, or up to two minutes
+    /// before, has ended; one gone earlier is missing, until its last stop is due.
+    #[test]
+    fn ended() {
+        let start = followed();
+        // Its last stop, Brooklyn Bridge, is due at START + 1840.
+        let ended = start.next(&snapshot(1720, Vec::new()), at(1720));
+        assert_eq!(ended.status, Status::Ended);
+        assert!(ended.is_over());
+        // Gone a moment after it was last seen near the end: ended, not missing.
+        let near = start.next(
+            &snapshot(1700, vec![six("023950_6..S01R", 1700 - 1740)]),
+            at(1700),
+        );
+        assert_eq!(near.status, Status::Running);
+        let gone = near.next(&snapshot(1730, Vec::new()), at(1730));
+        assert_eq!(gone.status, Status::Ended);
+        // A trip with no stops left has ended once it's gone.
+        let mut empty = followed();
+        empty.trip.stops.clear();
+        assert_eq!(
+            empty.next(&snapshot(30, Vec::new()), at(30)).status,
+            Status::Ended
+        );
+        let early = start.next(&snapshot(1719, Vec::new()), at(1719));
+        assert_eq!(early.status, Status::Lost);
+        let missing = start.next(&snapshot(60, Vec::new()), at(60));
+        assert_eq!(missing.status, Status::Missing);
+        // Still gone when its last stop is due: it got there.
+        let then = missing.next(&snapshot(1800, Vec::new()), at(1800));
+        assert_eq!(then.status, Status::Ended);
+    }
+
+    /// A trip on the same route and direction, express or not alike, whose next
+    /// stop is one of the missing trip's, due there within two minutes of it,
+    /// continues it, the closest in time if several do, from the first refresh it's
+    /// missing on and through the five minutes. One on another route, in the other
+    /// direction, the express of the local followed, at a stop the trip doesn't make,
+    /// or further off in time, doesn't. Two minutes exactly is close enough.
+    #[test]
+    fn continued() {
+        let start = followed();
+        // The trip was due at Union Sq (635S) at START + 1300.
+        let at_union_sq = |trip_id: &str, route: &str, stop_id: &str, offset: i64| {
+            trip(
+                trip_id,
+                route,
+                vec![stop(stop_id, offset), stop("640S", offset + 540)],
+            )
+        };
+        let candidates = vec![
+            at_union_sq("a_6..S", "6", "635S", 1300 + 121),
+            at_union_sq("b_4..S", "4", "635S", 1300),
+            at_union_sq("c_6..N", "6", "635N", 1300),
+            at_union_sq("d_6..S", "6", "636S", 1300),
+            at_union_sq("x_6X..S", "6X", "635S", 1300),
+            at_union_sq("e_6..S", "6", "635S", 1300 - 100),
+            at_union_sq("f_6..S", "6", "635S", 1300 + 60),
+        ];
+        for offset in [30, 290, 400] {
+            let next = start.next(&snapshot(offset, candidates.clone()), at(offset));
+            assert_eq!(next.status, Status::Running, "{offset}");
+            assert_eq!(next.trip.trip_id, "f_6..S", "{offset}");
+            assert_eq!(next.seen_at, at(offset));
+            assert_eq!(
+                next.successor_of,
+                Some(Successor {
+                    trip_id: "023950_6..S01R".to_owned(),
+                    by: Match::Continuity,
+                })
+            );
+        }
+        let none = start.next(&snapshot(30, candidates[..5].to_vec()), at(30));
+        assert_eq!(none.status, Status::Missing);
+        let none = start.next(&snapshot(400, candidates[..5].to_vec()), at(400));
+        assert_eq!(none.status, Status::Lost);
+        // Missing on one refresh, taken over on a later one, still within the five
+        // minutes: continuity is tried on every refresh it's missing on.
+        let missing = start.next(&snapshot(30, candidates[..5].to_vec()), at(30));
+        assert_eq!(missing.status, Status::Missing);
+        let later = missing.next(&snapshot(290, candidates.clone()), at(290));
+        assert_eq!(
+            (later.status, later.trip.trip_id.as_str()),
+            (Status::Running, "f_6..S")
+        );
+        assert_eq!(later.successor_of.unwrap().by, Match::Continuity);
+        let boundary = vec![at_union_sq("g_6..S", "6", "635S", 1300 + 120)];
+        let next = start.next(&snapshot(30, boundary), at(30));
+        assert_eq!(next.trip.trip_id, "g_6..S");
+    }
+
+    /// A trip that was beside the followed trip in the last snapshot that had it is
+    /// another train, and never takes over, by its base ID or by where and when it
+    /// stops; once the followed trip is seen again, those beside it then count.
+    #[test]
+    fn neighbors_never_take_over() {
+        let twin = || six("023950_6..S03R", 110);
+        let close = || six("024100_6..S01R", 150);
+        let first = snapshot(0, vec![six("023950_6..S01R", 100), twin(), close()]);
+        let (_, trip) = trip_stops([&first], "023950_6..S01R").unwrap();
+        let start = Followed::found(trip, &first, at(0));
+        assert!(start.neighbors.contains("023950_6..S03R"));
+        assert_eq!(start.seen_at, at(0));
+        let gap = start.next(&snapshot(30, vec![twin(), close()]), at(30));
+        assert_eq!(gap.status, Status::Missing);
+        assert_eq!(gap.trip.trip_id, "023950_6..S01R");
+        // Back, and the twin is still a neighbor.
+        let back = gap.next(
+            &snapshot(60, vec![six("023950_6..S01R", 40), twin()]),
+            at(60),
+        );
+        assert_eq!(
+            (back.status, back.successor_of.clone()),
+            (Status::Running, None)
+        );
+        let gap = back.next(&snapshot(90, vec![twin()]), at(90));
+        assert_eq!(gap.status, Status::Missing);
+        // A new trip with its base takes over.
+        let renamed = gap.next(
+            &snapshot(120, vec![twin(), six("023950_6..S", 10)]),
+            at(120),
+        );
+        assert_eq!(renamed.trip.trip_id, "023950_6..S");
+        assert!(renamed.neighbors.contains("023950_6..S03R"));
+    }
+
+    /// Several new trips with the base ID: the one that has left its first stop, as
+    /// for copies of one trip.
+    #[test]
+    fn renamed_to_the_running_one() {
+        let mut waiting = six("023950_6..S02R", 600);
+        waiting.stop_time_update[0].departure = waiting.stop_time_update[0].arrival.take();
+        let next = followed().next(&snapshot(30, vec![waiting, six("023950_6..S", 36)]), at(30));
+        assert_eq!(next.trip.trip_id, "023950_6..S");
+    }
+
+    /// The usual rename can overlap: following `124450_6..N01R`, its bare base
+    /// `124450_6..N`, beside it before, takes over once it's gone; a suffixed trip
+    /// with that base beside it doesn't, nor does the bare base for a trip that is the
+    /// bare base.
+    #[test]
+    fn the_bare_base_takes_over() {
+        let first = snapshot(
+            0,
+            vec![
+                six("124450_6..N01R", 100),
+                six("124450_6..N", 100),
+                six("124450_6..N03R", 160),
+            ],
+        );
+        let (_, trip) = trip_stops([&first], "124450_6..N01R").unwrap();
+        let followed = Followed::found(trip, &first, at(0));
+        let next = followed.next(
+            &snapshot(30, vec![six("124450_6..N", 70), six("124450_6..N03R", 130)]),
+            at(30),
+        );
+        assert_eq!(next.trip.trip_id, "124450_6..N");
+        assert_eq!(next.successor_of.unwrap().by, Match::BaseId);
+        let suffixed = followed.next(&snapshot(30, vec![six("124450_6..N03R", 130)]), at(30));
+        assert_eq!(suffixed.status, Status::Missing);
+
+        let (_, bare) = trip_stops([&first], "124450_6..N").unwrap();
+        let bare = Followed::found(bare, &first, at(0));
+        let next = bare.next(&snapshot(30, vec![six("124450_6..N01R", 70)]), at(30));
+        assert_eq!(
+            (next.status, next.trip.trip_id.as_str()),
+            (Status::Missing, "124450_6..N")
+        );
+    }
+}

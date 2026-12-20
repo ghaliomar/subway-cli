@@ -3,8 +3,11 @@ source: tests/follow.rs
 description: "subway follow --trip 130600_6..S01R --json, indented"
 ---
 {
+  "missing_since": null,
   "schema": 1,
   "station": null,
+  "status": "running",
+  "successor_of": null,
   "trip": {
     "direction": "S",
     "express": false,
@@ -87,6 +90,7 @@ description: "subway follow --trip 130600_6..S01R --json, indented"
   "updated": "2026-12-18T21:47:32-05:00",
   "warnings": {
     "failed_feeds": [],
+    "notes": [],
     "stale_minutes": null
   }
 }

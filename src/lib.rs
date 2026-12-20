@@ -28,3 +28,4 @@ pub mod render;
 pub mod stations;
 pub mod term;
 pub mod time;
+pub mod trips;

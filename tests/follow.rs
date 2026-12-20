@@ -10,12 +10,30 @@
 //!   an uptown 6; and a downtown L, so the station has several lines.
 //! - **Real snapshots**: the one in `fixtures/ghosts/` (see `tests/ghosts.rs`), whose
 //!   1 to 7 feed lists the trip `124450_6..N` twice, a train two stops from Pelham Bay
-//!   Park and its schedule's copy, frozen at Brooklyn Bridge for an hour; and the main
-//!   fixtures, for a whole L trip from Union Sq to Canarsie.
+//!   Park and its schedule's copy, frozen at Brooklyn Bridge for an hour; the main
+//!   fixtures, for a whole L trip from Union Sq to Canarsie; and three in
+//!   `fixtures/follow/`, for watch mode, unmodified copies of 1 to 7 feeds from the
+//!   24-hour recording of December 18 to 19, 2026, fetched on Saturday, December 19:
+//!   `1/gtfs.pb` is `gtfs-1797672518.pb`, fetched at 04:28:38 New York time, its
+//!   header saying 04:28:34; `2/gtfs.pb` is `gtfs-1797672548.pb`, 04:29:08 (header
+//!   04:29:04), the next snapshot; and `3/gtfs.pb` is `gtfs-1797672639.pb`, 04:30:39
+//!   (header 04:30:34), three snapshots later. Between the first two, the MTA renamed
+//!   the downtown 6 `023950_6..S01R`, then at 125 St, to `023950_6..S`, as it does to
+//!   most trips whose ID changes mid-trip; and the uptown 2 `017350_2..N` left the
+//!   feed, to come back under the same ID in the third, two minutes later ([`NOW`]s
+//!   of their own, [`RECORDED`]). Two more there are consecutive snapshots from 03:25
+//!   that morning: `4/gtfs.pb` is `gtfs-1797668734.pb`, fetched at 03:25:34 (header
+//!   03:25:31), and `5/gtfs.pb` is `gtfs-1797668765.pb`, 03:26:05 (header 03:26:01).
+//!   Between them, the downtown 1 `008600_1..S03R`, due at 96 St in 19 seconds, left
+//!   the feed, and the trip `020700_1..S03R`, new, starting at 96 St 70 seconds after
+//!   that, took over from it, with another ID altogether, as the MTA does when it
+//!   gives a train a new trip mid-line ([`REASSIGNED`]).
 
 #![cfg(feature = "test-hooks")]
 
+use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use prost::Message as _;
@@ -26,6 +44,7 @@ use subway::gtfs_rt::{
 };
 use subway::render::{ColorMode, Text, TripView};
 use subway::stations::complex_for_stop;
+use subway::trips::{Followed, Match, Status};
 use tempfile::TempDir;
 
 /// "Now", in Unix seconds: Friday, December 18, 2026, 21:47:32 New York time, as in
@@ -34,6 +53,14 @@ const NOW: i64 = 1_797_648_452;
 
 /// "Now" for the main fixtures, in Unix seconds: 11:23:55 on November 14, 2026.
 const FIXTURES_NOW: i64 = 1_794_673_435;
+
+/// The header times of the snapshots in `fixtures/follow/`, in Unix seconds, in
+/// order: 04:28:34, 04:29:04 and 04:30:34 on December 19, 2026.
+const RECORDED: [i64; 3] = [1_797_672_514, 1_797_672_544, 1_797_672_634];
+
+/// The header times of `fixtures/follow/4` and `5`, in Unix seconds: 03:25:31 and
+/// 03:26:01 on December 19, 2026.
+const REASSIGNED: [i64; 2] = [1_797_668_731, 1_797_668_761];
 
 /// Seconds from [`NOW`] to ten seconds into minute `minutes`, so the minutes shown are
 /// `minutes`.
@@ -182,22 +209,71 @@ struct Run {
 /// Runs `subway` with `args` on the feeds in `fixtures` at `now`, without colors,
 /// `width` columns wide, with no config file.
 fn run(fixtures: &Path, now: i64, args: &[&str], width: usize) -> Run {
-    let config = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
+    run_sequence(&[fixtures], &[now], args, width)
+}
+
+/// [`run`], with the feeds of each refresh in the next of `fixtures`, at the next of
+/// `times`, as watch mode reads them with test hooks.
+fn run_sequence(fixtures: &[&Path], times: &[i64], args: &[&str], width: usize) -> Run {
+    run_configured(fixtures, times, args, width, None)
+}
+
+/// How long a run may take before the test fails, rather than hang: watch mode that
+/// doesn't end when it should would run until killed.
+const RUN_LIMIT: Duration = Duration::from_secs(90);
+
+/// [`run_sequence`], with a config file holding `config`, if it's given. Fails the test
+/// if the run takes longer than [`RUN_LIMIT`], after killing it.
+fn run_configured(
+    fixtures: &[&Path],
+    times: &[i64],
+    args: &[&str],
+    width: usize,
+    config: Option<&str>,
+) -> Run {
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(text) = config {
+        std::fs::create_dir_all(dir.path().join("subway")).unwrap();
+        std::fs::write(dir.path().join("subway").join("config.toml"), text).unwrap();
+    }
+    let times: Vec<String> = times.iter().map(ToString::to_string).collect();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
         .args(args)
-        .env("XDG_CONFIG_HOME", config.path())
-        .env("APPDATA", config.path())
-        .env("SUBWAY_FIXTURES", fixtures)
-        .env("SUBWAY_NOW", now.to_string())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("APPDATA", dir.path())
+        .env("SUBWAY_FIXTURES", std::env::join_paths(fixtures).unwrap())
+        .env("SUBWAY_NOW", times.join(","))
         .env("NO_COLOR", "1")
         .env("COLUMNS", width.to_string())
         .env_remove("COLORTERM")
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let read = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            stream.read_to_string(&mut text).unwrap();
+            text
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().unwrap()));
+    let stderr = read(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + RUN_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("{args:?} didn't end within {RUN_LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     Run {
-        code: output.status.code().unwrap(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
+        code: status.code().unwrap(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
     }
 }
 
@@ -213,11 +289,14 @@ fn follow(fixtures: &Path, now: i64, args: &[&str], width: usize) -> String {
 fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> Vec<Text> {
     let feeds = synthetic_feeds();
     let (_, trip) = trip_stops(feeds.iter().map(|(_, feed)| feed), trip_id).unwrap();
+    let now = Timestamp::from_second(NOW).unwrap();
+    let followed = Followed::new(trip, now);
     let view = TripView {
-        trip: &trip,
-        now: Timestamp::from_second(NOW).unwrap(),
+        followed: &followed,
+        now,
         station: station.and_then(complex_for_stop),
         stale_minutes: None,
+        retrying_every: None,
         failures: &[],
     };
     view.draw(width)
@@ -646,4 +725,202 @@ fn recorded_ghost_is_at_its_first_stop() {
         picked.contains("   now  Brooklyn Bridge-City Hall\n ›   -  14 St-Union Sq, due "),
         "{picked}"
     );
+}
+
+/// A 1 to 7 feed generated at `time` without the trips followed here: the next
+/// refresh after the downtown 6 of `fixtures/follow/` reached Brooklyn Bridge, due
+/// there at 04:58:10.
+fn after_the_end(time: i64) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let mut empty = feed(Vec::new());
+    empty.header.timestamp = Some(time.unsigned_abs());
+    std::fs::write(dir.path().join("gtfs.pb"), empty.encode_to_vec()).unwrap();
+    dir
+}
+
+/// Watch mode follows the train picked at 86 St over the recorded snapshots, one line
+/// of JSON per refresh: as picked, then renamed to its base ID, with the ID it had,
+/// then, gone from the feed when its last stop was due, ended; and it ends there,
+/// exit 0, without Ctrl-C.
+#[test]
+fn watch_follows_a_train_to_the_end() {
+    let end = RECORDED[0] + 1800;
+    let after = after_the_end(end);
+    let run = run_sequence(
+        &[&fixtures("follow/1"), &fixtures("follow/2"), after.path()],
+        &[RECORDED[0], RECORDED[1], end],
+        &[
+            "follow",
+            "86 st lex",
+            "-l",
+            "6",
+            "-d",
+            "down",
+            "-w",
+            "--interval",
+            "10",
+            "--json",
+        ],
+        80,
+    );
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let lines: Vec<serde_json::Value> = run
+        .stdout
+        .lines()
+        .map(|line| parse(&format!("{line}\n")))
+        .collect();
+    let summary: Vec<(&str, &str, &serde_json::Value)> = lines
+        .iter()
+        .map(|json| {
+            (
+                json["trip"]["trip_id"].as_str().unwrap(),
+                json["status"].as_str().unwrap(),
+                &json["successor_of"],
+            )
+        })
+        .collect();
+    let renamed = serde_json::json!({"trip_id": "023950_6..S01R", "matched_by": "base_id"});
+    assert_eq!(
+        summary,
+        [
+            ("023950_6..S01R", "running", &serde_json::Value::Null),
+            ("023950_6..S", "running", &renamed),
+            ("023950_6..S", "ended", &renamed),
+        ]
+    );
+    assert_eq!(lines[0]["updated"], "2026-12-19T04:28:34-05:00");
+    assert_eq!(lines[1]["updated"], "2026-12-19T04:29:04-05:00");
+    assert_eq!(lines[2]["missing_since"], "2026-12-19T04:29:04-05:00");
+    assert_eq!(lines[2]["updated"], "2026-12-19T04:58:34-05:00");
+    assert_eq!(lines[0]["station"]["name"], "86 St");
+}
+
+/// Without `--json`, the same, each view after the last, as off a terminal; the last
+/// says the trip has ended, over its last known stops, at 80 and 40 columns.
+#[test]
+fn watch_ends_with_the_trip() {
+    let end = RECORDED[1] + 1800;
+    let after = after_the_end(end);
+    for width in [80, 40] {
+        let run = run_sequence(
+            &[&fixtures("follow/2"), after.path()],
+            &[RECORDED[1], end],
+            &[
+                "follow",
+                "--trip",
+                "023950_6..S",
+                "--watch",
+                "--interval",
+                "10",
+            ],
+            width,
+        );
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+        let views: Vec<&str> = run.stdout.split("\n\n").collect();
+        assert_eq!(views.len(), 2, "{}", run.stdout);
+        assert!(views[1].contains("\nThis trip has ended; "), "{}", views[1]);
+        assert!(
+            views[1].ends_with("  Brooklyn Bridge-City Hall\n"),
+            "{}",
+            views[1]
+        );
+        insta::with_settings!({
+            description => format!("subway follow --trip 023950_6..S --watch, ended, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_watch_ended_{width}"), views[1]);
+        });
+    }
+}
+
+/// The feed in `fixtures/<path>`, parsed.
+fn recorded_feed(path: &str) -> FeedMessage {
+    subway::feeds::parse(&std::fs::read(fixtures(path)).unwrap()).unwrap()
+}
+
+/// A trip ID changed altogether mid-line, as the recording saw a 1 at 96 St become
+/// `020700_1..S03R`, is followed on at once, on the first refresh it's missing on, by
+/// where and when the new trip stops.
+#[test]
+fn recorded_reassignment() {
+    let at = |seconds| Timestamp::from_second(seconds).unwrap();
+    let before = recorded_feed("follow/4/gtfs.pb");
+    let (_, trip) = trip_stops([&before], "008600_1..S03R").unwrap();
+    let followed = Followed::found(trip, &before, at(REASSIGNED[0]));
+    let after = recorded_feed("follow/5/gtfs.pb");
+    let next = followed.next(&after, at(REASSIGNED[1]));
+    assert_eq!(next.status, Status::Running);
+    assert_eq!(next.trip.trip_id, "020700_1..S03R");
+    let successor = next.successor_of.unwrap();
+    assert_eq!(
+        (successor.trip_id.as_str(), successor.by),
+        ("008600_1..S03R", Match::Continuity)
+    );
+}
+
+/// The ghosts snapshot lists the 6 `130600_6..N`, a train, and beside it its
+/// schedule's trip `130600_6..N01R`, with the same base ID. If the train leaves the
+/// feed for a refresh, here the same snapshot without it, it's missing: the trip
+/// beside it is another train, so it doesn't take over; and when the train comes back,
+/// it's followed again.
+#[test]
+fn recorded_twin_never_takes_over() {
+    let at = Timestamp::from_second(NOW).unwrap();
+    let snapshot = recorded_feed("ghosts/gtfs.pb");
+    let (_, trip) = trip_stops([&snapshot], "130600_6..N").unwrap();
+    let followed = Followed::found(trip, &snapshot, at);
+    assert!(followed.neighbors.contains("130600_6..N01R"));
+    let mut without = snapshot.clone();
+    without.entity.retain(|entity| {
+        entity
+            .trip_update
+            .as_ref()
+            .and_then(|trip| trip.trip.trip_id.as_deref())
+            != Some("130600_6..N")
+    });
+    assert!(trip_stops([&without], "130600_6..N01R").is_some());
+    let gap = followed.next(&without, at);
+    assert_eq!(
+        (gap.status, gap.trip.trip_id.as_str()),
+        (Status::Missing, "130600_6..N")
+    );
+    let back = gap.next(&snapshot, at);
+    assert_eq!((back.status, back.successor_of), (Status::Running, None));
+}
+
+/// `follow --watch` refreshes as the config file's `interval` setting says, as a
+/// board does, when `--interval` isn't given; notes about the settings are on stderr
+/// and in each line of JSON, and none about favorites, which it doesn't read.
+#[test]
+fn watch_honors_the_interval_setting() {
+    let end = RECORDED[1] + 1800;
+    let after = after_the_end(end);
+    let config = "[settings]\ninterval = 10\nwindw = 5\n\n[favorites.follow]\nstation = \"L08\"\n";
+    let started = Instant::now();
+    let run = run_configured(
+        &[&fixtures("follow/2"), after.path()],
+        &[RECORDED[1], end],
+        &["follow", "--trip", "023950_6..S", "-w", "--json"],
+        80,
+        Some(config),
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("Note:").count(), 1, "{}", run.stderr);
+    assert!(run.stderr.contains("windw"), "{}", run.stderr);
+    let lines: Vec<serde_json::Value> = run
+        .stdout
+        .lines()
+        .map(|line| parse(&format!("{line}\n")))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for json in &lines {
+        let notes = json["warnings"]["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1, "{json}");
+        assert!(notes[0].as_str().unwrap().contains("windw"), "{json}");
+    }
 }

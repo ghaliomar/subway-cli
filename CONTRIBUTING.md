@@ -107,6 +107,12 @@ and `A C E` feeds taken from a 24-hour recording because it shows trains that ne
 leave their first stop, which the main fixtures don't. `tests/ghosts.rs` says where
 the files come from and what they show. Like the others, they're kept as recorded.
 
+`tests/fixtures/follow/` holds five snapshots of the `1 2 3 4 5 6 7 S` feed from the
+same recording, a refresh each, for `subway follow --watch`: `1/`, `2/` and `3/`, in
+order, in which one trip is renamed and another leaves the feed and comes back, and
+`4/` and `5/`, two consecutive refreshes in which a train gets a new trip altogether.
+`tests/follow.rs` says which files they are and what they show.
+
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
 favorites it was written for, and that `subway` writes exactly the same text for them,
@@ -175,6 +181,12 @@ the `test-hooks` Cargo feature, the binary reads two environment variables:
   To make a source fail, a test changes its file: a file that doesn't parse fails as
   `bad data`, and a missing `alerts.json` fails as `no connection`.
 - `SUBWAY_NOW=<unix seconds>`: freeze the clock.
+
+For watch mode, each can give a sequence: `SUBWAY_FIXTURES` several directories,
+separated as in `PATH` (`:`, or `;` on Windows), and `SUBWAY_NOW` several times,
+separated by commas. Each refresh reads the trip feeds from the next directory, with
+the clock at the time in the same place; past the end of either list, its last stays.
+The alerts always come from the first directory.
 
 `--all-features`, as in the commands above, turns the feature on. Without it, the tests
 that need it are skipped, and the rest still pass offline. The feature is for tests

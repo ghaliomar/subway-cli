@@ -91,6 +91,20 @@ versions may change the command-line interface.
   stop, it follows the train. With `--json`, it prints the trip as JSON, described in
   the README. `follow` can't be a favorite's name; a favorite called `follow`, written
   by hand, is hidden by the command, with the usual note.
+- `subway follow --watch` keeps following the train past the station, every 30
+  seconds, `--interval` or the `interval` setting, until its trip ends, then leaves
+  the last view up, with the times its stops were due, and exits 0. A trip the MTA
+  renames mid-trip, as it sometimes does by dropping the end of its ID
+  (`105400_2..N14R` becoming `105400_2..N`), is followed under its new ID at once,
+  and the view says the ID it had; so is a new train on the same line, express or
+  not alike, and direction, due at one of its stops within 2 minutes of it, as when
+  the MTA gives a train a new trip mid-line. A train that was in the data beside it
+  never takes over. Otherwise a trip that leaves the MTA's data when its last stop
+  isn't due is shown as missing, with its last known stops, for up to 5 minutes, in
+  case it comes back or a train takes over, and then watching ends. A train that
+  moves to another line's feed is followed there. With `--json`, one line per
+  refresh, each with new `status`, `missing_since` and `successor_of` fields, and the
+  notes about the settings in `warnings.notes`.
 
 ### Changed
 

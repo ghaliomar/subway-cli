@@ -66,6 +66,8 @@ src/
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
 ├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
 │                     names, trains that may not come, stale data
+├── trips.rs          following one trip from one refresh to the next: renamed,
+│                     missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -259,6 +261,27 @@ which no train runs, frozen at its first stop with stale predictions, as above.
 that has left its first stop, or of two alike, the one predicted later at its last
 stop, which the stale copy never is; picking a train at a station counts such a trip
 once.
+
+With `--watch`, `subway follow` keeps following the trip by its ID, which the 24-hour
+recording found steady enough: a train picked from a board kept its ID until it
+reached the station 92 to 99% of the time, depending on the line. When the ID is
+missing from the trip's feed, it's looked for in the other feeds, as a train can move
+to another route's feed; failing that, `trips::Followed::next` decides what became of
+it from the state before and the new snapshot of its feed, a pure function: a new
+trip with the same base ID (`arrivals::base_trip_id`, up to the direction letter) is
+the same trip renamed, the change the recording saw in 76 of 80 mid-trip changes on
+the 1 to 7; a trip gone when its last stop was due has ended; a new trip on the same
+route, express or not alike, and direction, due at one of its stops within 2 minutes
+of it, continues it; otherwise it's missing for up to 5 minutes, as trips come back
+under the same ID after a median of 2½ minutes, and then lost. "New" means it wasn't
+in the last snapshot that had the followed trip (`trips::Followed::neighbors`): a
+trip beside it then is another train, such as its schedule's copy with the same base
+ID, or an express just ahead of a local, and 92 of the recording's 97 ID changes
+didn't overlap. The one exception is the usual rename: a trip whose ID is the bare
+base takes over from one whose ID had more, even if they overlapped. The MTA's own
+train ID, in its extension of the trip descriptor, isn't a better key: its exact text
+changes along the trip, and its normalized form is shared by a train and its
+schedule's copy, and used again the next day.
 
 ### How alerts are grouped
 
@@ -513,6 +536,10 @@ variables (`commands::source`):
 - `SUBWAY_FIXTURES=<dir>` reads the trip feeds and alerts from saved files instead of
   the network;
 - `SUBWAY_NOW=<unix seconds>` freezes the clock.
+
+Each can give a sequence, several directories or several times, for watch mode's
+refreshes, which `subway follow --watch` is tested with: each read of the trip feeds
+takes the next directory, and the clock the time in the same place.
 
 The feature is never enabled in releases: in a binary built without it the variables
 do nothing, and an optimized build with it fails to compile (`compile_error!` in

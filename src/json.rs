@@ -47,6 +47,7 @@ use crate::headsigns;
 use crate::render;
 use crate::stations::{Access, Complex, Match, Platform, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
+use crate::trips;
 
 /// The version of the JSON format, the `schema` field of every object.
 pub const SCHEMA: u32 = 1;
@@ -468,8 +469,27 @@ pub struct Follow<'a> {
     station: Option<Station<'a>>,
     /// The trip.
     trip: FollowedTrip<'a>,
+    /// What became of it ([`trips::Status`]): `running`, `missing`, `ended` or `lost`.
+    status: &'static str,
+    /// When it was last in the feed ([`rfc3339`]), if it isn't now; `None` while it's
+    /// running.
+    missing_since: Option<String>,
+    /// The trip it continues, if it was found under another ID than before
+    /// ([`trips::Followed::successor_of`]).
+    successor_of: Option<SuccessorOf<'a>>,
     /// What's wrong, or may be.
     warnings: FollowWarnings<'a>,
+}
+
+/// The trip a followed trip continues, under the ID it had before.
+#[derive(Debug, Serialize)]
+struct SuccessorOf<'a> {
+    /// The ID it had before.
+    trip_id: &'a str,
+    /// How it was found: `base_id`, for the same trip with the same base ID, or
+    /// `continuity`, for a trip continuing it, at its next stop when it was due there
+    /// ([`trips::Match`]).
+    matched_by: &'static str,
 }
 
 /// The trip `subway follow` shows.
@@ -515,13 +535,22 @@ struct FollowWarnings<'a> {
     stale_minutes: Option<i64>,
     /// The sources that couldn't be loaded on this refresh.
     failed_feeds: &'a [FailedFeed],
+    /// The notes written to stderr, such as that a setting is left out, without their
+    /// "Note:".
+    notes: &'a [String],
 }
 
 impl<'a> Follow<'a> {
-    /// The JSON for `view`, with the sources that `failed` to load.
+    /// The JSON for `view`, with the sources that `failed` to load and the `notes`
+    /// written to stderr.
     #[must_use]
-    pub fn new(view: &'a render::TripView<'a>, failed: &'a [FailedFeed]) -> Self {
-        let trip = view.trip;
+    pub fn new(
+        view: &'a render::TripView<'a>,
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let followed = view.followed;
+        let trip = &followed.trip;
         Follow {
             schema: SCHEMA,
             updated: rfc3339(view.now),
@@ -544,9 +573,25 @@ impl<'a> Follow<'a> {
                     })
                     .collect(),
             },
+            status: match followed.status {
+                trips::Status::Running => "running",
+                trips::Status::Missing => "missing",
+                trips::Status::Ended => "ended",
+                trips::Status::Lost => "lost",
+            },
+            missing_since: (followed.status != trips::Status::Running)
+                .then(|| rfc3339(followed.seen_at)),
+            successor_of: followed.successor_of.as_ref().map(|successor| SuccessorOf {
+                trip_id: &successor.trip_id,
+                matched_by: match successor.by {
+                    trips::Match::BaseId => "base_id",
+                    trips::Match::Continuity => "continuity",
+                },
+            }),
             warnings: FollowWarnings {
                 stale_minutes: view.stale_minutes,
                 failed_feeds: failed,
+                notes,
             },
         }
     }

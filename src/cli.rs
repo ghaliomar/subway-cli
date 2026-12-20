@@ -136,6 +136,7 @@ Examples:
   subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
   subway follow bedford av -d up --next 2  The one after it, at Bedford Av
   subway follow --trip 068150_L..S         The train on that trip
+  subway follow --trip 068150_L..S -w      Following it to the end of its trip
   subway follow --trip 068150_L..S --json  The same, as JSON"
     )]
     Follow(FollowArgs),
@@ -484,8 +485,8 @@ pub struct FollowArgs {
 
     /// The train's direction: N/up or S/down
     ///
-    /// Needed where trains leave the station both ways. Accepts the words
-    /// `subway <station> -d` does, but for both.
+    /// Needed where trains leave the station both ways. Takes the words
+    /// `subway <station> -d` takes; both picks no direction.
     #[arg(
         short = 'd',
         long = "direction",
@@ -516,10 +517,30 @@ pub struct FollowArgs {
     #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
     pub trip: Option<String>,
 
+    /// Keep following the train until its trip ends, or Ctrl-C
+    ///
+    /// Follows it past the station until the trip ends, then leaves the last view on
+    /// the screen. It refreshes every --interval seconds, or else as often as the
+    /// config file's `interval` setting says, or else every 30. A trip the MTA renames,
+    /// as it sometimes does, is followed under its new ID, as is a new train found to
+    /// continue it, or the trip in another line's feed. One that goes missing keeps its
+    /// last known stops up for up to 5 minutes, in case it comes back or a train takes
+    /// over, then watching ends.
+    #[arg(short = 'w', long = "watch")]
+    pub watch: bool,
+
+    /// Seconds between refreshes with --watch (10 or more; default 30)
+    ///
+    /// The config file can set another default, as `interval = 15` in its `[settings]`
+    /// table, as for a board's --watch.
+    #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
+    pub interval: Option<u64>,
+
     /// Print the trip as JSON, for scripts
     ///
-    /// One object on one line, without colors or fitting to the terminal. The README
-    /// describes its fields. Errors are still text on stderr.
+    /// One object on one line, without colors or fitting to the terminal. With
+    /// --watch, one line per refresh (JSON Lines). The README describes its fields.
+    /// Errors are still text on stderr.
     #[arg(long = "json")]
     pub json: bool,
 }
@@ -529,6 +550,16 @@ impl FollowArgs {
     #[must_use]
     pub fn query(&self) -> Option<String> {
         (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// How many seconds apart to refresh with `--watch` (CLI-11): `--interval` if
+    /// given, or else the config file's `settings`, or else [`DEFAULT_INTERVAL`], as
+    /// for a board.
+    #[must_use]
+    pub fn interval_seconds(&self, settings: &Settings) -> u64 {
+        self.interval
+            .or(settings.interval)
+            .unwrap_or(DEFAULT_INTERVAL)
     }
 }
 
@@ -1330,6 +1361,27 @@ mod tests {
         assert_eq!(args.window_minutes(&all), 10);
         assert_eq!(args.interval_seconds(&all), 15);
         assert!(!args.show_alerts(&all));
+    }
+
+    /// CLI-11: `follow --watch` refreshes as `--interval` says, or else the config
+    /// file's `interval` setting, or else every 30 seconds, as a board does.
+    #[test]
+    fn follow_interval() {
+        let follow =
+            |args: &[&str]| match parse_args(&[&["follow"], args].concat()).unwrap().command {
+                Command::Follow(follow) => follow,
+                other => panic!("not follow: {other:?}"),
+            };
+        let settings = |interval| Settings {
+            interval,
+            ..Settings::default()
+        };
+        let args = follow(&["--trip", "x_6..S", "-w"]);
+        assert_eq!(args.interval_seconds(&settings(None)), 30);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 15);
+        let args = follow(&["--trip", "x_6..S", "-w", "--interval", "20"]);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 20);
+        assert!(parse_args(&["follow", "--trip", "x", "--interval", "9"]).is_err());
     }
 
     /// CLI-11: `--help` says that each default can come from the config file.
