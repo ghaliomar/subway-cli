@@ -271,6 +271,13 @@ Manhattan-bound only), accessible (G 7)` at Court Sq. When that's too wide for t
 terminal, it breaks between them and before each parenthesis first, so each line
 reads on its own.
 
+On a terminal too narrow for the table with every header and word whole, such as
+with a large font, the Borough column is left out first, so words like `accessible`
+stay whole and a screen reader reads them as words. Only a word too long even
+then, such as `Clinton-Washington` at 40 columns, is split. The lines and names, or
+else the stop IDs, still tell stations of the same name apart, and the
+[JSON](#subway-search---json) always has the borough.
+
 `--accessible` lists only the stations accessible on at least one line, even if only
 one way or partly, so `subway search 86 st --accessible` leaves out the 86 Sts with
 no step-free access.

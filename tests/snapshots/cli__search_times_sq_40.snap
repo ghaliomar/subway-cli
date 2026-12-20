@@ -2,22 +2,13 @@
 source: tests/cli.rs
 description: subway search times sq at 40 columns
 ---
-Stop  Station  Lines  Borough   Access
-ID
-R16   Times     N     Manhatta  accessib
-      Sq-42     Q     n         le
-      St        R 
-                W 
-                A 
-                C 
-                E 
-                1 
-                2 
-                3 
-                7 
-                S 
-214   West      2     Bronx     no
-      Farms     5 
-      Sq-E
-      Tremont
-      Av
+Stop ID  Station     Lines    Access
+R16      Times        N   Q   accessible
+         Sq-42 St     R   W 
+                      A   C 
+                      E   1 
+                      2   3 
+                      7   S 
+214      West Farms   2   5   no
+         Sq-E
+         Tremont Av

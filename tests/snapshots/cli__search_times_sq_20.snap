@@ -2,31 +2,24 @@
 source: tests/cli.rs
 description: subway search times sq at 20 columns
 ---
-Sto  St  Lin  Bo  Ac
-p    at  es   ro  ce
-ID   io       ug  ss
-     n        h
-R16  Ti   N   Ma  ac
-     me   Q   nh  ce
-     s    R   at  ss
-     Sq   W   ta  ib
-     -4   A   n   le
-     2    C 
-     St   E 
-          1 
-          2 
-          3 
-          7 
-          S 
-214  We   2   Br  no
-     st   5   on
-     Fa       x
-     rm
-     s
-     Sq
-     -E
-     Tr
-     em
-     on
-     t
-     Av
+Stop  Stat  Lin  Acc
+ID    ion   es   ess
+R16   Time   N   acc
+      s      Q   ess
+      Sq-4   R   ibl
+      2 St   W   e
+             A 
+             C 
+             E 
+             1 
+             2 
+             3 
+             7 
+             S 
+214   West   2   no
+      Farm   5 
+      s
+      Sq-E
+      Trem
+      ont
+      Av

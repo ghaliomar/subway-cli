@@ -1,0 +1,44 @@
+---
+source: tests/cli.rs
+description: subway search court sq at 40 columns
+---
+Stop  Station     Lines  Access
+ID
+F09   Court Sq     E     ↓ only
+                   F     (E F:
+                   G     Manhattan-bound
+                   7     only),
+                         accessible
+                         (G 7)
+R16   Times        N     accessible
+      Sq-42 St     Q 
+                   R 
+                   W 
+                   A 
+                   C 
+                   E 
+                   1 
+                   2 
+                   3 
+                   7 
+                   S 
+R28   Borough      R     no
+      Hall         2     (R),
+                   3     accessible
+                   4     (2 3 4 5)
+                   5 
+R17   34           N     accessible
+      St-Herald    Q 
+      Sq           R 
+                   W 
+                   B 
+                   D 
+                   F 
+                   M 
+A32   W 4          A     accessible
+      St-Wash Sq   C 
+                   E 
+                   B 
+                   D 
+                   F 
+                   M

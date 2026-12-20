@@ -165,6 +165,18 @@ versions may change the command-line interface.
   that names none of them. `subway fav rm` and `subway fav default` still find no
   favorite of the name, after the note. `[settings]` still applies.
 
+### Fixed
+
+- On a narrow terminal, `subway search` leaves out the Borough column when the table
+  can't fit with every header and word whole, rather than splitting words such as
+  `accessible` and `Manhattan` in the middle, as it did at 40 columns since the
+  Access column came in 0.2.0. `subway search times sq`, `court sq` and `union sq`
+  now fit whole at 40 columns, and only a word too long even without the borough is
+  split, such as `Clinton-Washington` in `subway search fulton`. The lines and
+  names, or else the stop IDs, still tell stations of the same name apart.
+  Terminals wide enough for the table with its headers and words whole show the
+  borough as before. The JSON keeps `borough`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

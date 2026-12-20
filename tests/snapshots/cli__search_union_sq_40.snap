@@ -1,0 +1,16 @@
+---
+source: tests/cli.rs
+description: subway search union sq at 40 columns
+---
+Stop ID  Station   Lines    Access
+R20      14         N   Q   accessible
+         St-Union   R   W   (N Q R W L),
+         Sq         L   4   no
+                    5   6   (4 5 6)
+R32      Union St   R       no
+R16      Times      N   Q   accessible
+         Sq-42 St   R   W 
+                    A   C 
+                    E   1 
+                    2   3 
+                    7   S

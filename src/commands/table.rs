@@ -25,6 +25,15 @@
 //! 3. If even that isn't enough, words are split between characters, the widest
 //!    column first, as the board splits a word too long for its line.
 //!
+//! A table can have an [optional](Table::optional) column, such as `subway search`'s
+//! borough. It's shown only when the table fits with every header on one line and
+//! every word whole. Otherwise it's left out, and the other columns are fitted as if
+//! it weren't there, in the steps above, so a word is split only where it can't fit
+//! even without the column. This is decided from the cells, the headers' widths and
+//! the widest word in each column, rather than from a fixed width. Counting the
+//! headers whole means the column comes back only once there's room for it without
+//! wrapping a header such as `Stop ID`.
+//!
 //! A cell can say where it had better break: a `\n` in it reads as a space while the
 //! cell fits on one line, and is where it breaks first when it doesn't, so a phrase
 //! after it, such as a favorite's `(6 min walk)`, moves to the next line whole, as long
@@ -60,6 +69,9 @@ pub(crate) struct Table {
     fits: Vec<Fit>,
     /// The rows, each with one cell per column.
     rows: Vec<Vec<Text>>,
+    /// The column left out when the table can't keep its headers and words whole, if
+    /// any (see [`Table::optional`]).
+    optional: Option<usize>,
 }
 
 /// Columns are separated by this much space.
@@ -74,7 +86,18 @@ impl Table {
             headers,
             fits,
             rows: Vec::new(),
+            optional: None,
         }
+    }
+
+    /// Makes the column headed `header` optional: it's left out when the table can't
+    /// fit its width with every header and word whole (see the [module docs](self)).
+    /// The column's cells are still added with each row.
+    pub(crate) fn optional(mut self, header: &str) -> Self {
+        let column = self.headers.iter().position(|&title| title == header);
+        debug_assert!(column.is_some(), "no column headed {header}");
+        self.optional = column;
+        self
     }
 
     /// Adds a row, with one cell per column.
@@ -94,27 +117,57 @@ impl Table {
             .map(|&title| Text::styled(title, header_style))
             .collect();
         let rows: Vec<&Vec<Text>> = std::iter::once(&header).chain(&self.rows).collect();
-        let columns: Vec<Vec<&Text>> = (0..self.headers.len())
-            .map(|column| rows.iter().map(|row| &row[column]).collect())
+        let shown = self.shown(&rows, width);
+        let columns: Vec<Vec<&Text>> = shown
+            .iter()
+            .map(|&column| rows.iter().map(|row| &row[column]).collect())
             .collect();
-        let widths = self.widths(&columns, width);
+        let fits: Vec<Fit> = shown.iter().map(|&column| self.fits[column]).collect();
+        let widths = Self::widths(&columns, &fits, width);
         rows.iter()
             .flat_map(|row| {
-                let cells: Vec<Vec<Text>> = row
+                let cells: Vec<Vec<Text>> = shown
                     .iter()
                     .zip(&widths)
-                    .map(|(cell, &width)| cell_lines(cell, width))
+                    .map(|(&column, &width)| cell_lines(&row[column], width))
                     .collect();
                 draw_row(&cells, &widths)
             })
             .collect()
     }
 
-    /// How wide to make each column, given its cells (the header's first), for the
-    /// table to fit in `width` columns if it can: each column as wide as its widest
-    /// cell, narrowed in the steps the [module docs](self) describe if that's too
-    /// wide.
-    fn widths(&self, columns: &[Vec<&Text>], width: usize) -> Vec<usize> {
+    /// The columns to draw in `width` columns, given the `rows` (the header's first):
+    /// all of them, but for the [optional](Table::optional) one when the table can't
+    /// fit with every header and every word whole: when the headers' widths and the
+    /// widest word in each column, with the gaps, add up to more than `width`.
+    fn shown(&self, rows: &[&Vec<Text>], width: usize) -> Vec<usize> {
+        let all = 0..self.headers.len();
+        let Some(optional) = self.optional else {
+            return all.collect();
+        };
+        let floors: usize = all
+            .clone()
+            .map(|column| {
+                rows.iter()
+                    .map(|row| widest_word(&row[column]))
+                    .chain(rows.first().map(|header| header[column].width()))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .sum();
+        let gaps = GAP.len() * self.headers.len().saturating_sub(1);
+        if floors + gaps <= width {
+            all.collect()
+        } else {
+            all.filter(|&column| column != optional).collect()
+        }
+    }
+
+    /// How wide to make each column, given its cells (the header's first) and how it
+    /// gives way (`fits`), for the table to fit in `width` columns if it can: each
+    /// column as wide as its widest cell, narrowed in the steps the
+    /// [module docs](self) describe if that's too wide.
+    fn widths(columns: &[Vec<&Text>], fits: &[Fit], width: usize) -> Vec<usize> {
         let natural: Vec<usize> = columns
             .iter()
             .map(|cells| column_width(cells, usize::MAX))
@@ -132,12 +185,12 @@ impl Table {
         let words = widest(widest_word);
         let parts: Vec<usize> = widest(widest_part).iter().map(|&w| w.max(1)).collect();
         let mut widths = natural.clone();
-        shrink(columns, &mut widths, words.clone(), Some(&self.fits), room);
+        shrink(columns, &mut widths, words.clone(), Some(fits), room);
         shrink(columns, &mut widths, words, None, room);
         shrink(columns, &mut widths, parts, None, room);
         // Space left over goes back to the columns that gave way, `Keep` ones first.
         let mut order: Vec<usize> = (0..columns.len()).collect();
-        order.sort_by_key(|&column| self.fits[column] == Fit::Wrap);
+        order.sort_by_key(|&column| fits[column] == Fit::Wrap);
         for column in order {
             let spare = room.saturating_sub(widths.iter().sum());
             if spare > 0 && widths[column] < natural[column] {
@@ -509,6 +562,89 @@ mod tests {
                 "                         3 ",
                 "                         7 ",
                 "                         S ",
+            ]
+        );
+    }
+
+    /// A table like `subway search`'s, of `stations`, with an Access column after the
+    /// borough: the borough optional if `optional`, and left out altogether if
+    /// `borough` is false.
+    fn search_table_with_access(stations: &[Station], borough: bool, optional: bool) -> Table {
+        let mut columns = vec![
+            ("Stop ID", Fit::Keep),
+            ("Station", Fit::Wrap),
+            ("Lines", Fit::Wrap),
+            ("Borough", Fit::Keep),
+            ("Access", Fit::Wrap),
+        ];
+        if !borough {
+            columns.remove(3);
+        }
+        let mut table = Table::new(columns);
+        for &(stop_id, name, routes, place) in stations {
+            let routes: Vec<String> = routes.iter().map(|&route| route.to_owned()).collect();
+            let mut row = vec![stop_id.into(), name.into(), badges(&routes)];
+            if borough {
+                row.push(Text::styled(place, Style::new().dimmed()));
+            }
+            // A long word, so the Access column, which wraps, is the widest to give way.
+            row.push("accessible (N Q R W L), inaccessible (1 2 3)".into());
+            table.push(row);
+        }
+        if optional {
+            table = table.optional("Borough");
+        }
+        table
+    }
+
+    /// OUT-3: an optional column, here the borough, is shown exactly where the table
+    /// fits with every header and word whole, which the cells decide: from 48 columns,
+    /// the headers' widths or widest words (`Stop ID`, `Tremont`, `Lines`,
+    /// `Manhattan`, `inaccessible`) and the gaps. Narrower, the table is drawn as if
+    /// it never had the column, each other column giving way as its own [`Fit`] says,
+    /// so no word is split down to 34 columns, where the rest still fits whole, and
+    /// only where they must below that. Wider, it's drawn as if the column weren't
+    /// optional.
+    #[test]
+    fn optional_columns_go_before_words_split() {
+        let full = search_table_with_access(&TIMES_SQ, true, false);
+        let optional = search_table_with_access(&TIMES_SQ, true, true);
+        let without = search_table_with_access(&TIMES_SQ, false, false);
+        // Every word of the table, whole, and the header's.
+        let words: Vec<String> = plain(&full.lines(1000))
+            .join(" ")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let shown_from = 7 + 7 + 5 + 9 + 12 + 4 * GAP.len();
+        // Stop ID's "Stop", Tremont, Lines and inaccessible, and the gaps.
+        let whole_from = 4 + 7 + 5 + 12 + 3 * GAP.len();
+        assert_eq!((shown_from, whole_from), (48, 34));
+        for width in 0..=120 {
+            let lines = plain(&optional.lines(width));
+            if width >= shown_from {
+                assert_eq!(lines, plain(&full.lines(width)), "{width}");
+                continue;
+            }
+            assert_eq!(lines, plain(&without.lines(width)), "{width}");
+            if width >= whole_from {
+                for word in lines.join(" ").split_whitespace() {
+                    assert!(words.iter().any(|w| w == word), "{word} at {width}");
+                }
+            }
+        }
+        assert_eq!(
+            plain(&optional.lines(47)),
+            [
+                "Stop ID  Station      Lines        Access",
+                "R16      Times Sq-42   N   Q   R   accessible",
+                "         St            W   A   C   (N Q R W L),",
+                "                       E   1   2   inaccessible",
+                "                       3   7   S   (1 2 3)",
+                "214      West Farms    2   5       accessible",
+                "         Sq-E                      (N Q R W L),",
+                "         Tremont Av                inaccessible",
+                "                                   (1 2 3)",
             ]
         );
     }
