@@ -72,8 +72,11 @@ const FILES: &[(&str, &str)] = &[
          with one [favorites.<name>] table per favorite: station (a stop ID or a station \
          name), name (for people to read), lines (a list), direction (N or S, or any \
          word -d accepts; leave it out for both) and walk (the minutes it takes to walk \
-         to the platform, 0 to 60, like --walk). A line that doesn't exist, or a walk \
-         out of range, gets a note on stderr and is left out. An optional [settings] \
+         to the platform, 0 to 60, like --walk). A favorite of several stations lists \
+         them instead, as [[favorites.<name>.stations]] tables with the same keys, each \
+         with its own walk; if it has both, the list wins. A line that doesn't exist, a \
+         walk out of range, or a stations entry without a station gets a note on stderr \
+         and is left out. An optional [settings] \
          table sets the defaults of some options, which the command line overrides: \
          window (like \
          --window), interval (like --interval) and alerts (false is like --no-alerts); \
@@ -98,15 +101,18 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "1",
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
-         read or write the config file, a favorite's name is taken by a command, or the \
-         default favorite isn't there or is hidden by a command.",
+         read or write the config file, a favorite's name is taken by a command, subway \
+         fav rm --station was given a station the favorite doesn't have or its last one, \
+         or the default favorite isn't there or is hidden by a command.",
     ),
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
-         station when there's no default favorite, or a station name that matches several \
-         stations. subway with no arguments and no default favorite prints the help and \
-         exits 2 too.",
+         station when there's no default favorite, --walk with a favorite of several \
+         stations, subway fav rm --station with a station the favorite has more than \
+         once and no -l to pick one, or a station name that matches several stations. \
+         subway with no arguments and no default favorite prints the help and exits 2 \
+         too.",
     ),
 ];
 

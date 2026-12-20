@@ -64,7 +64,9 @@ pub enum Command {
     /// that direction's platform signs, followed by the service alerts that affect
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
-    /// --walk is given.
+    /// --walk is given. A favorite of several stations shows a board for each, one
+    /// above the other, with their alerts under the last; -l and -d apply to all of
+    /// them, and --walk to none, since each has its own walking time.
     ///
     /// Without a station, it shows the default favorite, which `subway fav default`
     /// sets; without one of those either, it's an error.
@@ -88,7 +90,8 @@ Examples:
     /// For a station or favorite: the alerts that affect its lines, grouped into those
     /// at the station, those along whole lines, and those elsewhere on its lines. -l
     /// and -d narrow them to some lines and one direction; a favorite's saved lines and
-    /// direction apply unless -l or -d is given.
+    /// direction apply unless -l or -d is given. For a favorite of several stations,
+    /// the alerts of all of them, each once.
     ///
     /// For lines given with -l alone: the alerts for those lines, line-wide ones first,
     /// then planned work and station changes.
@@ -140,7 +143,9 @@ Examples:
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
     /// one direction, and with the minutes it takes you to walk to the platform:
-    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. One
+    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. It can show
+    /// several stations too, each with its own lines, direction and walking time:
+    /// add one with `subway fav add <name> <station> --append`. One
     /// favorite can be the default, which `subway` alone shows. Favorites are kept in
     /// a config file; `subway fav list` shows where.
     #[command(
@@ -271,8 +276,9 @@ pub struct ShowArgs {
     /// it, but their times are dimmed, which only shows where there are colors.
     /// --window still counts from now. A favorite can save a walking time (`subway
     /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
-    /// usual (`now` and 1 always are), and turns a favorite's off. With --json, each
-    /// train's `catchable` says whether it's due in this many minutes or more.
+    /// usual (`now` and 1 always are), and turns a favorite's off. With a favorite of
+    /// several stations, each has its own, so --walk is an error there. With --json,
+    /// each train's `catchable` says whether it's due in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
 
@@ -456,27 +462,37 @@ pub enum FavCommand {
     /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
     /// a direction or a walking time it had are dropped unless given again.
     ///
+    /// With --append, the station is added to the favorite instead, which then shows
+    /// it after its other stations, each with its own lines, direction and walking
+    /// time; if it has the station with the same lines, that entry is replaced.
+    ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
     /// alerts, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
   subway fav add work union sq -l 4,5,6
-  subway fav add home bedford av --walk 6")]
+  subway fav add home bedford av --walk 6
+  subway fav add commute bedford av -l L --walk 6
+  subway fav add commute nassau av -l G --append")]
     Add(FavAddArgs),
 
-    /// Remove a favorite
+    /// Remove a favorite, or one of its stations
     ///
-    /// The name can be typed in any case.
+    /// The name can be typed in any case. With --station, only that station is removed
+    /// from the favorite, which keeps its others.
     #[command(after_help = "\
 Examples:
-  subway fav rm work")]
+  subway fav rm work
+  subway fav rm commute --station nassau av
+  subway fav rm usq --station union sq -l L")]
     Rm(FavRmArgs),
 
     /// List favorites
     ///
     /// Shows each favorite's station, lines, direction and walking time, if any, sorted
-    /// by name, and then where the config file is. The default favorite is marked.
+    /// by name, and then where the config file is. A favorite of several stations has
+    /// a row for each. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list
@@ -516,8 +532,22 @@ pub struct FavAddArgs {
     ///
     /// Saved with the favorite as `walk = 6`: whenever it's shown, trains due in fewer
     /// minutes are dimmed, as with show's --walk, which overrides it. 0 saves none.
+    /// With --append, it's this station's walking time; each station has its own.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
+
+    /// Add the station to the favorite, rather than replace the favorite
+    ///
+    /// The favorite then shows this station after its others, with the lines,
+    /// direction and walking time given here, even if it has the station already with
+    /// other lines. If it has the station with the same lines (or neither has any),
+    /// that entry is updated instead: replaced whole, in its place, so its direction
+    /// and walking time are dropped unless given again, as in `subway fav add commute
+    /// bedford av -l L -d up --walk 8 --append`. A name that fits several stations,
+    /// one of which is the favorite's, means that one. Without a favorite of that
+    /// name, it's saved as without --append.
+    #[arg(long = "append")]
+    pub append: bool,
 }
 
 impl FavAddArgs {
@@ -545,6 +575,45 @@ pub struct FavRmArgs {
     /// Favorite to remove
     #[arg(value_name = "NAME")]
     pub name: String,
+
+    /// Remove only this station from the favorite (a name or a stop ID)
+    ///
+    /// The favorite keeps its other stations. Its last station can't be removed this
+    /// way: remove the favorite instead. If the favorite has the station more than
+    /// once, with other lines, pick the one to remove with -l.
+    #[arg(long = "station", value_name = "STATION", num_args = 1..)]
+    pub station: Vec<String>,
+
+    /// With --station, remove the station's entry with exactly these lines
+    ///
+    /// For a favorite that has the station more than once, with other lines, such as
+    /// Union Sq's 4, 5 and 6 and its L: the lines in any order, as its board shows
+    /// them, leaving out saved lines that don't exist; -l '' for an entry without
+    /// lines.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINES",
+        value_parser = check_lines,
+        requires = "station"
+    )]
+    pub lines: Vec<String>,
+}
+
+impl FavRmArgs {
+    /// The `--station` words joined with single spaces (CLI-4), or `None` if it wasn't
+    /// given.
+    #[must_use]
+    pub fn station_query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// The lines given with `-l`, as [`parse_lines`] gives them, or `None` if `-l`
+    /// wasn't given; `-l ''` gives none, for an entry without lines.
+    #[must_use]
+    pub fn lines(&self) -> Option<Vec<String>> {
+        (!self.lines.is_empty()).then(|| parse_lines(&self.lines))
+    }
 }
 
 /// The arguments of `fav default`: a name, or `--clear`.

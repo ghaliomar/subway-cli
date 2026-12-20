@@ -6,23 +6,24 @@
 //! file they're kept in. The default favorite is kept there too, as `default` in
 //! `[settings]`.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::output::{note, note_message};
 use super::table::{Fit, Table, badges};
 use super::target::{
-    PathShown, hidden_favorite_notes, invalid_walk_note, resolve_station, unknown_lines_note,
+    PathShown, Used, favorite_notes, hidden_favorite_notes, resolve_station, stationless_note,
 };
 use super::{CliError, Output};
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{
     FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
 };
-use crate::config::{self, Change, Config, ConfigError, Favorite};
+use crate::config::{self, Change, Config, ConfigError, Favorite, Put, Stop};
 use crate::direction::Direction;
 use crate::json;
 use crate::render::{Style, Text};
-use crate::stations::{self, Complex};
+use crate::stations::{self, Complex, Resolution};
 
 /// Runs a `fav` subcommand.
 ///
@@ -40,7 +41,8 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 
 /// Lists the favorites (CLI-18), sorted by name, as a table of name, station, with the
 /// walking time to it if there's one, lines and direction, followed by the config
-/// file's path. The default favorite's name is followed by `(default)`. With no
+/// file's path. A favorite of several stations has a row for each, in order, with its
+/// name on the first. The default favorite's name is followed by `(default)`. With no
 /// favorites, says how to add one. A favorite hidden by a command gets a note on
 /// stderr (CFG-4), and so does one naming lines that don't exist (CFG-2), one whose
 /// `walk` isn't valid, and a default that isn't one of the favorites
@@ -61,7 +63,7 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let hidden = hidden_favorite_notes(&config, &path);
     let gone = default_gone_note(&config);
     let default = config.settings().default.clone();
-    let shown = |path| favorite_notes(&config, path);
+    let shown = |path| config_notes(&config, path);
     let (in_json, above) = (shown(PathShown::InJson), shown(PathShown::Above));
     let favorites = config.into_favorites();
     if args.json {
@@ -100,42 +102,17 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         ("Direction", Fit::Keep),
     ]);
     for (name, favorite) in &favorites {
-        let station = if favorite.name.is_empty() {
-            &favorite.station
-        } else {
-            &favorite.name
-        };
-        // The walking time belongs to the station, so it goes with it, on the next
-        // line, whole, if they don't fit on one.
-        let station = match favorite.walk {
-            Some(minutes) => format!("{station}\n({minutes} min walk)"),
-            None => station.clone(),
-        };
-        let lines = if favorite.lines.is_empty() {
-            Text::from("all")
-        } else {
-            badges(&favorite.lines)
-        };
-        // A favorite written by hand may name its station rather than give a stop
-        // ID. The list doesn't search for it, so a name that's ambiguous or no longer
-        // matches can't get in the way; its direction gets the generic label.
-        let direction = favorite.direction.map_or_else(
-            || "both".to_owned(),
-            |direction| {
-                let station = stations::complex_for_stop(&favorite.station);
-                direction_label(station, direction, &favorite.known_lines())
-            },
-        );
         let mut name_cell = Text::from(name.as_str());
         if default.as_ref() == Some(name) {
             name_cell.push(" (default)", Style::new());
         }
-        table.push(vec![
-            name_cell,
-            Text::from(station),
-            lines,
-            Text::from(direction),
-        ]);
+        // Each station on a row of its own, the favorite's name on the first.
+        let mut name_cell = Some(name_cell);
+        for stop in &favorite.stations {
+            let mut row = vec![name_cell.take().unwrap_or_default()];
+            row.extend(station_cells(stop));
+            table.push(row);
+        }
     }
     for line in table.lines(output.stdout.width()) {
         output.stdout.line(&line)?;
@@ -156,22 +133,51 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The cells of `subway fav list`'s table for a favorite's station, `stop`: the
+/// station, with the walking time to it if there's one, its lines, and its direction.
+fn station_cells(stop: &Stop) -> [Text; 3] {
+    // The walking time belongs to the station, so it goes with it, on the next line,
+    // whole, if they don't fit on one.
+    let station = match stop.walk {
+        Some(minutes) => format!("{}\n({minutes} min walk)", station_label(stop)),
+        None => station_label(stop).to_owned(),
+    };
+    let lines = if stop.lines.is_empty() {
+        Text::from("all")
+    } else {
+        badges(&stop.lines)
+    };
+    // A favorite written by hand may name its station rather than give a stop ID. The
+    // list doesn't search for it, so a name that's ambiguous or no longer matches
+    // can't get in the way; its direction gets the generic label.
+    let direction = stop.direction.map_or_else(
+        || "both".to_owned(),
+        |direction| {
+            let station = stations::complex_for_stop(&stop.station);
+            direction_label(station, direction, &stop.known_lines())
+        },
+    );
+    [Text::from(station), lines, Text::from(direction)]
+}
+
 /// The [note]s about the favorites in `config`, in the order of their names: for each,
-/// that it names lines that don't exist, and that its `walk` isn't valid, if so
-/// (CFG-2), saying the config file's path is where `path` says.
-fn favorite_notes(config: &Config, path: PathShown) -> Vec<Text> {
-    config
-        .favorites()
-        .iter()
-        .flat_map(|(name, favorite)| {
-            let walk = config
-                .invalid_walk(name)
-                .map(|value| invalid_walk_note(name, &value, path));
-            unknown_lines_note(name, favorite, path)
-                .into_iter()
-                .chain(walk)
-        })
-        .collect()
+/// what the reader left out or ignored of it, such as lines that don't exist and a
+/// `walk` that isn't valid (CFG-2); then for each entry skipped because its `stations`
+/// has no station, that it's skipped. Each says the config file's path is where `path`
+/// says.
+fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
+    let used = Used {
+        lines: true,
+        walk: true,
+    };
+    let favorites = config.favorites().iter().flat_map(|(name, favorite)| {
+        favorite_notes(name, favorite, &config.favorite_problems(name), path, used)
+    });
+    let stationless = config
+        .stationless()
+        .into_iter()
+        .map(|key| stationless_note(key, path));
+    favorites.chain(stationless).collect()
 }
 
 /// The [note] that the default favorite in `config` isn't one of its favorites, if
@@ -299,7 +305,8 @@ fn save_default(path: &Path, config: &mut Config, name: Option<String>) -> Resul
 
 /// Removes a favorite, named in any case and with any whitespace around the name
 /// (CLI-17), and says so. If it was the default favorite, the default is cleared too,
-/// with a note on stderr, rather than left naming a favorite that's gone.
+/// with a note on stderr, rather than left naming a favorite that's gone. With
+/// `--station`, only that station is removed from it, which keeps its others.
 ///
 /// The config file is [locked](config::lock) from reading it until it's written back,
 /// so changes made at the same time aren't lost.
@@ -307,10 +314,17 @@ fn save_default(path: &Path, config: &mut Config, name: Option<String>) -> Resul
 /// # Errors
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, [`CliError::Config`] if the
-/// config file can't be locked, read or written, and [`CliError::Output`].
+/// config file can't be locked, read or written, and [`CliError::Output`]; with
+/// `--station`, also [`resolve_station`]'s errors for the station, but for a name that
+/// fits several stations of which the favorite has one, [`CliError::NotInFavorite`]
+/// if the favorite doesn't have it, and
+/// [`CliError::OnlyStation`] if it's the favorite's only station.
 pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let name = args.name.trim();
     let key = name.to_lowercase();
+    if let Some(query) = args.station_query() {
+        return remove_station(name, &query, args.lines().as_deref(), output);
+    }
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
@@ -345,9 +359,161 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Removes the station `query` names from the favorite `name`, named in any case and
+/// with any whitespace around the name (CLI-17), and says so, and how many stations
+/// the favorite has left. A name that fits several stations, one of which is the
+/// favorite's, is that one ([`resolve_among`]). With `lines`, as `-l` gives them, only
+/// the station's entry with those lines, in any order, goes, its lines being those it
+/// shows ([`Stop::known_lines`]); without, the station's entry, unless it has several
+/// with other lines, which is an error that lists them.
+/// Entries of the station saved by stop ID or by a name that resolves to it
+/// ([`is_station`]) count, and duplicates go together; the favorite keeps the rest of
+/// what its entry holds ([`Config::remove_station`]), and stays the default if it was.
+///
+/// The config file is [locked](config::lock) from reading it until it's written back,
+/// so changes made at the same time aren't lost.
+///
+/// # Errors
+///
+/// [`CliError::NoFavorite`] if there's no such favorite, then [`resolve_among`]'s
+/// errors, [`CliError::NotInFavorite`] if it doesn't have the station (with those
+/// lines), [`CliError::SeveralEntries`] if it has several entries of it and no `lines`
+/// say which,
+/// [`CliError::OnlyStation`] if it's the favorite's only station, [`CliError::Config`]
+/// if the config file can't be locked, read or written, and [`CliError::Output`].
+fn remove_station(
+    name: &str,
+    query: &str,
+    lines: Option<&[String]>,
+    output: &mut Output,
+) -> Result<(), CliError> {
+    let key = name.to_lowercase();
+    let path = config::config_path()?;
+    let lock = config::lock(&path)?;
+    let mut config = config::load_config(&path)?;
+    let Some(favorite) = config.favorites().get(&key) else {
+        return Err(CliError::NoFavorite {
+            name: name.to_owned(),
+        });
+    };
+    let station = resolve_among(query, Some(favorite))?;
+    // The lines an entry shows, as -l can name them: not those that don't exist.
+    let picked = |saved: &Stop| {
+        is_station(saved, station)
+            && lines.is_none_or(|lines| same_lines(&saved.known_lines(), lines))
+    };
+    let matching: Vec<&Stop> = favorite
+        .stations
+        .iter()
+        .filter(|saved| picked(saved))
+        .collect();
+    let Some(first) = matching.first() else {
+        let what = match lines {
+            None => station.name.clone(),
+            Some([]) => format!("{} without lines", station.name),
+            Some(lines) => entry_label(&station.name, lines),
+        };
+        return Err(CliError::NotInFavorite {
+            name: key,
+            station: what,
+            stations: favorite.stations.iter().map(saved_label).collect(),
+        });
+    };
+    // The same station with other lines is another board: say which to remove.
+    let first_lines = first.known_lines();
+    if matching
+        .iter()
+        .any(|saved| !same_lines(&saved.known_lines(), &first_lines))
+    {
+        let pick = matching
+            .iter()
+            .map(|saved| saved.known_lines())
+            .find(|lines| !lines.is_empty())
+            .unwrap_or_default()
+            .join(",");
+        return Err(CliError::SeveralEntries {
+            example: format!("subway fav rm {key} --station {query} -l {pick}"),
+            lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
+            name: key,
+            station: station.name.clone(),
+            // Entries that differ only in lines that don't exist show the same board.
+            entries: matching.iter().fold(Vec::new(), |mut entries, saved| {
+                let label = saved_label(saved);
+                if !entries.contains(&label) {
+                    entries.push(label);
+                }
+                entries
+            }),
+        });
+    }
+    // With -l, the entry as saved, its lines in their order.
+    let what = if lines.is_some() {
+        entry_label(&station.name, &first_lines)
+    } else {
+        station.name.clone()
+    };
+    let left = favorite.stations.len() - matching.len();
+    if left == 0 {
+        return Err(CliError::OnlyStation {
+            name: key,
+            station: what,
+        });
+    }
+    let change = Change::RemoveStation {
+        key: config.key(&key).to_owned(),
+        station: what.clone(),
+    };
+    config.remove_station(&key, picked);
+    config::save_config(&path, &config).map_err(|error| error.for_change(change))?;
+    drop(lock);
+    let mut removed = Text::from(format!("Removed {what} from "));
+    let stations = if left == 1 { "station" } else { "stations" };
+    removed
+        .push(key.as_str(), Style::new().bold())
+        .push(format!(", which has {left} {stations} left."), Style::new());
+    output.stdout.wrapped(&removed)?;
+    Ok(())
+}
+
+/// What a message calls a favorite's station: the name saved with it, or else its
+/// station as saved, a stop ID or a name.
+fn station_label(saved: &Stop) -> &str {
+    if saved.name.is_empty() {
+        &saved.station
+    } else {
+        &saved.name
+    }
+}
+
+/// What a message calls a favorite's station with the lines it shows, if it has any,
+/// to tell apart its entries of the same station: `14 St-Union Sq (L)`.
+fn saved_label(saved: &Stop) -> String {
+    entry_label(station_label(saved), &saved.known_lines())
+}
+
+/// A station's name `station` with `lines` after it, if there are any:
+/// `14 St-Union Sq (4 5 6)`.
+fn entry_label(station: &str, lines: &[String]) -> String {
+    if lines.is_empty() {
+        station.to_owned()
+    } else {
+        format!("{station} ({})", lines.join(" "))
+    }
+}
+
 /// Saves a favorite (CLI-16), replacing any of the same name, and says so. It
 /// replaces the whole entry: lines, a direction or a walking time the old favorite had
 /// are dropped unless given again. `--walk 0` saves no walking time, as without it.
+///
+/// With `--append`, the station is put among the favorite's stations instead
+/// ([`Config::put_station`]): in place of an entry of the same station with the same
+/// lines, in any order, or neither with any, which it updates, replacing it whole,
+/// direction and walking time included; or else after the others, as a station of
+/// its own, even if it's the same station with other lines, such as Union Sq's L
+/// beside its 4, 5 and 6. The
+/// message says whether it was added or replaced, and which of how many stations it
+/// is. A name that fits several stations, one of which is the favorite's, is that
+/// one. Without a favorite of that name, it's saved as without `--append`.
 ///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
 /// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
@@ -374,7 +540,11 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
             name: name.to_owned(),
         });
     }
-    let station = resolve_station(&args.query())?;
+    let path = config::config_path()?;
+    let lock = config::lock(&path)?;
+    let mut config = config::load_config(&path)?;
+    let favorite = config.favorites().get(&key).filter(|_| args.append);
+    let station = resolve_among(&args.query(), favorite)?;
     let lines = args.filters.lines();
     let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
     let walk = args.walk.filter(|&minutes| minutes > 0);
@@ -390,44 +560,132 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
             .wrapped(&elsewhere_note(&elsewhere, station))?;
     }
 
-    let path = config::config_path()?;
-    let lock = config::lock(&path)?;
-    let mut config = config::load_config(&path)?;
-    config.add_favorite(
-        key.clone(),
-        Favorite {
-            station: station.first_stop_id().to_owned(),
-            name: station.name.clone(),
-            lines: lines.clone(),
-            direction,
-            walk,
-        },
-    );
-    config::save_config(&path, &config)
-        .map_err(|error| error.for_change(Change::Add(key.clone())))?;
+    let stop = Stop {
+        station: station.first_stop_id().to_owned(),
+        name: station.name.clone(),
+        lines: lines.clone(),
+        direction,
+        walk,
+    };
+    let put = if args.append {
+        config.put_station(key.clone(), stop, |saved| updates(saved, station, &lines))
+    } else {
+        config.add_favorite(key.clone(), Favorite::from(stop));
+        Put::New
+    };
+    let change = match put {
+        Put::New => Change::Add(key.clone()),
+        Put::Added { .. } | Put::Replaced { .. } => Change::AddStation(key.clone()),
+    };
+    config::save_config(&path, &config).map_err(|error| error.for_change(change))?;
     drop(lock);
 
-    let mut saved = Text::from("Saved ");
-    saved.push(key, Style::new().bold());
-    saved.push(format!(" → {}", station.name), Style::new());
+    let mut what = vec![station.name.clone()];
     if !lines.is_empty() {
         let labels: Vec<String> = lines.iter().map(|line| line_label(line)).collect();
-        saved.push(format!(" ({})", labels.join(" ")), Style::new());
+        what.push(format!("({})", labels.join(" ")));
     }
     if let Some(direction) = direction {
-        saved.push(
-            format!(" {}", direction_label(Some(station), direction, &lines)),
-            Style::new(),
-        );
+        what.push(direction_label(Some(station), direction, &lines));
     }
-    if let Some(minutes) = walk {
-        saved.push(format!(", {minutes} min walk"), Style::new());
+    let what = what.join(" ");
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let mut saved = Text::new();
+    let (index, count) = match put {
+        Put::New => {
+            saved.push("Saved ", plain).push(key, bold);
+            saved.push(format!(" → {what}"), plain);
+            if let Some(minutes) = walk {
+                saved.push(format!(", {minutes} min walk"), plain);
+            }
+            (0, 1)
+        }
+        Put::Added { index, count } => {
+            saved
+                .push(format!("Added {what} to "), plain)
+                .push(key, bold);
+            (index, count)
+        }
+        Put::Replaced { index, count } => {
+            saved
+                .push(format!("Replaced {what} in "), plain)
+                .push(key, bold);
+            (index, count)
+        }
+    };
+    if put != Put::New {
+        if count > 1 {
+            saved.push(format!(" (station {} of {count})", index + 1), plain);
+        }
+        if let Some(minutes) = walk {
+            saved.push(format!(", with a walk of {minutes} min"), plain);
+        }
     }
-    saved.push("  ", Style::new());
+    saved.push("  ", plain);
     saved.push(path.display().to_string(), Style::new().dimmed());
     // Not wrapped, so the path can be copied whole.
     output.stdout.line(&saved)?;
     Ok(())
+}
+
+/// Whether the favorite's station `saved` is `station`: if it's saved as one of the
+/// station's stop IDs, or as a name that resolves to it, as a favorite edited by hand
+/// may be.
+fn is_station(saved: &Stop, station: &Complex) -> bool {
+    let known = stations::complex_for_stop(&saved.station).or_else(|| {
+        match stations::resolve(&saved.station) {
+            Resolution::Found(found) => Some(found),
+            Resolution::NotFound | Resolution::Ambiguous(_) => None,
+        }
+    });
+    known.is_some_and(|known| known.first_stop_id() == station.first_stop_id())
+}
+
+/// Whether `station`, with `lines`, saved with `fav add --append`, updates the
+/// favorite's station `saved` rather than being added beside it: if it's the same
+/// station ([`is_station`]) with the same lines, in any order, or neither has any.
+/// The lines compared are those its board shows ([`Stop::known_lines`]), so lines in
+/// a hand-edited file that don't exist, which `-l` can't name, don't count. The same
+/// station with other lines is a board of its own, as at a station where lines stop
+/// on different platforms.
+fn updates(saved: &Stop, station: &Complex, lines: &[String]) -> bool {
+    is_station(saved, station) && same_lines(&saved.known_lines(), lines)
+}
+
+/// Whether two lists of lines are the same lines, in any order: both empty included.
+fn same_lines(a: &[String], b: &[String]) -> bool {
+    a.iter().collect::<BTreeSet<&String>>() == b.iter().collect::<BTreeSet<&String>>()
+}
+
+/// The station `query` names (STN-8), or if it names several, the one of them that's
+/// a station of `favorite`, if exactly one is: `86 st` is the favorite's 86 St.
+///
+/// # Errors
+///
+/// [`resolve_station`]'s errors, but for a name that fits several stations of which
+/// `favorite` has exactly one.
+fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Complex, CliError> {
+    match resolve_station(query) {
+        Err(CliError::AmbiguousStation { query, stations }) => {
+            let saved: Vec<&'static Complex> = stations
+                .iter()
+                .copied()
+                .filter(|station| {
+                    favorite.is_some_and(|favorite| {
+                        favorite
+                            .stations
+                            .iter()
+                            .any(|saved| is_station(saved, station))
+                    })
+                })
+                .collect();
+            match saved[..] {
+                [station] => Ok(station),
+                _ => Err(CliError::AmbiguousStation { query, stations }),
+            }
+        }
+        result => result,
+    }
 }
 
 /// A line as the board's badge names it, in plain text: `F◆` for `FX`, the F express.

@@ -252,39 +252,49 @@ fn access(access: Access) -> &'static str {
 }
 
 /// What `subway show --json` prints: a board of upcoming trains at a station
-/// (CLI-11), with what the text board says.
+/// (CLI-11), with what the text board says, or for a favorite of several stations,
+/// the boards of all of them.
 #[derive(Debug, Serialize)]
 pub struct Board<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station.
+    /// The station, or a favorite's first station.
     station: Station<'a>,
     /// When the board is for: what the minutes count from ([`rfc3339`]).
     updated: String,
+    /// The directions the board shows, or the first board of a favorite's
+    /// ([`BoardStation::directions`]).
+    directions: Vec<Section<'a>>,
+    /// Each station's board, in order: one for a station, one for each of a
+    /// favorite's stations. The first is the board [`station`](Board::station) and
+    /// [`directions`](Board::directions) are, as they were before a favorite could
+    /// have several stations.
+    boards: Vec<BoardStation<'a>>,
+    /// The service alerts for the stations and lines on the boards, at the stations
+    /// first, then line-wide, then elsewhere on the lines, each once; `None` with
+    /// `--no-alerts`, or if they couldn't be loaded, which [`Warnings::failed_feeds`]
+    /// then says.
+    alerts: Option<Vec<Alert<'a>>>,
+    /// What's wrong, or may be.
+    warnings: Warnings<'a>,
+}
+
+/// One station's board, among the boards of [`Board::boards`].
+#[derive(Debug, Serialize)]
+struct BoardStation<'a> {
+    /// The station.
+    station: Station<'a>,
     /// The directions the board shows, north before south ([`render::Board::sections`]).
     /// When it shows none but names the next train after the window, that train's
     /// direction ([`render::Board::next_section`]). Otherwise none: when no platform of
     /// the station serves the lines asked for and none of their trains is due, or when
     /// the one direction asked for is a terminal's onward side.
     directions: Vec<Section<'a>>,
-    /// The service alerts for the station and lines on the board, at the station first,
-    /// then line-wide, then elsewhere on the lines; `None` with `--no-alerts`, or if
-    /// they couldn't be loaded, which [`Warnings::failed_feeds`] then says.
-    alerts: Option<Vec<Alert<'a>>>,
-    /// What's wrong, or may be.
-    warnings: Warnings<'a>,
 }
 
-impl<'a> Board<'a> {
-    /// The JSON for `board`, the sources that `failed` to load and the `notes` written
-    /// to stderr.
-    #[must_use]
-    pub fn new(
-        board: &'a render::Board<'a>,
-        failed: &'a [FailedFeed],
-        notes: &'a [String],
-    ) -> Self {
-        let now = board.now;
+impl<'a> BoardStation<'a> {
+    /// The JSON for `board`'s station and directions.
+    fn new(board: &'a render::Board<'a>) -> Self {
         let mut sections = board.sections();
         sections.extend(board.next_section());
         let directions = sections
@@ -309,7 +319,33 @@ impl<'a> Board<'a> {
                     .collect(),
             })
             .collect();
-        let alerts = board.alerts.map(|relevant| {
+        BoardStation {
+            station: Station::new(board.station),
+            directions,
+        }
+    }
+}
+
+impl<'a> Board<'a> {
+    /// The JSON for `boards`, one for each station, the last of which has the alerts
+    /// of all of them, as `subway show` draws them, the sources that `failed` to load
+    /// and the `notes` written to stderr.
+    ///
+    /// # Panics
+    ///
+    /// If there are no `boards`.
+    #[must_use]
+    pub fn new(
+        boards: &'a [render::Board<'a>],
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let (first, last) = (
+            boards.first().expect("a board"),
+            boards.last().expect("a board"),
+        );
+        let now = first.now;
+        let alerts = last.alerts.map(|relevant| {
             [
                 (Group::Here, &relevant.here),
                 (Group::Line, &relevant.line),
@@ -323,14 +359,19 @@ impl<'a> Board<'a> {
             })
             .collect()
         });
+        let BoardStation {
+            station,
+            directions,
+        } = BoardStation::new(first);
         Board {
             schema: SCHEMA,
-            station: Station::new(board.station),
+            station,
             updated: rfc3339(now),
             directions,
+            boards: boards.iter().map(BoardStation::new).collect(),
             alerts,
             warnings: Warnings {
-                stale_minutes: board.stale_minutes,
+                stale_minutes: first.stale_minutes,
                 failed_feeds: failed,
                 notes,
             },
@@ -477,8 +518,12 @@ pub enum Group {
 pub struct AlertList<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station the alerts are for, or `None` for lines or the whole system.
+    /// The station the alerts are for, the first of a favorite's, or `None` for lines
+    /// or the whole system.
     station: Option<Station<'a>>,
+    /// The stations the alerts are for, in order: the station, or each of a
+    /// favorite's; `None` for lines or the whole system.
+    stations: Option<Vec<Station<'a>>>,
     /// The routes the alerts are for, as riders name them, or `None` for the whole
     /// system.
     lines: Option<Vec<&'a str>>,
@@ -500,11 +545,11 @@ pub struct AlertList<'a> {
 
 impl<'a> AlertList<'a> {
     /// The JSON for the alerts `groups`, each with its group, or `None` when they
-    /// aren't grouped, for `station`, `routes` and `direction`, at `now`, with the
-    /// `notes` written to stderr.
+    /// aren't grouped, for `stations` (none for lines or the whole system), `routes`
+    /// and `direction`, at `now`, with the `notes` written to stderr.
     #[must_use]
     pub fn new(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -513,7 +558,13 @@ impl<'a> AlertList<'a> {
     ) -> Self {
         AlertList {
             schema: SCHEMA,
-            station: station.map(Station::new),
+            station: stations.first().map(|&station| Station::new(station)),
+            stations: (!stations.is_empty()).then(|| {
+                stations
+                    .iter()
+                    .map(|&station| Station::new(station))
+                    .collect()
+            }),
             lines: routes,
             direction: direction.map(Direction::letter),
             updated: rfc3339(now),
@@ -531,12 +582,12 @@ impl<'a> AlertList<'a> {
     }
 
     /// The JSON for the alerts coming up within `days` of `now`, `upcoming`, as
-    /// [`upcoming`](alerts::upcoming) gives them, for `station`, `routes` and
+    /// [`upcoming`](alerts::upcoming) gives them, for `stations`, `routes` and
     /// `direction`, with the `notes` written to stderr. They aren't grouped, and each
     /// starts at its next start.
     #[must_use]
     pub fn upcoming(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -550,13 +601,13 @@ impl<'a> AlertList<'a> {
                 .iter()
                 .map(|item| Alert::starting(item.alert, None, Some(item.start)))
                 .collect(),
-            ..AlertList::new(station, routes, direction, now, &[], notes)
+            ..AlertList::new(stations, routes, direction, now, &[], notes)
         }
     }
 }
 
-/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, and
-/// where the config file is.
+/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, each
+/// with its stations, and where the config file is.
 #[derive(Debug, Serialize)]
 pub struct FavoriteList<'a> {
     /// [`SCHEMA`].
@@ -594,25 +645,21 @@ impl<'a> FavoriteList<'a> {
     }
 }
 
-/// A favorite (CFG-2): a station, with the lines and direction to show there, and the
-/// time it takes to walk to it.
+/// A favorite (CFG-2): its stations, each with the lines and direction to show there,
+/// and the time it takes to walk to it. Its first station's are its own fields too,
+/// as they were before a favorite could have several.
 #[derive(Debug, Serialize)]
 struct Favorite<'a> {
     /// Its name, in lowercase, as `subway <name>` uses it.
     name: &'a str,
-    /// Its station.
-    station: FavoriteStation<'a>,
-    /// The lines it shows, those of its saved lines that are subway lines
-    /// ([`known_lines`](config::Favorite::known_lines)), as `-l` takes them; empty for
-    /// every line.
-    lines: Vec<String>,
-    /// Its saved lines that aren't subway lines and are left out
-    /// ([`unknown_lines`](config::Favorite::unknown_lines)), which a note warns about.
-    unknown_lines: Vec<String>,
-    /// The one direction it shows, `N` or `S`, or `None` for both.
-    direction: Option<&'static str>,
+    /// Its first station, with the lines and direction to show there.
+    #[serde(flatten)]
+    first: FavoriteStop<'a>,
     /// Whether it's the default favorite, which `subway` alone shows.
     default: bool,
+    /// Its stations, in order, each with the lines and direction to show there: one
+    /// for a favorite of one station.
+    stations: Vec<FavoriteStop<'a>>,
 }
 
 impl<'a> Favorite<'a> {
@@ -620,11 +667,37 @@ impl<'a> Favorite<'a> {
     fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
         Favorite {
             name,
-            station: FavoriteStation::new(favorite),
-            lines: favorite.known_lines(),
-            unknown_lines: favorite.unknown_lines(),
-            direction: favorite.direction.map(Direction::letter),
+            first: FavoriteStop::new(&favorite.stations[0]),
             default,
+            stations: favorite.stations.iter().map(FavoriteStop::new).collect(),
+        }
+    }
+}
+
+/// One of a favorite's stations, with the lines and direction to show there.
+#[derive(Debug, Serialize)]
+struct FavoriteStop<'a> {
+    /// The station.
+    station: FavoriteStation<'a>,
+    /// The lines it shows, those of its saved lines that are subway lines
+    /// ([`known_lines`](config::Stop::known_lines)), as `-l` takes them; empty for
+    /// every line.
+    lines: Vec<String>,
+    /// Its saved lines that aren't subway lines and are left out
+    /// ([`unknown_lines`](config::Stop::unknown_lines)), which a note warns about.
+    unknown_lines: Vec<String>,
+    /// The one direction it shows, `N` or `S`, or `None` for both.
+    direction: Option<&'static str>,
+}
+
+impl<'a> FavoriteStop<'a> {
+    /// The JSON for a favorite's station, `stop`.
+    fn new(stop: &'a config::Stop) -> Self {
+        FavoriteStop {
+            station: FavoriteStation::new(stop),
+            lines: stop.known_lines(),
+            unknown_lines: stop.unknown_lines(),
+            direction: stop.direction.map(Direction::letter),
         }
     }
 }
@@ -642,14 +715,14 @@ struct FavoriteStation<'a> {
     /// otherwise `None`, as for a station given by name.
     stop_id: Option<String>,
     /// How many minutes it takes to walk to the station's platform, as saved with the
-    /// favorite ([`walk`](config::Favorite::walk)), or `None` if it has no valid one.
+    /// favorite ([`walk`](config::Stop::walk)), or `None` if it has no valid one.
     /// It's here rather than on the favorite, since it belongs to the station.
     walk: Option<u32>,
 }
 
 impl<'a> FavoriteStation<'a> {
-    /// The station of `favorite`.
-    fn new(favorite: &'a config::Favorite) -> Self {
+    /// The JSON for a favorite's station, `favorite`.
+    fn new(favorite: &'a config::Stop) -> Self {
         let known = complex_for_stop(&favorite.station);
         let name = if !favorite.name.is_empty() {
             &favorite.name
@@ -808,6 +881,7 @@ mod tests {
             failures: &[],
             alerts,
             hint: "subway alerts bedford av",
+            footer: true,
         }
     }
 
@@ -869,7 +943,7 @@ mod tests {
         )];
         let notes = ["Skipping favorites.".to_owned()];
         assert_eq!(
-            line(&Board::new(&board, &failed, &notes)),
+            line(&Board::new(std::slice::from_ref(&board), &failed, &notes)),
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
@@ -882,12 +956,110 @@ mod tests {
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
                 r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
                 r#"}],"#,
+                r#""boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""directions":["#,
+                r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
+                r#"],"next":null},"#,
+                r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
+                r#"}]}],"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
                 r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
                 r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
                 r#""notes":["Skipping favorites."]}}"#,
             )
         );
+    }
+
+    /// CLI-11, BRD-3, BRD-8: boards for a favorite's stations have each station's
+    /// board in `boards`, in order, each with its own directions, flagged from its own
+    /// alerts; the first is also `station` and `directions`, and the alerts are the
+    /// last board's, which has those of every station.
+    #[test]
+    fn boards_of_several_stations() {
+        use crate::direction::Direction::{North, South};
+
+        let arrivals = [l_train(North, "8 Av", 59, None)];
+        let union_sq = [arrivals::Arrival {
+            platform: "L03".to_owned(),
+            ..l_train(South, "Canarsie-Rockaway Pkwy", 200, None)
+        }];
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let first = alerts::Relevant {
+            flagged_directions: [North].into(),
+            ..alerts::Relevant::default()
+        };
+        let merged = alerts::Relevant {
+            line: vec![&alert],
+            ..alerts::Relevant::default()
+        };
+        let boards = [
+            render::Board {
+                direction: Some(North),
+                footer: false,
+                ..bedford(&arrivals, &[], Some(&first))
+            },
+            render::Board {
+                station: complex_for_stop("L03").unwrap(),
+                lines: &[],
+                direction: Some(South),
+                ..bedford(&union_sq, &[], Some(&merged))
+            },
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(&line(&Board::new(&boards, &[], &[]))).unwrap();
+        let summary = |board: &serde_json::Value| {
+            (
+                board["station"]["name"].as_str().unwrap().to_owned(),
+                board["directions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| {
+                        (
+                            d["direction"].as_str().unwrap().to_owned(),
+                            d["service_change"].as_bool().unwrap(),
+                            d["arrivals"].as_array().unwrap().len(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let listed: Vec<_> = value["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(summary)
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Bedford Av".to_owned(), vec![("N".to_owned(), true, 1)]),
+                (
+                    "14 St-Union Sq".to_owned(),
+                    vec![("S".to_owned(), false, 1)]
+                ),
+            ]
+        );
+        assert_eq!(summary(&value), listed[0]);
+        let headers: Vec<&str> = value["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| alert["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(headers, ["[L] trains are delayed"]);
     }
 
     /// A train whose route isn't a line, or whose destination nothing says, has `null`
@@ -930,7 +1102,8 @@ mod tests {
                 ..bedford(&arrivals, &later, None)
             };
             let value: serde_json::Value =
-                serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+                serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                    .unwrap();
             let directions = value["directions"].as_array().unwrap();
             let mut catchable: Vec<bool> = directions[0]["arrivals"]
                 .as_array()
@@ -979,7 +1152,7 @@ mod tests {
     #[test]
     fn board_alerts() {
         let board = bedford(&[], &[], None);
-        let json = line(&Board::new(&board, &[], &[]));
+        let json = line(&Board::new(std::slice::from_ref(&board), &[], &[]));
         assert!(json.contains(r#","alerts":null,"#), "{json}");
         assert!(
             json.contains(r#""warnings":{"stale_minutes":5,"failed_feeds":[],"notes":[]}"#),
@@ -1009,7 +1182,8 @@ mod tests {
         };
         let board = bedford(&[], &[], Some(&relevant));
         let value: serde_json::Value =
-            serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+            serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                .unwrap();
         let groups: Vec<(&str, &str, bool)> = value["alerts"]
             .as_array()
             .unwrap()
@@ -1052,7 +1226,7 @@ mod tests {
         let station = complex_for_stop("L08").unwrap();
         let notes = ["Skipping favorites.".to_owned()];
         let list = AlertList::new(
-            Some(station),
+            &[station],
             Some(vec!["L"]),
             Some(crate::direction::Direction::North),
             now(),
@@ -1068,6 +1242,7 @@ mod tests {
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"}],"#,
                 r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":[],"header":"a","starts":null,"when":null,"description":null},"#,
                 r#"{"kind":"Delays","urgent":true,"group":"line","routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
@@ -1075,11 +1250,11 @@ mod tests {
             )
         );
 
-        let list = AlertList::new(None, None, None, now(), &[(None, &[&line_wide])], &[]);
+        let list = AlertList::new(&[], None, None, now(), &[(None, &[&line_wide])], &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":null,"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":null,"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
@@ -1110,17 +1285,17 @@ mod tests {
             start,
             alert: &alert,
         }];
-        let list = AlertList::upcoming(None, Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
+        let list = AlertList::upcoming(&[], Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":["L"],"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":["L"],"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":7,"#,
                 r#""alerts":[{"kind":"Planned - Reroute","urgent":false,"group":null,"routes":["L"],"header":"[L] reroute","starts":"2026-11-17T11:23:55-05:00","when":"Weekends","description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
             )
         );
-        let list = AlertList::upcoming(None, None, None, now(), 1, &[], &[]);
+        let list = AlertList::upcoming(&[], None, None, now(), 1, &[], &[]);
         assert!(line(&list).contains(r#""days":1,"alerts":[],"#));
     }
 
@@ -1133,20 +1308,20 @@ mod tests {
         let favorites = Favorites::from([
             (
                 "home".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "l08".to_owned(),
                     name: String::new(),
                     lines: vec!["L".to_owned(), "ZZ".to_owned()],
                     direction: Some(crate::direction::Direction::North),
                     walk: Some(6),
-                },
+                }),
             ),
             (
                 "x\u{1b}]0;x\u{7}".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "bedford\u{9b}2J".to_owned(),
-                    ..config::Favorite::default()
-                },
+                    ..config::Stop::default()
+                }),
             ),
         ]);
         let notes = ["Favorite \"home\" names ZZ.".to_owned()];
@@ -1156,9 +1331,13 @@ mod tests {
             concat!(
                 r#"{"schema":1,"config_file":"config.toml","favorites":["#,
                 r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
-                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"}]},"#,
                 r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
-                r#""lines":[],"unknown_lines":[],"direction":null,"default":false}],"#,
+                r#""lines":[],"unknown_lines":[],"direction":null,"default":false,"#,
+                r#""stations":[{"station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
+                r#""lines":[],"unknown_lines":[],"direction":null}]}],"#,
                 r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
             )
         );
@@ -1171,6 +1350,48 @@ mod tests {
         assert_eq!(
             line(&FavoriteList::new(Path::new("c.toml"), &empty, None, &[])),
             r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
+        );
+    }
+
+    /// CLI-18, CFG-2: a favorite of several stations has each, in order, in
+    /// `stations`, with its own walking time, lines and direction; its own fields are
+    /// its first station's.
+    #[test]
+    fn favorite_list_with_several_stations() {
+        let commute = config::Favorite {
+            stations: vec![
+                config::Stop {
+                    station: "L08".to_owned(),
+                    name: "Bedford Av".to_owned(),
+                    lines: vec!["L".to_owned()],
+                    direction: Some(crate::direction::Direction::North),
+                    walk: Some(6),
+                },
+                config::Stop {
+                    station: "G28".to_owned(),
+                    lines: vec!["G".to_owned(), "QQ".to_owned()],
+                    ..config::Stop::default()
+                },
+            ],
+        };
+        let favorites = Favorites::from([("commute".to_owned(), commute)]);
+        assert_eq!(
+            line(&FavoriteList::new(
+                Path::new("c.toml"),
+                &favorites,
+                None,
+                &[]
+            )),
+            concat!(
+                r#"{"schema":1,"config_file":"c.toml","favorites":["#,
+                r#"{"name":"commute","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N","default":false,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N"},"#,
+                r#"{"station":{"name":"Nassau Av","stop_id":"G28","walk":null},"#,
+                r#""lines":["G"],"unknown_lines":["QQ"],"direction":null}]}],"#,
+                r#""warnings":{"notes":[]}}"#,
+            )
         );
     }
 

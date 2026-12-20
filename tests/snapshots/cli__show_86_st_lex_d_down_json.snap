@@ -113,6 +113,116 @@ exit: 0
       "next": null
     }
   ],
+  "boards": [
+    {
+      "station": {
+        "name": "86 St",
+        "stop_ids": ["626"],
+        "lines": ["4", "5", "6"],
+        "borough": "Manhattan"
+      },
+      "directions": [
+        {
+          "direction": "S",
+          "label": "Downtown & Brooklyn",
+          "service_change": true,
+          "arrivals": [
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "626S",
+              "trip_id": "064850_6..S01X035",
+              "time": "2026-11-14T11:24:50-05:00",
+              "minutes": 0,
+              "catchable": true
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "626S",
+              "trip_id": "065550_4..S06R",
+              "time": "2026-11-14T11:27:24-05:00",
+              "minutes": 3,
+              "catchable": true
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "626S",
+              "trip_id": "065650_6..S01X035",
+              "time": "2026-11-14T11:31:15-05:00",
+              "minutes": 7,
+              "catchable": true
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "626S",
+              "trip_id": "066350_4..S06R",
+              "time": "2026-11-14T11:37:02-05:00",
+              "minutes": 13,
+              "catchable": true
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "626S",
+              "trip_id": "066450_6..S01X035",
+              "time": "2026-11-14T11:40:19-05:00",
+              "minutes": 16,
+              "catchable": true
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Bowling Green",
+              "stop_id": "626S",
+              "trip_id": "066200_5..S08X050",
+              "time": "2026-11-14T11:41:58-05:00",
+              "minutes": 18,
+              "catchable": true
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "626S",
+              "trip_id": "067150_4..S06R",
+              "time": "2026-11-14T11:42:53-05:00",
+              "minutes": 18,
+              "catchable": true
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "626S",
+              "trip_id": "067250_6..S01X035",
+              "time": "2026-11-14T11:46:47-05:00",
+              "minutes": 22,
+              "catchable": true
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "626S",
+              "trip_id": "067950_4..S06R",
+              "time": "2026-11-14T11:49:57-05:00",
+              "minutes": 26,
+              "catchable": true
+            }
+          ],
+          "next": null
+        }
+      ]
+    }
+  ],
   "alerts": [
     {
       "kind": "Planned - Stops Skipped",

@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use subway::config::{Config, ConfigError, Favorite, Favorites, config_to_toml, load_config};
+use subway::config::{Config, ConfigError, Favorite, Favorites, Stop, config_to_toml, load_config};
 use subway::direction::Direction;
 
 /// The config file for `case`.
@@ -24,13 +24,13 @@ fn fixture(case: &str) -> PathBuf {
 
 /// A favorite, from string slices.
 fn favorite(station: &str, name: &str, lines: &[&str], direction: Option<Direction>) -> Favorite {
-    Favorite {
+    Favorite::from(Stop {
         station: station.to_owned(),
         name: name.to_owned(),
         lines: lines.iter().map(|&line| line.to_owned()).collect(),
         direction,
         walk: None,
-    }
+    })
 }
 
 /// Favorites from (name, favorite) pairs.

@@ -7,6 +7,58 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Added
+
+- A favorite can show several stations, such as the two you choose between on the
+  way to work: `subway commute` shows a board for each, one above the other, each
+  with its own heading, lines, direction and walking time, all from one fetch, with
+  the alerts for all of them once, under the last board, still at most four with
+  `+ N more`. `-l` and `-d` apply to every station; `--walk` with a favorite of
+  several stations is a usage error (exit 2), since each has its own. It works as the
+  default favorite and with `--watch`, whose frame just gets taller. With `--json`,
+  the board has a new `boards` field, with each station's `station` and
+  `directions`, one entry for a single station too; `station` and `directions` stay
+  the first station's, and `alerts` has those of all of them, each once.
+  `subway alerts commute` lists the alerts for all of the stations, each once, with
+  `--upcoming` too; its JSON has a new `stations` field, each station the list is
+  for, while `station` stays the first, and is `null` with `stations` for lines or
+  the whole system. `subway fav list` lists each station on a row of its own, and its
+  JSON has a new `stations` field on each favorite, with each station's `station`,
+  `lines`, `unknown_lines` and `direction`, while the favorite's own fields stay the
+  first station's. The stations are listed in a `stations` array of tables in the
+  config file (`[[favorites.commute.stations]]`), each with its own `station`,
+  `name`, `lines`, `direction` and `walk`, in the order you want them. A favorite of
+  one station is still written in its own table, as before. If a favorite has both
+  a list and a station in its own table, the list wins, and an entry of the list
+  without a `station` is left out, each with a note on stderr, and in the JSON's
+  notes; a favorite whose list has no station, such as `stations = []`, is skipped,
+  with a note when its name is used and in `subway fav list`. `subway fav add` and
+  `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
+  they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
+  didn't know now reads it.
+- `subway fav add commute nassau av -l G --append` adds a station to a favorite,
+  after its others, with its own `-l`, `-d` and `--walk`, and says which of how many
+  stations it is; the same station with other lines is added as a board of its own.
+  A station the favorite has already with the same lines is updated instead: its
+  entry is replaced whole, so its direction and walking time are dropped unless given
+  again, as in `subway fav add commute bedford av -l L -d up --walk 8 --append`,
+  which is how to change one station's walking time. It says whether it added or
+  replaced the station. Without a favorite of that name, it saves one; without
+  `--append`, `subway fav add` still replaces the favorite whole.
+  `subway fav rm commute --station nassau av` removes one station from a favorite; a
+  station it doesn't have, or its last one, is an error (exit 1) that says what to do
+  instead. A station the favorite has more than once, with other lines, is a usage
+  error (exit 2) that lists them, until `-l` picks one:
+  `subway fav rm usq --station union sq -l L`.
+
+### Changed
+
+- A favorite edited by hand with both a usable `station` and a `stations` that
+  `subway` can't use, such as a `[favorites.home.stations]` table rather than an
+  array of tables, was shown from its `station` by 0.2.0, which didn't read
+  `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
+  name is used and in `subway fav list`, until it's fixed.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

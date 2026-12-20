@@ -1,0 +1,28 @@
+---
+source: tests/cli.rs
+description: subway court at 100 columns
+---
+exit: 0
+--- stdout ---
+86 St                                                                               updated 11:23:55
+↓ Downtown & Brooklyn ⚠
+   6   Brooklyn Bridge-City Ha… now   7  16  22
+   4   Crown Hts-Utica Av         3  13  18  26
+   5   Bowling Green             18
+
+Court Sq   7                                                                        updated 11:23:55
+↑ Flushing
+   7   Mets-Willets Point now   5  14  22
+
+↓ Manhattan
+   7   34 St-Hudson Yards   2   5  11  16  24
+
+⚠ Delays     7  trains are running with delays in both directions after we moved a train that had
+            its brakes activated at Court Sq.
+• Planned   In Manhattan, downtown  4  local and  6  skip 116 St, 110 St, 103 St, 96 St, 77 St, 68
+            St and 51 St · Nov 13 - 16, Nov 20 - 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM
+• Planned   In Manhattan, downtown  4   5   6  skip 86 St · Nov 13 - 16, Nov 20 - 23, and Nov 27 -
+            30, Fri 9:45 PM to Mon 5:00 AM
+• Reduced    5  runs every 20 minutes · Nov 14 - 15, Sat and Sun, days and evenings
+  + 4 more alerts on these lines · subway alerts court
+--- stderr ---

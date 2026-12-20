@@ -7,6 +7,7 @@ exit: 0
 {
   "schema": 1,
   "station": null,
+  "stations": null,
   "lines": ["2"],
   "direction": "N",
   "updated": "2026-11-14T11:23:55-05:00",

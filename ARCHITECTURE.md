@@ -125,7 +125,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    and elsewhere on them.
 5. **Layout.** `render::Board` turns all of that, plus the current time and the
    terminal's width, into lines of styled text. Nothing in `render` knows whether it's
-   writing to a terminal.
+   writing to a terminal. A favorite of several stations gets a board for each, from
+   the same fetch, stacked by `render::draw_boards`; only the last has the warnings
+   and alerts (`Board::footer`), the alerts of every station, each once
+   (`alerts::Relevant::merge`).
 6. **Output.** `term` decides, separately for stdout and stderr, whether to use color
    and how many colors, and how wide the output is. The command writes the lines.
    With `--json`, the command builds `json::Board` from the same `render::Board`
@@ -348,7 +351,7 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
 station is skipped, an unknown direction means both, a line that doesn't exist, or a
 `walk` out of range, is left out with a warning when the favorite is used and in
-`subway fav list` (`config::Config::invalid_walk` keeps the value for it), a key in
+`subway fav list` (`config::Config::favorite_problems` says what for), a key in
 `[settings]` that isn't a setting, or a setting with a bad value, is left out with a
 note when a board is shown, and only a file that isn't TOML at all is an error, which
 says where the problem is. Only `subway fav` stops at that error (or at a file it can't
@@ -356,6 +359,14 @@ read), since it would otherwise overwrite the file. Looking up a station in `sho
 `alerts` turns it into a note on stderr and goes on without favorites, or settings for
 `show` (`commands::target::read_config`), so a broken file never keeps anyone from a
 board.
+
+A favorite is a list of stations (`config::Favorite::stations`), each with its own
+lines, direction and walking time (`config::Stop`), since the walking time is to one
+station's platform. A favorite of one station is written in its own table, as
+favorites were before they could have several; one of several lists them in a
+`stations` array of tables. The list wins over a station in the favorite's own table,
+an entry of it without a station is left out, and a favorite whose list has no station
+is skipped, each with a warning; `commands::target::favorite_notes` words them.
 
 The settings (`config::Settings`) are the defaults of `show`'s options, which is why
 `ShowArgs` keeps `--window` and `--interval` as `Option`s: the command line comes
@@ -379,9 +390,10 @@ a two-line header comment, tables sorted by key, fields in a fixed order, and st
 with JSON's escapes, which keep the file ASCII, except that characters beyond U+FFFF
 get TOML's 8-digit escape.
 Everything else in the file is kept as it was read (`config::Config`): tables a later
-release reads, keys in a favorite that the reader doesn't know (after the favorite's
-fields), values of a favorite's fields that aren't what the favorite would be written
-as, such as a misspelled direction (in their place), and entries of `[favorites]` it
+release reads, keys in a favorite or one of its stations that the reader doesn't know
+(after the fields), values of their fields that aren't what they would be written as,
+such as a misspelled direction (in their place), fields a list of stations overrides,
+entries of a list without a station (in their place), and entries of `[favorites]` it
 doesn't read as favorites, such as one shaped for a later release or one whose name
 another entry has in another case. A `favorites` that isn't a table is kept too, and
 saving a favorite then fails. So favorites

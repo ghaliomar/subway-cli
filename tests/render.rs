@@ -10,12 +10,12 @@
 use std::sync::LazyLock;
 
 use jiff::{SignedDuration, Timestamp};
-use subway::alerts::{Alert, board_routes, disruptions, parse, relevant};
+use subway::alerts::{Alert, Relevant, board_routes, disruptions, parse, relevant};
 use subway::arrivals::{Arrival, Filter, first_after, stale_minutes, upcoming};
 use subway::direction::Direction;
 use subway::feeds;
 use subway::gtfs_rt::FeedMessage;
-use subway::render::{Board, ColorMode, Text, alert_list};
+use subway::render::{Board, ColorMode, Text, alert_list, draw_boards};
 use subway::stations::{Complex, complex_for_stop, complexes};
 
 /// The widths every scenario is drawn at: a narrow terminal, the usual 80 columns, and
@@ -185,6 +185,7 @@ impl Scenario {
             failures: &[],
             alerts: self.alerts.then_some(&relevant),
             hint: &hint,
+            footer: true,
         };
         widths.into_iter().map(|width| board.draw(width)).collect()
     }
@@ -285,6 +286,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         failures: &failures,
         alerts: None,
         hint: "subway alerts union sq",
+        footer: true,
     };
     widths.into_iter().map(|width| board.draw(width)).collect()
 }
@@ -406,6 +408,128 @@ fn walk_snapshots() {
     }
 }
 
+/// What the CLI would show for a favorite of the stations in `scenarios`, each with
+/// its own lines and direction, at each of `widths`: one board each, stacked, with
+/// the alerts of all of them, each once, under the last, which `hint` lists in full.
+fn draw_stacked(
+    scenarios: &[Scenario],
+    hint: &str,
+    widths: impl IntoIterator<Item = usize>,
+) -> Vec<Vec<Text>> {
+    let feeds = feeds(&[]);
+    let now = snapshot_now();
+    let trains: Vec<(Vec<Arrival>, Vec<Arrival>)> = scenarios
+        .iter()
+        .map(|scenario| scenario.arrivals(&feeds, now))
+        .collect();
+    let parts: Vec<Relevant> = scenarios
+        .iter()
+        .zip(&trains)
+        .map(|(scenario, (arrivals, _))| {
+            let station = scenario.station();
+            let routes = board_routes(&scenario.lines, &station.routes, arrivals);
+            let stop_ids: Vec<&str> = station.stop_ids().collect();
+            relevant(
+                ALERTS.iter(),
+                now,
+                &routes,
+                &stop_ids,
+                scenario.parsed_direction(),
+            )
+        })
+        .collect();
+    let mut merged = Relevant::merge(&parts, now);
+    merged.flagged_directions = parts.last().unwrap().flagged_directions.clone();
+    let last = scenarios.len() - 1;
+    let boards: Vec<Board> = scenarios
+        .iter()
+        .zip(&trains)
+        .enumerate()
+        .map(|(index, (scenario, (arrivals, later)))| Board {
+            station: scenario.station(),
+            arrivals,
+            now,
+            lines: &scenario.lines,
+            direction: scenario.parsed_direction(),
+            window_minutes: WINDOW,
+            walk: scenario.walk,
+            later,
+            stale_minutes: stale_minutes(&feeds, now),
+            retrying_every: None,
+            failures: &[],
+            alerts: Some(if index == last {
+                &merged
+            } else {
+                &parts[index]
+            }),
+            hint,
+            footer: index == last,
+        })
+        .collect();
+    widths
+        .into_iter()
+        .map(|width| draw_boards(&boards, width))
+        .collect()
+}
+
+/// A favorite `commute` of 86 St on the Lexington Av line, downtown, 4 minutes'
+/// walk away, and 14 St-Union Sq for the 4, 5 and 6, whose alerts are much the same.
+fn commute() -> Vec<Scenario> {
+    vec![
+        Scenario::new("626", "commute").direction("down").walk(4),
+        Scenario::new("635", "commute").lines(&["4", "5", "6"]),
+    ]
+}
+
+/// BRD-1 to BRD-8, ALR-5: a favorite of two stations, one board each, stacked, each
+/// with its own heading, the first with its ⚠ for a service change downtown, and the
+/// alerts of both under the last, each once, at most four, with how many more there
+/// are; with color off at 80 columns and side by side at 120, and in color at 80. The
+/// escape character is shown as `␛`.
+#[test]
+fn stacked_board_snapshots() {
+    let hint = "subway alerts commute";
+    for (width, lines) in [80, 120]
+        .into_iter()
+        .zip(draw_stacked(&commute(), hint, [80, 120]))
+    {
+        insta::with_settings!({
+            description => format!("subway commute, of 86 St lex -d down and union sq -l 4,5,6, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_commute_{width}"), plain(&lines));
+        });
+    }
+    let lines = draw_stacked(&commute(), hint, [80]).remove(0);
+    let text: String = lines
+        .iter()
+        .map(|line| line.render(ColorMode::TrueColor).replace('\u{1b}', "␛") + "\n")
+        .collect();
+    insta::with_settings!({
+        description => "subway commute, of 86 St lex -d down and union sq -l 4,5,6, at 80 columns, TrueColor",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("board_commute_80_truecolor", text);
+    });
+}
+
+/// ALR-5, BRD-8: under stacked boards, an alert for both stations is listed once, and
+/// one board's alerts, drawn alone, are those of its station.
+#[test]
+fn stacked_boards_list_alerts_once() {
+    let text = plain(&draw_stacked(&commute(), "", [200]).remove(0));
+    // The 4, 5 and 6 skip 86 St downtown: here for one, elsewhere for the other.
+    assert_eq!(text.matches("skip 86 St").count(), 1, "{text}");
+    assert_eq!(text.matches("updated ").count(), 2, "{text}");
+    assert_eq!(text.matches("more alert").count(), 1, "{text}");
+    let one = Scenario::new("626", "commute")
+        .direction("down")
+        .walk(4)
+        .with_alerts();
+    let alone = plain(&draw_stacked(&commute()[..1], &one.hint(), [200]).remove(0));
+    assert_eq!(alone, plain(&one.draw(200)));
+}
+
 /// The widths the overflow tests check: every one from 40, which is narrower than
 /// most terminals, to 200.
 const ALL_WIDTHS: std::ops::RangeInclusive<usize> = 40..=200;
@@ -433,6 +557,10 @@ fn nothing_overflows() {
     }
     for (width, lines) in ALL_WIDTHS.zip(draw_warnings(ALL_WIDTHS)) {
         assert_fits(&lines, width, "warnings");
+    }
+    let hint = "subway alerts commute";
+    for (width, lines) in ALL_WIDTHS.zip(draw_stacked(&commute(), hint, ALL_WIDTHS)) {
+        assert_fits(&lines, width, "commute");
     }
     for (name, list) in alert_lists(&ALERTS) {
         for width in ALL_WIDTHS {

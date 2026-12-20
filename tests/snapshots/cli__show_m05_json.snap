@@ -29,6 +29,32 @@ exit: 0
       "next": null
     }
   ],
+  "boards": [
+    {
+      "station": {
+        "name": "Forest Av",
+        "stop_ids": ["M05"],
+        "lines": ["M"],
+        "borough": "Queens"
+      },
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Manhattan",
+          "service_change": false,
+          "arrivals": [],
+          "next": null
+        },
+        {
+          "direction": "S",
+          "label": "Metropolitan Av",
+          "service_change": false,
+          "arrivals": [],
+          "next": null
+        }
+      ]
+    }
+  ],
   "alerts": [
     {
       "kind": "Boarding Change",

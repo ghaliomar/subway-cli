@@ -28,16 +28,43 @@
 //! walk = 6               # optional: minutes to the platform, like --walk (0 to 60)
 //! ```
 //!
-//! The walking time belongs to the station: today a favorite is one station, so it
-//! sits in the favorite's table.
+//! A favorite can also show several stations, such as two a rider can choose between
+//! on the way to work. Then it lists them in `stations`, an array of tables, each with
+//! the same keys, in the order they're shown, and as many as it likes:
+//!
+//! ```toml
+//! [[favorites."commute".stations]]
+//! station = "L08"
+//! name = "Bedford Av"
+//! lines = ["L"]
+//! walk = 6
+//!
+//! [[favorites."commute".stations]]
+//! station = "G28"
+//! name = "Nassau Av"
+//! lines = ["G"]
+//! ```
+//!
+//! The walking time belongs to the station, so each station of a favorite has its
+//! own. A favorite of one station is written in its own table, the first form, as
+//! favorites always were; one that lists its stations keeps the list when it's
+//! written back, even of one station.
 //!
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
 //! favorite without a `station` is skipped, an unknown direction means both, a line
 //! that doesn't exist is left out with a warning where the favorite is used
-//! ([`Favorite::known_lines`]), and so is a `walk` that isn't a whole number of
-//! minutes from 0 to [`MAX_WALK`] ([`Config::invalid_walk`]). Other values of the
-//! wrong type are ignored. Only a file that isn't TOML at all is an error
+//! ([`Stop::known_lines`]), and so is a `walk` that isn't a whole number of
+//! minutes from 0 to [`MAX_WALK`] ([`FavoriteProblems::invalid_walks`]). Other values
+//! of the wrong type are ignored. Only a file that isn't TOML at all is an error
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
+//!
+//! In `stations`, an entry without a `station` string is left out, with a warning
+//! ([`FavoriteProblems::skipped_stations`]); a favorite whose `stations` has no
+//! station at all, such as `stations = []`, is skipped, as one without a `station`
+//! is, with a warning too ([`Config::stationless`]). A favorite with both forms, a
+//! `stations` list and a `station` (or `name`, `lines`, `direction` or `walk`) in its
+//! own table, shows the stations in the list, with a warning that the others are
+//! ignored ([`FavoriteProblems::ignored`]).
 //!
 //! # Settings
 //!
@@ -63,9 +90,10 @@
 //! `subway fav add`, `subway fav rm` and `subway fav default` rewrite the whole file
 //! ([`config_to_toml`]):
 //! the favorites from what was read, and everything else in the file as it was read,
-//! such as tables a later release reads, keys in a favorite the reader doesn't know,
-//! values of its fields that aren't what it would be written as, and entries of
-//! `[favorites]` it doesn't read as favorites ([`Config`]), so nothing but the
+//! such as tables a later release reads, keys in a favorite or one of its stations
+//! the reader doesn't know, values of their fields that aren't what they would be
+//! written as or that it ignores, entries of `stations` without a station, and entries
+//! of `[favorites]` it doesn't read as favorites ([`Config`]), so nothing but the
 //! favorite saved or removed, or the default set or cleared, changes meaning. Comments and layout aren't kept, since
 //! the TOML parser doesn't keep them; keeping them would take a TOML editing library.
 //! Everything written goes through the same escaping, so no key or string read from
@@ -195,8 +223,18 @@ pub enum Unwritable {
 pub enum Change {
     /// Saving the favorite of this name.
     Add(String),
+    /// Saving a station in the favorite of this name, beside its others
+    /// ([`Config::put_station`]).
+    AddStation(String),
     /// Removing the favorite with this key, as written in the file ([`Config::key`]).
     Remove(String),
+    /// Removing a station from a favorite ([`Config::remove_station`]).
+    RemoveStation {
+        /// The favorite's key, as written in the file ([`Config::key`]).
+        key: String,
+        /// The station's name.
+        station: String,
+    },
     /// Making the favorite of this name the default.
     SetDefault(String),
     /// Clearing the default favorite.
@@ -234,21 +272,32 @@ fn not_rewritten(path: &Path, reason: Unwritable, change: Option<&Change>) -> St
     };
     let what = match change {
         Change::Add(name) => format!("save {name}"),
+        Change::AddStation(name) => format!("save the station in {name}"),
         Change::Remove(name) => format!("remove {name}"),
+        Change::RemoveStation { key, station } => format!("remove {station} from {key}"),
         Change::SetDefault(name) => format!("make {name} the default"),
         Change::ClearDefault => "clear the default favorite".to_owned(),
     };
     let by_hand = match (change, reason) {
-        (Change::Add(name), Unwritable::FavoritesNotATable) => format!(
-            "Make favorites a table, with [favorites.{}] in it, by hand instead.",
-            toml_key(name)
-        ),
+        (Change::Add(name) | Change::AddStation(name), Unwritable::FavoritesNotATable) => {
+            format!(
+                "Make favorites a table, with [favorites.{}] in it, by hand instead.",
+                toml_key(name)
+            )
+        }
         (Change::Add(name), _) => {
             format!("Add [favorites.{}] to it by hand instead.", toml_key(name))
+        }
+        (Change::AddStation(name), _) => {
+            format!("Add it to [favorites.{}] by hand instead.", toml_key(name))
         }
         (Change::Remove(name), _) => format!(
             "Remove [favorites.{}] from it by hand instead.",
             toml_key(name)
+        ),
+        (Change::RemoveStation { key, .. }, _) => format!(
+            "Remove it from [favorites.{}] by hand instead.",
+            toml_key(key)
         ),
         (Change::SetDefault(name), Unwritable::SettingsNotATable) => format!(
             "Make settings a table, with default = {} in it, by hand instead.",
@@ -272,10 +321,27 @@ fn at_position(position: Option<(usize, usize)>) -> String {
     })
 }
 
-/// A saved station, with the lines and direction to show there, and the time it takes
-/// to walk to its platform (CFG-2).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A favorite: a short name for its stations, each with the lines and direction to
+/// show there (CFG-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Favorite {
+    /// Its stations, in the order they're shown. Never empty.
+    pub stations: Vec<Stop>,
+}
+
+impl From<Stop> for Favorite {
+    /// A favorite of one station.
+    fn from(stop: Stop) -> Self {
+        Favorite {
+            stations: vec![stop],
+        }
+    }
+}
+
+/// One of a favorite's stations, with the lines and direction to show there, and the
+/// time it takes to walk to its platform (CFG-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
     /// A stop ID or a station query. The command line saves the first stop ID of the
     /// station; people editing the file may write a name.
     pub station: String,
@@ -283,20 +349,20 @@ pub struct Favorite {
     pub name: String,
     /// Only show these lines, as [`line_name`](crate::arrivals::line_name) gives them,
     /// without repeats: `F` for every F, `FX` for the F express only. Empty means all.
-    /// The file may name lines that don't exist ([`Favorite::unknown_lines`]): edited
-    /// by hand, or saved by 0.1.0, which didn't check `-l`.
+    /// The file may name lines that don't exist ([`Stop::unknown_lines`]): edited by
+    /// hand, or saved by 0.1.0, which didn't check `-l`.
     pub lines: Vec<String>,
     /// Only show this direction. `None` means both.
     pub direction: Option<Direction>,
     /// How many minutes it takes to walk to the station's platform, from 0 to
     /// [`MAX_WALK`], so trains due sooner are dimmed, as with `--walk`, which overrides
     /// it. `None` if not given, or if the file's value isn't valid
-    /// ([`Config::invalid_walk`]).
+    /// ([`FavoriteProblems::invalid_walks`]).
     pub walk: Option<u32>,
 }
 
-impl Favorite {
-    /// The favorite's lines that are subway lines ([`is_line`]), the ones it shows
+impl Stop {
+    /// The station's lines that are subway lines ([`is_line`]), the ones it shows
     /// (CFG-2). A typo shouldn't lose the favorite, so the others are left out, with a
     /// warning where the favorite is used; if none is left, it shows all lines.
     #[must_use]
@@ -304,7 +370,7 @@ impl Favorite {
         self.lines.iter().filter(|l| is_line(l)).cloned().collect()
     }
 
-    /// The favorite's lines that aren't subway lines ([`is_line`]), such as a typo in
+    /// The station's lines that aren't subway lines ([`is_line`]), such as a typo in
     /// a hand-edited file, for the warning (CFG-2).
     #[must_use]
     pub fn unknown_lines(&self) -> Vec<String> {
@@ -399,17 +465,45 @@ pub enum SettingProblem {
     },
 }
 
+/// What the reader left out or ignored of a favorite as the file gives it, for the
+/// warnings where the favorite is used and in `subway fav list` (CFG-2). Values are
+/// as TOML, plain ASCII with any control character escaped, so they're safe to show
+/// on a terminal; everything here is written back as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FavoriteProblems {
+    /// For a favorite that lists its stations in `stations`, the keys of a station in
+    /// its own table that it has too, in the order station, name, lines, direction,
+    /// walk: the list wins, so they're ignored.
+    pub ignored: Vec<&'static str>,
+    /// How many entries of its `stations` aren't a table with a `station` string, so
+    /// they're left out.
+    pub skipped_stations: usize,
+    /// Each `walk` that isn't a whole number of minutes from 0 to [`MAX_WALK`], such
+    /// as `90` or `"6"`, so that station has no walking time: the station's index in
+    /// [`Favorite::stations`], and the value, as TOML.
+    pub invalid_walks: Vec<(usize, String)>,
+}
+
+impl FavoriteProblems {
+    /// Whether there's nothing to warn about.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ignored.is_empty() && self.skipped_stations == 0 && self.invalid_walks.is_empty()
+    }
+}
+
 /// What the config file holds ([`load_config`]), and what [`save_config`] writes.
 ///
 /// Besides the favorites, it keeps everything in the file that isn't read as one, so
-/// that writing the file back changes nothing else (CFG-5): each favorite's keys that
-/// the reader doesn't know, and values of its fields that the favorite wouldn't be
-/// written with, the entries of `[favorites]` that aren't read as favorites, and
-/// everything outside `[favorites]`, a `favorites` that isn't a table included. So favorites are changed only
-/// through [`Config::add_favorite`] and [`Config::remove_favorite`], which keep track,
-/// and the default favorite only through [`Config::set_default`] and
-/// [`Config::clear_default`], which keep the settings in step with the `[settings]`
-/// table.
+/// that writing the file back changes nothing else (CFG-5): the keys that the reader
+/// doesn't know in each favorite and in each of its stations, values of their fields
+/// that the favorite wouldn't be written with or ignores, entries of `stations` that
+/// aren't read as stations, the entries of `[favorites]` that aren't read as
+/// favorites, and everything outside `[favorites]`, a `favorites` that isn't a table
+/// included. So favorites are changed only through [`Config::add_favorite`] and
+/// [`Config::remove_favorite`], which keep track, and the default favorite only
+/// through [`Config::set_default`] and [`Config::clear_default`], which keep the
+/// settings in step with the `[settings]` table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     /// The favorites.
@@ -417,8 +511,9 @@ pub struct Config {
     /// For each favorite, by name, the entry of `[favorites]` it's written as.
     entries: BTreeMap<String, FavoriteEntry>,
     /// The entries of `[favorites]` that aren't read as favorites, by key, as read:
-    /// those that aren't a table or have no `station` string, such as one written for
-    /// a later release, and those whose name another entry has in another case.
+    /// those that aren't a table, have no `station` string, or a `stations` without a
+    /// station, such as one written for a later release, and those whose name
+    /// another entry has in another case.
     skipped: toml::Table,
     /// The settings from the `[settings]` table.
     settings: Settings,
@@ -434,13 +529,140 @@ pub struct Config {
 struct FavoriteEntry {
     /// Its key, as written: the favorite's name, maybe not in lowercase.
     key: String,
-    /// The fields whose values aren't what the favorite's field would be written as,
-    /// as read: a direction misspelled, so it means both, `lines` with items that
-    /// aren't text, a `name` that's a number, lines in lowercase. They're written back
-    /// as they were, so the file keeps what was written, and reads the same.
+    /// Whether its stations are in a `stations` list, rather than its own table.
+    listed: bool,
+    /// For a favorite whose station is in its own table, the fields whose values
+    /// aren't what the station's field would be written as, as read: a direction
+    /// misspelled, so it means both, `lines` with items that aren't text, a `name`
+    /// that's a number, lines in lowercase. They're written back as they were, so the
+    /// file keeps what was written, and reads the same. For a favorite that lists its
+    /// stations, the fields of a station in its own table, as read, which are ignored
+    /// ([`FavoriteProblems::ignored`]).
     kept: toml::Table,
-    /// The keys the reader doesn't know, such as those a later release reads, as read.
+    /// The keys of its own table the reader doesn't know, such as those a later
+    /// release reads, as read.
     unknown: toml::Table,
+    /// For a favorite that lists its stations, each entry of `stations`, in order: one
+    /// for each of its stations, in their order, among those without a station.
+    stations: Vec<StationEntry>,
+}
+
+/// An entry of a favorite's `stations` list ([`FavoriteEntry::stations`]).
+#[derive(Debug, Clone, PartialEq)]
+enum StationEntry {
+    /// The favorite's next station, with its fields kept as written and its keys the
+    /// reader doesn't know, as for a favorite's own table
+    /// ([`FavoriteEntry::kept`], [`FavoriteEntry::unknown`]).
+    Station {
+        /// The fields whose values aren't what they'd be written as, as read.
+        kept: toml::Table,
+        /// The keys the reader doesn't know, as read.
+        unknown: toml::Table,
+    },
+    /// An entry that isn't a table with a `station` string, as read.
+    Skipped(toml::Value),
+}
+
+impl FavoriteEntry {
+    /// The entry for `favorite`, saved under `key`, with nothing else in it: in its
+    /// own table if it has one station, or else listing them.
+    fn new(key: String, favorite: &Favorite) -> Self {
+        let listed = favorite.stations.len() > 1;
+        let station = || StationEntry::Station {
+            kept: toml::Table::new(),
+            unknown: toml::Table::new(),
+        };
+        FavoriteEntry {
+            key,
+            listed,
+            stations: if listed {
+                favorite.stations.iter().map(|_| station()).collect()
+            } else {
+                Vec::new()
+            },
+            ..FavoriteEntry::default()
+        }
+    }
+
+    /// Makes a favorite whose station is in its own table list it instead, with its
+    /// fields kept as written, as the list's only entry. The keys of its own table the
+    /// reader doesn't know stay there: they may be about the favorite rather than its
+    /// station. A favorite that lists its stations already is left as it is.
+    fn list(&mut self) {
+        if self.listed {
+            return;
+        }
+        self.listed = true;
+        self.stations = vec![StationEntry::Station {
+            kept: std::mem::take(&mut self.kept),
+            unknown: toml::Table::new(),
+        }];
+    }
+
+    /// Makes a favorite that lists one station have it in its own table instead, as a
+    /// favorite of one station is written, if nothing is lost or changes meaning that
+    /// way: if its own table has no station fields the list overrides, the list has no
+    /// entry without a station, and none of the station's keys the reader doesn't know
+    /// is a key of the favorite's own table too, or `stations`, which would make it a
+    /// list again. Otherwise it's left as it is.
+    fn unlist(&mut self) {
+        let [StationEntry::Station { kept, unknown }] = &self.stations[..] else {
+            return;
+        };
+        if !self.listed
+            || !self.kept.is_empty()
+            || unknown
+                .keys()
+                .any(|key| key == STATIONS_KEY || self.unknown.contains_key(key))
+        {
+            return;
+        }
+        let (kept, unknown) = (kept.clone(), unknown.clone());
+        self.listed = false;
+        self.kept = kept;
+        self.unknown.extend(unknown);
+        self.stations.clear();
+    }
+
+    /// The entry of the favorite's station `index`, counted among its stations, not
+    /// the list's entries without one, for a favorite that lists them.
+    fn station_mut(&mut self, index: usize) -> &mut StationEntry {
+        self.stations
+            .iter_mut()
+            .filter(|entry| matches!(entry, StationEntry::Station { .. }))
+            .nth(index)
+            .expect("an entry for each station")
+    }
+
+    /// Removes the entry of the favorite's station `index`, counted among its
+    /// stations, for a favorite that lists them.
+    fn remove_station(&mut self, index: usize) {
+        let position = self
+            .stations
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, StationEntry::Station { .. }))
+            .nth(index)
+            .map(|(position, _)| position)
+            .expect("an entry for each station");
+        self.stations.remove(position);
+    }
+
+    /// The fields kept as written and the unknown keys of each of the favorite's
+    /// stations, in order: its own table's, or those of the entries of `stations`
+    /// that are stations.
+    fn station_parts(&self) -> Vec<(&toml::Table, &toml::Table)> {
+        if !self.listed {
+            return vec![(&self.kept, &self.unknown)];
+        }
+        self.stations
+            .iter()
+            .filter_map(|entry| match entry {
+                StationEntry::Station { kept, unknown } => Some((kept, unknown)),
+                StationEntry::Skipped(_) => None,
+            })
+            .collect()
+    }
 }
 
 impl From<Favorites> for Config {
@@ -476,15 +698,54 @@ impl Config {
             .map_or(name, |entry| entry.key.as_str())
     }
 
-    /// The `walk` of the favorite `name`, as TOML, if the file gives one that isn't a
-    /// whole number of minutes from 0 to [`MAX_WALK`], such as `90` or `"6"`, so the
-    /// favorite has no walking time. It's written back as it was, as the file's other
-    /// values the favorite can't use are, and like them it's plain ASCII, with any
-    /// control character escaped, and safe to show on a terminal.
+    /// What the reader left out or ignored of the favorite `name`, for the warnings;
+    /// nothing if there's no such favorite.
     #[must_use]
-    pub fn invalid_walk(&self, name: &str) -> Option<String> {
-        let entry = self.entries.get(name)?;
-        entry.kept.get("walk").map(toml_value)
+    pub fn favorite_problems(&self, name: &str) -> FavoriteProblems {
+        let Some(entry) = self.entries.get(name) else {
+            return FavoriteProblems::default();
+        };
+        let invalid_walks = entry
+            .station_parts()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (kept, _))| Some((index, toml_value(kept.get("walk")?))))
+            .collect();
+        if !entry.listed {
+            return FavoriteProblems {
+                invalid_walks,
+                ..FavoriteProblems::default()
+            };
+        }
+        FavoriteProblems {
+            ignored: FAVORITE_KEYS
+                .into_iter()
+                .filter(|key| entry.kept.contains_key(*key))
+                .collect(),
+            skipped_stations: entry
+                .stations
+                .iter()
+                .filter(|entry| matches!(entry, StationEntry::Skipped(_)))
+                .count(),
+            invalid_walks,
+        }
+    }
+
+    /// The keys of the entries of `[favorites]` skipped because they list
+    /// `stations` without a station in it, such as `stations = []`, in sorted order:
+    /// favorites someone meant to have, which get a warning (CFG-2).
+    #[must_use]
+    pub fn stationless(&self) -> Vec<&str> {
+        self.skipped
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .as_table()
+                    .is_some_and(|table| table.contains_key(STATIONS_KEY))
+                    && parse_favorite(entry).is_none()
+            })
+            .map(|(key, _)| key.as_str())
+            .collect()
     }
 
     /// The settings from the `[settings]` table.
@@ -559,15 +820,91 @@ impl Config {
 
     /// Saves `favorite` under `name`, which must be in lowercase, replacing any
     /// favorite of that name, and any entry of `[favorites]` whose key is that name in
-    /// any case, so the new favorite is the only one by that name (CLI-16).
+    /// any case, so the new favorite is the only one by that name (CLI-16). It's
+    /// written in its own table if it has one station, or else as a list of them.
     pub fn add_favorite(&mut self, name: String, favorite: Favorite) {
         self.forget(&name);
-        let entry = FavoriteEntry {
-            key: name.clone(),
-            ..FavoriteEntry::default()
-        };
+        let entry = FavoriteEntry::new(name.clone(), &favorite);
         self.entries.insert(name.clone(), entry);
         self.favorites.insert(name, favorite);
+    }
+
+    /// Puts `stop` among the stations of the favorite `name`, which must be in
+    /// lowercase (CLI-16): in place of the first of them that `same` says it updates,
+    /// dropping any others that it does, or else after the last. A station it replaces
+    /// goes whole, with what its entry held besides; everything else in the favorite's
+    /// entry stays. Without a favorite of that name, it's saved as a favorite of
+    /// `stop` alone, as [`Config::add_favorite`] saves one.
+    ///
+    /// A favorite of one station in its own table moves it into a list, with its
+    /// fields kept as written, while the keys of its own table the reader doesn't know
+    /// stay there; if it's left with one station, it's written in its own table again
+    /// where nothing would be lost that way.
+    pub fn put_station(&mut self, name: String, stop: Stop, same: impl Fn(&Stop) -> bool) -> Put {
+        let (Some(favorite), Some(entry)) =
+            (self.favorites.get_mut(&name), self.entries.get_mut(&name))
+        else {
+            self.add_favorite(name, Favorite::from(stop));
+            return Put::New;
+        };
+        entry.list();
+        let matching: Vec<usize> = (0..favorite.stations.len())
+            .filter(|&index| same(&favorite.stations[index]))
+            .collect();
+        let fresh = StationEntry::Station {
+            kept: toml::Table::new(),
+            unknown: toml::Table::new(),
+        };
+        let put = if let Some((&first, others)) = matching.split_first() {
+            for &other in others.iter().rev() {
+                favorite.stations.remove(other);
+                entry.remove_station(other);
+            }
+            favorite.stations[first] = stop;
+            *entry.station_mut(first) = fresh;
+            Put::Replaced {
+                index: first,
+                count: favorite.stations.len(),
+            }
+        } else {
+            favorite.stations.push(stop);
+            entry.stations.push(fresh);
+            Put::Added {
+                index: favorite.stations.len() - 1,
+                count: favorite.stations.len(),
+            }
+        };
+        entry.unlist();
+        put
+    }
+
+    /// Removes the stations of the favorite `name`, which must be in lowercase, that
+    /// are the `same` station, with what their entries held, unless that would leave
+    /// it none (CLI-17). Everything else in the favorite's entry stays, entries of its
+    /// list without a station included. A favorite left with one station is written
+    /// in its own table again where nothing would be lost that way.
+    ///
+    /// Returns how many stations were removed: none if there's no such favorite, it
+    /// has no such station, or no other.
+    pub fn remove_station(&mut self, name: &str, same: impl Fn(&Stop) -> bool) -> usize {
+        let (Some(favorite), Some(entry)) =
+            (self.favorites.get_mut(name), self.entries.get_mut(name))
+        else {
+            return 0;
+        };
+        let matching: Vec<usize> = (0..favorite.stations.len())
+            .filter(|&index| same(&favorite.stations[index]))
+            .collect();
+        if matching.is_empty() || matching.len() == favorite.stations.len() {
+            return 0;
+        }
+        entry.list();
+        for &index in matching.iter().rev() {
+            favorite.stations.remove(index);
+            entry.remove_station(index);
+        }
+        entry.unlist();
+        matching.len()
     }
 
     /// Removes the favorite `name`, which must be in lowercase, with every entry of
@@ -589,6 +926,27 @@ impl Config {
         self.entries.remove(name);
         self.skipped.retain(|key, _| key.to_lowercase() != name);
     }
+}
+
+/// What [`Config::put_station`] did with a station.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    /// There was no favorite of that name, so it saved one of the station alone.
+    New,
+    /// It added the station after the favorite's others.
+    Added {
+        /// Where it is among the favorite's stations, counted from 0.
+        index: usize,
+        /// How many stations the favorite has.
+        count: usize,
+    },
+    /// It replaced a station of the favorite with it.
+    Replaced {
+        /// Where it is among the favorite's stations, counted from 0.
+        index: usize,
+        /// How many stations the favorite has.
+        count: usize,
+    },
 }
 
 /// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
@@ -721,8 +1079,12 @@ fn parse_settings(settings_table: &toml::Value) -> (Settings, Vec<SettingProblem
     (settings, problems)
 }
 
-/// The keys of a favorite's entry that the reader knows.
+/// The keys of a station's fields, in a favorite's own table or an entry of its
+/// `stations`.
 const FAVORITE_KEYS: [&str; 5] = ["station", "name", "lines", "direction", "walk"];
+
+/// The key of a favorite's list of stations.
+const STATIONS_KEY: &str = "stations";
 
 /// Reads the favorites from the entries of the config file's `[favorites]` table, and
 /// keeps the rest of it, for a config without anything else.
@@ -741,10 +1103,9 @@ fn parse_favorites(entries: &toml::Table) -> Config {
     for (key, entry) in entries {
         let name = key.to_lowercase();
         match parse_favorite(entry) {
-            Some((favorite, kept, unknown)) if winners.get(&name) == Some(&key.as_str()) => {
-                let key = key.clone();
-                let entry = FavoriteEntry { key, kept, unknown };
-                config.entries.insert(name.clone(), entry);
+            Some((favorite, mut parts)) if winners.get(&name) == Some(&key.as_str()) => {
+                parts.key.clone_from(key);
+                config.entries.insert(name.clone(), parts);
                 config.favorites.insert(name, favorite);
             }
             _ => {
@@ -755,13 +1116,77 @@ fn parse_favorites(entries: &toml::Table) -> Config {
     config
 }
 
-/// The favorite in an entry of `[favorites]`, the fields in it whose values aren't
-/// what the favorite's would be written as ([`FavoriteEntry::kept`]), and the keys in
-/// it the reader doesn't know, or `None` if it isn't a table with a `station` string.
-fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::Table)> {
+/// The favorite in an entry of `[favorites]`, and what else the entry holds
+/// ([`FavoriteEntry`], without its key), or `None` if it isn't a favorite: not a
+/// table, or with neither a `station` string nor a `stations` list with a station in
+/// it.
+///
+/// With a `stations` key, the favorite's stations are those of its entries that are
+/// tables with a `station` string, and a station in the favorite's own table is
+/// ignored; without one, the favorite is the station in its own table.
+fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, FavoriteEntry)> {
     let toml::Value::Table(entry) = entry else {
         return None;
     };
+    let unknown = entry
+        .iter()
+        .filter(|(key, _)| !FAVORITE_KEYS.contains(&key.as_str()) && *key != STATIONS_KEY)
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let Some(list) = entry.get(STATIONS_KEY) else {
+        let (stop, kept) = parse_stop(entry)?;
+        let parts = FavoriteEntry {
+            kept,
+            unknown,
+            ..FavoriteEntry::default()
+        };
+        return Some((Favorite::from(stop), parts));
+    };
+    let items = list.as_array().map_or(&[][..], Vec::as_slice);
+    let mut stops = Vec::new();
+    let mut stations = Vec::new();
+    for item in items {
+        let station = item.as_table().and_then(|table| {
+            let (stop, kept) = parse_stop(table)?;
+            let unknown = table
+                .iter()
+                .filter(|(key, _)| !FAVORITE_KEYS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            Some((stop, StationEntry::Station { kept, unknown }))
+        });
+        match station {
+            Some((stop, station)) => {
+                stops.push(stop);
+                stations.push(station);
+            }
+            None => stations.push(StationEntry::Skipped(item.clone())),
+        }
+    }
+    if stops.is_empty() {
+        return None;
+    }
+    // The list wins, so a station in the favorite's own table is ignored, and kept as
+    // it was.
+    let kept = entry
+        .iter()
+        .filter(|(key, _)| FAVORITE_KEYS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let parts = FavoriteEntry {
+        key: String::new(),
+        listed: true,
+        kept,
+        unknown,
+        stations,
+    };
+    Some((Favorite { stations: stops }, parts))
+}
+
+/// The station in a favorite's own table, or an entry of its `stations`, and the
+/// fields in it whose values aren't what the station's would be written as
+/// ([`FavoriteEntry::kept`]), or `None` if it has no `station` string.
+fn parse_stop(entry: &toml::Table) -> Option<(Stop, toml::Table)> {
     let Some(toml::Value::String(station)) = entry.get("station") else {
         return None;
     };
@@ -781,14 +1206,14 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
         .and_then(toml::Value::as_integer)
         .and_then(|minutes| u32::try_from(minutes).ok())
         .filter(|&minutes| minutes <= MAX_WALK);
-    let favorite = Favorite {
+    let stop = Stop {
         station: station.clone(),
         name: entry.get("name").and_then(text_of).unwrap_or_default(),
         lines: line_names(lines.iter().map(String::as_str)),
         direction,
         walk,
     };
-    let written = favorite_fields(&favorite);
+    let written = favorite_fields(&stop);
     let kept = written
         .iter()
         .filter_map(|(key, value)| {
@@ -796,37 +1221,28 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
             (Some(read) != value.as_ref()).then(|| ((*key).to_owned(), read.clone()))
         })
         .collect();
-    let unknown = entry
-        .iter()
-        .filter(|(key, _)| !FAVORITE_KEYS.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    Some((favorite, kept, unknown))
+    Some((stop, kept))
 }
 
-/// The fields of `favorite`, in [`FAVORITE_KEYS`] order, as they're written: each with
-/// its value, or `None` for an empty one, which is left out.
-fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>); 5] {
+/// The fields of `stop`, in [`FAVORITE_KEYS`] order, as they're written: each with its
+/// value, or `None` for an empty one, which is left out.
+fn favorite_fields(stop: &Stop) -> [(&'static str, Option<toml::Value>); 5] {
     let text = |text: &str| toml::Value::String(text.to_owned());
     [
-        ("station", Some(text(&favorite.station))),
-        (
-            "name",
-            (!favorite.name.is_empty()).then(|| text(&favorite.name)),
-        ),
+        ("station", Some(text(&stop.station))),
+        ("name", (!stop.name.is_empty()).then(|| text(&stop.name))),
         (
             "lines",
-            (!favorite.lines.is_empty())
-                .then(|| toml::Value::Array(favorite.lines.iter().map(|l| text(l)).collect())),
+            (!stop.lines.is_empty())
+                .then(|| toml::Value::Array(stop.lines.iter().map(|l| text(l)).collect())),
         ),
         (
             "direction",
-            favorite.direction.map(|direction| text(direction.letter())),
+            stop.direction.map(|direction| text(direction.letter())),
         ),
         (
             "walk",
-            favorite
-                .walk
+            stop.walk
                 .map(|minutes| toml::Value::Integer(minutes.into())),
         ),
     ]
@@ -891,13 +1307,13 @@ pub const MAX_GROWTH: u64 = 16;
 /// the favorite saved and the header, however small the old file.
 pub const GROWTH_ALLOWANCE: u64 = 64 * 1024;
 
-/// Whether a file `old_len` bytes long may be replaced by one `new_len` bytes long
+/// How many bytes long the file that replaces one `old_len` bytes long may be
 /// ([`MAX_GROWTH`]).
-fn within_growth(old_len: u64, new_len: usize) -> bool {
+fn growth_limit(old_len: u64) -> usize {
     let limit = old_len
         .saturating_mul(MAX_GROWTH)
         .saturating_add(GROWTH_ALLOWANCE);
-    u64::try_from(new_len).is_ok_and(|new_len| new_len <= limit)
+    usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
 impl Config {
@@ -913,14 +1329,36 @@ impl Config {
                 .entries
                 .iter()
                 .zip(&other.entries)
-                .all(|((a, x), (b, y))| {
-                    a == b
-                        && x.key == y.key
-                        && same_table(&x.kept, &y.kept)
-                        && same_table(&x.unknown, &y.unknown)
-                })
+                .all(|((a, x), (b, y))| a == b && x.same_as(y))
             && same_table(&self.skipped, &other.skipped)
             && same_table(&self.rest, &other.rest)
+    }
+}
+
+impl FavoriteEntry {
+    /// Whether `self` and `other` say the same: the same key and form, and the same
+    /// values kept, unknown keys and entries of `stations` ([`same_table`]).
+    fn same_as(&self, other: &FavoriteEntry) -> bool {
+        self.key == other.key
+            && self.listed == other.listed
+            && same_table(&self.kept, &other.kept)
+            && same_table(&self.unknown, &other.unknown)
+            && self.stations.len() == other.stations.len()
+            && self
+                .stations
+                .iter()
+                .zip(&other.stations)
+                .all(|pair| match pair {
+                    (
+                        StationEntry::Station { kept, unknown },
+                        StationEntry::Station {
+                            kept: other_kept,
+                            unknown: other_unknown,
+                        },
+                    ) => same_table(kept, other_kept) && same_table(unknown, other_unknown),
+                    (StationEntry::Skipped(a), StationEntry::Skipped(b)) => same_value(a, b),
+                    _ => false,
+                })
     }
 }
 
@@ -986,11 +1424,10 @@ pub fn save_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
     if config.rest.contains_key("favorites") && !config.favorites.is_empty() {
         return Err(not_rewritten(Unwritable::FavoritesNotATable));
     }
-    let text = config_to_toml(config);
     let old_len = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
-    if !within_growth(old_len, text.len()) {
+    let Some(text) = toml_within(config, growth_limit(old_len)) else {
         return Err(not_rewritten(Unwritable::TooBig));
-    }
+    };
     if !parse_config(&text).is_ok_and(|read| read.same_as(config)) {
         return Err(not_rewritten(Unwritable::TooDeep));
     }
@@ -1114,14 +1551,16 @@ fn sync_parent(path: &Path) {
 /// comment and a blank line, then whatever the file held besides `[favorites]`
 /// (`push_rest`), then `[favorites]` (`push_favorites`): a table per favorite, sorted
 /// by key, with fields in the order station, name, lines, direction, walk, leaving out
-/// empty ones, then anything else the entry held, and a blank line after each. A file
-/// with only favorites is written as before there was anything else, so files written
-/// by earlier releases are written back the same.
+/// empty ones, then anything else the entry held, and a blank line after each; or for
+/// a favorite that lists its stations, a `[[favorites."name".stations]]` table for
+/// each, written the same way (`push_favorite`). A file with only favorites of one
+/// station is written as before there was anything else, so files written by earlier
+/// releases are written back the same.
 ///
 /// ```
-/// use subway::config::{config_to_toml, Config, Favorite, Favorites};
+/// use subway::config::{config_to_toml, Config, Favorite, Favorites, Stop};
 ///
-/// let work = Favorite { station: "635".into(), ..Favorite::default() };
+/// let work = Favorite::from(Stop { station: "635".into(), ..Stop::default() });
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
 ///     config_to_toml(&Config::from(favorites)),
@@ -1131,10 +1570,61 @@ fn sync_parent(path: &Path) {
 /// ```
 #[must_use]
 pub fn config_to_toml(config: &Config) -> String {
-    let mut lines = vec![HEADER.to_owned(), String::new()];
+    // No text is longer than the longest there can be.
+    toml_within(config, usize::MAX).unwrap_or_default()
+}
+
+/// The text of the config file for `config`, as [`config_to_toml`] writes it, if it's
+/// at most `limit` bytes long; `None` otherwise. It stops writing as soon as the text
+/// is too long, so a file whose tables would make it many times longer, since each
+/// header repeats its table's whole path, never takes more memory than `limit`.
+fn toml_within(config: &Config, limit: usize) -> Option<String> {
+    let mut lines = Writing {
+        lines: Vec::new(),
+        // The text has a newline between lines, so one more than the lines.
+        len: 0,
+        limit: limit.saturating_add(1),
+    };
+    lines.push(HEADER.to_owned());
+    lines.push(String::new());
     push_rest(&mut lines, &config.rest);
     push_favorites(&mut lines, config);
-    lines.join("\n")
+    (!lines.full()).then(|| lines.lines.join("\n"))
+}
+
+/// The config file being written ([`toml_within`]): its lines, and how long they are,
+/// up to a limit.
+struct Writing {
+    /// The lines so far, without their newlines; none are added once they're too
+    /// long.
+    lines: Vec<String>,
+    /// How many bytes the lines added take, each with its newline, whether they were
+    /// kept or not.
+    len: usize,
+    /// How many bytes they may take, newlines included.
+    limit: usize,
+}
+
+impl Writing {
+    /// Adds `line`, unless the lines are too long, now or with it.
+    fn push(&mut self, line: String) {
+        self.len = self.len.saturating_add(line.len() + 1);
+        if !self.full() {
+            self.lines.push(line);
+        }
+    }
+
+    /// Adds each of `lines`, as [`Writing::push`] does.
+    fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
+        for line in lines {
+            self.push(line);
+        }
+    }
+
+    /// Whether the lines are longer than the limit, so the rest needn't be written.
+    fn full(&self) -> bool {
+        self.len > self.limit
+    }
 }
 
 /// What an entry of `[favorites]` holds, for [`push_favorites`].
@@ -1153,7 +1643,7 @@ enum Entry<'a> {
 /// key, each favorite and each other entry that's a table. A favorite's known fields
 /// come first, then the keys the reader doesn't know, values before tables
 /// ([`push_table`]). Every key is quoted, as `subway` has always written them.
-fn push_favorites(lines: &mut Vec<String>, config: &Config) {
+fn push_favorites(lines: &mut Writing, config: &Config) {
     let mut has_values = false;
     for (key, value) in &config.skipped {
         if !value.is_table() {
@@ -1187,7 +1677,9 @@ fn push_favorites(lines: &mut Vec<String>, config: &Config) {
         let path = ["favorites".to_owned(), toml_string(key)];
         match entry {
             Entry::Favorite(favorite, entry) => {
-                let entry = entry.cloned().unwrap_or_default();
+                let entry = entry
+                    .cloned()
+                    .unwrap_or_else(|| FavoriteEntry::new(key.to_owned(), favorite));
                 push_favorite(lines, &path, favorite, &entry);
             }
             Entry::Skipped(table) => push_table(lines, &path, table),
@@ -1196,37 +1688,141 @@ fn push_favorites(lines: &mut Vec<String>, config: &Config) {
 }
 
 /// Adds the lines for `favorite`, written as `entry`, at the dotted key `path`, to
-/// `lines`: its header, its fields in the order station, name, lines, direction, walk,
-/// each as the entry [kept](FavoriteEntry::kept) it, or else from the favorite,
-/// leaving out empty ones; then the values of the keys the reader doesn't know that
-/// aren't tables, and a blank line; then those that are tables, as [`push_table`]
-/// writes them.
-fn push_favorite(
-    lines: &mut Vec<String>,
-    path: &[String],
-    favorite: &Favorite,
-    entry: &FavoriteEntry,
-) {
-    lines.push(format!("[{}]", path.join(".")));
-    for (key, value) in favorite_fields(favorite) {
-        if let Some(value) = entry.kept.get(key).or(value.as_ref()) {
+/// `lines`.
+///
+/// A favorite whose station is in its own table gets its header, then its fields
+/// ([`push_fields`]), then the values of the keys the reader doesn't know that aren't
+/// tables, and a blank line; then those that are tables, as [`push_table`] writes
+/// them.
+///
+/// A favorite that lists its stations gets the same for its own table, with the
+/// fields it ignores as they were read, but only if there's anything in it, since the
+/// list's headers create it. Then each entry of the list, as an array of tables, each
+/// under its own `[[path.stations]]` header, written as a favorite's own table is, or
+/// as read if it isn't a station. If an entry isn't a table at all, an array of tables
+/// can't hold it, so the whole list is written inline in the favorite's own table
+/// instead, `stations = [...]`, which reads as the same values.
+fn push_favorite(lines: &mut Writing, path: &[String], favorite: &Favorite, entry: &FavoriteEntry) {
+    if lines.full() {
+        return;
+    }
+    let unknown = &entry.unknown;
+    if !entry.listed {
+        lines.push(format!("[{}]", path.join(".")));
+        push_fields(lines, &favorite.stations[0], &entry.kept, unknown);
+        lines.push(String::new());
+        push_inner_tables(lines, path, unknown);
+        return;
+    }
+    let mut own = Vec::new();
+    for key in FAVORITE_KEYS {
+        if let Some(value) = entry.kept.get(key) {
+            own.push(format!("{key} = {}", toml_value(value)));
+        }
+    }
+    let inline = entry
+        .stations
+        .iter()
+        .any(|station| matches!(station, StationEntry::Skipped(value) if !value.is_table()));
+    let mut stops = favorite.stations.iter();
+    if inline {
+        let items = entry
+            .stations
+            .iter()
+            .map(|station| match station {
+                StationEntry::Station { kept, unknown } => {
+                    let stop = stops.next().expect("a station for each station entry");
+                    toml::Value::Table(station_table(stop, kept, unknown))
+                }
+                StationEntry::Skipped(value) => value.clone(),
+            })
+            .collect();
+        own.push(format!(
+            "{STATIONS_KEY} = {}",
+            toml_value(&toml::Value::Array(items))
+        ));
+    }
+    for (key, value) in unknown {
+        if !value.is_table() {
+            own.push(format!("{} = {}", toml_key(key), toml_value(value)));
+        }
+    }
+    if !own.is_empty() {
+        lines.push(format!("[{}]", path.join(".")));
+        lines.extend(own);
+        lines.push(String::new());
+    }
+    push_inner_tables(lines, path, unknown);
+    if inline {
+        return;
+    }
+    let mut list_path = path.to_vec();
+    list_path.push(STATIONS_KEY.to_owned());
+    for station in &entry.stations {
+        if lines.full() {
+            return;
+        }
+        lines.push(format!("[[{}]]", list_path.join(".")));
+        match station {
+            StationEntry::Station { kept, unknown } => {
+                let stop = stops.next().expect("a station for each station entry");
+                push_fields(lines, stop, kept, unknown);
+                lines.push(String::new());
+                push_inner_tables(lines, &list_path, unknown);
+            }
+            StationEntry::Skipped(value) => {
+                let table = value.as_table().expect("only tables when not inline");
+                for (key, value) in table {
+                    if !value.is_table() {
+                        lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
+                    }
+                }
+                lines.push(String::new());
+                push_inner_tables(lines, &list_path, table);
+            }
+        }
+    }
+}
+
+/// Adds the lines for the fields of a favorite's station, `stop`, to `lines`, in the
+/// order station, name, lines, direction, walk, each as [kept](FavoriteEntry::kept)
+/// in `kept`, or else from `stop`, leaving out empty ones; then the values of the
+/// keys in `unknown` that aren't tables.
+fn push_fields(lines: &mut Writing, stop: &Stop, kept: &toml::Table, unknown: &toml::Table) {
+    for (key, value) in favorite_fields(stop) {
+        if let Some(value) = kept.get(key).or(value.as_ref()) {
             lines.push(format!("{key} = {}", toml_value(value)));
         }
     }
-    let unknown = &entry.unknown;
     for (key, value) in unknown {
         if !value.is_table() {
             lines.push(format!("{} = {}", toml_key(key), toml_value(value)));
         }
     }
-    lines.push(String::new());
-    for (key, value) in unknown {
-        if let toml::Value::Table(table) = value {
+}
+
+/// Adds the lines for the values in `table` that are tables to `lines`, each at the
+/// dotted key `path` and its key, as [`push_table`] writes them.
+fn push_inner_tables(lines: &mut Writing, path: &[String], table: &toml::Table) {
+    for (key, value) in table {
+        if let toml::Value::Table(inner) = value {
             let mut inner_path = path.to_vec();
             inner_path.push(toml_key(key));
-            push_table(lines, &inner_path, table);
+            push_table(lines, &inner_path, inner);
         }
     }
+}
+
+/// A favorite's station, `stop`, as the table [`push_fields`] writes for it, with the
+/// fields `kept` as written and the `unknown` keys.
+fn station_table(stop: &Stop, kept: &toml::Table, unknown: &toml::Table) -> toml::Table {
+    let mut table = unknown.clone();
+    for (key, value) in favorite_fields(stop) {
+        if let Some(value) = kept.get(key).cloned().or(value) {
+            table.insert(key.to_owned(), value);
+        }
+    }
+    table
 }
 
 /// Adds the lines for `rest`, the top-level keys other than `favorites`, to `lines`,
@@ -1236,7 +1832,7 @@ fn push_favorite(
 /// everything after a table's header in that table; then a blank line, if there were
 /// any. Then each table, by [`push_table`]. Keys are in sorted order, as the parser
 /// keeps them.
-fn push_rest(lines: &mut Vec<String>, rest: &toml::Table) {
+fn push_rest(lines: &mut Writing, rest: &toml::Table) {
     let mut has_values = false;
     for (key, value) in rest {
         if !value.is_table() {
@@ -1263,7 +1859,10 @@ fn push_rest(lines: &mut Vec<String>, rest: &toml::Table) {
 /// an empty table gets one, so it's still there when read back. Arrays, arrays of
 /// tables (`[[path.key]]` in the file) included, are written inline ([`toml_value`]),
 /// which TOML reads as the same values.
-fn push_table(lines: &mut Vec<String>, path: &[String], table: &toml::Table) {
+fn push_table(lines: &mut Writing, path: &[String], table: &toml::Table) {
+    if lines.full() {
+        return;
+    }
     let values: Vec<(&String, &toml::Value)> = table
         .iter()
         .filter(|(_, value)| !value.is_table())
@@ -1476,12 +2075,26 @@ mod tests {
         load_text(text).1.unwrap()
     }
 
-    /// A favorite with only a station.
-    fn at(station: &str) -> Favorite {
-        Favorite {
+    /// A station with only a stop ID or query.
+    fn stop(station: &str) -> Stop {
+        Stop {
             station: station.to_owned(),
-            ..Favorite::default()
+            ..Stop::default()
         }
+    }
+
+    /// A favorite of one station, with only a stop ID or query.
+    fn at(station: &str) -> Favorite {
+        Favorite::from(stop(station))
+    }
+
+    /// The `walk` of the favorite `name` in `config` that isn't valid, as TOML, if its
+    /// first station has one.
+    fn invalid_walk(config: &Config, name: &str) -> Option<String> {
+        let problems = config.favorite_problems(name);
+        let (station, value) = problems.invalid_walks.into_iter().next()?;
+        assert_eq!(station, 0, "{name}");
+        Some(value)
     }
 
     /// CFG-2: a missing file means no favorites.
@@ -1500,10 +2113,10 @@ mod tests {
     fn hand_edited_file() {
         let favorites =
             load_ok("[favorites.Gym]\nstation = \"court sq\"\nlines = [\"g\", \"7\"]\n");
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             lines: vec!["G".to_owned(), "7".to_owned()],
-            ..at("court sq")
-        };
+            ..stop("court sq")
+        });
         assert_eq!(favorites, Favorites::from([("gym".to_owned(), expected)]));
     }
 
@@ -1514,7 +2127,7 @@ mod tests {
         let favorites = load_ok(
             "[favorites.a]\nstation = \"x\"\nlines = [\"\", \" 4\", \"4 5\", \"6,6x\", \"f\", \"F\"]\n",
         );
-        assert_eq!(favorites["a"].lines, ["4", "5", "6", "6X", "F"]);
+        assert_eq!(favorites["a"].stations[0].lines, ["4", "5", "6", "6X", "F"]);
     }
 
     /// CFG-2, CLI-5: lines given as feed route IDs are named as with `-l`: the S for
@@ -1522,7 +2135,7 @@ mod tests {
     #[test]
     fn hand_edited_feed_ids() {
         let favorites = load_ok("[favorites.a]\nstation = \"jay st\"\nlines = [\"fx\", \"GS\"]\n");
-        assert_eq!(favorites["a"].lines, ["FX", "S"]);
+        assert_eq!(favorites["a"].stations[0].lines, ["FX", "S"]);
     }
 
     /// CFG-2, CLI-6: directions use the command line's words, and an unknown one means
@@ -1533,8 +2146,8 @@ mod tests {
             "[favorites.a]\nstation = \"L08\"\ndirection = \"downtown\"\n\
              [favorites.b]\nstation = \"L08\"\ndirection = \"sideways\"\n",
         );
-        assert_eq!(favorites["a"].direction, Some(Direction::South));
-        assert_eq!(favorites["b"].direction, None);
+        assert_eq!(favorites["a"].stations[0].direction, Some(Direction::South));
+        assert_eq!(favorites["b"].stations[0].direction, None);
     }
 
     /// CFG-2: every field, as the command line writes them.
@@ -1544,13 +2157,13 @@ mod tests {
             "[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
              lines = [\"L\"]\ndirection = \"N\"\nwalk = 6\n",
         );
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             station: "L08".to_owned(),
             name: "Bedford Av".to_owned(),
             lines: vec!["L".to_owned()],
             direction: Some(Direction::North),
             walk: Some(6),
-        };
+        });
         assert_eq!(favorites, Favorites::from([("home".to_owned(), expected)]));
     }
 
@@ -1573,10 +2186,10 @@ mod tests {
             "[favorites]\na = 3\nb = { station = 4 }\nc = { name = \"x\" }\n\
              d = { station = \"ok\", direction = \" UP \" }\n",
         );
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             direction: Some(Direction::North),
-            ..at("ok")
-        };
+            ..stop("ok")
+        });
         assert_eq!(favorites, Favorites::from([("d".to_owned(), expected)]));
     }
 
@@ -1589,11 +2202,11 @@ mod tests {
              direction = 1\n\
              [favorites.b]\nstation = \"x\"\nname = true\nlines = { a = 1 }\n",
         );
-        let a = Favorite {
+        let a = Favorite::from(Stop {
             name: "5".to_owned(),
             lines: vec!["7".to_owned(), "Q".to_owned()],
-            ..at("x")
-        };
+            ..stop("x")
+        });
         assert_eq!(favorites["a"], a);
         assert_eq!(favorites["b"], at("x"));
     }
@@ -1602,11 +2215,11 @@ mod tests {
     #[test]
     fn single_line() {
         assert_eq!(
-            load_ok("[favorites.a]\nstation = \"x\"\nlines = \"sir\"\n")["a"].lines,
+            load_ok("[favorites.a]\nstation = \"x\"\nlines = \"sir\"\n")["a"].stations[0].lines,
             ["SIR"]
         );
         assert_eq!(
-            load_ok("[favorites.a]\nstation = \"x\"\nlines = 7\n")["a"].lines,
+            load_ok("[favorites.a]\nstation = \"x\"\nlines = 7\n")["a"].stations[0].lines,
             ["7"]
         );
     }
@@ -1748,29 +2361,29 @@ mod tests {
         Favorites::from([
             (
                 "home".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     station: "L08".to_owned(),
                     name: "Bedford Av".to_owned(),
                     lines: vec!["L".to_owned()],
                     direction: Some(Direction::North),
                     walk: Some(6),
-                },
+                }),
             ),
             (
                 "work".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     name: "14 St-Union Sq".to_owned(),
                     walk: Some(0),
-                    ..at("635")
-                },
+                    ..stop("635")
+                }),
             ),
             (
                 "odd \"name\"".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     name: "Quote \"test\"".to_owned(),
                     lines: vec!["N".to_owned(), "Q".to_owned()],
-                    ..at("R20")
-                },
+                    ..stop("R20")
+                }),
             ),
         ])
     }
@@ -1847,11 +2460,11 @@ mod tests {
             .collect();
         let favorites = Favorites::from([(
             awkward.to_lowercase(),
-            Favorite {
+            Favorite::from(Stop {
                 name: awkward.to_owned(),
                 lines: vec![line.to_ascii_uppercase()],
-                ..at(awkward)
-            },
+                ..stop(awkward)
+            }),
         )]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -2189,8 +2802,8 @@ literal_closing = '"] [favorites.evil] station = "x"'
 
     /// A `[favorites]` table with what the reader doesn't know: keys it doesn't read
     /// in a favorite (`platform`, a typo, a table), an entry that isn't a table, an entry
-    /// shaped as a later release might write a favorite with several stations, one
-    /// whose station isn't a string, and two entries whose names differ only in case.
+    /// with a list of stations none of which has a `station`, one whose station isn't a
+    /// string, and two entries whose names differ only in case.
     const ODD_FAVORITES: &str = r#"
 [favorites]
 bare = 3
@@ -2317,14 +2930,14 @@ station = 635
         )
         .unwrap();
         assert_eq!(config.entries["home"].kept.len(), 3);
-        assert_eq!(config.favorites["home"].walk, Some(6));
-        let new = Favorite {
+        assert_eq!(config.favorites["home"].stations[0].walk, Some(6));
+        let new = Favorite::from(Stop {
             station: "R20".to_owned(),
             name: "14 St-Union Sq".to_owned(),
             lines: vec!["N".to_owned()],
             direction: Some(Direction::South),
             walk: None,
-        };
+        });
         config.add_favorite("home".to_owned(), new);
         assert_eq!(
             round_trip_text(&config),
@@ -2408,11 +3021,63 @@ station = 635
         );
         refused(&text, &config, Unwritable::TooBig);
         // The limit is 16 times the old file's length, plus 64 KiB.
-        assert!(within_growth(0, 64 * 1024));
-        assert!(!within_growth(0, 64 * 1024 + 1));
-        assert!(within_growth(1000, 16_000 + 64 * 1024));
-        assert!(!within_growth(1000, 16_001 + 64 * 1024));
-        assert!(within_growth(u64::MAX, usize::MAX));
+        assert_eq!(growth_limit(0), 64 * 1024);
+        assert_eq!(growth_limit(1000), 16_000 + 64 * 1024);
+        assert_eq!(growth_limit(u64::MAX), usize::MAX);
+    }
+
+    /// CFG-5: a favorite with a long name listing many stations, which this layout
+    /// writes with a header each repeating the name, isn't rewritten either, and the
+    /// text is never built past the limit: the writing stops as soon as it's too long,
+    /// keeping no more than the limit allows. Exactly at the limit, it's written.
+    #[test]
+    fn too_big_stops_writing() {
+        let long = "k".repeat(1000);
+        let stations = vec!["{ station = \"L08\" }"; 2000].join(", ");
+        let text = format!("[favorites.\"{long}\"]\nstations = [{stations}]\n");
+        let config = parse_config(&text).unwrap();
+        assert_eq!(config.favorites.len(), 1);
+        refused(&text, &config, Unwritable::TooBig);
+
+        let full = config_to_toml(&config);
+        assert!(full.len() > 16 * text.len() + 64 * 1024, "{}", full.len());
+        assert_eq!(
+            toml_within(&config, full.len()).as_deref(),
+            Some(full.as_str())
+        );
+        assert_eq!(toml_within(&config, full.len() - 1), None);
+        // It stops at the first header past the limit, whatever comes after.
+        let mut lines = Writing {
+            lines: Vec::new(),
+            len: 0,
+            limit: 100,
+        };
+        push_favorites(&mut lines, &config);
+        assert!(lines.full());
+        assert!(lines.lines.iter().map(|line| line.len() + 1).sum::<usize>() <= 100);
+        assert!(lines.len < 100 + 2 * (long.len() + 30), "{}", lines.len);
+    }
+
+    /// CFG-5: tables outside `[favorites]` stop being written as soon as the text is
+    /// too long too: a table with a long name holding many tables, each of whose
+    /// headers repeats it, adds no more than the first header past the limit.
+    #[test]
+    fn too_big_stops_writing_tables() {
+        let long = "k".repeat(1000);
+        let mut text = format!("[{long}]\n");
+        for i in 0..2000 {
+            writeln!(text, "t{i}.x = 1").unwrap();
+        }
+        let config = parse_config(&text).unwrap();
+        let mut writing = Writing {
+            lines: Vec::new(),
+            len: 0,
+            limit: 100,
+        };
+        push_rest(&mut writing, &config.rest);
+        assert!(writing.full());
+        assert!(writing.lines.len() < 3, "{:?}", writing.lines);
+        assert!(writing.len < 100 + 2 * (long.len() + 30), "{}", writing.len);
     }
 
     /// CFG-5: the limit counts from the old file's length: a file written more
@@ -2541,6 +3206,54 @@ station = 635
         ));
     }
 
+    /// The messages of a file left as it was when a station couldn't be saved in a
+    /// favorite or removed from it say so, and to change the favorite's table by hand.
+    #[test]
+    fn not_rewritten_station_messages() {
+        let path = Path::new("/home/me/.config/subway/config.toml");
+        let error = |reason, change| ConfigError::NotRewritten {
+            path: path.to_owned(),
+            reason,
+            change,
+        };
+        for (error, expected) in [
+            (
+                error(
+                    Unwritable::TooDeep,
+                    Some(Change::AddStation("commute".to_owned())),
+                ),
+                "Couldn't save the station in commute: /home/me/.config/subway/config.toml \
+                 wouldn't read the same written back, since its tables are nested too deeply, \
+                 so the file is left as it was. Add it to [favorites.commute] by hand instead.",
+            ),
+            (
+                error(
+                    Unwritable::FavoritesNotATable,
+                    Some(Change::AddStation("commute".to_owned())),
+                ),
+                "Couldn't save the station in commute: favorites in \
+                 /home/me/.config/subway/config.toml isn't a table of favorites, so the file \
+                 is left as it was. Make favorites a table, with [favorites.commute] in it, by \
+                 hand instead.",
+            ),
+            (
+                error(
+                    Unwritable::TooBig,
+                    Some(Change::RemoveStation {
+                        key: "Commute".to_owned(),
+                        station: "Nassau Av".to_owned(),
+                    }),
+                ),
+                "Couldn't remove Nassau Av from Commute: /home/me/.config/subway/config.toml \
+                 would grow more than 16 times bigger written back, since a table in it with a \
+                 long name holds many tables, so the file is left as it was. Remove it from \
+                 [favorites.Commute] by hand instead.",
+            ),
+        ] {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
     /// CFG-5: the values of a favorite's fields that aren't what the favorite would be
     /// written as are written back as they were, in their place, and not only for the
     /// favorite they belong to: a direction misspelled, lines with items that aren't
@@ -2555,8 +3268,8 @@ station = 635
                     [favorites.e]\nstation = \"G22\"\nname = \"Court Sq\"\nlines = [\"G\"]\ndirection = \"S\"\n";
         let mut config = parse_config(text).unwrap();
         let favorites = config.favorites.clone();
-        assert_eq!(favorites["b"].lines, ["4", "Q"]);
-        assert_eq!(favorites["c"].name, "42");
+        assert_eq!(favorites["b"].stations[0].lines, ["4", "Q"]);
+        assert_eq!(favorites["c"].stations[0].name, "42");
         config.add_favorite("z".to_owned(), at("L03"));
         let written = round_trip_text(&config);
         assert_eq!(
@@ -2593,9 +3306,9 @@ station = 635
 
     /// CFG-2, CFG-5: a `walk` from 0 to 60 minutes is the favorite's walking time.
     /// Anything else, out of range or of the wrong type, leaves it without one, is what
-    /// [`Config::invalid_walk`] gives, as TOML and escaped, for the note, and is written
-    /// back as it was, so the file reads the same. A favorite without a walking time
-    /// has no `walk` written.
+    /// [`FavoriteProblems::invalid_walks`] gives, as TOML and escaped, for the note, and
+    /// is written back as it was, so the file reads the same. A favorite without a
+    /// walking time has no `walk` written.
     #[test]
     fn walking_times() {
         let entries = [
@@ -2616,7 +3329,11 @@ station = 635
         }
         text.push_str("[favorites.k]\nstation = \"L08\"\n");
         let mut config = parse_config(&text).unwrap();
-        let walks: Vec<Option<u32>> = config.favorites.values().map(|f| f.walk).collect();
+        let walks: Vec<Option<u32>> = config
+            .favorites
+            .values()
+            .map(|f| f.stations[0].walk)
+            .collect();
         assert_eq!(
             walks,
             [
@@ -2636,7 +3353,7 @@ station = 635
         let invalid: Vec<Option<String>> = config
             .favorites
             .keys()
-            .map(|name| config.invalid_walk(name))
+            .map(|name| invalid_walk(&config, name))
             .collect();
         let expected: Vec<Option<String>> = entries
             .iter()
@@ -2644,7 +3361,7 @@ station = 635
             .chain([None])
             .collect();
         assert_eq!(invalid, expected);
-        assert_eq!(config.invalid_walk("gone"), None);
+        assert_eq!(invalid_walk(&config, "gone"), None);
 
         config.add_favorite("z".to_owned(), at("L03"));
         let written = round_trip_text(&config);
@@ -2660,7 +3377,7 @@ station = 635
         );
         let read = parse_config(&written).unwrap();
         assert!(read.same_as(&config));
-        assert_eq!(read.invalid_walk("h").as_deref(), Some("\"\\u001b[2J\""));
+        assert_eq!(invalid_walk(&read, "h").as_deref(), Some("\"\\u001b[2J\""));
     }
 
     /// CFG-5: a file in which a release that didn't read `walk` kept it as a key it
@@ -2674,9 +3391,9 @@ station = 635
                      direction = \"N\"\ncolor = \"red\"\nwalk = 6\nzone = 1\n\n\
                      [favorites.\"work\"]\nstation = \"635\"\nwalk = 90\n";
         let config = parse_config(older).unwrap();
-        assert_eq!(config.favorites["home"].walk, Some(6));
-        assert_eq!(config.favorites["work"].walk, None);
-        assert_eq!(config.invalid_walk("work").as_deref(), Some("90"));
+        assert_eq!(config.favorites["home"].stations[0].walk, Some(6));
+        assert_eq!(config.favorites["work"].stations[0].walk, None);
+        assert_eq!(invalid_walk(&config, "work").as_deref(), Some("90"));
         let unknown: Vec<&String> = config.entries["home"].unknown.keys().collect();
         assert_eq!(unknown, ["color", "zone"]);
         let written = round_trip_text(&config);
@@ -2692,14 +3409,468 @@ station = 635
         assert_eq!(values(&written), values(older));
     }
 
+    /// A favorite of several stations, `commute`: Bedford Av for the L towards
+    /// Manhattan, 6 minutes away, and Nassau Av, by name, for the G.
+    fn commute() -> Favorite {
+        Favorite {
+            stations: vec![
+                Stop {
+                    station: "L08".to_owned(),
+                    name: "Bedford Av".to_owned(),
+                    lines: vec!["L".to_owned()],
+                    direction: Some(Direction::North),
+                    walk: Some(6),
+                },
+                Stop {
+                    lines: vec!["G".to_owned()],
+                    ..stop("nassau av")
+                },
+            ],
+        }
+    }
+
+    /// CFG-2: a favorite's `stations` are its stations, in order, each read as a
+    /// favorite's own table is, with its own walking time; any number of them.
+    #[test]
+    fn several_stations() {
+        let text = "[[favorites.Commute.stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+                    lines = [\"l\"]\ndirection = \"up\"\nwalk = 6\n\n\
+                    [[favorites.Commute.stations]]\nstation = \"nassau av\"\nlines = \"G\"\n";
+        let config = parse_config(text).unwrap();
+        assert_eq!(
+            config.favorites,
+            Favorites::from([("commute".to_owned(), commute())])
+        );
+        assert_eq!(config.key("commute"), "Commute");
+        assert_eq!(
+            config.favorite_problems("commute"),
+            FavoriteProblems::default()
+        );
+        assert_eq!(config.stationless(), Vec::<&str>::new());
+
+        // There's no limit on how many.
+        let mut text = String::new();
+        for i in 0..100 {
+            writeln!(text, "[[favorites.many.stations]]\nstation = \"S{i}\"").unwrap();
+        }
+        let config = parse_config(&text).unwrap();
+        let stations: Vec<&str> = config.favorites["many"]
+            .stations
+            .iter()
+            .map(|stop| stop.station.as_str())
+            .collect();
+        assert_eq!(stations.len(), 100);
+        assert_eq!(stations[99], "S99");
+        round_trip_text(&config);
+    }
+
+    /// CFG-5: a favorite of several stations is written as a list, one table each, in
+    /// order, with each station's fields in the usual order; one of one station is
+    /// written in its own table, as always. Each reads back as it was.
+    #[test]
+    fn several_stations_written() {
+        let favorites = Favorites::from([
+            ("commute".to_owned(), commute()),
+            ("home".to_owned(), at("L08")),
+        ]);
+        let config = Config::from(favorites.clone());
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [[favorites.\"commute\".stations]]\n\
+             station = \"L08\"\nname = \"Bedford Av\"\nlines = [\"L\"]\ndirection = \"N\"\nwalk = 6\n\n\
+             [[favorites.\"commute\".stations]]\n\
+             station = \"nassau av\"\nlines = [\"G\"]\n\n\
+             [favorites.\"home\"]\nstation = \"L08\"\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save_favorites(&path, &favorites).unwrap();
+        assert_eq!(load_favorites(&path).unwrap(), favorites);
+    }
+
+    /// CFG-5: what each station of a list holds besides its fields is kept with it,
+    /// in its place: keys the reader doesn't know, tables among them, and values of its
+    /// fields it wouldn't be written with, a `walk` that isn't valid included, which
+    /// leaves that station alone without a walking time. So is what the favorite's own
+    /// table holds besides the list. A list of one station stays a list.
+    #[test]
+    fn several_stations_keep_what_they_hold() {
+        let text = "[favorites.commute]\ncolor = \"red\"\n\n[favorites.commute.extra]\nx = 1\n\n\
+                    [[favorites.commute.stations]]\nstation = \"L08\"\nwalk = 90\nplatform = \"front\"\n\n\
+                    [favorites.commute.stations.exit]\nside = \"east\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"G28\"\ndirection = \"sideways\"\nwalk = 4\n\n\
+                    [[favorites.single.stations]]\nstation = \"635\"\n";
+        let mut config = parse_config(text).unwrap();
+        let walks: Vec<Option<u32>> = config.favorites["commute"]
+            .stations
+            .iter()
+            .map(|stop| stop.walk)
+            .collect();
+        assert_eq!(walks, [None, Some(4)]);
+        assert_eq!(config.favorites["commute"].stations[1].direction, None);
+        assert_eq!(
+            config.favorite_problems("commute").invalid_walks,
+            [(0, "90".to_owned())]
+        );
+        assert_eq!(config.favorites["single"], at("635"));
+        config.add_favorite("work".to_owned(), at("R20"));
+        let written = round_trip_text(&config);
+        assert_eq!(
+            written,
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"commute\"]\ncolor = \"red\"\n\n\
+             [favorites.\"commute\".extra]\nx = 1\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"L08\"\nwalk = 90\nplatform = \"front\"\n\n\
+             [favorites.\"commute\".stations.exit]\nside = \"east\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\ndirection = \"sideways\"\nwalk = 4\n\n\
+             [[favorites.\"single\".stations]]\nstation = \"635\"\n\n\
+             [favorites.\"work\"]\nstation = \"R20\"\n"
+        );
+        let values = |text: &str| {
+            let mut table = text.parse::<toml::Table>().unwrap();
+            table["favorites"].as_table_mut().unwrap().remove("work");
+            table
+        };
+        assert_eq!(values(&written), values(text));
+    }
+
+    /// CFG-2, CFG-5: a favorite with both forms, a list and a station in its own table,
+    /// shows the list, and the fields in its own table are ignored, with a warning, and
+    /// kept as they were. Entries of the list without a station are left out, with a
+    /// warning, and kept in their place: as tables of the list, or if one isn't a
+    /// table, in a list written inline.
+    #[test]
+    fn several_stations_with_what_they_ignore() {
+        let text = "[favorites.both]\nstation = \"635\"\nwalk = 3\nname = 1\n\n\
+                    [[favorites.both.stations]]\nstation = \"L08\"\n\n\
+                    [[favorites.both.stations]]\nstop = \"G28\"\n\n\
+                    [favorites.both.stations.inner]\nx = 1\n\n\
+                    [[favorites.both.stations]]\nstation = \"R20\"\n\n\
+                    [favorites.inline]\nstations = [\"L08\", { station = \"G28\", lines = [\"g\"] }, 3]\n";
+        let config = parse_config(text).unwrap();
+        assert_eq!(
+            config.favorites["both"],
+            Favorite {
+                stations: vec![stop("L08"), stop("R20")]
+            }
+        );
+        assert_eq!(
+            config.favorite_problems("both"),
+            FavoriteProblems {
+                ignored: vec!["station", "name", "walk"],
+                skipped_stations: 1,
+                invalid_walks: Vec::new(),
+            }
+        );
+        assert_eq!(
+            config.favorites["inline"],
+            Favorite::from(Stop {
+                lines: vec!["G".to_owned()],
+                ..stop("G28")
+            })
+        );
+        assert_eq!(config.favorite_problems("inline").skipped_stations, 2);
+        let written = round_trip_text(&config);
+        assert_eq!(
+            written,
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"both\"]\nstation = \"635\"\nname = 1\nwalk = 3\n\n\
+             [[favorites.\"both\".stations]]\nstation = \"L08\"\n\n\
+             [[favorites.\"both\".stations]]\nstop = \"G28\"\n\n\
+             [favorites.\"both\".stations.inner]\nx = 1\n\n\
+             [[favorites.\"both\".stations]]\nstation = \"R20\"\n\n\
+             [favorites.\"inline\"]\nstations = [\"L08\", { lines = [\"g\"], station = \"G28\" }, 3]\n"
+        );
+        let values = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(values(&written), values(text));
+    }
+
+    /// CFG-2, CFG-5: a favorite whose `stations` has no station, empty, not a list, or
+    /// with no entry that has one, isn't a favorite, even with a station in its own
+    /// table: it's skipped, kept as it was, and named by `stationless`, for the
+    /// warning. Entries skipped for anything else aren't named.
+    #[test]
+    fn stations_without_a_station() {
+        let text = "[favorites.empty]\nstations = []\n\n\
+                    [favorites.flat]\nstation = \"L08\"\nstations = []\n\n\
+                    [favorites.Odd]\nstations = \"L08\"\n\n\
+                    [favorites.stops]\nstations = [{ stop = \"L08\" }]\n\n\
+                    [favorites.nostation]\nname = \"x\"\n\n\
+                    [favorites.ok]\nstation = \"L08\"\n";
+        let config = parse_config(text).unwrap();
+        assert_eq!(
+            config.favorites,
+            Favorites::from([("ok".to_owned(), at("L08"))])
+        );
+        assert_eq!(config.stationless(), ["Odd", "empty", "flat", "stops"]);
+        let values = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(values(&round_trip_text(&config)), values(text));
+        // Saving a favorite of that name replaces it.
+        let mut config = config;
+        config.add_favorite("empty".to_owned(), at("635"));
+        assert_eq!(config.stationless(), ["Odd", "flat", "stops"]);
+    }
+
+    /// CFG-5: a file written by 0.2.0, which didn't read `stations`, has it as a key it
+    /// didn't know, written inline, in a favorite with a station of its own, or in an
+    /// entry it skipped for having none. Both now read as favorites of the stations in
+    /// the list, the first with a warning that its own station is ignored, and are
+    /// written back as lists of tables: the same values in another layout.
+    #[test]
+    fn stations_kept_by_an_earlier_release() {
+        let older = "[favorites.\"home\"]\nstation = \"L08\"\nstations = [{ station = \"635\", walk = 3 }, \
+                     { station = \"R20\" }]\n\n\
+                     [favorites.\"office\"]\nstations = [{ station = \"G28\", zone = 1 }, { station = \"A32\" }]\n";
+        let config = parse_config(older).unwrap();
+        let listed = |first: &str| Favorite {
+            stations: vec![
+                Stop {
+                    walk: (first == "635").then_some(3),
+                    ..stop(first)
+                },
+                stop(if first == "635" { "R20" } else { "A32" }),
+            ],
+        };
+        assert_eq!(
+            config.favorites,
+            Favorites::from([
+                ("home".to_owned(), listed("635")),
+                ("office".to_owned(), listed("G28")),
+            ])
+        );
+        assert_eq!(config.favorite_problems("home").ignored, ["station"]);
+        assert_eq!(
+            config.favorite_problems("office"),
+            FavoriteProblems::default()
+        );
+        let written = round_trip_text(&config);
+        assert!(
+            written.ends_with(
+                "[favorites.\"home\"]\nstation = \"L08\"\n\n\
+                 [[favorites.\"home\".stations]]\nstation = \"635\"\nwalk = 3\n\n\
+                 [[favorites.\"home\".stations]]\nstation = \"R20\"\n\n\
+                 [[favorites.\"office\".stations]]\nstation = \"G28\"\nzone = 1\n\n\
+                 [[favorites.\"office\".stations]]\nstation = \"A32\"\n"
+            ),
+            "{written}"
+        );
+        let values = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(values(&written), values(older));
+    }
+
+    /// The station `station` of a favorite, as [`Config::put_station`] compares them.
+    fn same_as_station(station: &str) -> impl Fn(&Stop) -> bool + '_ {
+        move |saved: &Stop| saved.station == station
+    }
+
+    /// CLI-16: putting a station in a favorite of one, in its own table, moves that one
+    /// into a list, its fields kept as written with it, while the keys of the
+    /// favorite's own table the reader doesn't know stay there; a station more goes
+    /// after the last. Without such a favorite, it's saved as a favorite of one.
+    #[test]
+    fn put_station_appends() {
+        let mut config = parse_config(
+            "[favorites.commute]\nstation = \"L08\"\ndirection = \"uptown\"\ncolor = \"red\"\n\n\
+             [favorites.commute.extra]\nx = 1\n",
+        )
+        .unwrap();
+        let nassau = Stop {
+            lines: vec!["G".to_owned()],
+            walk: Some(4),
+            ..stop("G28")
+        };
+        assert_eq!(
+            config.put_station("commute".to_owned(), nassau.clone(), same_as_station("G28")),
+            Put::Added { index: 1, count: 2 }
+        );
+        assert_eq!(
+            config.put_station("commute".to_owned(), stop("635"), same_as_station("635")),
+            Put::Added { index: 2, count: 3 }
+        );
+        assert_eq!(
+            config.favorites["commute"].stations[1..],
+            [nassau, stop("635")]
+        );
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"commute\"]\ncolor = \"red\"\n\n\
+             [favorites.\"commute\".extra]\nx = 1\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"L08\"\ndirection = \"uptown\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\nlines = [\"G\"]\nwalk = 4\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"635\"\n"
+        );
+
+        assert_eq!(
+            config.put_station("new".to_owned(), stop("A32"), same_as_station("A32")),
+            Put::New
+        );
+        assert_eq!(config.favorites["new"], at("A32"));
+        assert!(!config.entries["new"].listed);
+    }
+
+    /// CLI-16: putting a station that's one of a favorite's already replaces it whole,
+    /// in its place, without what its entry held besides, and drops any others that
+    /// are the same station; entries without a station, and the rest, stay. A
+    /// favorite left with one station goes back to its own table where it can.
+    #[test]
+    fn put_station_replaces() {
+        let text = "[[favorites.commute.stations]]\nstation = \"L08\"\nwalk = 90\nplatform = 1\n\n\
+                    [[favorites.commute.stations]]\nstop = \"x\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"G28\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n";
+        let mut config = parse_config(text).unwrap();
+        let bedford = Stop {
+            walk: Some(6),
+            ..stop("L08")
+        };
+        assert_eq!(
+            config.put_station(
+                "commute".to_owned(),
+                bedford.clone(),
+                same_as_station("L08")
+            ),
+            Put::Replaced { index: 0, count: 2 }
+        );
+        assert_eq!(
+            config.favorites["commute"].stations,
+            [bedford.clone(), stop("G28")]
+        );
+        assert_eq!(
+            config.favorite_problems("commute"),
+            FavoriteProblems {
+                skipped_stations: 1,
+                ..FavoriteProblems::default()
+            }
+        );
+        assert!(round_trip_text(&config).ends_with(
+            "[[favorites.\"commute\".stations]]\nstation = \"L08\"\nwalk = 6\n\n\
+             [[favorites.\"commute\".stations]]\nstop = \"x\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\n"
+        ));
+
+        // A list of one station, replaced, goes to its own table, as the favorite's
+        // other keys do, unless its own table has station fields the list overrides.
+        for (text, listed) in [
+            (
+                "[[favorites.one.stations]]\nstation = \"L08\"\nzone = 1\n",
+                false,
+            ),
+            (
+                "[favorites.one]\nzone = 2\n[[favorites.one.stations]]\nstation = \"L08\"\n",
+                false,
+            ),
+            (
+                "[favorites.one]\nstation = \"635\"\n[[favorites.one.stations]]\nstation = \"L08\"\n",
+                true,
+            ),
+        ] {
+            let mut config = parse_config(text).unwrap();
+            config.put_station("one".to_owned(), bedford.clone(), same_as_station("L08"));
+            assert_eq!(config.entries["one"].listed, listed, "{text}");
+            round_trip_text(&config);
+        }
+        let mut config = parse_config("[favorites.one]\nstation = \"L08\"\nzone = 1\n").unwrap();
+        config.put_station("one".to_owned(), bedford.clone(), same_as_station("L08"));
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"one\"]\nstation = \"L08\"\nwalk = 6\nzone = 1\n"
+        );
+    }
+
+    /// CLI-17: removing a station removes every entry of it from the favorite's list,
+    /// with what they held, and keeps the rest, entries without a station included; a
+    /// favorite left with one station goes to its own table where nothing is lost,
+    /// its unknown keys with it. Nothing is removed without such a favorite or
+    /// station, or if it would leave the favorite none.
+    #[test]
+    fn remove_station() {
+        let text = "[favorites.commute]\ncolor = \"red\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"L08\"\nwalk = 90\n\n\
+                    [[favorites.commute.stations]]\nstation = \"G28\"\nzone = 1\n\n\
+                    [[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n";
+        let mut config = parse_config(text).unwrap();
+        let original = config.clone();
+        assert_eq!(config.remove_station("gone", same_as_station("L08")), 0);
+        assert_eq!(config.remove_station("commute", same_as_station("635")), 0);
+        assert_eq!(config, original);
+        // Nor does a list of one go to its own table when nothing is removed.
+        let single = parse_config("[[favorites.c.stations]]\nstation = \"L08\"\n").unwrap();
+        let mut changed = single.clone();
+        assert_eq!(changed.remove_station("c", same_as_station("G28")), 0);
+        assert_eq!(changed, single);
+        assert_eq!(config.remove_station("commute", same_as_station("L08")), 2);
+        assert_eq!(config.favorites["commute"], at("G28"));
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"commute\"]\nstation = \"G28\"\ncolor = \"red\"\nzone = 1\n"
+        );
+        // Its last station isn't removed.
+        assert_eq!(config.remove_station("commute", same_as_station("G28")), 0);
+        assert_eq!(config.favorites["commute"], at("G28"));
+
+        // Where the station's unknown key is the favorite's too, or the list has an
+        // entry without a station, or the favorite's own table has a station the list
+        // overrides, the list stays.
+        for text in [
+            "[favorites.c]\nzone = 2\n[[favorites.c.stations]]\nstation = \"L08\"\n\
+             [[favorites.c.stations]]\nstation = \"G28\"\nzone = 1\n",
+            "[[favorites.c.stations]]\nstation = \"L08\"\n[[favorites.c.stations]]\nstop = 1\n\
+             [[favorites.c.stations]]\nstation = \"G28\"\n",
+            "[favorites.c]\nstation = \"635\"\n[[favorites.c.stations]]\nstation = \"L08\"\n\
+             [[favorites.c.stations]]\nstation = \"G28\"\n",
+            "[[favorites.c.stations]]\nstation = \"L08\"\n[[favorites.c.stations]]\nstation = \"G28\"\n\
+             stations = 1\n",
+        ] {
+            let mut config = parse_config(text).unwrap();
+            assert_eq!(
+                config.remove_station("c", same_as_station("L08")),
+                1,
+                "{text}"
+            );
+            assert!(config.entries["c"].listed, "{text}");
+            assert_eq!(config.favorites["c"].stations[0].station, "G28", "{text}");
+            let values = |text: &str| {
+                let mut table = text.parse::<toml::Table>().unwrap();
+                let list = table["favorites"]["c"]["stations"].as_array_mut().unwrap();
+                list.retain(|entry| {
+                    entry.get("station").and_then(toml::Value::as_str) != Some("L08")
+                });
+                table
+            };
+            assert_eq!(values(&round_trip_text(&config)), values(text), "{text}");
+        }
+    }
+
+    /// CLI-16: a favorite saved over one that listed its stations replaces it whole,
+    /// list and all, in its own table if it has one station.
+    #[test]
+    fn favorite_replaces_a_list() {
+        let mut config = Config::from(Favorites::from([("commute".to_owned(), commute())]));
+        config.add_favorite("commute".to_owned(), at("635"));
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"commute\"]\nstation = \"635\"\n"
+        );
+    }
+
     /// CFG-5: `same_as` tells apart configs that differ anywhere: in a value outside
     /// `[favorites]`, an entry it doesn't read, an entry's key, a favorite's key the
-    /// reader doesn't know, a field kept as written, a favorite, or a float's bits; and
-    /// a config is the same as itself, `nan` included.
+    /// reader doesn't know, a field kept as written, a favorite, a float's bits, or
+    /// what a favorite's list of stations holds; and a config is the same as itself,
+    /// `nan` included.
     #[test]
     fn same_as() {
         /// A change to a config.
         type Edit = fn(&mut Config);
+        /// The entry of the favorite `c`.
+        fn entry(config: &mut Config) -> &mut FavoriteEntry {
+            config.entries.get_mut("c").unwrap()
+        }
         let text = "x = 1\nf = 0.0\nnan = nan\n[favorites.Home]\nstation = \"L08\"\n\
                     platform = \"front\"\ndirection = \"up\"\n[favorites.old]\nstation = 635\n";
         let config = parse_config(text).unwrap();
@@ -2728,10 +3899,37 @@ station = 635
                 kept.insert("direction".to_owned(), toml::Value::String("UP".to_owned()));
             }),
             ("a favorite", |c| {
-                c.favorites.get_mut("home").unwrap().station = "L03".to_owned();
+                c.favorites.get_mut("home").unwrap().stations[0].station = "L03".to_owned();
             }),
             ("another favorite", |c| {
                 c.add_favorite("gym".to_owned(), at("G22"));
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = config.clone();
+            change(&mut other);
+            assert!(!config.same_as(&other), "{what}");
+            assert!(!other.same_as(&config), "{what}");
+        }
+
+        // And in a favorite's list of stations.
+        let text = "[[favorites.c.stations]]\nstation = \"L08\"\nx = 1\n\
+                    [[favorites.c.stations]]\nstop = 1\n";
+        let config = parse_config(text).unwrap();
+        assert!(config.same_as(&config.clone()));
+        let changes: [(&str, Edit); 4] = [
+            ("its form", |c| entry(c).listed = false),
+            ("a station's unknown key", |c| {
+                if let StationEntry::Station { unknown, .. } = &mut entry(c).stations[0] {
+                    unknown.insert("x".to_owned(), toml::Value::Integer(2));
+                }
+            }),
+            ("an entry without a station", |c| {
+                entry(c).stations[1] = StationEntry::Skipped(toml::Value::Integer(1));
+            }),
+            ("an entry more", |c| {
+                let skipped = StationEntry::Skipped(toml::Value::Integer(1));
+                entry(c).stations.push(skipped);
             }),
         ];
         for (what, change) in changes {
