@@ -642,7 +642,10 @@ pub enum FavCommand {
     /// time; if it has the station with the same lines, that entry is replaced.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
-    /// alerts, follow, search, fav, completions or help.
+    /// alerts, follow, search, fav, completions or help. Nor can they have characters
+    /// that don't show as themselves: control characters, line breaks, bidi controls,
+    /// invisible characters such as a zero-width space, or spaces other than the plain
+    /// one.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up

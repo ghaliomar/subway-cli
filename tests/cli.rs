@@ -1145,6 +1145,74 @@ fn fav_add_empty_name() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-16, OUT-5: a name with an invisible character, a bidi control, a control
+/// character, a space other than the plain one or a look-alike that shows nothing is a
+/// usage error (exit 2) naming it, and nothing is written, to a new config file or one
+/// that's there; the same name without it is saved. Names with the joiners that emoji
+/// and Persian words need are saved.
+#[test]
+fn fav_add_hidden_characters() {
+    let sandbox = Sandbox::new();
+    for (name, code) in [
+        ("home\u{200b}", "U+200B"),
+        ("\u{202e}emoh", "U+202E"),
+        ("ho\u{1b}[31mme", "U+001B"),
+        ("home\u{2028}2", "U+2028"),
+        ("my\u{a0}home", "U+00A0"),
+        ("home\u{fe0f}", "U+FE0F"),
+        ("café\u{fe0f}", "U+FE0F"),
+        ("дом\u{e0067}", "U+E0067"),
+        ("home\u{ad}", "U+00AD"),
+        ("\u{3164}", "U+3164"),
+    ] {
+        sandbox
+            .run(&["fav", "add", name, "635"])
+            .code(2)
+            .stdout("")
+            .stderr(predicate::function(move |stderr: &str| {
+                words(stderr).join(" ")
+                    == format!(
+                        "A favorite's name can't have control characters, line breaks, bidi \
+                         controls, invisible characters or spaces other than the plain one, \
+                         which let names that look the same differ; this one has {code}. Type \
+                         the name again without it."
+                    )
+            }));
+    }
+    assert!(!sandbox.config_path().exists());
+    sandbox.run(&["fav", "add", "home", "635"]).success();
+    let before = std::fs::read(sandbox.config_path()).unwrap();
+    sandbox
+        .run(&["fav", "add", "home\u{200b}", "bedford av", "--append"])
+        .code(2)
+        .stdout("");
+    assert_eq!(std::fs::read(sandbox.config_path()).unwrap(), before);
+    for name in [
+        "family 👨\u{200d}👩\u{200d}👧",
+        "می\u{200c}خوام",
+        "i ❤\u{fe0f} ny",
+        "1\u{fe0f}\u{20e3}",
+        "home 🅿\u{fe0f}",
+        "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    ] {
+        sandbox
+            .run(&["fav", "add", name, "635"])
+            .success()
+            .stderr("")
+            .stdout(predicate::str::starts_with(format!("Saved {name} → ")));
+    }
+    // The metro sign is the one emoji with a lowercase form, so it's saved as that, as
+    // any name is lowercased, and found as typed.
+    sandbox
+        .run(&["fav", "add", "home Ⓜ\u{fe0f}", "635"])
+        .success()
+        .stdout(predicate::str::starts_with("Saved home ⓜ\u{fe0f} → "));
+    sandbox
+        .run(&["fav", "rm", "home Ⓜ\u{fe0f}"])
+        .success()
+        .stderr("");
+}
+
 /// CLI-16, CLI-17, CFG-4: whitespace around a name is dropped, before checking for a
 /// reserved name too.
 #[test]

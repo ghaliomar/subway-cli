@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -148,6 +148,15 @@ pub enum CliError {
     ReservedName {
         /// The name as typed.
         name: String,
+    },
+    /// A favorite's name can't have control characters, line breaks, bidi controls,
+    /// invisible characters or spaces other than the plain one (CLI-16): they'd let two
+    /// names that look the same differ, as `home` and `home` with a zero-width space,
+    /// which `fav list` and `fav rm` couldn't tell apart, or make a name look like
+    /// another.
+    HiddenCharacters {
+        /// The characters, each once, in the order they first come in the name.
+        found: Vec<char>,
     },
     /// There's no favorite to remove, or to make the default, by this name (CLI-17).
     NoFavorite {
@@ -329,6 +338,7 @@ impl CliError {
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
+            | CliError::HiddenCharacters { .. }
             | CliError::DirectionWithoutTarget { .. }
             | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
@@ -417,6 +427,7 @@ impl CliError {
                 (name, bold),
                 (" is a subway command; pick another name.", plain),
             ])],
+            CliError::HiddenCharacters { found } => vec![hidden_characters(found)],
             CliError::NoFavorite { name } => vec![line(&[
                 ("No favorite named ", plain),
                 (name, bold),
@@ -764,6 +775,23 @@ impl CliError {
     }
 }
 
+/// The message for [`CliError::HiddenCharacters`]: what a favorite's name can't have,
+/// and which of them this one has, `found`, by code point, since they don't show as
+/// themselves, or would make the message misleading.
+fn hidden_characters(found: &[char]) -> Text {
+    let codes: Vec<String> = found
+        .iter()
+        .map(|&c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    let them = if found.len() == 1 { "it" } else { "them" };
+    Text::from(format!(
+        "A favorite's name can't have control characters, line breaks, bidi controls, \
+         invisible characters or spaces other than the plain one, which let names that look \
+         the same differ; this one has {}. Type the name again without {them}.",
+        listed(&codes)
+    ))
+}
+
 /// The message for [`CliError::DirectionWithoutTarget`]: what `-d` needs, and an
 /// example with lines, in `direction`, and with `--upcoming` if `upcoming`.
 fn direction_without_target(direction: Direction, upcoming: bool) -> Text {
@@ -1075,6 +1103,33 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// CLI-16, OUT-5: a favorite's name with characters that don't show as themselves
+    /// is a usage error, exit 2, that names them by code point, rather than print
+    /// them.
+    #[test]
+    fn hidden_characters_in_a_name() {
+        let one = CliError::HiddenCharacters {
+            found: vec!['\u{200b}'],
+        };
+        assert_eq!(one.exit_code(), EXIT_USAGE);
+        assert_eq!(
+            one.message()[0].plain(),
+            "A favorite's name can't have control characters, line breaks, bidi controls, \
+             invisible characters or spaces other than the plain one, which let names that \
+             look the same differ; this one has U+200B. Type the name again without it."
+        );
+        let two = CliError::HiddenCharacters {
+            found: vec!['\u{202e}', '\u{1b}'],
+        };
+        assert!(
+            two.message()[0]
+                .plain()
+                .ends_with("this one has U+202E and U+001B. Type the name again without them."),
+            "{:?}",
+            two.message()
+        );
     }
 
     /// Lists in messages name every item up to ten, and past that, the first ten and

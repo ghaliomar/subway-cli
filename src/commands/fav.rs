@@ -16,6 +16,7 @@ use super::target::{
     resolve_station, stationless_note,
 };
 use super::{CliError, Output};
+use crate::alerts::is_line_break;
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{
     FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
@@ -23,7 +24,7 @@ use crate::cli::{
 use crate::config::{self, Change, Config, ConfigError, Favorite, Put, Stop};
 use crate::direction::Direction;
 use crate::json;
-use crate::render::{Style, Text};
+use crate::render::{Style, Text, is_unsafe};
 use crate::stations::{self, Complex, Resolution};
 
 /// Runs a `fav` subcommand.
@@ -554,7 +555,8 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 /// one. Without a favorite of that name, it's saved as without `--append`.
 ///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
-/// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
+/// since `subway ''` would then show it, have a character that doesn't show as itself
+/// (`hidden_characters`), or be a [reserved name](config::RESERVED_NAMES).
 /// The station is resolved as a station only, never as another favorite. Lines that
 /// don't normally stop there are saved anyway, after a note on stderr, since trains
 /// are sometimes rerouted. The favorite keeps the station's first stop ID, which
@@ -564,13 +566,18 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 ///
 /// # Errors
 ///
-/// [`CliError::EmptyName`], [`CliError::ReservedName`], [`resolve_station`]'s errors,
+/// [`CliError::EmptyName`], [`CliError::HiddenCharacters`], [`CliError::ReservedName`],
+/// [`resolve_station`]'s errors,
 /// [`CliError::Config`] if the config file can't be locked, read or written, and
 /// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let name = args.name.trim();
     if name.is_empty() {
         return Err(CliError::EmptyName);
+    }
+    let found = hidden_characters(name);
+    if !found.is_empty() {
+        return Err(CliError::HiddenCharacters { found });
     }
     let key = name.to_lowercase();
     if config::is_reserved(&key) {
@@ -664,6 +671,76 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     // Not wrapped, so the path can be copied whole.
     output.stdout.line(&saved)?;
     Ok(())
+}
+
+/// The characters in a favorite's `name` that don't show as themselves, each once, in
+/// the order they first come ([`is_hidden`]). With one, two names that look the same
+/// could differ, as `home` and `home` with a zero-width space, which `subway fav list`
+/// and `subway fav rm` couldn't tell apart, or a name could look like another, written
+/// right to left. A favorite written by hand with such a name still works.
+fn hidden_characters(name: &str) -> Vec<char> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut found = Vec::new();
+    for (index, &c) in chars.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|before| chars[before]);
+        let next = chars.get(index + 1).copied();
+        if is_hidden(c, previous, next) && !found.contains(&c) {
+            found.push(c);
+        }
+    }
+    found
+}
+
+/// Whether `c`, between `previous` and `next` in a favorite's name, doesn't show as
+/// itself:
+///
+/// - what the terminal output takes out of text ([`is_unsafe`]): control characters,
+///   bidi controls and invisible characters such as the zero-width space, but not the
+///   zero-width non-joiner and joiner, which join emoji and shape Persian and Indic
+///   words, so names that need them can be saved;
+/// - line breaks ([`is_line_break`]), as a name is one line;
+/// - spaces other than the plain space, such as the no-break space, which look like
+///   it: `my home` with one would look like `my home`;
+/// - characters that show nothing or nearly nothing in a name of letters: the
+///   combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164,
+///   U+FFA0), which make a name that shows blank, the Mongolian free variation
+///   selectors (U+180B to U+180D), the variation selectors but the last (U+FE00 to
+///   U+FE0E) and the soft hyphen (U+00AD);
+/// - the emoji variation selector (U+FE0F) where it can't be part of an emoji: at the
+///   start of the name, or after a letter or digit of any script, a combining accent,
+///   a space, ASCII punctuation or another U+FE0F, as in `café` or `home.` with one,
+///   unless the keycap mark (U+20E3) follows, as in 1️⃣ or #️⃣. After a symbol, as in
+///   ❤️ or ‼️, it's part of the emoji, and so it is after the six symbols that Unicode
+///   counts as letters, such as Ⓜ️. Punctuation beyond ASCII isn't checked, as some of
+///   it, such as ‼ and 〽, takes the selector to show as an emoji;
+/// - the tag characters (U+E0020 to U+E007F) but after the black flag (U+1F3F4) or
+///   another tag character, where they spell the flags of England, Scotland and
+///   Wales.
+fn is_hidden(c: char, previous: Option<char>, next: Option<char>) -> bool {
+    let after_text = previous.is_none_or(|p| {
+        let letter_like_emoji = matches!(p, 'ℹ' | 'Ⓜ' | '🅰' | '🅱' | '🅾' | '🅿');
+        (p.is_alphanumeric() && !letter_like_emoji)
+            || p.is_whitespace()
+            || p.is_ascii_punctuation()
+            || matches!(p, '\u{300}'..='\u{36f}' | '\u{fe0f}')
+    });
+    let in_flag = previous.is_some_and(|p| matches!(p, '\u{1f3f4}' | '\u{e0020}'..='\u{e007f}'));
+    is_unsafe(c)
+        || is_line_break(c)
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{34f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{180b}'..='\u{180d}'
+                | '\u{fe00}'..='\u{fe0e}'
+                | '\u{ad}'
+        )
+        || (c == '\u{fe0f}' && after_text && next != Some('\u{20e3}'))
+        || (matches!(c, '\u{e0020}'..='\u{e007f}') && !in_flag)
 }
 
 /// Whether the favorite's station `saved` is `station`: if it's saved as one of the
@@ -785,6 +862,104 @@ mod tests {
     /// Lines as `-l` gives them.
     fn lines(routes: &[&str]) -> Vec<String> {
         routes.iter().map(|&route| route.to_owned()).collect()
+    }
+
+    /// CLI-16: a name's control characters, line breaks, bidi controls, invisible
+    /// characters, spaces other than the plain one and look-alikes that show nothing
+    /// are found, each once, in order; letters of any script, accents, emoji, the
+    /// joiners in emoji and Persian words, and plain spaces aren't.
+    #[test]
+    fn hidden_characters_in_names() {
+        use crate::alerts::{is_bidi_control, is_invisible};
+
+        assert_eq!(hidden_characters("home\u{200b}"), ['\u{200b}']);
+        assert_eq!(
+            hidden_characters("\u{202e}a\u{1b}b\u{202e}\u{2028}\u{feff}"),
+            ['\u{202e}', '\u{1b}', '\u{2028}', '\u{feff}']
+        );
+        assert_eq!(hidden_characters("a\tb\nc"), ['\t', '\n']);
+        for name in [
+            "home",
+            "my home",
+            "a;b",
+            "café",
+            "東京",
+            "القطار",
+            "e\u{301}",
+            "🚇",
+            "family 👨\u{200d}👩\u{200d}👧",
+            "می\u{200c}خوام",
+            "❤\u{fe0f}",
+            "i ❤\u{fe0f} ny",
+            // The flag of Scotland: a black flag, then tag characters.
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ] {
+            assert_eq!(hidden_characters(name), [], "{name}");
+        }
+        for c in ('\0'..='\u{10ffff}').filter(|&c| {
+            c.is_control()
+                || is_bidi_control(c)
+                || (is_invisible(c) && !matches!(c, '\u{200c}' | '\u{200d}'))
+        }) {
+            assert_eq!(hidden_characters(&format!("a{c}b")), [c], "{c:?}");
+        }
+        // Spaces that look like the plain one.
+        for c in [
+            '\u{a0}', '\u{1680}', '\u{2000}', '\u{2007}', '\u{200a}', '\u{202f}', '\u{205f}',
+            '\u{3000}',
+        ] {
+            assert_eq!(hidden_characters(&format!("my{c}home")), [c], "{c:?}");
+        }
+        // Look-alikes that show nothing in a name of letters.
+        for c in [
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{180b}',
+            '\u{180d}',
+            '\u{fe00}',
+            '\u{fe0e}',
+            '\u{ad}',
+            '\u{fe0f}',
+            '\u{e0020}',
+            '\u{e0067}',
+            '\u{e007f}',
+        ] {
+            assert_eq!(hidden_characters(&format!("home{c}")), [c], "{c:?}");
+            assert_eq!(hidden_characters(&format!("{c}home")), [c], "{c:?}");
+        }
+        assert_eq!(hidden_characters("my \u{fe0f}home"), ['\u{fe0f}']);
+        assert_eq!(hidden_characters("\u{3164}"), ['\u{3164}']);
+        // The emoji selector after a letter of any script, punctuation or another
+        // selector, and tag characters away from a black flag, show nothing either.
+        for name in [
+            "café\u{fe0f}",
+            "cafe\u{301}\u{fe0f}",
+            "home.\u{fe0f}",
+            "дом\u{fe0f}",
+            "東京\u{fe0f}",
+            "❤\u{fe0f}\u{fe0f}",
+        ] {
+            assert_eq!(hidden_characters(name), ['\u{fe0f}'], "{name}");
+        }
+        for name in ["café\u{e0067}", "❤\u{e0067}", "🏳\u{e0067}\u{e007f}"] {
+            assert_eq!(hidden_characters(name), ['\u{e0067}'], "{name}");
+        }
+        // Keycaps, emoji and the flag of Wales keep theirs.
+        for name in [
+            "1\u{fe0f}\u{20e3}",
+            "#\u{fe0f}\u{20e3}",
+            "home 1\u{fe0f}\u{20e3}",
+            "‼\u{fe0f}",
+            "home Ⓜ\u{fe0f}",
+            "ℹ\u{fe0f}",
+            "🅰\u{fe0f}🅱\u{fe0f}🅾\u{fe0f}🅿\u{fe0f}",
+            "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+        ] {
+            assert_eq!(hidden_characters(name), [], "{name}");
+        }
     }
 
     /// CLI-16, OUT-2: the note about lines that don't stop at the station starts with

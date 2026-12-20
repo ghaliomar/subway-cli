@@ -137,6 +137,19 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` refuses a name with a character that doesn't show as itself: a
+  control character, a line break, a bidi control, an invisible character, such as
+  the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
+  it isn't part of an emoji, as after a letter, or a space other than the plain one,
+  such as the no-break space.
+  `home` and `home` with a zero-width space showed as two identical rows in `subway
+  fav list`, and `subway fav rm` couldn't say which it removed. It's a usage error
+  (exit 2) that names each such character by its code point, as in `U+200B`, rather
+  than print it, and nothing is saved. The zero-width joiner and non-joiner are still
+  accepted, as emoji such as a family and Persian words need them, and so are emoji
+  with their variation selector, such as ❤️, keycaps such as 1️⃣, and the flags of
+  England, Scotland and Wales. A favorite with such a name in the config file, written
+  by hand, still works.
 - A favorite's `direction` that `subway` can't read, such as `"northbound"`, a typo,
   an empty string or a number, still shows both directions, but now with a note on
   stderr, and in the JSON's notes, wherever the favorite is used without `-d`

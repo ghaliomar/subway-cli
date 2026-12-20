@@ -35,7 +35,7 @@ use crate::alerts::{is_bidi_control, is_invisible};
 /// zero-width space, which shows nothing. The zero-width non-joiner and joiner
 /// (U+200C, U+200D) are the exception: they change how the characters around them
 /// show, in names someone typed, and the feeds' text has had them removed already.
-fn is_unsafe(c: char) -> bool {
+pub(crate) fn is_unsafe(c: char) -> bool {
     (c.is_control() && c != '\n')
         || is_bidi_control(c)
         || (is_invisible(c) && !matches!(c, '\u{200c}' | '\u{200d}'))
