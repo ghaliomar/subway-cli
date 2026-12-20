@@ -7,7 +7,12 @@
 //!   `--next`, a later one. `-l` and `-d` can be left out where the station settles
 //!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
 //!   leaving them out is a usage error that lists the station's lines and directions
-//!   ([`CliError::PickOneTrain`]), rather than a guess.
+//!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
+//!   of one station, whose name wins over a station's, as for a board
+//!   ([`find_target`]), and whose saved lines and direction apply unless `-l` or `-d`
+//!   gives others; a favorite of several stations is a usage error
+//!   ([`CliError::FavoriteOfSeveralStations`]). `subway follow` alone doesn't stand
+//!   for the default favorite, as `subway` alone does: it prints the help.
 //! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
 //!   --trips` or the board's JSON gives it. The route in an ID doesn't say reliably
 //!   which feed has the trip: the Rockaway Park shuttle's (`H`) are in the A C E
@@ -26,11 +31,11 @@ use std::collections::HashSet;
 use std::io::{self, Write as _};
 use std::time::Duration;
 
-use super::target::{Uses, read_config, resolve_station};
+use super::target::{Stop, UserConfig, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
-use super::{CliError, Output, TrainChoices, source};
+use super::{CliError, Output, Sink, TrainChoices, source};
 use crate::arrivals::{Filter, NEXT_HORIZON, line_route, stale_minutes, trip_stops, upcoming};
-use crate::cli::{FollowArgs, parse_lines};
+use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::json::{self, FailedFeed};
@@ -44,21 +49,20 @@ use crate::trips::Followed;
 ///
 /// # Errors
 ///
-/// [`resolve_station`]'s errors for the station; [`CliError::PickOneTrain`] if the
-/// station and options don't settle one line and one direction, before anything is
-/// fetched; [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode,
+/// [`find_target`]'s errors for the station or favorite;
+/// [`CliError::FavoriteOfSeveralStations`] for a favorite of several stations;
+/// [`CliError::PickOneTrain`] if the station, the favorite and the options don't settle
+/// one line and one direction, before anything is fetched; [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode,
 /// none has since watching began; [`CliError::NoTrainToFollow`] and
 /// [`CliError::NoTripId`] if there's no train to pick at the station;
 /// [`CliError::TripNotFound`] if no feed has the trip; [`CliError::Output`]; and in
 /// watch mode, [`CliError::Interrupt`].
 pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
-    let pick = Pick::new(args)?;
+    let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
+    let settings = config.settings(&mut output.stderr);
+    let (pick, notes) = Pick::new(args, config, &mut output.stderr)?;
     let mut session = None;
     if args.watch {
-        // Only for the interval: `follow` takes no favorite.
-        let mut config = read_config(Uses::Settings, &mut output.stderr);
-        let settings = config.settings(&mut output.stderr);
-        let notes = config.notes().to_vec();
         let interval = Duration::from_secs(args.interval_seconds(&settings));
         if args.json {
             return watch_json(interval, &mut output.stdout, || {
@@ -77,7 +81,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
             })
         });
     }
-    let (session, now) = refresh(&mut session, &pick, Duration::ZERO, &[])?;
+    let (session, now) = refresh(&mut session, &pick, Duration::ZERO, &notes)?;
     if args.json {
         output.stdout.write_all(&session.json(now)?)?;
         return Ok(());
@@ -137,68 +141,50 @@ enum Pick {
 }
 
 impl Pick {
-    /// How `args` pick the train: by `--trip`, or at the station, with the line and
-    /// direction given, or else settled by the station.
+    /// How `args` pick the train: by `--trip`, or at the station or one-station
+    /// favorite their words name, with the favorite's lines and direction unless `-l`
+    /// or `-d` gives others, as for a board, then with what the station settles. A
+    /// favorite's name wins over a station's, as for a board; its walking time doesn't
+    /// count. Gives the notes written to stderr about the user's `config` and the
+    /// favorite, for the JSON.
     ///
     /// # Errors
     ///
-    /// [`CliError::NoStationToFollow`] if no station matches, [`resolve_station`]'s
-    /// other errors, and [`CliError::PickOneTrain`] if the station and the options don't
-    /// settle one line and one direction.
-    fn new(args: &FollowArgs) -> Result<Self, CliError> {
+    /// [`find_target`]'s, [`CliError::FavoriteOfSeveralStations`] for a favorite of
+    /// several stations, and [`CliError::PickOneTrain`] if the station and the options
+    /// don't settle one line and one direction.
+    fn new(
+        args: &FollowArgs,
+        config: UserConfig,
+        stderr: &mut Sink,
+    ) -> Result<(Self, Vec<String>), CliError> {
         let Some(query) = args.query() else {
             // `clap` requires a station or a trip ID.
-            return Ok(Pick::ByTrip(args.trip.clone().unwrap_or_default()));
+            let notes = config.notes().to_vec();
+            return Ok((Pick::ByTrip(args.trip.clone().unwrap_or_default()), notes));
         };
-        let station = resolve_station(&query).map_err(|error| match error {
-            CliError::NoStation { query, .. } => CliError::NoStationToFollow { query },
-            other => other,
-        })?;
-        let given = parse_lines(&args.lines);
-        let line = match given.as_slice() {
-            [line] => Some(line.clone()),
-            [] if station.routes.len() == 1 => Some(station.routes[0].clone()),
-            _ => None,
+        let filters = Filters {
+            lines: args.lines.clone(),
+            direction: args.direction.clone(),
         };
-        let directions = directions(station, line.as_deref());
-        let given_direction = args.direction.as_ref().and_then(|given| given.direction);
-        let direction = match (given_direction, directions.as_slice()) {
-            (Some(direction), _) => Some(direction),
-            (None, [(direction, _)]) => Some(*direction),
-            (None, _) => None,
+        let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
+        let [stop] = target.stops.as_slice() else {
+            return Err(several_stations(&query, &target.stops));
         };
-        match (line, direction) {
-            (Some(line), Some(direction)) => Ok(Pick::AtStation {
-                station,
-                line,
-                direction,
-                next: args.next,
-            }),
-            (line, direction) => Err(CliError::PickOneTrain(Box::new(TrainChoices {
-                station: station.name.clone(),
-                lines: station.routes.clone(),
-                line_settled: line.is_some(),
-                several_lines: given.len() > 1,
-                direction_settled: direction.is_some(),
-                example: example(&query, station, &given, given_direction, args),
-                impossible_direction: args
-                    .direction
-                    .as_ref()
-                    .filter(|typed| {
-                        typed.direction.is_some_and(|way| {
-                            !candidate_lines(station, &given)
-                                .iter()
-                                .any(|line| leaves(station, line).contains(&way))
-                        })
-                    })
-                    .and_then(|typed| typed.direction)
-                    .map(|way| match way {
-                        Direction::North => "up".to_owned(),
-                        Direction::South => "down".to_owned(),
-                    }),
-                directions,
-            }))),
-        }
+        // The direction as typed, or as the favorite saves it.
+        let typed = match &args.direction {
+            Some(given) => given.direction.map(|_| given.typed.clone()),
+            None => stop.direction.map(|way| word(way).to_owned()),
+        };
+        let pick = pick_at(
+            &query,
+            stop.station,
+            &stop.lines,
+            stop.direction,
+            typed.as_deref(),
+            args.next,
+        )?;
+        Ok((pick, target.notes))
     }
 
     /// The station the train is picked at, if it is.
@@ -266,8 +252,120 @@ impl Pick {
     }
 }
 
+/// The train at `station`, typed as `query`, on the line of those `given` (with `-l`,
+/// or saved with a favorite), or the station's only one, going `direction` (`typed`
+/// so), or the station's only way: the `next`th due there.
+///
+/// # Errors
+///
+/// [`CliError::PickOneTrain`] if that doesn't settle one line and one direction.
+fn pick_at(
+    query: &str,
+    station: &'static Complex,
+    given: &[String],
+    direction: Option<Direction>,
+    typed: Option<&str>,
+    next: u32,
+) -> Result<Pick, CliError> {
+    let line = match given {
+        [line] => Some(line.clone()),
+        [] if station.routes.len() == 1 => Some(station.routes[0].clone()),
+        _ => None,
+    };
+    let directions = directions(station, line.as_deref());
+    let settled = match (direction, directions.as_slice()) {
+        (Some(direction), _) => Some(direction),
+        (None, [(direction, _)]) => Some(*direction),
+        (None, _) => None,
+    };
+    match (line, settled) {
+        (Some(line), Some(direction)) => Ok(Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+        }),
+        (line, settled) => Err(CliError::PickOneTrain(Box::new(TrainChoices {
+            station: station.name.clone(),
+            lines: station.routes.clone(),
+            line_settled: line.is_some(),
+            several_lines: given.len() > 1,
+            direction_settled: settled.is_some(),
+            example: example(query, station, given, direction, typed),
+            impossible_direction: direction
+                .filter(|way| {
+                    !candidate_lines(station, given)
+                        .iter()
+                        .any(|line| leaves(station, line).contains(way))
+                })
+                .map(|way| word(way).to_owned()),
+            directions,
+        }))),
+    }
+}
+
+/// How `-d` names `direction`: `up` or `down`.
+fn word(direction: Direction) -> &'static str {
+    match direction {
+        Direction::North => "up",
+        Direction::South => "down",
+    }
+}
+
+/// The error for `subway follow` with a favorite of several `stops`, typed as `query`:
+/// it lists them, with a command that picks a train at the first, by its stop ID, with
+/// its saved direction and those of its saved lines that stop there.
+fn several_stations(query: &str, stops: &[Stop]) -> CliError {
+    let stations = stops
+        .iter()
+        .map(|stop| {
+            let name = stop.station.name.clone();
+            if stop.lines.is_empty() {
+                name
+            } else {
+                format!("{name} ({})", stop.lines.join(" "))
+            }
+        })
+        .collect();
+    let example = stops.first().map_or_else(String::new, |first| {
+        let station = first.station;
+        let stop_id = station.first_stop_id();
+        let typed = first.direction.map(word);
+        // Its saved lines that stop there; one that doesn't would follow no train.
+        let lines: Vec<String> = first
+            .lines
+            .iter()
+            .filter(|line| station.routes.iter().any(|route| route == line_route(line)))
+            .cloned()
+            .collect();
+        match pick_at(stop_id, station, &lines, first.direction, typed, 1) {
+            Ok(Pick::AtStation {
+                line, direction, ..
+            }) => {
+                let mut example = format!("subway follow {stop_id}");
+                if station.routes.len() != 1 {
+                    example.push_str(" -l ");
+                    example.push_str(&line);
+                }
+                if directions(station, Some(&line)).len() != 1 {
+                    example.push_str(" -d ");
+                    example.push_str(word(direction));
+                }
+                example
+            }
+            Err(CliError::PickOneTrain(choices)) => choices.example,
+            Ok(Pick::ByTrip(_)) | Err(_) => format!("subway follow {stop_id}"),
+        }
+    });
+    CliError::FavoriteOfSeveralStations {
+        name: query.to_lowercase(),
+        stations,
+        example,
+    }
+}
+
 /// A command that picks a train at `station`, typed as `query`, for the message that
-/// `args` don't pick one ([`TrainChoices::example`]): with the rider's first line of
+/// the options don't pick one ([`TrainChoices::example`]): with the rider's first line of
 /// those `given`, or else the station's first, preferring one that leaves in the
 /// direction given, if any, then that direction if the line leaves that way, or else
 /// the line's first there. Each only
@@ -278,7 +376,7 @@ fn example(
     station: &Complex,
     given: &[String],
     direction: Option<Direction>,
-    args: &FollowArgs,
+    typed: Option<&str>,
 ) -> String {
     let lines = candidate_lines(station, given);
     let leaves = |line: &str| leaves(station, line);
@@ -295,11 +393,7 @@ fn example(
     let ways = leaves(line);
     // The direction as typed, if the line leaves that way: not, say, up at a terminal
     // where every line ends.
-    let typed = args
-        .direction
-        .as_ref()
-        .filter(|given| given.direction.is_some_and(|way| ways.contains(&way)))
-        .map(|given| given.typed.as_str());
+    let typed = typed.filter(|_| direction.is_some_and(|way| ways.contains(&way)));
     let way = match (typed, ways.as_slice()) {
         (Some(typed), _) => Some(typed),
         (None, [_]) => None,
@@ -541,7 +635,9 @@ mod tests {
 
     /// What `subway follow` with `words` picks.
     fn pick(words: &[&str]) -> Result<Pick, CliError> {
-        Pick::new(&args(words))
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, crate::render::ColorMode::Off, 80);
+        Pick::new(&args(words), UserConfig::default(), &mut sink).map(|(pick, _)| pick)
     }
 
     /// At a station, `-l` and `-d` pick the line and direction, and `--next` the train;

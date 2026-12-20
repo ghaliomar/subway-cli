@@ -88,8 +88,8 @@ const FILES: &[(&str, &str)] = &[
          there's no default favorite. subway fav add, subway fav rm \
          and subway fav default rewrite the file, keeping everything else in it but \
          comments. If the file can't be read or isn't \
-         valid TOML, showing a station's trains or alerts goes on without favorites or \
-         settings, after a note on stderr; subway fav stops.",
+         valid TOML, showing a station's trains or alerts, or following a train, goes \
+         on without favorites or settings, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
@@ -115,8 +115,9 @@ const EXIT_STATUS: &[(&str, &str)] = &[
          station when there's no default favorite, --walk with a favorite of several \
          stations, subway fav rm --station with a station the favorite has more than \
          once and no -l to pick one, subway follow at a station without -l or -d where \
-         it has several lines or trains both ways, a --trip that isn't a trip ID, or a \
-         station name that matches several stations. \
+         it has several lines or trains both ways or with a favorite of several \
+         stations, a --trip that isn't a trip ID, or a station name that matches \
+         several stations. \
          subway with no arguments and no default favorite prints the help and exits 2 \
          too.",
     ),

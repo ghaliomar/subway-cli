@@ -143,6 +143,7 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    than the board's first four cut to two lines.
 
 `subway follow` takes the same steps for one train. It picks the train at a station,
+or a favorite of one station found as for a board (`commands::target::find_target`),
 on one line in one direction, among those `arrivals::upcoming` finds, or takes the
 trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
 stops still ahead of it, and `render::TripView` draws it, or `json::Follow` gives it

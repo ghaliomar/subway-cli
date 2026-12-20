@@ -120,10 +120,11 @@ Examples:
     /// Shows one train's line, where it's going and the stops still ahead of it, with
     /// the minutes until it's due at each.
     ///
-    /// Pick the train at a station, a name or a stop ID but not a favorite, with -l
-    /// and -d for its line and direction, which can be left out where the station has
-    /// only one: the next one due there, or with --next, a later one. The station is
-    /// marked on its stop.
+    /// Pick the train at a station, a name, a stop ID or a favorite of one station,
+    /// with -l and -d for its line and direction, which can be left out where the
+    /// station has only one, or the favorite saves them, unless -l or -d gives others:
+    /// the next one due there, or with --next, a later one. The station is marked on
+    /// its stop.
     ///
     /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
     /// or the `trip_id` of the board's JSON.
@@ -134,7 +135,9 @@ Examples:
         after_help = "\
 Examples:
   subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
-  subway follow bedford av -d up --next 2  The one after it, at Bedford Av
+  subway follow bedford av -d up --next 2  The one after the next ↑ L at Bedford Av
+  subway follow home                       The next train on the line and direction
+                                           the favorite home saves
   subway follow --trip 068150_L..S         The train on that trip
   subway follow --trip 068150_L..S -w      Following it to the end of its trip
   subway follow --trip 068150_L..S --json  The same, as JSON"
@@ -462,7 +465,7 @@ impl AlertsArgs {
 /// trip ID.
 #[derive(Debug, Clone, Args)]
 pub struct FollowArgs {
-    /// Station name or stop ID to pick the train at (not a favorite)
+    /// Station name, stop ID, or favorite of one station, to pick the train at
     #[arg(
         value_name = "STATION",
         required_unless_present = "trip",

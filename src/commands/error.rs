@@ -4,8 +4,8 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found (a station for `subway follow` included), network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on ([`EXIT_USAGE`]) |
+//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -225,12 +225,16 @@ pub enum CliError {
         /// The favorite's name, in lowercase, which is the command's.
         name: String,
     },
-    /// No station matches what `subway follow` was given (CLI-9). It takes a station
-    /// or a stop ID, not a favorite, which the message says, since the words may well
-    /// be a favorite's name.
-    NoStationToFollow {
-        /// What was typed.
-        query: String,
+    /// `subway follow` was given a favorite of several stations: it follows a train
+    /// at one station.
+    FavoriteOfSeveralStations {
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// Its stations, each with the lines saved for it, if any: "Bedford Av (L)".
+        stations: Vec<String>,
+        /// A command that picks a train at the first, with its saved lines and
+        /// direction.
+        example: String,
     },
     /// `subway follow <station>` wasn't given, and the station doesn't settle, one line
     /// and one direction to pick the train on: what it has instead.
@@ -291,6 +295,7 @@ impl CliError {
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
             CliError::AmbiguousStation { .. }
             | CliError::PickOneTrain(_)
+            | CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoDefault { .. }
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. } => EXIT_USAGE,
@@ -304,7 +309,6 @@ impl CliError {
             | CliError::HiddenFavorite { .. }
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. }
-            | CliError::NoStationToFollow { .. }
             | CliError::NoTrainToFollow { .. }
             | CliError::NoTripId
             | CliError::TripNotFound { .. }
@@ -395,7 +399,7 @@ impl CliError {
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. } => vec![self.default_message()],
             CliError::PickOneTrain(choices) => choices.message(),
-            CliError::NoStationToFollow { .. }
+            CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoTrainToFollow { .. }
             | CliError::NoTripId
             | CliError::TripNotFound { .. } => self.follow_message(),
@@ -576,13 +580,23 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
-            CliError::NoStationToFollow { query } => vec![
+            CliError::FavoriteOfSeveralStations {
+                name,
+                stations,
+                example,
+            } => vec![
                 line(&[
-                    ("No station matches ", plain),
-                    (query, bold),
-                    (". Try a stop ID, or `subway search <words>`.", plain),
+                    (name, bold),
+                    (
+                        &format!(
+                            " has {} stations; follow a train at one of them, as in \
+                             `{example}`.",
+                            stations.len()
+                        ),
+                        plain,
+                    ),
                 ]),
-                Text::from("`subway follow` takes a station or stop ID, not a favorite."),
+                Text::from(format!("  Stations: {}", listed(stations))),
             ],
             CliError::NoTrainToFollow {
                 station,

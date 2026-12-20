@@ -1953,9 +1953,8 @@ fn favorite_hidden_by_a_command() {
 }
 
 /// CFG-4: `subway follow` hides a favorite called `follow`, written by hand or saved
-/// before the command was added: reading favorites notes it as for any command, and
-/// `subway follow` runs the command, which doesn't read favorites, and so doesn't
-/// note it.
+/// before the command was added: reading favorites notes it as for any command,
+/// `subway follow` included, which runs the command.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn favorite_hidden_by_follow() {
@@ -1970,6 +1969,7 @@ fn favorite_hidden_by_follow() {
         &["union sq"][..],
         &["alerts", "union", "sq"],
         &["fav", "list"],
+        &["follow", "bedford av", "-d", "down"],
     ] {
         sandbox.run(args).success().stderr(note.clone());
     }
@@ -1980,8 +1980,7 @@ fn favorite_hidden_by_follow() {
     sandbox
         .run(&["follow", "bedford av", "-d", "down"])
         .success()
-        .stdout(contains("trip 067700_L..S\n"))
-        .stderr("");
+        .stdout(contains("trip 067700_L..S\n"));
     sandbox
         .run(&["fav", "default", "follow"])
         .code(1)

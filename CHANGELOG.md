@@ -78,8 +78,8 @@ versions may change the command-line interface.
   there, as on a narrow terminal, each goes on the line below its row. `next in 52
   min` names the train's ID too. The JSON has always had them, as `trip_id`.
 - `subway follow` shows one train: its line, where it's going, and every stop still
-  ahead of it, with the minutes until it's due at each. Pick it at a station, a name
-  or a stop ID but not a favorite, with its line and direction,
+  ahead of it, with the minutes until it's due at each. Pick it at a station, a name,
+  a stop ID or a favorite of one station, with its line and direction,
   `subway follow union sq -l L -d down`, the next one due there,
   or `--next 2` for the one after it; the station's stop is marked with `›`. `-l` and
   `-d` can be left out where the station has only one line, or trains leaving one
@@ -89,7 +89,11 @@ versions may change the command-line interface.
   an error (exit 1), and one that isn't a trip ID a usage error (exit 2). Where the
   MTA's data lists a trip twice, the train and its schedule's copy still at its first
   stop, it follows the train. With `--json`, it prints the trip as JSON, described in
-  the README. `follow` can't be a favorite's name; a favorite called `follow`, written
+  the README. A favorite's saved lines and direction apply unless `-l` or `-d` is
+  given, as on its board; a favorite of several stations is a usage error (exit 2)
+  that lists them. `follow` reads the config file, as the board does, with the same
+  notes on stderr and in `warnings.notes`, the `interval` setting applying with
+  `--watch`. `follow` can't be a favorite's name; a favorite called `follow`, written
   by hand, is hidden by the command, with the usual note.
 - `subway follow --watch` keeps following the train past the station, every 30
   seconds, `--interval` or the `interval` setting, until its trip ends, then leaves

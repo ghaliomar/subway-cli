@@ -187,11 +187,8 @@ fn names_default_in(loaded: Result<Config, ConfigError>) -> bool {
 pub enum Uses {
     /// Only the favorites, as `alerts` does.
     Favorites,
-    /// The favorites and the settings, as `show` does.
+    /// The favorites and the settings, as `show` and `follow` do.
     FavoritesAndSettings,
-    /// Only the settings, as `follow --watch` does, for the interval: notes about the
-    /// favorites, which it doesn't read, are left out.
-    Settings,
 }
 
 /// Reads the user's config file for `show` and `alerts` (CFG-1, CFG-2), which use it
@@ -203,8 +200,8 @@ pub enum Uses {
 /// `subway fav` stops instead, since it would overwrite a file it couldn't read.
 /// Otherwise, a `favorites` that isn't a table gets a note, since none of the
 /// favorites can be read (`favorites_not_a_table_note`), and each favorite hidden
-/// by a command gets one (`hidden_favorite_notes`), unless only the settings are
-/// used. This runs once, even in watch mode, so the notes come once.
+/// by a command gets one (`hidden_favorite_notes`). This runs once, even in watch
+/// mode, so the notes come once.
 pub fn read_config(uses: Uses, stderr: &mut Sink) -> UserConfig {
     let loaded = config::config_path()
         .and_then(|path| config::load_config(&path).map(|config| (config, path)));
@@ -223,15 +220,10 @@ fn user_config(
             let mut notes = Vec::new();
             let favorites_unreadable = config.favorites_not_a_table();
             let unreadable = favorites_unreadable.then(|| favorites_not_a_table_note(&path));
-            let about_favorites = if uses == Uses::Settings {
-                Vec::new()
-            } else {
-                unreadable
-                    .into_iter()
-                    .chain(hidden_favorite_notes(&config, &path))
-                    .collect()
-            };
-            for note in about_favorites {
+            for note in unreadable
+                .into_iter()
+                .chain(hidden_favorite_notes(&config, &path))
+            {
                 // Not wrapped, so the path can be copied whole. Nothing more can be
                 // done if stderr is broken, and the board can still be shown.
                 let _ = stderr.line(&note);
@@ -286,9 +278,9 @@ pub enum Walk {
     Used(Option<u32>),
 }
 
-/// What `query` and the `-l` and `-d` options ask for in `show` and `alerts`, and the
-/// walking time if the command uses one (`walk`), looked up among the favorites in the
-/// user's `config` first (CLI-8, CFG-2).
+/// What `query` and the `-l` and `-d` options ask for in `show`, `alerts` and
+/// `follow`, and the walking time if the command uses one (`walk`), looked up among
+/// the favorites in the user's `config` first (CLI-8, CFG-2).
 ///
 /// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
 /// subway lines, a note on `stderr` says so (CFG-2), and so does one if its direction
@@ -782,7 +774,6 @@ fn skipping(error: &ConfigError, uses: Uses) -> Text {
     let what = match uses {
         Uses::Favorites => "favorites",
         Uses::FavoritesAndSettings => "favorites and settings",
-        Uses::Settings => "settings",
     };
     note(&format!("{error}. Skipping {what}."))
 }
@@ -1221,14 +1212,6 @@ mod tests {
                 format!("Note: {note}\n")
             );
             assert_eq!(config.notes, [note]);
-
-            // Where only the settings are used, only they're said to be skipped.
-            let mut stderr = Vec::new();
-            let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
-            let config = user_config(Err(error(&path)), Uses::Settings, &mut sink);
-            drop(sink);
-            let note = format!("{says} Skipping settings.");
-            assert_eq!(config.notes(), [note]);
         }
     }
 
@@ -1280,15 +1263,6 @@ mod tests {
             format!("Note: {message}\n")
         );
         assert_eq!(target.notes, [message]);
-
-        // A command that uses only the settings says nothing about favorites.
-        let mut hidden = self::favorites();
-        hidden.insert("show".to_owned(), Favorite::from(Stop::default()));
-        let mut stderr = Vec::new();
-        let mut sink = Sink::new(&mut stderr, ColorMode::Off, 20);
-        let config = user_config(loaded(Ok(hidden)), Uses::Settings, &mut sink);
-        drop(sink);
-        assert_eq!((stderr.as_slice(), config.notes()), (&b""[..], &[][..]));
     }
 
     /// CLI-11: each problem in the `[settings]` table gets a note naming the setting

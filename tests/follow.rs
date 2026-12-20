@@ -577,22 +577,21 @@ fn usage_errors() {
     );
 }
 
-/// `subway follow` takes a station or a stop ID, not a favorite: words that match no
-/// station are an error (exit 1) that says so, since they may be a favorite's name.
+/// Words that match no station or favorite are an error (exit 1) that suggests a stop
+/// ID or a search, as for a board.
 #[test]
-fn not_a_favorite() {
+fn no_station_or_favorite() {
     let dir = synthetic_fixtures();
     let run = run(
         dir.path(),
         NOW,
-        &["follow", "home", "-l", "6", "-d", "down"],
+        &["follow", "zzzz", "-l", "6", "-d", "down"],
         80,
     );
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));
     assert_eq!(
         run.stderr,
-        "No station matches home. Try a stop ID, or `subway search <words>`.\n\
-         `subway follow` takes a station or stop ID, not a favorite.\n"
+        "No station matches zzzz. Try a stop ID, or `subway search <words>`.\n"
     );
 }
 
@@ -914,7 +913,8 @@ fn recorded_twin_never_takes_over() {
 
 /// `follow --watch` refreshes as the config file's `interval` setting says, as a
 /// board does, when `--interval` isn't given; notes about the settings are on stderr
-/// and in each line of JSON, and none about favorites, which it doesn't read.
+/// and in each line of JSON, as is the one about the favorite `follow`, which the
+/// command hides.
 #[test]
 fn watch_honors_the_interval_setting() {
     let end = RECORDED[1] + 1800;
@@ -934,7 +934,12 @@ fn watch_honors_the_interval_setting() {
         started.elapsed()
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.stderr.matches("Note:").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("Note:").count(), 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("hidden by the command"),
+        "{}",
+        run.stderr
+    );
     assert!(run.stderr.contains("windw"), "{}", run.stderr);
     let lines: Vec<serde_json::Value> = run
         .stdout
@@ -944,8 +949,8 @@ fn watch_honors_the_interval_setting() {
     assert_eq!(lines.len(), 2);
     for json in &lines {
         let notes = json["warnings"]["notes"].as_array().unwrap();
-        assert_eq!(notes.len(), 1, "{json}");
-        assert!(notes[0].as_str().unwrap().contains("windw"), "{json}");
+        assert_eq!(notes.len(), 2, "{json}");
+        assert!(notes[1].as_str().unwrap().contains("windw"), "{json}");
     }
 }
 
@@ -1032,4 +1037,245 @@ fn recorded_trains_that_may_not_run() {
         Some("⚠ No train is assigned to this trip yet, so it may not come")
     );
     assert_eq!(warning("130300_4..N06R"), None);
+}
+
+/// The favorites the favorite tests read: a station's L going down, a station saved
+/// without lines, a favorite named like a station elsewhere, one with a walking time,
+/// and one of two stations.
+const FAVORITES: &str = r#"[favorites.usq]
+station = "635"
+lines = ["L"]
+direction = "S"
+
+[favorites.work]
+station = "635"
+
+[favorites."bedford av"]
+station = "635"
+lines = ["6"]
+direction = "N"
+
+[favorites.home]
+station = "L08"
+direction = "N"
+walk = 6
+
+[[favorites.commute.stations]]
+station = "L08"
+lines = ["L"]
+direction = "N"
+
+[[favorites.commute.stations]]
+station = "G33"
+lines = ["G"]
+"#;
+
+/// `subway follow` with `args` on the main fixtures, with a config file holding
+/// `config`.
+fn with_config(config: &str, args: &[&str]) -> Run {
+    run_configured(&[&fixtures("")], &[FIXTURES_NOW], args, 80, Some(config))
+}
+
+/// The arguments of the command a usage error suggests, after `subway`.
+fn suggested(stderr: &str) -> Vec<String> {
+    let start = stderr.find("`subway follow ").unwrap() + "`subway ".len();
+    let end = start + stderr[start..].find('`').unwrap();
+    stderr[start..end]
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A favorite of one station follows the next train on its saved line in its saved
+/// direction, as the station with them as `-l` and `-d` does, with notes in the JSON
+/// as for a board; with color off, and as JSON, indented.
+#[test]
+fn follow_a_favorite() {
+    let favorite = with_config(FAVORITES, &["follow", "usq"]);
+    assert_eq!((favorite.code, favorite.stderr.as_str()), (0, ""));
+    let station = with_config(FAVORITES, &["follow", "union sq", "-l", "L", "-d", "down"]);
+    assert_eq!(favorite.stdout, station.stdout);
+    insta::with_settings!({
+        description => "subway follow usq at 80 columns, usq saving 14 St-Union Sq's L going down",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("favorite_usq_80", favorite.stdout);
+    });
+    let json = with_config(FAVORITES, &["follow", "usq", "--json"]);
+    assert_eq!(json.code, 0);
+    let json = parse(&json.stdout);
+    assert_eq!(json["station"]["name"], "14 St-Union Sq");
+    assert_eq!(json["warnings"]["notes"], serde_json::json!([]));
+    insta::with_settings!({
+        description => "subway follow usq --json, indented",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("favorite_usq_json", serde_json::to_string_pretty(&json).unwrap());
+    });
+}
+
+/// `-l` and `-d` on the command line win over a favorite's, as on its board, and
+/// `-d both` leaves the direction to pick; `--next` picks a later train; the
+/// favorite's walking time doesn't count, and nothing is said about it.
+#[test]
+fn options_with_a_favorite() {
+    let overridden = with_config(FAVORITES, &["follow", "usq", "-l", "6", "-d", "up"]);
+    let station = with_config(FAVORITES, &["follow", "635", "-l", "6", "-d", "up"]);
+    assert_eq!((overridden.code, &overridden.stdout), (0, &station.stdout));
+    let both = with_config(FAVORITES, &["follow", "usq", "-d", "both"]);
+    assert_eq!(both.code, 2);
+    assert_eq!(
+        suggested(&both.stderr),
+        ["follow", "usq", "-l", "L", "-d", "up"]
+    );
+
+    let first = with_config(FAVORITES, &["follow", "home"]);
+    let second = with_config(FAVORITES, &["follow", "home", "--next", "2"]);
+    assert_eq!((first.code, second.code), (0, 0));
+    assert_eq!(first.stderr, "");
+    assert_ne!(first.stdout.lines().nth(1), second.stdout.lines().nth(1));
+    assert!(!first.stdout.contains("walk"), "{}", first.stdout);
+    let conflict = with_config(FAVORITES, &["follow", "usq", "--trip", "065600_L..N"]);
+    assert_eq!(conflict.code, 2);
+}
+
+/// A favorite saved without lines at a station of several, or a favorite of several
+/// stations, is a usage error (exit 2) whose suggested command picks a train: by the
+/// favorite with a line and direction, or by the first station's stop ID with its saved
+/// line and direction.
+#[test]
+fn favorites_that_dont_pick_a_train() {
+    let work = with_config(FAVORITES, &["follow", "work"]);
+    assert_eq!((work.code, work.stdout.as_str()), (2, ""));
+    assert!(
+        work.stderr
+            .starts_with("14 St-Union Sq has several lines, both ways;"),
+        "{}",
+        work.stderr
+    );
+    let commute = with_config(FAVORITES, &["follow", "commute"]);
+    assert_eq!((commute.code, commute.stdout.as_str()), (2, ""));
+    assert_eq!(
+        commute.stderr,
+        "commute has 2 stations; follow a train at one of them, as in `subway follow L08\n\
+         -d up`.\n  Stations: Bedford Av (L) and Bedford-Nostrand Avs (G)\n"
+    );
+    // A first station of several lines: the example names the saved line there, or
+    // with a saved line that doesn't stop there, one that does, so it follows a train.
+    let more = format!("{FAVORITES}{SEVERAL}");
+    let across = with_config(&more, &["follow", "across"]);
+    assert_eq!(across.code, 2);
+    assert_eq!(
+        suggested(&across.stderr),
+        ["follow", "R20", "-l", "6", "-d", "up"]
+    );
+    let wrong = with_config(&more, &["follow", "wrong"]);
+    assert_eq!(wrong.code, 2);
+    let args = suggested(&wrong.stderr);
+    assert!(!args.contains(&"G".to_owned()), "{args:?}");
+    // Down, as the favorite `down` saves, at a station of several lines.
+    let down = with_config(&more, &["follow", "down"]);
+    assert_eq!(down.code, 2);
+    assert_eq!(
+        suggested(&down.stderr),
+        ["follow", "down", "-l", "N", "-d", "down"]
+    );
+    for run in [work, commute, across, wrong, down] {
+        let args = suggested(&run.stderr);
+        assert_eq!(args.first().map(String::as_str), Some("follow"));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let again = with_config(&more, &args);
+        assert_eq!(again.code, 0, "{args:?}: {}", again.stderr);
+    }
+}
+
+/// Favorites of several stations whose first is 14 St-Union Sq, with one of its lines
+/// or with a line that doesn't stop there, and one saving a direction without lines.
+const SEVERAL: &str = r#"
+[[favorites.across.stations]]
+station = "635"
+lines = ["6"]
+direction = "N"
+
+[[favorites.across.stations]]
+station = "G33"
+
+[[favorites.wrong.stations]]
+station = "635"
+lines = ["G"]
+direction = "N"
+
+[[favorites.wrong.stations]]
+station = "L08"
+
+[favorites.down]
+station = "635"
+direction = "S"
+"#;
+
+/// A favorite's walking time doesn't count for `subway follow`, so one that isn't
+/// valid gets no note, as it would on a board.
+#[test]
+fn walking_time_isnt_read() {
+    let config = "[favorites.home]\nstation = \"L08\"\ndirection = \"N\"\nwalk = \"abc\"\n";
+    let run = with_config(config, &["follow", "home"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let board = with_config(config, &["home", "--no-alerts"]);
+    assert!(board.stderr.contains("walk"), "{}", board.stderr);
+}
+
+/// A favorite's name wins over a station's, as for a board: with a favorite called
+/// `bedford av`, `subway follow bedford av` follows its 6 at Union Sq; and `work`, a
+/// favorite, no longer matches York St as a station name would.
+#[test]
+fn a_favorite_shadows_a_station() {
+    let shadowed = with_config(FAVORITES, &["follow", "bedford av"]);
+    assert_eq!(shadowed.code, 0, "{}", shadowed.stderr);
+    assert!(
+        shadowed.stdout.contains("  14 St-Union Sq\n"),
+        "{}",
+        shadowed.stdout
+    );
+    assert!(shadowed.stdout.starts_with(" 6 "), "{}", shadowed.stdout);
+    let without = with_config("", &["follow", "work"]);
+    assert!(without.stderr.starts_with("York St "), "{}", without.stderr);
+    let with = with_config(FAVORITES, &["follow", "work"]);
+    assert!(!with.stderr.contains("York St"), "{}", with.stderr);
+}
+
+/// A config file that isn't valid TOML gets the board's note, on stderr and in the
+/// JSON's notes, and `subway follow` goes on with stations only.
+#[test]
+fn broken_config() {
+    let text = with_config("favorites = [", &["follow", "bedford av", "-d", "up"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(text.stderr.starts_with("Note: "), "{}", text.stderr);
+    assert!(
+        text.stderr.ends_with("Skipping favorites and settings.\n"),
+        "{}",
+        text.stderr
+    );
+    assert!(text.stdout.contains(" ›"), "{}", text.stdout);
+    let json = with_config(
+        "favorites = [",
+        &["follow", "bedford av", "-d", "up", "--json"],
+    );
+    let json = parse(&json.stdout);
+    let notes = json["warnings"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]
+            .as_str()
+            .unwrap()
+            .ends_with("Skipping favorites and settings.")
+    );
+    let favorite = with_config("favorites = [", &["follow", "zzzz"]);
+    assert_eq!(favorite.code, 1);
+    assert!(
+        favorite
+            .stderr
+            .contains("If it's a favorite, see the note above"),
+        "{}",
+        favorite.stderr
+    );
 }
