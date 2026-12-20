@@ -77,6 +77,7 @@ src/
 │                     settings
 ├── json.rs           `--json` output: its own types, built from the core's
 ├── term.rs           color decisions, terminal width, watch mode's in-place redraw
+│                     and bell
 └── render/
     ├── styled.rs     styled text measured in terminal columns, with atomic spans
     ├── badge.rs      route badges in official colors

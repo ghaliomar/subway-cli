@@ -102,6 +102,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
                 Ok(Frame {
                     content: request.json(&mut sources)?,
                     last: false,
+                    bell: false,
                 })
             }),
             None => Ok(output.stdout.write_all(&request.json(&mut sources)?)?),
@@ -112,6 +113,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
             Ok(Frame {
                 content: request.board(&mut sources, width)?,
                 last: false,
+                bell: false,
             })
         });
     }
