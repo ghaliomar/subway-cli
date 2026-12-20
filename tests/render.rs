@@ -196,6 +196,7 @@ impl Scenario {
             hint: &hint,
             footer: true,
             trips: self.trips,
+            bell: None,
         };
         widths.into_iter().map(|width| board.draw(width)).collect()
     }
@@ -298,6 +299,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         hint: "subway alerts union sq",
         footer: true,
         trips: false,
+        bell: None,
     };
     widths.into_iter().map(|width| board.draw(width)).collect()
 }
@@ -504,6 +506,7 @@ fn draw_stacked(
             hint,
             footer: index == last,
             trips: false,
+            bell: None,
         })
         .collect();
     widths
@@ -753,5 +756,79 @@ fn trips_snapshots() {
         omit_expression => true,
     }, {
         insta::assert_snapshot!("board_union_sq_trips_80_truecolor", truecolor(&with.draw(80)));
+    });
+}
+
+/// #40: the bell's line, under the trains, at 40 and 80 columns, for `subway bedford av
+/// -d up --walk 2 --bell 1 -w` on a terminal: five minutes after the fixtures' time,
+/// counting down to the uptown L at 11:35:38, then three minutes later, when it has
+/// just rung for it. Without colors, then in `TrueColor` at 80 columns, where the
+/// countdown is dim and the ring bold.
+#[test]
+fn bell_snapshots() {
+    use subway::bell::{Rung, Watched, should_ring, status};
+
+    let feeds = feeds(&[]);
+    let station = complex_for_stop("L08").unwrap();
+    let platforms: Vec<&str> = station.stop_ids().collect();
+    let filter = Filter {
+        lines: Vec::new(),
+        direction: Some(Direction::North),
+    };
+    let window = SignedDuration::from_mins(WINDOW.into());
+    let mut rung = Rung::new();
+    let mut frames: Vec<[Vec<Text>; 2]> = Vec::new();
+    for offset in [300, 480] {
+        let now = snapshot_now() + SignedDuration::from_secs(offset);
+        let arrivals = upcoming(&feeds, &platforms, now, window, &filter);
+        let later = first_after(&feeds, &platforms, now, window, &filter);
+        let watched = [Watched {
+            station: &station.name,
+            arrivals: &arrivals,
+            walk: Some(2),
+        }];
+        let (_, next) = should_ring(&watched, 1, now, rung);
+        rung = next;
+        let status = status(&watched, 1, now, &rung);
+        let board = Board {
+            station,
+            arrivals: &arrivals,
+            now,
+            lines: &[],
+            direction: Some(Direction::North),
+            window_minutes: WINDOW,
+            walk: Some(2),
+            later: &later,
+            stale_minutes: stale_minutes(&feeds, now),
+            retrying_every: None,
+            failures: &[],
+            alerts: None,
+            hint: "",
+            footer: true,
+            trips: false,
+            bell: Some(&status),
+        };
+        frames.push([board.draw(40), board.draw(80)]);
+    }
+    for (index, width) in [40, 80].into_iter().enumerate() {
+        let text: Vec<String> = frames.iter().map(|frame| plain(&frame[index])).collect();
+        let text = text.join("\n");
+        assert!(text.contains("Bell in 3 min, for the L to 8 Av"), "{text}");
+        assert!(text.contains("Bell rang just now!"), "{text}");
+        assert_fits(&frames[0][index], width, "bell countdown");
+        assert_fits(&frames[1][index], width, "bell rung");
+        insta::with_settings!({
+            description => format!("subway bedford av -d up --walk 2 --bell 1 -w at {width} columns, counting down, then just rung"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_bedford_av_bell_{width}"), text);
+        });
+    }
+    let text: Vec<String> = frames.iter().map(|frame| truecolor(&frame[1])).collect();
+    insta::with_settings!({
+        description => "subway bedford av -d up --walk 2 --bell 1 -w at 80 columns, counting down, then just rung, TrueColor",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("board_bedford_av_bell_80_truecolor", text.join("\n"));
     });
 }

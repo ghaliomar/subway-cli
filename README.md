@@ -759,7 +759,22 @@ apart: with `--bell 1`, refreshes 3 minutes apart can miss it. On a terminal, `s
 says so, in a note on stderr, when `--interval` (or the `interval` setting) is longer
 than that.
 
-The bell is written only when the output is a terminal, never into a pipe or a file.
+On a terminal, a line under the trains says where the bell stands, so you can tell
+it's working even with the sound off. Before it rings, it counts down to the train
+that will ring it, `Bell in 4 min, for the 6 to Pelham Bay Park`, or, with no train
+coming within reach as far ahead as the bell looks (the board's window, or further
+with a long walk), says it's set, `Bell set for 5 min, counting your 6 min walk`;
+both dim. Once it has rung, it says so, in bold: `Bell rang just now! The 6 to
+Pelham Bay Park is due in 5 min`, then `Bell rang 2 min ago! …`, down to `is due
+now` while the board shows the train as `now`, and once it has left, `Bell rang 8
+min ago! That train has left. Next bell in 6 min.`, the last part only if another
+train will ring it. When several trains ring at once, it names the soonest still
+coming, and once they've all left, says `Those trains have left.` For a favorite of several stations, the line names the train's station too
+(`Bell in 4 min, for the 6 to Pelham Bay Park at 14 St-Union Sq`, `… is due at 14
+St-Union Sq in 3 min`), and comes once, under the last board.
+
+The bell is written only when the output is a terminal, never into a pipe or a file,
+and the line is left out there too.
 What it does is the terminal's choice: a sound, a flash, a notification or a mark on
 the window. iTerm2 can post a notification; Windows Terminal can play a sound or
 flash the window or its taskbar button; tmux marks the window the bell rang in, and

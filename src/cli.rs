@@ -329,7 +329,9 @@ pub struct ShowArgs {
     /// and counts each station's walking time. The bell is written only when the
     /// output is a terminal, never to a pipe or a file, and --json can't be used with
     /// it. What it does is the terminal's choice: a sound, a flash, a notification or a
-    /// mark on the window.
+    /// mark on the window. On a terminal, a line under the trains says where it
+    /// stands: counting down to the next train that will ring it, or when it rang, and
+    /// whether that train has left.
     #[arg(
         long = "bell",
         value_name = "MINUTES",

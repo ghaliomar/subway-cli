@@ -783,6 +783,10 @@ fn no_bell_into_a_pipe() {
     assert_eq!(stderr, "");
     assert!(!output.contains('\x07'), "{output:?}");
     assert!(!output.contains('\x1b'), "{output:?}");
+    assert!(
+        !output.contains("Bell"),
+        "the bell's line is for a terminal: {output:?}"
+    );
     assert!(output.starts_with("Bedford Av"), "{output:?}");
 }
 
@@ -930,4 +934,86 @@ fn bell_with_favorites_and_lines() {
         assert_eq!(stderr, "", "{args:?}");
         assert_eq!(output.contains('\x07'), rings, "{args:?}: {output:?}");
     }
+
+    // Stacked boards have one line about the bell, under the last, naming the station
+    // of the train it rang for: both the L at Bedford Av and the earlier one at Union Sq
+    // rang, and the one due soonest is named.
+    let args = ["commute", "-w", "--bell", "3"];
+    let mut watching = Watching::start_sized(&args, Some(config), 80, 40);
+    watching.wait_until(|output| output.contains("updated "));
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    let lines = plain_lines(&output);
+    let bell: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("Bell "))
+        .collect();
+    assert_eq!(
+        bell,
+        ["Bell rang just now! The L to 8 Av is due at Bedford Av in 3 min"],
+        "{lines:?}"
+    );
+    let last_header = lines
+        .iter()
+        .rposition(|line| line.starts_with("14 St-Union Sq"))
+        .unwrap();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Bell "))
+        .unwrap();
+    assert!(at > last_header, "{lines:?}");
+}
+
+/// #40: on a terminal, the board's footer says where the bell stands, frame by frame:
+/// uptown Ls at Bedford Av with 2 minutes' walk and `--bell 1`, from five minutes after
+/// the saved feeds' time, when the train at 11:35:38 is 6 minutes away, 3 from ringing;
+/// three minutes on, it rings; two more, it's still coming; two more, 17 seconds past
+/// its time, the board still shows it, as now; half a minute more, it has left, and
+/// the next, 4 minutes away, will ring in 1. Only the second frame rings.
+#[test]
+fn bell_status_line() {
+    let now = snapshot_now();
+    let sequence = Sequence {
+        dirs: vec![fixtures().to_owned()],
+        times: vec![now + 300, now + 480, now + 600, now + 720, now + 750],
+        temporary: Vec::new(),
+    };
+    let args = [
+        "bedford av",
+        "-d",
+        "up",
+        "--walk",
+        "2",
+        "--bell",
+        "1",
+        "-w",
+        "--interval",
+        "10",
+        "--no-alerts",
+    ];
+    let mut watching = Watching::start_on(&args, None, 80, 24, sequence);
+    watching.wait_within(Duration::from_secs(120), |output| {
+        output.contains("That train has left.")
+    });
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    let frames: Vec<String> = output.split("\r\x1b[J").map(without_escapes).collect();
+    let expected = [
+        "Bell in 3 min, for the L to 8 Av",
+        "Bell rang just now! The L to 8 Av is due in 3 min",
+        "Bell rang 2 min ago! The L to 8 Av is due in 1 min",
+        "Bell rang 4 min ago! The L to 8 Av is due now",
+        "Bell rang 4 min ago! That train has left. Next bell in 1 min.",
+    ];
+    for (frame, line) in frames.iter().zip(expected) {
+        assert!(
+            frame.contains(&format!("\n{line}\r\n")),
+            "{line:?} in {frame:?}"
+        );
+    }
+    assert_eq!(
+        frames_ringing(&output)[..5],
+        [false, true, false, false, false]
+    );
 }

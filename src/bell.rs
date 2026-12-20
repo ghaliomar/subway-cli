@@ -36,13 +36,23 @@
 //! A train that's already within reach the first time it's seen, as on the first
 //! refresh, rings then: the rider would want to know it's time to go.
 //!
+//! # The status line
+//!
+//! A terminal may be muted, so the board also says where the bell stands ([`status`]):
+//! counting down to the next train that will ring, "Bell in 4 min, for the 6 to Pelham
+//! Bay Park"; set, with no such train yet, "Bell set for 5 min"; or rung, "Bell rang 2
+//! min ago!", with the train it rang for, due in so many minutes, or gone, and the
+//! countdown to the next bell, if there's a train for it. Trains that never ring, likely
+//! ghosts and trains without a trip ID, never count.
+//!
 //! [`likely_ghost`]: crate::arrivals::likely_ghost
 
 use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::arrivals::{Arrival, base_trip_id};
+use crate::arrivals::{Arrival, GRACE, UNKNOWN_ROUTE, base_trip_id};
+use crate::headsigns;
 
 /// How long a train that has rung is remembered after it was last seen on the board.
 /// The same trip ID can be missing from the feeds for up to 84 minutes, in a 24-hour
@@ -58,6 +68,8 @@ pub const MAX_REMEMBERED: usize = 10_000;
 /// platform.
 #[derive(Debug, Clone, Copy)]
 pub struct Watched<'a> {
+    /// The station's name, for the [`status`] line of a board of several.
+    pub station: &'a str,
     /// The trains, as the board shows them.
     pub arrivals: &'a [Arrival],
     /// How many minutes it takes to reach the platform, if the rider said: the bell's
@@ -73,6 +85,17 @@ pub struct Rung {
     /// Each ID that has rung, with the last time a train with that ID, or that base ID,
     /// was on the board.
     seen: BTreeMap<String, Timestamp>,
+    /// The latest ring, for the [`status`] line.
+    last: Option<LastRing>,
+}
+
+/// The trains the bell last rang for, all on the same refresh, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastRing {
+    /// Each train's trip ID, with which of the stations it rang at, counting from 0.
+    trains: Vec<(String, usize)>,
+    /// When they rang.
+    at: Timestamp,
 }
 
 impl Rung {
@@ -190,7 +213,7 @@ fn ids(trip_id: &str) -> impl Iterator<Item = &str> {
 ///     likely_ghost: false,
 /// };
 /// let arrivals = [train];
-/// let board = [Watched { arrivals: &arrivals, walk: Some(6) }];
+/// let board = [Watched { station: "Bedford Av", arrivals: &arrivals, walk: Some(6) }];
 /// // 8 minutes away, with 6 to walk: time to go with --bell 2, not yet with --bell 1.
 /// assert!(should_ring(&board, 1, now, Rung::new()).0.is_empty());
 /// let (ringing, rung) = should_ring(&board, 2, now, Rung::new());
@@ -207,7 +230,8 @@ pub fn should_ring<'a>(
 ) -> (Vec<&'a Arrival>, Rung) {
     let mut next = rung;
     let mut ringing = Vec::new();
-    for station in stations {
+    let mut latest = Vec::new();
+    for (index, station) in stations.iter().enumerate() {
         let walk = i64::from(station.walk.unwrap_or(0));
         let reach = walk + i64::from(bell);
         for arrival in station.arrivals {
@@ -221,12 +245,233 @@ pub fn should_ring<'a>(
             let minutes = arrival.minutes(now);
             if !arrival.likely_ghost && (walk..=reach).contains(&minutes) {
                 next.ring(trip_id, now);
+                latest.push((trip_id.to_owned(), index));
                 ringing.push(arrival);
             }
         }
     }
+    if !latest.is_empty() {
+        next.last = Some(LastRing {
+            trains: latest,
+            at: now,
+        });
+    }
     next.forget(now);
     (ringing, next)
+}
+
+/// A train the [`status`] line names: the `arrival`, and the name of its
+/// station, if the board has several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named<'a> {
+    /// The train.
+    pub arrival: &'a Arrival,
+    /// Its station's name, given only when the board has several stations.
+    pub station: Option<&'a str>,
+}
+
+impl Named<'_> {
+    /// The train as the status line names it: "the 6 to Pelham Bay Park", or "the 6
+    /// express …", "… at 14 St-Union Sq" on a board of several stations, "the train …"
+    /// for one whose route isn't known, without "to" for one whose destination isn't.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut text = self.train();
+        if let Some(station) = self.station {
+            text.push_str(" at ");
+            text.push_str(station);
+        }
+        text
+    }
+
+    /// The train as [`describe`](Named::describe) names it, without its station.
+    #[must_use]
+    pub fn train(&self) -> String {
+        let arrival = self.arrival;
+        let mut text = if arrival.route == UNKNOWN_ROUTE {
+            "the train".to_owned()
+        } else if arrival.express {
+            format!("the {} express", arrival.route)
+        } else {
+            format!("the {}", arrival.route)
+        };
+        if arrival.headsign != headsigns::UNKNOWN && !arrival.headsign.is_empty() {
+            text.push_str(" to ");
+            text.push_str(arrival.headsign);
+        }
+        text
+    }
+}
+
+/// The walking time the bell counts from, for "Bell set for 5 min, counting your 6 min
+/// walk".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walking<'a> {
+    /// None: no station has one.
+    None,
+    /// The same at every station, in minutes.
+    Same(u32),
+    /// Only one of several stations has one: `minutes` to the station named `station`.
+    One {
+        /// The walking time, in minutes.
+        minutes: u32,
+        /// The station's name.
+        station: &'a str,
+    },
+    /// Several stations have one, not all the same.
+    Several,
+}
+
+/// Where the bell stands, for the board's status line ([`status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status<'a> {
+    /// It hasn't rung, and `train` will ring it in `minutes`, when the minutes the board
+    /// shows for it come down to its reach. Never 0: a train within reach rings.
+    Countdown {
+        /// How many minutes until it rings.
+        minutes: i64,
+        /// The train.
+        train: Named<'a>,
+    },
+    /// It hasn't rung, and no train on the board will ring it, as far as the bell looks.
+    Set {
+        /// The bell's minutes (`--bell`).
+        minutes: u32,
+        /// The walking time it counts from.
+        walking: Walking<'a>,
+    },
+    /// It rang `ago` minutes ago, and `train`, the soonest of the trains it rang for
+    /// then that the board still shows, is due in `due`.
+    Rang {
+        /// How many minutes ago, rounded down; 0 for just now.
+        ago: i64,
+        /// How many minutes until the train is due, as the board shows them; 0 for now.
+        due: i64,
+        /// The train.
+        train: Named<'a>,
+    },
+    /// It rang `ago` minutes ago for trains that have all left: each is gone from the
+    /// board, or more than [`GRACE`] past its time.
+    Left {
+        /// How many minutes ago, rounded down; 0 for just now.
+        ago: i64,
+        /// Whether it rang for several trains at once.
+        several: bool,
+        /// How many minutes until the next train rings it, if one on the board will.
+        next: Option<i64>,
+    },
+}
+
+/// Where the bell, set to ring `bell` minutes before the rider has to leave, stands at
+/// `now`, given the trains at the `stations` it can ring for and what has `rung`, as
+/// [`should_ring`] gave it back for the same refresh.
+///
+/// After it has rung, it's about the latest ring: the soonest of the trains it rang for
+/// then that are still coming, each looked for at the station it rang at, under its
+/// trip ID or base ID ([`Status::Rang`]), or that they've all left ([`Status::Left`]),
+/// with the countdown to the next bell. A train is still coming while the board shows
+/// it, up to [`GRACE`] past its time, as "now". Before, it's the countdown
+/// ([`Status::Countdown`]), or that it's set ([`Status::Set`]). The countdown is for the
+/// train that will come within reach first: one that hasn't rung, isn't a likely ghost
+/// and has a trip ID, so that it can ring, beyond its station's reach, in minutes from
+/// the minutes the board shows for it down to the reach. Of two as soon, the first, in
+/// the stations' order.
+#[must_use]
+pub fn status<'a>(stations: &[Watched<'a>], bell: u32, now: Timestamp, rung: &Rung) -> Status<'a> {
+    let several = stations.len() > 1;
+    let named = |index: usize, arrival: &'a Arrival| Named {
+        arrival,
+        station: several.then(|| stations[index].station),
+    };
+    let countdown = stations
+        .iter()
+        .enumerate()
+        .flat_map(|(index, station)| {
+            let reach = i64::from(station.walk.unwrap_or(0)) + i64::from(bell);
+            station.arrivals.iter().filter_map(move |arrival| {
+                let trip_id = arrival.trip_id.as_deref()?;
+                if arrival.likely_ghost || rung.has(trip_id) {
+                    return None;
+                }
+                let wait = arrival.minutes(now) - reach;
+                (wait > 0).then_some((wait, index, arrival))
+            })
+        })
+        .min_by_key(|(wait, _, _)| *wait);
+    if let Some(last) = &rung.last {
+        let ago = (now.duration_since(last.at).as_secs() / 60).max(0);
+        // Each train of the latest ring still on the board, at the station it rang at:
+        // still coming while the board shows it, as "now" too, up to GRACE past its time.
+        // One that's missing from a refresh counts as gone, though it may come back:
+        // saying it's due would mean keeping a copy of it, and showing a time the feeds
+        // no longer give.
+        let coming = last
+            .trains
+            .iter()
+            .filter_map(|(rung_id, index)| {
+                let station = stations.get(*index)?;
+                let arrival = station.arrivals.iter().find(|arrival| {
+                    arrival.time.duration_since(now) >= -GRACE
+                        && arrival
+                            .trip_id
+                            .as_deref()
+                            .is_some_and(|trip_id| same_train(trip_id, rung_id))
+                })?;
+                Some((*index, arrival))
+            })
+            .min_by_key(|(_, arrival)| arrival.time);
+        return match coming {
+            Some((index, arrival)) => Status::Rang {
+                ago,
+                due: arrival.minutes(now),
+                train: named(index, arrival),
+            },
+            None => Status::Left {
+                ago,
+                several: last.trains.len() > 1,
+                next: countdown.map(|(wait, _, _)| wait),
+            },
+        };
+    }
+    match countdown {
+        Some((minutes, index, arrival)) => Status::Countdown {
+            minutes,
+            train: named(index, arrival),
+        },
+        None => Status::Set {
+            minutes: bell,
+            walking: walking(stations),
+        },
+    }
+}
+
+/// Whether trip IDs `a` and `b` name the same train: the same ID, or the same base ID
+/// ([`base_trip_id`]).
+fn same_train(a: &str, b: &str) -> bool {
+    ids(a).any(|id| ids(b).any(|other| other == id))
+}
+
+/// The walking time of the `stations`, for [`Status::Set`].
+fn walking<'a>(stations: &[Watched<'a>]) -> Walking<'a> {
+    let walks: Vec<u32> = stations
+        .iter()
+        .map(|station| station.walk.unwrap_or(0))
+        .collect();
+    let with: Vec<&Watched> = stations
+        .iter()
+        .filter(|station| station.walk.unwrap_or(0) > 0)
+        .collect();
+    match (walks.split_first(), with.as_slice()) {
+        (Some((&first, rest)), _) if first > 0 && rest.iter().all(|&walk| walk == first) => {
+            Walking::Same(first)
+        }
+        (_, []) => Walking::None,
+        (_, [one]) => Walking::One {
+            minutes: one.walk.unwrap_or(0),
+            station: one.station,
+        },
+        _ => Walking::Several,
+    }
 }
 
 #[cfg(test)]
@@ -267,7 +512,11 @@ mod tests {
         when: Timestamp,
         rung: &Rung,
     ) -> (Vec<String>, Rung) {
-        let stations = [Watched { arrivals, walk }];
+        let stations = [Watched {
+            station: "Bedford Av",
+            arrivals,
+            walk,
+        }];
         let (ringing, rung) = should_ring(&stations, bell, when, rung.clone());
         let ids = ringing
             .iter()
@@ -588,10 +837,12 @@ mod tests {
             }];
             let stations = [
                 Watched {
+                    station: "first",
                     arrivals: &first,
                     walk: walks[0],
                 },
                 Watched {
+                    station: "second",
                     arrivals: &second,
                     walk: walks[1],
                 },
@@ -628,10 +879,12 @@ mod tests {
         }];
         let stations = [
             Watched {
+                station: "first",
                 arrivals: &first,
                 walk: walks[0],
             },
             Watched {
+                station: "second",
                 arrivals: &second,
                 walk: walks[1],
             },
@@ -649,10 +902,12 @@ mod tests {
         }];
         let stations = [
             Watched {
+                station: "first",
                 arrivals: &first,
                 walk: walks[0],
             },
             Watched {
+                station: "second",
                 arrivals: &second,
                 walk: walks[1],
             },
@@ -660,5 +915,369 @@ mod tests {
         let (ringing, _) = should_ring(&stations, 2, now(), Rung::new());
         assert_eq!(ringing.len(), 1);
         assert_eq!(ringing[0].platform, "120");
+    }
+
+    /// Where the bell stands at one station with `walk`, at `bell` minutes, at `when`,
+    /// after `rung`.
+    fn status_at<'a>(
+        arrivals: &'a [Arrival],
+        walk: Option<u32>,
+        bell: u32,
+        when: Timestamp,
+        rung: &Rung,
+    ) -> Status<'a> {
+        let stations = [Watched {
+            station: "Bedford Av",
+            arrivals,
+            walk,
+        }];
+        status(&stations, bell, when, rung)
+    }
+
+    /// Before it rings, the status counts down to the train that will ring first, in
+    /// minutes from those the board shows down to the reach, skipping likely ghosts,
+    /// trains without a trip ID and trains that can't be reached in time; with none, the
+    /// bell is set, counting the walking time if there's one.
+    #[test]
+    fn status_before_ringing() {
+        let ghost = Arrival {
+            likely_ghost: true,
+            ..train("100000_2..N", now(), 6 * 60 + 10)
+        };
+        let anonymous = Arrival {
+            trip_id: None,
+            ..train("x", now(), 7 * 60 + 10)
+        };
+        let late = train("101000_2..N", now(), 60);
+        let next = train("102000_2..N", now(), 9 * 60 + 10);
+        let after = train("103000_2..N", now(), 12 * 60 + 10);
+        let trains = [late.clone(), ghost, anonymous, next, after];
+        // With 2 minutes' walk and --bell 3, the reach is 5: the train 9 minutes away
+        // rings in 4. The one a minute away can't be reached.
+        assert_eq!(
+            status_at(&trains, Some(2), 3, now(), &Rung::new()),
+            Status::Countdown {
+                minutes: 4,
+                train: Named {
+                    arrival: &trains[3],
+                    station: None,
+                },
+            }
+        );
+        for (walk, walking) in [
+            (None, Walking::None),
+            (Some(0), Walking::None),
+            (Some(6), Walking::Same(6)),
+        ] {
+            assert_eq!(
+                status_at(std::slice::from_ref(&late), walk, 5, now(), &Rung::new()),
+                Status::Set {
+                    minutes: 5,
+                    walking,
+                },
+                "{walk:?}"
+            );
+        }
+        assert_eq!(
+            status_at(&[], None, 5, now(), &Rung::new()),
+            Status::Set {
+                minutes: 5,
+                walking: Walking::None,
+            }
+        );
+    }
+
+    /// After it rings, the status is about that train: rung just now, then minutes ago,
+    /// while it's still coming, under its trip ID or, renamed, its base ID; then gone,
+    /// once its time has passed or it's left the board, with the countdown to the next
+    /// bell if a train will ring it. A later ring takes over.
+    #[test]
+    fn status_after_ringing() {
+        let first = |when: Timestamp, seconds: i64| train("105400_2..N14R", when, seconds);
+        let second = |when: Timestamp, seconds: i64| train("106000_2..N", when, seconds);
+        let trains = [first(now(), 4 * 60 + 10), second(now(), 12 * 60 + 10)];
+        let (ids, rung) = ring(&trains, None, 5, now(), &Rung::new());
+        assert_eq!(ids, ["105400_2..N14R"]);
+        let status = status_at(&trains, None, 5, now(), &rung);
+        assert_eq!(
+            status,
+            Status::Rang {
+                ago: 0,
+                due: 4,
+                train: Named {
+                    arrival: &trains[0],
+                    station: None,
+                },
+            }
+        );
+
+        // Two and a half minutes on, renamed.
+        let later = at(150);
+        let renamed = [train("105400_2..N", later, 100), second(later, 9 * 60 + 40)];
+        let (ids, rung) = ring(&renamed, None, 5, later, &rung);
+        assert_eq!(ids, [""; 0]);
+        assert!(matches!(
+            status_at(&renamed, None, 5, later, &rung),
+            Status::Rang { ago: 2, due: 1, train } if train.arrival == &renamed[0]
+        ));
+
+        // Ten seconds past its time, the board still shows it, as now: still coming.
+        let gone = at(300);
+        let now_due = [train("105400_2..N", gone, -10), second(gone, 7 * 60 + 10)];
+        let (_, rung) = ring(&now_due, None, 5, gone, &rung);
+        assert!(matches!(
+            status_at(&now_due, None, 5, gone, &rung),
+            Status::Rang { ago: 5, due: 0, train } if train.arrival == &now_due[0]
+        ));
+        // Exactly GRACE past it, still shown, still coming.
+        let edge = [train("105400_2..N", gone, -30), second(gone, 7 * 60 + 10)];
+        let (_, rung) = ring(&edge, None, 5, gone, &rung);
+        assert!(matches!(
+            status_at(&edge, None, 5, gone, &rung),
+            Status::Rang { due: 0, train, .. } if train.arrival == &edge[0]
+        ));
+        // Past that, gone, though still listed, with the next bell 2 minutes off.
+        let passed = [train("105400_2..N", gone, -31), second(gone, 7 * 60 + 10)];
+        let (_, rung) = ring(&passed, None, 5, gone, &rung);
+        assert_eq!(
+            status_at(&passed, None, 5, gone, &rung),
+            Status::Left {
+                ago: 5,
+                several: false,
+                next: Some(2),
+            }
+        );
+        // Off the board, with no train to ring next.
+        assert_eq!(
+            status_at(&[], None, 5, gone, &rung),
+            Status::Left {
+                ago: 5,
+                several: false,
+                next: None
+            }
+        );
+        // The next train rings: the status is about it.
+        let next = at(420);
+        let coming = [second(next, 5 * 60 + 10)];
+        let (ids, rung) = ring(&coming, None, 5, next, &rung);
+        assert_eq!(ids, ["106000_2..N"]);
+        assert!(matches!(
+            status_at(&coming, None, 5, next, &rung),
+            Status::Rang { ago: 0, due: 5, train } if train.arrival == &coming[0]
+        ));
+        // A clock that goes back, as in a test, says just now rather than less.
+        assert!(matches!(
+            status_at(&coming, None, 5, at(400), &rung),
+            Status::Rang { ago: 0, .. }
+        ));
+    }
+
+    /// Several trains ringing on the same refresh are all kept: the status names the
+    /// soonest still coming, and says they've left only when none is.
+    #[test]
+    fn several_trains_ring_at_once() {
+        let first = |when: Timestamp, seconds: i64| train("100000_2..N", when, seconds);
+        let second = |when: Timestamp, seconds: i64| train("101000_2..N", when, seconds);
+        let both = [first(now(), 2 * 60 + 10), second(now(), 4 * 60 + 10)];
+        let (ids, rung) = ring(&both, None, 5, now(), &Rung::new());
+        assert_eq!(ids, ["100000_2..N", "101000_2..N"]);
+        assert!(matches!(
+            status_at(&both, None, 5, now(), &rung),
+            Status::Rang { ago: 0, due: 2, train } if train.arrival == &both[0]
+        ));
+        // Three minutes on, the first has gone; the second, which rang with it, is due.
+        let later = at(180);
+        let one = [second(later, 70)];
+        let (ids, rung) = ring(&one, None, 5, later, &rung);
+        assert_eq!(ids, [""; 0]);
+        assert!(matches!(
+            status_at(&one, None, 5, later, &rung),
+            Status::Rang { ago: 3, due: 1, train } if train.arrival == &one[0]
+        ));
+        // Listed in the other order, the soonest is still the one named.
+        let reversed = [second(now(), 4 * 60 + 10), first(now(), 2 * 60 + 10)];
+        let (_, rung) = ring(&reversed, None, 5, now(), &Rung::new());
+        assert!(matches!(
+            status_at(&reversed, None, 5, now(), &rung),
+            Status::Rang { due: 2, train, .. } if train.arrival == &reversed[1]
+        ));
+        // Both gone: left.
+        let (_, rung) = ring(&[], None, 5, at(400), &rung);
+        assert_eq!(
+            status_at(&[], None, 5, at(400), &rung),
+            Status::Left {
+                ago: 6,
+                several: true,
+                next: None
+            }
+        );
+    }
+
+    /// On a board of several stations, the status names the station, and the train it
+    /// rang for is looked for at the station it rang at; the walking time it's set with
+    /// is each station's when they differ.
+    #[test]
+    fn status_for_several_stations() {
+        let here = [train("100000_2..N", now(), 9 * 60 + 10)];
+        let there = [Arrival {
+            platform: "120".to_owned(),
+            ..train("100000_2..N", now(), 4 * 60 + 10)
+        }];
+        let stations = |walks: [Option<u32>; 2]| {
+            [
+                Watched {
+                    station: "Here",
+                    arrivals: &here,
+                    walk: walks[0],
+                },
+                Watched {
+                    station: "There",
+                    arrivals: &there,
+                    walk: walks[1],
+                },
+            ]
+        };
+        let watched = stations([None, Some(6)]);
+        // Here, it's 9 minutes from a reach of 3; there, 4 from a reach of 9.
+        assert_eq!(
+            status(&watched, 3, now(), &Rung::new()),
+            Status::Countdown {
+                minutes: 6,
+                train: Named {
+                    arrival: &here[0],
+                    station: Some("Here"),
+                },
+            }
+        );
+        let watched = stations([Some(2), Some(1)]);
+        let (ringing, rung) = should_ring(&watched, 3, now(), Rung::new());
+        assert_eq!(ringing, [&there[0]]);
+        assert_eq!(
+            status(&watched, 3, now(), &rung),
+            Status::Rang {
+                ago: 0,
+                due: 4,
+                train: Named {
+                    arrival: &there[0],
+                    station: Some("There"),
+                },
+            }
+        );
+        for (walks, walking) in [
+            ([Some(6), Some(6)], Walking::Same(6)),
+            ([Some(6), Some(2)], Walking::Several),
+            (
+                [None, Some(2)],
+                Walking::One {
+                    minutes: 2,
+                    station: "There",
+                },
+            ),
+            ([None, Some(0)], Walking::None),
+        ] {
+            let watched = [
+                Watched {
+                    station: "Here",
+                    arrivals: &[],
+                    walk: walks[0],
+                },
+                Watched {
+                    station: "There",
+                    arrivals: &[],
+                    walk: walks[1],
+                },
+            ];
+            assert_eq!(
+                status(&watched, 3, now(), &Rung::new()),
+                Status::Set {
+                    minutes: 3,
+                    walking,
+                },
+                "{walks:?}"
+            );
+        }
+    }
+
+    /// A train that rang at the first of several stations, gone from it five minutes
+    /// on and 7 minutes from the second, is the train that left: it doesn't count down
+    /// to a next bell there, as it won't ring again.
+    #[test]
+    fn rung_trains_dont_count_down() {
+        let there = [Arrival {
+            platform: "120".to_owned(),
+            ..train("100000_2..N", now(), 9 * 60 + 10)
+        }];
+        let gone: [Arrival; 0] = [];
+        let later = at(300);
+        let still_there = [Arrival {
+            platform: "120".to_owned(),
+            ..train("100000_2..N", later, 7 * 60 + 10)
+        }];
+        let watched = [
+            Watched {
+                station: "Here",
+                arrivals: &gone,
+                walk: None,
+            },
+            Watched {
+                station: "There",
+                arrivals: &still_there,
+                walk: None,
+            },
+        ];
+        let near = [train("100000_2..N", now(), 2 * 60 + 10)];
+        let (ringing, rung) = should_ring(
+            &[
+                Watched {
+                    station: "Here",
+                    arrivals: &near,
+                    walk: None,
+                },
+                Watched {
+                    station: "There",
+                    arrivals: &there,
+                    walk: None,
+                },
+            ],
+            3,
+            now(),
+            Rung::new(),
+        );
+        assert_eq!(ringing, [&near[0]]);
+        let (_, rung) = should_ring(&watched, 3, later, rung);
+        assert_eq!(
+            status(&watched, 3, later, &rung),
+            Status::Left {
+                ago: 5,
+                several: false,
+                next: None
+            }
+        );
+    }
+
+    /// The status line names a train by its route, "express" for an express, where
+    /// it's going if that's known, and its station on a board of several.
+    #[test]
+    fn trains_named() {
+        let local = train("100000_2..N", now(), 60);
+        let name = |arrival: &Arrival, station| Named { arrival, station }.describe();
+        assert_eq!(name(&local, None), "the 2 to Wakefield-241 St");
+        assert_eq!(
+            name(&local, Some("14 St-Union Sq")),
+            "the 2 to Wakefield-241 St at 14 St-Union Sq"
+        );
+        let express = Arrival {
+            route: "6".to_owned(),
+            express: true,
+            headsign: "Pelham Bay Park",
+            ..local.clone()
+        };
+        assert_eq!(name(&express, None), "the 6 express to Pelham Bay Park");
+        let unknown = Arrival {
+            route: UNKNOWN_ROUTE.to_owned(),
+            headsign: headsigns::UNKNOWN,
+            ..local
+        };
+        assert_eq!(name(&unknown, None), "the train");
     }
 }

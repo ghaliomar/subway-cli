@@ -37,7 +37,8 @@
 //! bell, once for each train ([`should_ring`]), when stdout is a terminal. It needs one
 //! direction at every station, given or the only one the station shows
 //! ([`CliError::BellBothWays`]), and looks as far ahead as it needs, whatever the
-//! board's `--window`.
+//! board's `--window`. On a terminal, the board's footer says where the bell stands
+//! ([`status`]): counting down, set, or rung, and for which train.
 //!
 //! A refresh where no feed loads doesn't end watching: the board is drawn again from
 //! the last feeds that loaded, with the minutes counted from the current time, so
@@ -70,7 +71,7 @@ use crate::alerts::{Alert, AlertCache, Relevant, board_routes, relevant};
 use crate::arrivals::{
     Arrival, Filter, first_after, line_names, line_route, stale_minutes, upcoming,
 };
-use crate::bell::{Rung, Watched, should_ring};
+use crate::bell::{Rung, Status, Watched, should_ring, status};
 use crate::cli::ShowArgs;
 use crate::config::Settings;
 use crate::direction::Direction;
@@ -117,6 +118,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
             minutes,
             directions,
             rung: Rung::new(),
+            line: terminal,
         });
         if let Some(interval) = sources.interval
             && let Some(warning) = slow_bell(minutes, interval)
@@ -338,6 +340,9 @@ struct Bell {
     directions: Vec<Option<Direction>>,
     /// The trains that have rung it.
     rung: Rung,
+    /// Whether the board says where it stands ([`status`]): only when stdout is a
+    /// terminal, the only place it rings.
+    line: bool,
 }
 
 impl Bell {
@@ -373,12 +378,19 @@ impl Bell {
     /// Whether the bell rings at `now`, with `candidates`, the trains it can ring for
     /// at each of `stops` ([`Bell::candidates`]): whether one has come within reach,
     /// counting each station's walking time ([`should_ring`]). Those that have are
-    /// remembered, so they don't ring again.
-    fn ring(&mut self, stops: &[Stop], candidates: &[Vec<Arrival>], now: Timestamp) -> bool {
+    /// remembered, so they don't ring again. With where it stands then, if the board
+    /// says so ([`status`]).
+    fn ring<'a>(
+        &mut self,
+        stops: &'a [Stop],
+        candidates: &'a [Vec<Arrival>],
+        now: Timestamp,
+    ) -> (bool, Option<Status<'a>>) {
         let watched: Vec<Watched> = stops
             .iter()
             .zip(candidates)
             .map(|(stop, arrivals)| Watched {
+                station: &stop.station.name,
                 arrivals,
                 walk: stop.walk,
             })
@@ -386,7 +398,10 @@ impl Bell {
         let (ringing, rung) =
             should_ring(&watched, self.minutes, now, std::mem::take(&mut self.rung));
         self.rung = rung;
-        !ringing.is_empty()
+        let line = self
+            .line
+            .then(|| status(&watched, self.minutes, now, &self.rung));
+        (!ringing.is_empty(), line)
     }
 }
 
@@ -536,11 +551,14 @@ impl Request<'_> {
                 )
             })
             .collect();
-        let bell = sources.bell.as_mut().is_some_and(|bell| {
-            let stops = &self.target.stops;
-            let candidates = bell.candidates(stops, feeds, now, self.window_minutes);
-            bell.ring(stops, &candidates, now)
+        let stops = &self.target.stops;
+        let candidates = sources.bell.as_ref().map_or_else(Vec::new, |bell| {
+            bell.candidates(stops, feeds, now, self.window_minutes)
         });
+        let (bell, line) = match sources.bell.as_mut() {
+            Some(bell) => bell.ring(stops, &candidates, now),
+            None => (false, None),
+        };
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
         // ALR-8). When none could be reached, the warning about retrying says so
@@ -600,6 +618,8 @@ impl Request<'_> {
                 hint: self.hint,
                 footer: index == last,
                 trips: self.trips,
+                // Drawn with the footer only, so once, under the last board.
+                bell: line.as_ref(),
             })
             .collect();
         Ok((show(&boards, &failed), bell))
@@ -859,6 +879,7 @@ mod tests {
                 minutes,
                 directions: directions.to_vec(),
                 rung: Rung::new(),
+                line: true,
             }),
             ..sources_for(Some(30))
         }
@@ -893,6 +914,39 @@ mod tests {
         assert!(!rings(&request, &mut sources_for(Some(30)), l_feed(), 0));
     }
 
+    /// The bell's line is in the footer when the board says where the bell stands, as
+    /// on a terminal, and not otherwise, while the bell rings the same.
+    #[test]
+    fn bell_line_on_a_terminal_only() {
+        let mut target = bedford();
+        target.stops[0].direction = Some(Direction::North);
+        target.stops[0].walk = Some(2);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let lines = |line: bool| {
+            let mut sources = sources_with_bell(3, &[Some(Direction::North)]);
+            if let Some(bell) = &mut sources.bell {
+                bell.line = line;
+            }
+            let frame = request
+                .frame(&mut sources, l_feed(), None, snapshot_now(), 80)
+                .unwrap();
+            assert!(frame.bell);
+            plain(&frame.content)
+        };
+        let shown = lines(true);
+        assert_eq!(
+            shown.last().unwrap(),
+            "Bell rang just now! The L to 8 Av is due in 3 min"
+        );
+        let hidden = lines(false);
+        assert_eq!(hidden, shown[..shown.len() - 1]);
+    }
+
     /// The bell looks as far ahead as the walking time and its minutes take it, beyond
     /// the board's window: with 30 minutes' walk and `--bell 5`, the uptown L 31 minutes
     /// away rings, though the board, 30 minutes ahead, doesn't show it.
@@ -912,7 +966,16 @@ mod tests {
             .frame(&mut sources, l_feed(), None, snapshot_now(), 80)
             .unwrap();
         assert!(frame.bell);
-        assert!(!plain(&frame.content).iter().any(|line| line.contains("31")));
+        let lines = plain(&frame.content);
+        let rows: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("   L"))
+            .collect();
+        assert!(!rows.iter().any(|line| line.contains("31")), "{lines:?}");
+        assert!(
+            lines.contains(&"Bell rang just now! The L to 8 Av is due in 31 min".to_owned()),
+            "{lines:?}"
+        );
         // Half a minute on, the one after it, at 12:00:15, is 35 minutes away; the next,
         // at 12:04:45, is 40 minutes away half a minute after that.
         assert!(rings(&request, &mut sources, l_feed(), 30));

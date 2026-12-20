@@ -127,7 +127,13 @@ versions may change the command-line interface.
   trains count. Refreshing too seldom for the bell's minutes gets a note on stderr.
   The bell is written only when the output is a terminal; what it does, a sound, a
   flash, a notification or a mark on the window, is the terminal's choice, as the
-  README says.
+  README says. There, a line under the trains says where it stands, so a muted
+  terminal still shows it working: `Bell in 4 min, for the 6 to Pelham Bay Park`, or
+  `Bell set for 5 min` with no train coming within reach yet, dim; then, in bold,
+  `Bell rang 2 min ago! The 6 to Pelham Bay Park is due in 3 min`, naming the
+  soonest still coming when several rang at once, and once they have left, `Bell
+  rang 8 min ago! That train has left.` (or `Those trains have left.`), with `Next
+  bell in 6 min.` if another train will ring it.
 
 ### Changed
 

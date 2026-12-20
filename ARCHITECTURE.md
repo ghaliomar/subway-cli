@@ -156,7 +156,9 @@ board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` f
 them at most every 2½ minutes and keeps the last good copy when a fetch fails. With
 `--bell`, `bell::should_ring` decides from each refresh's trains, a pure function of
 them, the time and the trains that have rung, whether a train has come within reach;
-the frame then rings the bell (`term::Screen::ring`), on a terminal only.
+the frame then rings the bell (`term::Screen::ring`), on a terminal only, and
+`bell::status` says where it stands, for a line in the board's footer
+(`render::Board::bell`).
 
 ## The domain, for newcomers
 

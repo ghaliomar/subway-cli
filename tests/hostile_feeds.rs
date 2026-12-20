@@ -462,6 +462,7 @@ fn colored_output_has_no_control_characters() {
         hint: "subway alerts union sq",
         footer: true,
         trips: false,
+        bell: None,
     };
 
     let station_routes: Vec<&str> = station.routes.iter().map(String::as_str).collect();
