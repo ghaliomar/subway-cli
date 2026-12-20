@@ -810,7 +810,31 @@ pub fn upcoming<'a>(
                 .map(|start| Upcoming { start, alert })
         })
         .collect();
-    found.sort_by(|a, b| {
+    sort_upcoming(&mut found);
+    found
+}
+
+/// The alerts coming up for several stations, `parts`, each as [`upcoming`] gives
+/// them, as one, as for a favorite of several stations: each alert once, in the order
+/// [`upcoming`] gives. Alerts are told apart by identity, so the parts must come from
+/// the same alerts, over the same time; an alert's next start is then the same in
+/// each.
+#[must_use]
+pub fn merge_upcoming<'a>(parts: impl IntoIterator<Item = Vec<Upcoming<'a>>>) -> Vec<Upcoming<'a>> {
+    let mut seen: HashSet<*const Alert> = HashSet::new();
+    let mut merged: Vec<Upcoming> = parts
+        .into_iter()
+        .flatten()
+        .filter(|item| seen.insert(std::ptr::from_ref(item.alert)))
+        .collect();
+    sort_upcoming(&mut merged);
+    merged
+}
+
+/// Sorts alerts coming up in the order [`upcoming`] gives them: by their next start,
+/// then urgent first, then by kind and header. The sort is stable.
+fn sort_upcoming(items: &mut [Upcoming]) {
+    items.sort_by(|a, b| {
         (a.start, !a.alert.urgent(), &a.alert.kind, &a.alert.header).cmp(&(
             b.start,
             !b.alert.urgent(),
@@ -818,7 +842,6 @@ pub fn upcoming<'a>(
             &b.alert.header,
         ))
     });
-    found
 }
 
 /// Downloads and parses the alerts feed (ALR-1), with the trip feeds' 10 second
@@ -2064,6 +2087,33 @@ mod tests {
             ["elsewhere", "here", "line", "north"]
         );
         assert_eq!(headers(None, &["626"], south).len(), all.len());
+
+        // Merged for several stations, each alert comes once, in the same order.
+        let at = |routes: &[&str], stop_ids: &[&str], direction| {
+            upcoming(&all, now, now + 7 * DAY, Some(routes), stop_ids, direction)
+        };
+        let merged = merge_upcoming([
+            at(&["6"], &["626"], south),
+            at(&["A"], &["A20"], None),
+            at(&["6"], &["621"], Some(Direction::North)),
+        ]);
+        let headers: Vec<&str> = merged.iter().map(|u| u.alert.header.as_str()).collect();
+        assert_eq!(
+            headers,
+            [
+                "elsewhere",
+                "here",
+                "here, any route",
+                "line",
+                "north",
+                "other line",
+                "stop only"
+            ]
+        );
+        assert_eq!(
+            merge_upcoming([at(&["6"], &["626"], south)]),
+            at(&["6"], &["626"], south)
+        );
     }
 
     // --- relevance (ALR-5) ---------------------------------------------------------

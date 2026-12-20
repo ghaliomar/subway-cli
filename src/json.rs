@@ -477,8 +477,12 @@ pub enum Group {
 pub struct AlertList<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station the alerts are for, or `None` for lines or the whole system.
+    /// The station the alerts are for, the first of a favorite's, or `None` for lines
+    /// or the whole system.
     station: Option<Station<'a>>,
+    /// The stations the alerts are for, in order: the station, or each of a
+    /// favorite's; `None` for lines or the whole system.
+    stations: Option<Vec<Station<'a>>>,
     /// The routes the alerts are for, as riders name them, or `None` for the whole
     /// system.
     lines: Option<Vec<&'a str>>,
@@ -500,11 +504,11 @@ pub struct AlertList<'a> {
 
 impl<'a> AlertList<'a> {
     /// The JSON for the alerts `groups`, each with its group, or `None` when they
-    /// aren't grouped, for `station`, `routes` and `direction`, at `now`, with the
-    /// `notes` written to stderr.
+    /// aren't grouped, for `stations` (none for lines or the whole system), `routes`
+    /// and `direction`, at `now`, with the `notes` written to stderr.
     #[must_use]
     pub fn new(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -513,7 +517,13 @@ impl<'a> AlertList<'a> {
     ) -> Self {
         AlertList {
             schema: SCHEMA,
-            station: station.map(Station::new),
+            station: stations.first().map(|&station| Station::new(station)),
+            stations: (!stations.is_empty()).then(|| {
+                stations
+                    .iter()
+                    .map(|&station| Station::new(station))
+                    .collect()
+            }),
             lines: routes,
             direction: direction.map(Direction::letter),
             updated: rfc3339(now),
@@ -531,12 +541,12 @@ impl<'a> AlertList<'a> {
     }
 
     /// The JSON for the alerts coming up within `days` of `now`, `upcoming`, as
-    /// [`upcoming`](alerts::upcoming) gives them, for `station`, `routes` and
+    /// [`upcoming`](alerts::upcoming) gives them, for `stations`, `routes` and
     /// `direction`, with the `notes` written to stderr. They aren't grouped, and each
     /// starts at its next start.
     #[must_use]
     pub fn upcoming(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -550,7 +560,7 @@ impl<'a> AlertList<'a> {
                 .iter()
                 .map(|item| Alert::starting(item.alert, None, Some(item.start)))
                 .collect(),
-            ..AlertList::new(station, routes, direction, now, &[], notes)
+            ..AlertList::new(stations, routes, direction, now, &[], notes)
         }
     }
 }
@@ -1055,7 +1065,7 @@ mod tests {
         let station = complex_for_stop("L08").unwrap();
         let notes = ["Skipping favorites.".to_owned()];
         let list = AlertList::new(
-            Some(station),
+            &[station],
             Some(vec!["L"]),
             Some(crate::direction::Direction::North),
             now(),
@@ -1071,6 +1081,7 @@ mod tests {
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"}],"#,
                 r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":[],"header":"a","starts":null,"when":null,"description":null},"#,
                 r#"{"kind":"Delays","urgent":true,"group":"line","routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
@@ -1078,11 +1089,11 @@ mod tests {
             )
         );
 
-        let list = AlertList::new(None, None, None, now(), &[(None, &[&line_wide])], &[]);
+        let list = AlertList::new(&[], None, None, now(), &[(None, &[&line_wide])], &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":null,"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":null,"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
@@ -1113,17 +1124,17 @@ mod tests {
             start,
             alert: &alert,
         }];
-        let list = AlertList::upcoming(None, Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
+        let list = AlertList::upcoming(&[], Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":["L"],"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":["L"],"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":7,"#,
                 r#""alerts":[{"kind":"Planned - Reroute","urgent":false,"group":null,"routes":["L"],"header":"[L] reroute","starts":"2026-11-17T11:23:55-05:00","when":"Weekends","description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
             )
         );
-        let list = AlertList::upcoming(None, None, None, now(), 1, &[], &[]);
+        let list = AlertList::upcoming(&[], None, None, now(), 1, &[], &[]);
         assert!(line(&list).contains(r#""days":1,"alerts":[],"#));
     }
 

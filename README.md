@@ -265,9 +265,14 @@ $ subway 86 st lex
 ```sh
 subway alerts 86 st lex          # for a station: at the station, line-wide, elsewhere on its lines
 subway alerts home               # favorites work too, with their saved lines and direction
+subway alerts commute            # a favorite of several stations: the alerts for all of them
 subway alerts -l 7               # for some lines
 subway alerts                    # the delays and disruptions under way across the system
 ```
+
+For a favorite of several stations, the alerts are those for all of them, each once:
+the first group is then "At these stations", and the title names each station, with
+its lines and direction. `-l` and `-d` apply to every station, as on the board.
 
 The default favorite is only for the board: `subway alerts` without a station is
 always the whole system.
@@ -662,22 +667,23 @@ that's over two minutes.
 
 ```
 $ subway alerts -l E --json
-{"schema":1,"station":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
+{"schema":1,"station":null,"stations":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `schema` | `1` |
-| `station` | For a station or favorite, the [station](#stations); otherwise `null` |
-| `lines` | The lines the alerts are for, as alerts name them (`"F"` for both `F` and `FX`): those given with `-l` or saved with the favorite, or else all of the station's. `null` for the disruptions across the system. |
-| `direction` | `"N"` or `"S"`: the one direction the alerts are for, given with `-d` or saved with the favorite. `null` for both, and for the disruptions across the system. |
+| `station` | For a station or favorite, the [station](#stations), or for a favorite of several stations, the first; otherwise `null` |
+| `stations` | For a station or favorite, its [stations](#stations), in order: one for a station, each of a favorite's. `null` otherwise. |
+| `lines` | The lines the alerts are for, as alerts name them (`"F"` for both `F` and `FX`): those given with `-l` or saved with the favorite, or else all of the station's; for a favorite of several stations, those of all of them. `null` for the disruptions across the system. |
+| `direction` | `"N"` or `"S"`: the one direction the alerts are for, given with `-d` or saved with the favorite, if every station has it. `null` for both, for stations of a favorite with different directions, and for the disruptions across the system. |
 | `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after. With `--upcoming`, those that start after it and within `days` days, but aren't in effect then. |
 | `days` | With `--upcoming`, how many days ahead the list looks, from `1` to `30` (`--days`, `7` by default); `null` without it |
 | `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). With `--upcoming`, the alerts coming up instead, in order of when they next start. |
 | `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, or that a favorite is hidden by a command or names a line that doesn't exist |
 
-So `station` is set for a station or favorite, `lines` alone for lines given with
-`-l`, and neither for the disruptions across the system. If the alerts can't be
+So `station` and `stations` are set for a station or favorite, `lines` alone for lines
+given with `-l`, and none of them for the disruptions across the system. If the alerts can't be
 loaded, `subway alerts` says why on stderr and exits 1, with `--json` too.
 
 With `--upcoming`, the object is the same, but for the alerts coming up: `days` says
@@ -686,7 +692,7 @@ the same order, each with `starts` set to when it next starts and `group` `null`
 
 ```
 $ subway alerts -l 2 -d up --upcoming --json
-{"schema":1,"station":null,"lines":["2"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":7,"alerts":[{"kind":"Reduced Service","urgent":false,"group":null,"routes":["2"],"header":"[2] runs approximately every 15 minutes","starts":"2026-11-15T07:45:00-05:00","when":"Nov 15, Sunday, 7:45 AM to 10:00 AM","description":"[2] operates on a modified schedule because trains are running on a single track at 3 Av-149 St.\nWhat's happening?\nTrack maintenance"}],"warnings":{"notes":[]}}
+{"schema":1,"station":null,"stations":null,"lines":["2"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":7,"alerts":[{"kind":"Reduced Service","urgent":false,"group":null,"routes":["2"],"header":"[2] runs approximately every 15 minutes","starts":"2026-11-15T07:45:00-05:00","when":"Nov 15, Sunday, 7:45 AM to 10:00 AM","description":"[2] operates on a modified schedule because trains are running on a single track at 3 Av-149 St.\nWhat's happening?\nTrack maintenance"}],"warnings":{"notes":[]}}
 ```
 
 `lines` and `direction` are `null` for the alerts coming up across the whole system,

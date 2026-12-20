@@ -12,6 +12,14 @@ exit: 0
     "lines": ["4", "5", "6"],
     "borough": "Manhattan"
   },
+  "stations": [
+    {
+      "name": "86 St",
+      "stop_ids": ["626"],
+      "lines": ["4", "5", "6"],
+      "borough": "Manhattan"
+    }
+  ],
   "lines": ["6"],
   "direction": "S",
   "updated": "2026-11-14T11:23:55-05:00",

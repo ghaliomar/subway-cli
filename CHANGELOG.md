@@ -15,15 +15,18 @@ versions may change the command-line interface.
   the alerts for all of them once, under the last board, still at most four with
   `+ N more`. `-l` and `-d` apply to every station; `--walk` with a favorite of
   several stations is a usage error (exit 2), since each has its own. It works as the
-  default favorite and with `--watch`, whose frame just gets taller. The stations
-  are listed in a `stations` array of tables in the config file
-  (`[[favorites.commute.stations]]`), each with its own `station`, `name`, `lines`,
-  `direction` and `walk`, in the order you want them. A favorite of one station is
-  still written in its own table, as before. If a favorite has both a list and a
-  station in its own table, the list wins, and an entry of the list without a
-  `station` is left out, each with a note on stderr, and in the JSON's notes; a
-  favorite whose list has no station, such as `stations = []`, is skipped, with a
-  note when its name is used and in `subway fav list`. `subway fav add` and
+  default favorite and with `--watch`, whose frame just gets taller.
+  `subway alerts commute` lists the alerts for all of the stations, each once, with
+  `--upcoming` too; its JSON has a new `stations` field, each station the list is
+  for, while `station` stays the first, and is `null` with `stations` for lines or
+  the whole system. The stations are listed in a `stations` array of tables in the
+  config file (`[[favorites.commute.stations]]`), each with its own `station`,
+  `name`, `lines`, `direction` and `walk`, in the order you want them. A favorite of
+  one station is still written in its own table, as before. If a favorite has both
+  a list and a station in its own table, the list wins, and an entry of the list
+  without a `station` is left out, each with a note on stderr, and in the JSON's
+  notes; a favorite whose list has no station, such as `stations = []`, is skipped,
+  with a note when its name is used and in `subway fav list`. `subway fav add` and
   `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
   they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
   didn't know now reads it.

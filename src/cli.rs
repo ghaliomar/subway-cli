@@ -90,7 +90,8 @@ Examples:
     /// For a station or favorite: the alerts that affect its lines, grouped into those
     /// at the station, those along whole lines, and those elsewhere on its lines. -l
     /// and -d narrow them to some lines and one direction; a favorite's saved lines and
-    /// direction apply unless -l or -d is given.
+    /// direction apply unless -l or -d is given. For a favorite of several stations,
+    /// the alerts of all of them, each once.
     ///
     /// For lines given with -l alone: the alerts for those lines, line-wide ones first,
     /// then planned work and station changes.

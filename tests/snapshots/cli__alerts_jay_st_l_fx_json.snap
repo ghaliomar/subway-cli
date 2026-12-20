@@ -12,6 +12,14 @@ exit: 0
     "lines": ["R", "A", "C", "F"],
     "borough": "Brooklyn"
   },
+  "stations": [
+    {
+      "name": "Jay St-MetroTech",
+      "stop_ids": ["R29", "A41"],
+      "lines": ["R", "A", "C", "F"],
+      "borough": "Brooklyn"
+    }
+  ],
   "lines": ["F"],
   "direction": null,
   "updated": "2026-11-14T11:23:55-05:00",

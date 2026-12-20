@@ -4119,6 +4119,103 @@ fn several_stations_list_alerts_once() {
     );
 }
 
+/// CLI-13, ALR-5: the alerts of a favorite of several stations are those of all of
+/// them, each once, in the same groups, the first "At these stations"; the title
+/// names each station with its lines and direction. With `--json`, `stations` has
+/// each station, `station` the first, `lines` the lines of all of them, and
+/// `direction` is `null` as they differ. With `--upcoming`, the alerts coming up for
+/// all of them, each once. `-l` and `-d` apply to every station.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_for_several_stations() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COMMUTE);
+    assert_run_snapshot(&sandbox, "alerts_commute_80", "alerts commute", 80);
+    assert_json_snapshot(&sandbox, "alerts_commute_json", "alerts commute --json");
+    assert_run_snapshot(
+        &sandbox,
+        "alerts_upcoming_commute",
+        "alerts commute --upcoming",
+        80,
+    );
+    for args in [
+        &["alerts", "commute", "--json"][..],
+        &["alerts", "commute", "--upcoming", "--json"],
+    ] {
+        let run = sandbox.run(args).success().get_output().clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        let alerts = json["alerts"].as_array().unwrap();
+        let mut headers: Vec<&str> = alerts
+            .iter()
+            .map(|alert| alert["header"].as_str().unwrap())
+            .collect();
+        let listed = headers.len();
+        assert!(listed > 0, "{args:?}");
+        headers.sort_unstable();
+        headers.dedup();
+        assert_eq!(headers.len(), listed, "{args:?}");
+    }
+    let run = sandbox
+        .run(&["alerts", "commute", "-d", "up", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["direction"], "N");
+    assert_eq!(json["stations"].as_array().unwrap().len(), 2);
+}
+
+/// CLI-13, ALR-5: the alerts of a favorite whose stations have different lines are
+/// those of each station for its own lines: `lines` has all of them, and `--upcoming`
+/// lists the 5's work for 86 St and the 7's for Court Sq.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_for_stations_with_their_own_lines() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COURT);
+    let run = sandbox
+        .run(&["alerts", "court", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["lines"], serde_json::json!(["4", "5", "6", "7"]));
+    assert_eq!(json["direction"], serde_json::Value::Null);
+    let routes: Vec<&str> = json["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|alert| alert["routes"].as_array().unwrap())
+        .map(|route| route.as_str().unwrap())
+        .collect();
+    assert!(routes.contains(&"7") && routes.contains(&"6"), "{routes:?}");
+    let run = sandbox
+        .run(&["alerts", "court", "--upcoming"])
+        .success()
+        .get_output()
+        .clone();
+    let listed: Vec<String> = text(&run.stdout)
+        .lines()
+        .filter(|line| line.starts_with('•') || line.starts_with('⚠'))
+        .map(|line| {
+            line.split_whitespace()
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "• Planned No 5",
+            "• Planned In Queens,",
+            "• Boarding In Queens,"
+        ],
+        "{}",
+        text(&run.stdout)
+    );
+}
+
 /// CLI-11: `--walk` with a favorite of several stations, each of which has its own
 /// walking time, is a usage error, exit 2, that says how to change one, and that that
 /// replaces the station's entry; with a favorite of one station, it still overrides
