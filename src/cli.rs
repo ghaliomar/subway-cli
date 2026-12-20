@@ -105,6 +105,9 @@ Examples:
     /// With --upcoming: the alerts starting in the next 7 days instead, day by day, for
     /// planning ahead. Across the whole system by default; a station or favorite, or -l
     /// (with -d for one direction), narrows them in the same way.
+    ///
+    /// -d needs a station, a favorite or -l to narrow down: without one, it's a usage
+    /// error, with --upcoming too. -d both narrows nothing, so it's accepted anywhere.
     #[command(after_help = "\
 Examples:
   subway alerts                   Disruptions under way everywhere

@@ -164,6 +164,13 @@ versions may change the command-line interface.
   there are none to list, rather than none yet, without the note about a default
   that names none of them. `subway fav rm` and `subway fav default` still find no
   favorite of the name, after the note. `[settings]` still applies.
+- `-d` in `subway alerts` without a station, a favorite or `-l`, as in `subway alerts
+  -d up` or `subway alerts --upcoming -d down`, is now a usage error (exit 2), with
+  `--json` too, saying that `-d` needs one of them, as in `subway alerts -l L -d up`.
+  It used to list the whole system and drop `-d` without a word, so a rider expecting
+  a shorter list might not notice. `-d both`, which narrows nothing, is still
+  accepted. The default favorite still doesn't apply to `subway alerts`, so with one
+  set, `subway alerts -d up` is an error too.
 
 ### Fixed
 
