@@ -353,9 +353,17 @@ pub(crate) fn favorite_notes(
     used: Used,
 ) -> Vec<Text> {
     let several = favorite.stations.len() > 1;
-    let mut notes: Vec<Text> = ignored_note(name, &problems.ignored, path)
+    // Saving the favorite again would make it one station: a favorite of several is
+    // fixed in the file, or one station at a time.
+    let whole = if several { Fix::File } else { Fix::Favorite };
+    let mut notes: Vec<Text> = ignored_note(name, &problems.ignored, path, whole)
         .into_iter()
-        .chain(skipped_stations_note(name, problems.skipped_stations, path))
+        .chain(skipped_stations_note(
+            name,
+            problems.skipped_stations,
+            path,
+            whole,
+        ))
         .collect();
     for (index, stop) in favorite.stations.iter().enumerate() {
         let at = several.then(|| station_label(stop));
@@ -442,7 +450,7 @@ fn unknown_lines_note(
     };
     let subject = favorite_subject(name, at);
     let mut text = note(&format!("{subject} names {names}, {what}{instead}."));
-    push_fix_favorite(&mut text, path);
+    push_fix_favorite(&mut text, path, fix_station(name, at));
     Some(text)
 }
 
@@ -462,8 +470,19 @@ fn invalid_walk_note(name: &str, value: &str, at: Option<&str>, path: PathShown)
         "{subject} has walk = {value}, which isn't a whole number of minutes from 0 to \
          {MAX_WALK}, so it's ignored."
     ));
-    push_fix_favorite(&mut text, path);
+    push_fix_favorite(&mut text, path, fix_station(name, at));
     text
+}
+
+/// How to fix a note about the favorite `name`'s station: for one of its several
+/// stations, `at`, by saving that station again ([`Fix::Station`]), or else by
+/// saving the favorite again.
+fn fix_station<'a>(name: &'a str, at: Option<&str>) -> Fix<'a> {
+    if at.is_some() {
+        Fix::Station(name)
+    } else {
+        Fix::Favorite
+    }
 }
 
 /// The [note] that the favorite `name` has `keys` of a station in its own table, if
@@ -475,7 +494,7 @@ fn invalid_walk_note(name: &str, value: &str, at: Option<&str>, path: PathShown)
 /// are ignored. Fix the favorite in the config file (subway fav list shows where), or
 /// save it again with subway fav add.
 /// ```
-fn ignored_note(name: &str, keys: &[&str], path: PathShown) -> Option<Text> {
+fn ignored_note(name: &str, keys: &[&str], path: PathShown, fix: Fix) -> Option<Text> {
     let (last, rest) = keys.split_last()?;
     let keys = if rest.is_empty() {
         (*last).to_owned()
@@ -486,7 +505,7 @@ fn ignored_note(name: &str, keys: &[&str], path: PathShown) -> Option<Text> {
         "Favorite \"{name}\" lists its stations, so {keys} in its own table {} ignored.",
         if rest.is_empty() { "is" } else { "are" }
     ));
-    push_fix_favorite(&mut text, path);
+    push_fix_favorite(&mut text, path, fix);
     Some(text)
 }
 
@@ -499,7 +518,7 @@ fn ignored_note(name: &str, keys: &[&str], path: PathShown) -> Option<Text> {
 /// out. Fix the favorite in the config file (subway fav list shows where), or save it
 /// again with subway fav add.
 /// ```
-fn skipped_stations_note(name: &str, count: usize, path: PathShown) -> Option<Text> {
+fn skipped_stations_note(name: &str, count: usize, path: PathShown, fix: Fix) -> Option<Text> {
     let message = match count {
         0 => return None,
         1 => format!(
@@ -511,7 +530,7 @@ fn skipped_stations_note(name: &str, count: usize, path: PathShown) -> Option<Te
         ),
     };
     let mut text = note(&message);
-    push_fix_favorite(&mut text, path);
+    push_fix_favorite(&mut text, path, fix);
     Some(text)
 }
 
@@ -528,14 +547,29 @@ pub(crate) fn stationless_note(key: &str, path: PathShown) -> Text {
     let mut text = note(&format!(
         "Favorite \"{key}\" has no station in stations, so it's skipped."
     ));
-    push_fix_favorite(&mut text, path);
+    push_fix_favorite(&mut text, path, Fix::Favorite);
     text
+}
+
+/// What a note about a favorite says to do besides fixing the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fix<'a> {
+    /// Save it again with `subway fav add`: for a favorite of one station.
+    Favorite,
+    /// Save the station again with `subway fav add <name> <station> --append`, for one
+    /// of the several stations of the favorite with this name: saving the favorite
+    /// again would leave it that station alone.
+    Station(&'a str),
+    /// Nothing: for a favorite of several stations, which `subway fav add` can't fix
+    /// whole without making it one station.
+    File,
 }
 
 /// Ends a [note] about a favorite with how to fix it, in the config file whose path is
 /// where `path` says: " Fix the favorite in the config file (subway fav list shows
-/// where), or save it again with subway fav add.", with the commands in bold.
-fn push_fix_favorite(text: &mut Text, path: PathShown) {
+/// where), or save it again with subway fav add.", or as `fix` says, with the commands
+/// in bold.
+fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
     let (plain, bold) = (Style::new(), Style::new().bold());
     text.push(" Fix the favorite in the config file", plain);
     match path {
@@ -551,9 +585,21 @@ fn push_fix_favorite(text: &mut Text, path: PathShown) {
             text.push(" (its path is in the JSON's config_file)", plain);
         }
     }
-    text.push(", or save it again with ", plain)
-        .push("subway fav add", bold)
-        .push(".", plain);
+    match fix {
+        Fix::Favorite => {
+            text.push(", or save it again with ", plain)
+                .push("subway fav add", bold)
+                .push(".", plain);
+        }
+        Fix::Station(name) => {
+            text.push(", or save the station again with ", plain)
+                .push(format!("subway fav add {name} <station> --append"), bold)
+                .push(".", plain);
+        }
+        Fix::File => {
+            text.push(".", plain);
+        }
+    }
 }
 
 /// The [note]s that favorites in `config` are hidden by commands (CFG-4), one for each
@@ -1558,14 +1604,17 @@ mod tests {
              [[favorites.commute.stations]]\nstation = \"G28\"\nlines = [\"QQ\"]\nwalk = \"4\"\n",
         )
         .unwrap();
+        // Saving the favorite again would make it one station: its own notes say to
+        // fix the file, its stations' to save that station again.
+        let file = " Fix the favorite in the config file (subway fav list shows where).";
         let fix = " Fix the favorite in the config file (subway fav list shows where), or save \
-                   it again with subway fav add.";
+                   the station again with subway fav add commute <station> --append.";
         let ignored = format!(
             "Favorite \"commute\" lists its stations, so station and walk in its own table \
-             are ignored.{fix}"
+             are ignored.{file}"
         );
         let skipped = format!(
-            "Favorite \"commute\" has an entry in stations without a station; it's left out.{fix}"
+            "Favorite \"commute\" has an entry in stations without a station; it's left out.{file}"
         );
         let bedford_lines = format!(
             "At Bedford Av, favorite \"commute\" names ZZ, which isn't a subway line; it's \

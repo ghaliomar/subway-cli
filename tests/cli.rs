@@ -1178,7 +1178,8 @@ fn fav_changes_keep_what_favorites_hold() {
 /// `subway` doesn't read, a station in the favorite's own table that the list
 /// overrides, entries of the list without a station, and entries whose list has no
 /// station at all. `fav list` notes what's ignored or left out of them, with the
-/// path above.
+/// path above; saving again with `fav add` would make a favorite of several stations
+/// one, so for those the notes only say to fix the file.
 #[test]
 fn fav_changes_keep_lists_of_stations() {
     let sandbox = Sandbox::new();
@@ -1221,9 +1222,9 @@ fn fav_changes_keep_lists_of_stations() {
         text(&run.stderr).replace('\n', " "),
         format!(
             "Note: Favorite \"commute\" lists its stations, so station in its own table is \
-             ignored.{fix} \
+             ignored. Fix the favorite in the config file above. \
              Note: Favorite \"commute\" has an entry in stations without a station; it's left \
-             out.{fix} \
+             out. Fix the favorite in the config file above. \
              Note: Favorite \"empty\" has no station in stations, so it's skipped.{fix} "
         )
     );
@@ -1765,6 +1766,258 @@ fn fav_add_with_walk() {
             config()
         );
     }
+}
+
+/// CLI-16, CFG-5: `fav add --append` adds a station to a favorite, which then lists
+/// its stations, each with its own lines, direction and walking time, and says which
+/// of how many it is. The same station with other lines is added as a station of its
+/// own. The same station with the same lines (or neither with any), saved by stop ID
+/// or by name, is updated instead: replaced whole, in its place, direction included,
+/// which is how one station's walking time is changed, and it says so. Without a
+/// favorite of that name, it's saved as without `--append`; without `--append`, the
+/// favorite is replaced whole, and written in its own table again.
+#[test]
+fn fav_add_append() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path();
+    let config = || {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let header = "# subway's config file: favorites and [settings]. Edit freely, but\n\
+                  # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n";
+    sandbox
+        .run(&["fav", "add", "commute", "bedford av", "-l", "L", "--append"])
+        .success()
+        .stdout(format!(
+            "Saved commute → Bedford Av (L)  {}\n",
+            path.display()
+        ))
+        .stderr("");
+    assert_eq!(
+        config(),
+        format!(
+            "{header}[favorites.\"commute\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+             lines = [\"L\"]\n"
+        )
+    );
+    sandbox
+        .run(&[
+            "fav", "add", "Commute", "nassau", "av", "-d", "down", "--append",
+        ])
+        .success()
+        .stdout(format!(
+            "Added Nassau Av ↓ Church Av to commute (station 2 of 2)  {}\n",
+            path.display()
+        ))
+        .stderr("");
+    let bedford = "[[favorites.\"commute\".stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+                   lines = [\"L\"]\n";
+    assert_eq!(
+        config(),
+        format!(
+            "{header}{bedford}\n[[favorites.\"commute\".stations]]\nstation = \"G28\"\n\
+             name = \"Nassau Av\"\ndirection = \"S\"\n"
+        )
+    );
+    // The same station without lines, as saved: its entry is replaced, so the
+    // direction not given again is dropped.
+    sandbox
+        .run(&["fav", "add", "commute", "G28", "--walk", "4", "--append"])
+        .success()
+        .stdout(format!(
+            "Replaced Nassau Av in commute (station 2 of 2), with a walk of 4 min  {}\n",
+            path.display()
+        ));
+    assert_eq!(
+        config(),
+        format!(
+            "{header}{bedford}\n[[favorites.\"commute\".stations]]\nstation = \"G28\"\n\
+             name = \"Nassau Av\"\nwalk = 4\n"
+        )
+    );
+
+    // A station saved by name, by hand, is the same station too.
+    sandbox.write_config(
+        "[[favorites.commute.stations]]\nstation = \"bedford av\"\n\n\
+         [[favorites.commute.stations]]\nstation = \"G28\"\n",
+    );
+    sandbox
+        .run(&["fav", "add", "commute", "L08", "-d", "up", "--append"])
+        .success()
+        .stdout(contains(
+            "Replaced Bedford Av ↑ Manhattan in commute (station 1 of 2)  ",
+        ));
+    assert!(
+        config().contains(
+            "[[favorites.\"commute\".stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+             direction = \"N\"\n\n[[favorites.\"commute\".stations]]\nstation = \"G28\"\n"
+        ),
+        "{}",
+        config()
+    );
+
+    sandbox
+        .run(&["fav", "add", "commute", "union sq"])
+        .success()
+        .stdout(contains("Saved commute → 14 St-Union Sq  "));
+    assert_eq!(
+        config(),
+        format!("{header}[favorites.\"commute\"]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n")
+    );
+}
+
+/// CLI-16: at a station whose lines stop on different platforms, `fav add --append`
+/// with other lines adds a board of its own beside the station's other one; with the
+/// same lines, in any order, it replaces that one alone.
+#[test]
+fn fav_add_append_other_lines() {
+    let sandbox = Sandbox::new();
+    let config = || {
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    sandbox
+        .run(&["fav", "add", "usq", "union sq", "-l", "4,5,6", "-d", "down"])
+        .success();
+    sandbox
+        .run(&[
+            "fav", "add", "usq", "union sq", "-l", "L", "-d", "up", "--append",
+        ])
+        .success()
+        .stdout(contains(
+            "Added 14 St-Union Sq (L) ↑ 8 Av to usq (station 2 of 2)  ",
+        ));
+    let l = "[[favorites.\"usq\".stations]]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
+             lines = [\"L\"]\ndirection = \"N\"\n";
+    assert!(
+        config().ends_with(&format!(
+            "[[favorites.\"usq\".stations]]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
+             lines = [\"4\", \"5\", \"6\"]\ndirection = \"S\"\n\n{l}"
+        )),
+        "{}",
+        config()
+    );
+    sandbox
+        .run(&[
+            "fav", "add", "usq", "union sq", "-l", "6,4,5", "--walk", "8", "--append",
+        ])
+        .success()
+        .stdout(contains(
+            "Replaced 14 St-Union Sq (6 4 5) in usq (station 1 of 2), with a walk of 8 min  ",
+        ));
+    assert!(
+        config().ends_with(&format!(
+            "[[favorites.\"usq\".stations]]\nstation = \"R20\"\nname = \"14 St-Union Sq\"\n\
+             lines = [\"6\", \"4\", \"5\"]\nwalk = 8\n\n{l}"
+        )),
+        "{}",
+        config()
+    );
+}
+
+/// CFG-2, CLI-16: an entry saved by hand with lines that don't exist is updated by
+/// `fav add --append` with the lines it shows, which are the others, or every line if
+/// none is left, rather than added beside it as another board.
+#[test]
+fn fav_add_append_with_unknown_lines() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[[favorites.usq.stations]]\nstation = \"R20\"\nlines = [\"4\", \"5\", \"ZZ\"]\n\n\
+         [[favorites.usq.stations]]\nstation = \"R20\"\nlines = [\"Zz\"]\n\n\
+         [[favorites.usq.stations]]\nstation = \"L08\"\n",
+    );
+    sandbox
+        .run(&[
+            "fav", "add", "usq", "union sq", "-l", "5,4", "--walk", "2", "--append",
+        ])
+        .success()
+        .stdout(contains(
+            "Replaced 14 St-Union Sq (5 4) in usq (station 1 of 3)",
+        ));
+    sandbox
+        .run(&["fav", "add", "usq", "union sq", "--walk", "3", "--append"])
+        .success()
+        .stdout(contains("Replaced 14 St-Union Sq in usq (station 2 of 3)"));
+    let written = std::fs::read_to_string(sandbox.config_path())
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        !written.contains("ZZ") && !written.contains("Zz"),
+        "{written}"
+    );
+    assert_eq!(
+        written.matches("[[favorites.\"usq\".stations]]").count(),
+        3,
+        "{written}"
+    );
+}
+
+/// CLI-10, CLI-16: with `--append`, a name that fits several stations means the
+/// favorite's, if it has exactly one of them; otherwise, and without `--append`, it's
+/// ambiguous as ever.
+#[test]
+fn fav_add_append_among_the_favorites_stations() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", "commute", "86 st lex", "-d", "down"])
+        .success();
+    // Without --append, the favorite's stations don't count: it's replaced whole by
+    // whatever the name means, which here is ambiguous, as ever.
+    sandbox
+        .run(&["fav", "add", "commute", "86", "st"])
+        .code(2)
+        .stdout("")
+        .stderr(contains("86 st matches several stations:"));
+    sandbox
+        .run(&[
+            "fav", "add", "commute", "86", "st", "--walk", "4", "--append",
+        ])
+        .success()
+        .stdout(contains(
+            "Replaced 86 St in commute, with a walk of 4 min  ",
+        ));
+    assert!(
+        std::fs::read_to_string(sandbox.config_path())
+            .unwrap()
+            .replace("\r\n", "\n")
+            .ends_with("[favorites.\"commute\"]\nstation = \"626\"\nname = \"86 St\"\nwalk = 4\n")
+    );
+    sandbox
+        .run(&["fav", "add", "other", "86 st", "--append"])
+        .code(2)
+        .stdout("")
+        .stderr(contains("86 st matches several stations:"));
+}
+
+/// CFG-5, OUT-5: when the config file couldn't be written back so it reads the same,
+/// `fav add --append` says it couldn't save the station in the favorite, and leaves
+/// the file as it was.
+#[test]
+fn fav_add_append_leaves_what_it_cant_write_back() {
+    let sandbox = Sandbox::new();
+    let nested = (1..=41)
+        .map(|level| format!("[[{}]]", vec!["k"; level].join(".")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("[favorites.commute]\nstation = \"L08\"\n\n{nested}");
+    sandbox.write_config(&text);
+    sandbox
+        .run(&["fav", "add", "commute", "nassau av", "--append"])
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "Couldn't save the station in commute: {} wouldn't read the same written back, \
+             since its tables are nested too deeply, so the file is left as it was. Add it to \
+             [favorites.commute] by hand instead.\n",
+            sandbox.config_path().display()
+        ));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
 }
 
 /// CFG-2, CFG-5: a favorite's `walk` that isn't a whole number of minutes from 0 to

@@ -21,6 +21,15 @@ versions may change the command-line interface.
   `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
   they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
   didn't know now reads it.
+- `subway fav add commute nassau av -l G --append` adds a station to a favorite,
+  after its others, with its own `-l`, `-d` and `--walk`, and says which of how many
+  stations it is; the same station with other lines is added as a board of its own.
+  A station the favorite has already with the same lines is updated instead: its
+  entry is replaced whole, so its direction and walking time are dropped unless given
+  again, as in `subway fav add commute bedford av -l L -d up --walk 8 --append`,
+  which is how to change one station's walking time. It says whether it added or
+  replaced the station. Without a favorite of that name, it saves one; without
+  `--append`, `subway fav add` still replaces the favorite whole.
 
 ### Changed
 

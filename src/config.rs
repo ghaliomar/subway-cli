@@ -223,6 +223,9 @@ pub enum Unwritable {
 pub enum Change {
     /// Saving the favorite of this name.
     Add(String),
+    /// Saving a station in the favorite of this name, beside its others
+    /// ([`Config::put_station`]).
+    AddStation(String),
     /// Removing the favorite with this key, as written in the file ([`Config::key`]).
     Remove(String),
     /// Making the favorite of this name the default.
@@ -262,17 +265,23 @@ fn not_rewritten(path: &Path, reason: Unwritable, change: Option<&Change>) -> St
     };
     let what = match change {
         Change::Add(name) => format!("save {name}"),
+        Change::AddStation(name) => format!("save the station in {name}"),
         Change::Remove(name) => format!("remove {name}"),
         Change::SetDefault(name) => format!("make {name} the default"),
         Change::ClearDefault => "clear the default favorite".to_owned(),
     };
     let by_hand = match (change, reason) {
-        (Change::Add(name), Unwritable::FavoritesNotATable) => format!(
-            "Make favorites a table, with [favorites.{}] in it, by hand instead.",
-            toml_key(name)
-        ),
+        (Change::Add(name) | Change::AddStation(name), Unwritable::FavoritesNotATable) => {
+            format!(
+                "Make favorites a table, with [favorites.{}] in it, by hand instead.",
+                toml_key(name)
+            )
+        }
         (Change::Add(name), _) => {
             format!("Add [favorites.{}] to it by hand instead.", toml_key(name))
+        }
+        (Change::AddStation(name), _) => {
+            format!("Add it to [favorites.{}] by hand instead.", toml_key(name))
         }
         (Change::Remove(name), _) => format!(
             "Remove [favorites.{}] from it by hand instead.",
@@ -563,6 +572,70 @@ impl FavoriteEntry {
         }
     }
 
+    /// Makes a favorite whose station is in its own table list it instead, with its
+    /// fields kept as written, as the list's only entry. The keys of its own table the
+    /// reader doesn't know stay there: they may be about the favorite rather than its
+    /// station. A favorite that lists its stations already is left as it is.
+    fn list(&mut self) {
+        if self.listed {
+            return;
+        }
+        self.listed = true;
+        self.stations = vec![StationEntry::Station {
+            kept: std::mem::take(&mut self.kept),
+            unknown: toml::Table::new(),
+        }];
+    }
+
+    /// Makes a favorite that lists one station have it in its own table instead, as a
+    /// favorite of one station is written, if nothing is lost or changes meaning that
+    /// way: if its own table has no station fields the list overrides, the list has no
+    /// entry without a station, and none of the station's keys the reader doesn't know
+    /// is a key of the favorite's own table too, or `stations`, which would make it a
+    /// list again. Otherwise it's left as it is.
+    fn unlist(&mut self) {
+        let [StationEntry::Station { kept, unknown }] = &self.stations[..] else {
+            return;
+        };
+        if !self.listed
+            || !self.kept.is_empty()
+            || unknown
+                .keys()
+                .any(|key| key == STATIONS_KEY || self.unknown.contains_key(key))
+        {
+            return;
+        }
+        let (kept, unknown) = (kept.clone(), unknown.clone());
+        self.listed = false;
+        self.kept = kept;
+        self.unknown.extend(unknown);
+        self.stations.clear();
+    }
+
+    /// The entry of the favorite's station `index`, counted among its stations, not
+    /// the list's entries without one, for a favorite that lists them.
+    fn station_mut(&mut self, index: usize) -> &mut StationEntry {
+        self.stations
+            .iter_mut()
+            .filter(|entry| matches!(entry, StationEntry::Station { .. }))
+            .nth(index)
+            .expect("an entry for each station")
+    }
+
+    /// Removes the entry of the favorite's station `index`, counted among its
+    /// stations, for a favorite that lists them.
+    fn remove_station(&mut self, index: usize) {
+        let position = self
+            .stations
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, StationEntry::Station { .. }))
+            .nth(index)
+            .map(|(position, _)| position)
+            .expect("an entry for each station");
+        self.stations.remove(position);
+    }
+
     /// The fields kept as written and the unknown keys of each of the favorite's
     /// stations, in order: its own table's, or those of the entries of `stations`
     /// that are stations.
@@ -744,6 +817,55 @@ impl Config {
         self.favorites.insert(name, favorite);
     }
 
+    /// Puts `stop` among the stations of the favorite `name`, which must be in
+    /// lowercase (CLI-16): in place of the first of them that `same` says it updates,
+    /// dropping any others that it does, or else after the last. A station it replaces
+    /// goes whole, with what its entry held besides; everything else in the favorite's
+    /// entry stays. Without a favorite of that name, it's saved as a favorite of
+    /// `stop` alone, as [`Config::add_favorite`] saves one.
+    ///
+    /// A favorite of one station in its own table moves it into a list, with its
+    /// fields kept as written, while the keys of its own table the reader doesn't know
+    /// stay there; if it's left with one station, it's written in its own table again
+    /// where nothing would be lost that way.
+    pub fn put_station(&mut self, name: String, stop: Stop, same: impl Fn(&Stop) -> bool) -> Put {
+        let (Some(favorite), Some(entry)) =
+            (self.favorites.get_mut(&name), self.entries.get_mut(&name))
+        else {
+            self.add_favorite(name, Favorite::from(stop));
+            return Put::New;
+        };
+        entry.list();
+        let matching: Vec<usize> = (0..favorite.stations.len())
+            .filter(|&index| same(&favorite.stations[index]))
+            .collect();
+        let fresh = StationEntry::Station {
+            kept: toml::Table::new(),
+            unknown: toml::Table::new(),
+        };
+        let put = if let Some((&first, others)) = matching.split_first() {
+            for &other in others.iter().rev() {
+                favorite.stations.remove(other);
+                entry.remove_station(other);
+            }
+            favorite.stations[first] = stop;
+            *entry.station_mut(first) = fresh;
+            Put::Replaced {
+                index: first,
+                count: favorite.stations.len(),
+            }
+        } else {
+            favorite.stations.push(stop);
+            entry.stations.push(fresh);
+            Put::Added {
+                index: favorite.stations.len() - 1,
+                count: favorite.stations.len(),
+            }
+        };
+        entry.unlist();
+        put
+    }
+
     /// Removes the favorite `name`, which must be in lowercase, with every entry of
     /// `[favorites]` whose key is that name in any case, so none comes back in its
     /// place (CLI-17). Returns whether there was such a favorite; if not, nothing is
@@ -763,6 +885,27 @@ impl Config {
         self.entries.remove(name);
         self.skipped.retain(|key, _| key.to_lowercase() != name);
     }
+}
+
+/// What [`Config::put_station`] did with a station.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    /// There was no favorite of that name, so it saved one of the station alone.
+    New,
+    /// It added the station after the favorite's others.
+    Added {
+        /// Where it is among the favorite's stations, counted from 0.
+        index: usize,
+        /// How many stations the favorite has.
+        count: usize,
+    },
+    /// It replaced a station of the favorite with it.
+    Replaced {
+        /// Where it is among the favorite's stations, counted from 0.
+        index: usize,
+        /// How many stations the favorite has.
+        count: usize,
+    },
 }
 
 /// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
@@ -2974,6 +3117,25 @@ station = 635
                  with [favorites.home] in it, by hand instead.",
             ),
             (
+                error(
+                    Unwritable::TooDeep,
+                    Some(Change::AddStation("commute".to_owned())),
+                ),
+                "Couldn't save the station in commute: /home/me/.config/subway/config.toml \
+                 wouldn't read the same written back, since its tables are nested too deeply, \
+                 so the file is left as it was. Add it to [favorites.commute] by hand instead.",
+            ),
+            (
+                error(
+                    Unwritable::FavoritesNotATable,
+                    Some(Change::AddStation("commute".to_owned())),
+                ),
+                "Couldn't save the station in commute: favorites in \
+                 /home/me/.config/subway/config.toml isn't a table of favorites, so the file \
+                 is left as it was. Make favorites a table, with [favorites.commute] in it, by \
+                 hand instead.",
+            ),
+            (
                 error(Unwritable::TooDeep, remove("Home")),
                 "Couldn't remove Home: /home/me/.config/subway/config.toml wouldn't read the \
                  same written back, since its tables are nested too deeply, so the file is \
@@ -3425,6 +3587,127 @@ station = 635
         );
         let values = |text: &str| text.parse::<toml::Table>().unwrap();
         assert_eq!(values(&written), values(older));
+    }
+
+    /// The station `station` of a favorite, as [`Config::put_station`] compares them.
+    fn same_as_station(station: &str) -> impl Fn(&Stop) -> bool + '_ {
+        move |saved: &Stop| saved.station == station
+    }
+
+    /// CLI-16: putting a station in a favorite of one, in its own table, moves that one
+    /// into a list, its fields kept as written with it, while the keys of the
+    /// favorite's own table the reader doesn't know stay there; a station more goes
+    /// after the last. Without such a favorite, it's saved as a favorite of one.
+    #[test]
+    fn put_station_appends() {
+        let mut config = parse_config(
+            "[favorites.commute]\nstation = \"L08\"\ndirection = \"uptown\"\ncolor = \"red\"\n\n\
+             [favorites.commute.extra]\nx = 1\n",
+        )
+        .unwrap();
+        let nassau = Stop {
+            lines: vec!["G".to_owned()],
+            walk: Some(4),
+            ..stop("G28")
+        };
+        assert_eq!(
+            config.put_station("commute".to_owned(), nassau.clone(), same_as_station("G28")),
+            Put::Added { index: 1, count: 2 }
+        );
+        assert_eq!(
+            config.put_station("commute".to_owned(), stop("635"), same_as_station("635")),
+            Put::Added { index: 2, count: 3 }
+        );
+        assert_eq!(
+            config.favorites["commute"].stations[1..],
+            [nassau, stop("635")]
+        );
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"commute\"]\ncolor = \"red\"\n\n\
+             [favorites.\"commute\".extra]\nx = 1\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"L08\"\ndirection = \"uptown\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\nlines = [\"G\"]\nwalk = 4\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"635\"\n"
+        );
+
+        assert_eq!(
+            config.put_station("new".to_owned(), stop("A32"), same_as_station("A32")),
+            Put::New
+        );
+        assert_eq!(config.favorites["new"], at("A32"));
+        assert!(!config.entries["new"].listed);
+    }
+
+    /// CLI-16: putting a station that's one of a favorite's already replaces it whole,
+    /// in its place, without what its entry held besides, and drops any others that
+    /// are the same station; entries without a station, and the rest, stay. A
+    /// favorite left with one station goes back to its own table where it can.
+    #[test]
+    fn put_station_replaces() {
+        let text = "[[favorites.commute.stations]]\nstation = \"L08\"\nwalk = 90\nplatform = 1\n\n\
+                    [[favorites.commute.stations]]\nstop = \"x\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"G28\"\n\n\
+                    [[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n";
+        let mut config = parse_config(text).unwrap();
+        let bedford = Stop {
+            walk: Some(6),
+            ..stop("L08")
+        };
+        assert_eq!(
+            config.put_station(
+                "commute".to_owned(),
+                bedford.clone(),
+                same_as_station("L08")
+            ),
+            Put::Replaced { index: 0, count: 2 }
+        );
+        assert_eq!(
+            config.favorites["commute"].stations,
+            [bedford.clone(), stop("G28")]
+        );
+        assert_eq!(
+            config.favorite_problems("commute"),
+            FavoriteProblems {
+                skipped_stations: 1,
+                ..FavoriteProblems::default()
+            }
+        );
+        assert!(round_trip_text(&config).ends_with(
+            "[[favorites.\"commute\".stations]]\nstation = \"L08\"\nwalk = 6\n\n\
+             [[favorites.\"commute\".stations]]\nstop = \"x\"\n\n\
+             [[favorites.\"commute\".stations]]\nstation = \"G28\"\n"
+        ));
+
+        // A list of one station, replaced, goes to its own table, as the favorite's
+        // other keys do, unless its own table has station fields the list overrides.
+        for (text, listed) in [
+            (
+                "[[favorites.one.stations]]\nstation = \"L08\"\nzone = 1\n",
+                false,
+            ),
+            (
+                "[favorites.one]\nzone = 2\n[[favorites.one.stations]]\nstation = \"L08\"\n",
+                false,
+            ),
+            (
+                "[favorites.one]\nstation = \"635\"\n[[favorites.one.stations]]\nstation = \"L08\"\n",
+                true,
+            ),
+        ] {
+            let mut config = parse_config(text).unwrap();
+            config.put_station("one".to_owned(), bedford.clone(), same_as_station("L08"));
+            assert_eq!(config.entries["one"].listed, listed, "{text}");
+            round_trip_text(&config);
+        }
+        let mut config = parse_config("[favorites.one]\nstation = \"L08\"\nzone = 1\n").unwrap();
+        config.put_station("one".to_owned(), bedford.clone(), same_as_station("L08"));
+        assert_eq!(
+            round_trip_text(&config),
+            "# subway's config file: favorites and [settings]. Edit freely, but\n# `subway fav add`, `fav rm` and `fav default` rewrite it without comments.\n\n\
+             [favorites.\"one\"]\nstation = \"L08\"\nwalk = 6\nzone = 1\n"
+        );
     }
 
     /// CLI-16: a favorite saved over one that listed its stations replaces it whole,

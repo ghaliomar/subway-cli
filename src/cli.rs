@@ -456,13 +456,19 @@ pub enum FavCommand {
     /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
     /// a direction or a walking time it had are dropped unless given again.
     ///
+    /// With --append, the station is added to the favorite instead, which then shows
+    /// it after its other stations, each with its own lines, direction and walking
+    /// time; if it has the station with the same lines, that entry is replaced.
+    ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
     /// alerts, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
   subway fav add work union sq -l 4,5,6
-  subway fav add home bedford av --walk 6")]
+  subway fav add home bedford av --walk 6
+  subway fav add commute bedford av -l L --walk 6
+  subway fav add commute nassau av -l G --append")]
     Add(FavAddArgs),
 
     /// Remove a favorite
@@ -516,8 +522,22 @@ pub struct FavAddArgs {
     ///
     /// Saved with the favorite as `walk = 6`: whenever it's shown, trains due in fewer
     /// minutes are dimmed, as with show's --walk, which overrides it. 0 saves none.
+    /// With --append, it's this station's walking time; each station has its own.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
+
+    /// Add the station to the favorite, rather than replace the favorite
+    ///
+    /// The favorite then shows this station after its others, with the lines,
+    /// direction and walking time given here, even if it has the station already with
+    /// other lines. If it has the station with the same lines (or neither has any),
+    /// that entry is updated instead: replaced whole, in its place, so its direction
+    /// and walking time are dropped unless given again, as in `subway fav add commute
+    /// bedford av -l L -d up --walk 8 --append`. A name that fits several stations,
+    /// one of which is the favorite's, means that one. Without a favorite of that
+    /// name, it's saved as without --append.
+    #[arg(long = "append")]
+    pub append: bool,
 }
 
 impl FavAddArgs {

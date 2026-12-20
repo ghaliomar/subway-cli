@@ -351,6 +351,7 @@ subway fav add home bedford av             # save a station under a short name
 subway fav add work union sq -l 4,5,6      # ...optionally with only some lines
 subway fav add commute bedford av -d up    # ...and/or one direction
 subway fav add home bedford av --walk 6    # ...and/or the minutes it takes you to walk there
+subway fav add commute nassau av --append  # ...or add a station to one
 subway home                                # -l, -d and --walk on the command line override what's saved
 subway commute -d both                     # e.g. both directions just this once
 subway fav default home                    # make home the default: `subway` alone shows it
@@ -409,6 +410,20 @@ station = "G28"
 name = "Nassau Av"
 lines = ["G"]
 ```
+
+`subway fav add <name> <station> --append` adds a station to a favorite, after its
+others, with the `-l`, `-d` and `--walk` given, and says which of how many stations it
+is; a favorite of one station then lists both. The same station with other lines is
+added too, as a board of its own: `subway fav add usq union sq -l L -d up --append`
+beside `usq`'s 4, 5 and 6. But if the favorite has the station already with the same
+lines (or neither has any), `--append` updates that entry instead: it replaces it in
+its place, whole, so its direction and walking time are dropped unless given again.
+That's how to change one station's walking time:
+`subway fav add commute bedford av -l L -d up --walk 8 --append`. It says whether it
+added or replaced the station. A name that fits several stations, one of which is the
+favorite's, means that one. Without a favorite of that name, `--append` saves one, as
+without it; without `--append`, `subway fav add` replaces the favorite whole, all its
+stations included.
 
 A favorite of one station is written in its own table, as above, and one that lists
 its stations keeps its list, even of one. If a favorite has both, a `stations` list and
