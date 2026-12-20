@@ -341,8 +341,9 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
   they can't act on the terminal, but they let two alerts that look the same differ,
   and can confuse a screen reader. Tag characters and the soft hyphen are left out,
   since they spell flags or can show. Each set has one definition,
-  `alerts::is_bidi_control` and `alerts::is_invisible`, which the rendering and the
-  JSON share.
+  `alerts::is_bidi_control` and `alerts::is_invisible`, which the rendering, the JSON
+  and `cargo xtask refresh-data` share; the last refuses station data with any of
+  them, or with a line break (`alerts::is_line_break`).
 - Route IDs from either feed must be 1 to 4 ASCII letters and digits
   (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
   alert scope that names one is dropped. Trip IDs, which the board shows only with

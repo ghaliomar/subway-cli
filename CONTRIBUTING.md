@@ -241,7 +241,8 @@ prints a summary of what changed. It also warns about any stop the label table i
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
 no longer has, and about accessibility values that are outside the dataset's data
 dictionary or disagree with each other, or notes over 100 characters. A value with a
-control or bidi character is an error, and nothing is written. `--from <zip>` and
+control character, a line break, a bidi control or an invisible character such as a
+zero-width space is an error, and nothing is written. `--from <zip>` and
 `--stations-from <csv>` read copies you already have instead. The diff is readable:
 review it, run the tests (snapshots and golden files may change where names, routes
 or headsigns did), and commit it like any other change. Don't edit the generated files by hand.

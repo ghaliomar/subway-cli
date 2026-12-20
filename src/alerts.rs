@@ -446,12 +446,13 @@ pub fn is_bidi_control(c: char) -> bool {
 /// None of them shows, and a mark can't reorder text the way a bidi control can, but
 /// they let two alerts that look the same differ, can confuse a terminal or a screen
 /// reader, and have no place on a transit board. So they're removed from the feeds'
-/// text wherever bidi controls are ([`strip_controls`]), and the JSON escapes any left
-/// in a string. Taking out the zero-width joiner splits an emoji sequence joined with
-/// it, such as a family, into the emoji it's made of, which still show; other emoji,
-/// accents and scripts are left alone. Text someone typed, such as a favorite's name,
-/// isn't cleaned this way: the terminal output keeps its non-joiners and joiners,
-/// which shape Persian and Indic words and join emoji
+/// text wherever bidi controls are ([`strip_controls`]), the JSON escapes any left in
+/// a string, and `cargo xtask refresh-data` refuses station data with one, as it does
+/// a bidi control. Taking out the zero-width joiner splits an emoji sequence joined
+/// with it, such as a family, into the emoji it's made of, which still show; other
+/// emoji, accents and scripts are left alone. Text someone typed, such as a
+/// favorite's name, isn't cleaned this way: the terminal output keeps its non-joiners
+/// and joiners, which shape Persian and Indic words and join emoji
 /// ([`Span`](crate::render::Span)).
 ///
 /// Two kinds of invisible characters are left out on purpose. The tag characters
@@ -479,8 +480,20 @@ pub fn is_invisible(c: char) -> bool {
 
 /// Whether `c` ends a line: the line feed and carriage return, the vertical tab and
 /// form feed, the file, group and record separators, and Unicode's next line, line
-/// separator and paragraph separator. Any of them separates paragraphs.
-fn is_line_break(c: char) -> bool {
+/// separator and paragraph separator. Any of them separates paragraphs in an alert
+/// ([`strip_controls`]). All but the last two are control characters; `cargo xtask
+/// refresh-data` refuses station data with any of them, since a name or a label is
+/// one line.
+///
+/// ```
+/// use subway::alerts::is_line_break;
+///
+/// assert!(is_line_break('\n'));
+/// assert!(is_line_break('\u{2028}'));
+/// assert!(!is_line_break(' '));
+/// ```
+#[must_use]
+pub fn is_line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r'
