@@ -396,7 +396,10 @@ such as a misspelled direction (in their place), fields a list of stations overr
 entries of a list without a station (in their place), and entries of `[favorites]` it
 doesn't read as favorites, such as one shaped for a later release or one whose name
 another entry has in another case. A `favorites` that isn't a table is kept too, and
-saving a favorite then fails. So favorites
+saving a favorite then fails; reading favorites notes it
+(`config::Config::favorites_not_a_table`,
+`commands::target::favorites_not_a_table_note`), since the file may well hold
+favorites written the wrong way, such as `[[favorites]]`. So favorites
 change only through `Config::add_favorite` and `remove_favorite`, which also drop the
 entries of that name in other cases, so none comes back in its place. The rest is
 written in the same layout: values outside any table first, then a header per table,

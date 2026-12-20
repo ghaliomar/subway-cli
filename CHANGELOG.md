@@ -65,6 +65,21 @@ versions may change the command-line interface.
   array of tables, was shown from its `station` by 0.2.0, which didn't read
   `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
   name is used and in `subway fav list`, until it's fixed.
+- A config file whose `favorites` isn't a table, such as `favorites = 3`,
+  `favorites = ["home"]` or `[[favorites]]`, an easy slip beside
+  `[[favorites.commute.stations]]`, now gets a note on stderr, and in the JSON's
+  notes, wherever favorites are read (`subway home`, `subway alerts home`, a
+  station's board and alerts, `subway` alone with a default, `subway fav list`, and
+  `subway fav rm` and `subway fav default` with a favorite's name), saying its
+  favorites can't be read and how one should look: a table of its own, named in its
+  header (`[favorites.home]`). It used to look as if there were no favorites, and
+  only `subway fav add` said why.
+  After the note, a favorite's name still matches no station, but the error points
+  back to the note; `subway` alone says the default can't be shown, rather than to
+  save a favorite, which `subway fav add` can't there; and `subway fav list` says
+  there are none to list, rather than none yet, without the note about a default
+  that names none of them. `subway fav rm` and `subway fav default` still find no
+  favorite of the name, after the note. `[settings]` still applies.
 
 ## [0.2.0] - 2026-12-19
 

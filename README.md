@@ -473,6 +473,18 @@ case where the file wouldn't read the same written that way, would grow many tim
 bigger, or has a `favorites` that isn't a table of favorites, they leave it as it was
 and say why.
 
+Each favorite is a table of its own in `favorites`, as above. If `favorites` isn't a
+table, as with `favorites = 3`, `favorites = ["home"]` or `[[favorites]]` (an easy
+slip beside `[[favorites.commute.stations]]`), none of the favorites in the file can
+be read. Showing a station's trains or alerts, `subway` alone with a default
+favorite, `subway fav list`, and `subway fav rm` and `subway fav default` with a
+favorite's name, then say so in a note on stderr, with how a favorite should look: a
+table of its own, named in its header (`[favorites.home]`). `subway fav list` says
+there are none to list rather than none yet. A favorite's name then matches no
+station, and the default can't be shown, each pointing back to the note; `subway fav
+rm` and `subway fav default` find no favorite of that name. The rest of the file,
+`[settings]` included, still applies.
+
 If the file isn't valid TOML, or can't be read, `subway` says where the problem is.
 Showing a station's trains or alerts then carries on without favorites or
 [settings](#settings), while `subway fav` stops, so it never overwrites a file it
@@ -639,7 +651,7 @@ $ subway bedford av -d up --window 4 --json
 | `alerts` | The service alerts for the station and the lines on the board, or for all of a favorite's stations, each once, all of them rather than the board's first four: at the station first, then along whole lines, then elsewhere on the lines, urgent ones first in each. As on the board, they include alerts that haven't started yet but start soon (see `starts`). `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`); with `jq`, `(.alerts // [])[]` reads either as no alerts. |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the board warns about it; otherwise `null` |
 | `warnings.failed_feeds` | The feeds that couldn't be loaded on this refresh, as described below; empty when all loaded |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that a favorite is hidden by a command, names a line that doesn't exist, has a `direction` that can't be read or has a `walk` out of range, or that a [setting](#settings) is left out |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that its favorites can't be read because `favorites` isn't a table, that a favorite is hidden by a command, names a line that doesn't exist, has a `direction` that can't be read or has a `walk` out of range, or that a [setting](#settings) is left out |
 
 A train, in `arrivals` or `next`:
 
@@ -685,7 +697,7 @@ $ subway alerts -l E --json
 | `updated` | The time the list is for: it has the alerts in effect then, and those that start soon after. With `--upcoming`, those that start after it and within `days` days, but aren't in effect then. |
 | `days` | With `--upcoming`, how many days ahead the list looks, from `1` to `30` (`--days`, `7` by default); `null` without it |
 | `alerts` | The [alerts](#alerts), all of them in full and in the same order as `subway alerts` lists them. For a station, those at the station (`group` `"here"`), then along whole lines (`"line"`), then elsewhere on its lines (`"elsewhere"`); for lines alone, along the whole lines, then planned work and station changes elsewhere on them; without a station or lines, the delays and other disruptions in effect across the system now, with `group` `null`. Urgent ones come first in each group. Empty when there are none (`No current alerts.`). With `--upcoming`, the alerts coming up instead, in order of when they next start. |
-| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, or that a favorite is hidden by a command, names a line that doesn't exist or has a `direction` that can't be read |
+| `warnings.notes` | The notes written to stderr, without `Note:`, such as that the config file was skipped, that its favorites can't be read because `favorites` isn't a table, or that a favorite is hidden by a command, names a line that doesn't exist or has a `direction` that can't be read |
 
 So `station` and `stations` are set for a station or favorite, `lines` alone for lines
 given with `-l`, and none of them for the disruptions across the system. If the alerts can't be
@@ -735,7 +747,7 @@ $ subway fav list --json
 |---|---|
 | `schema` | `1` |
 | `config_file` | Where the config file is, as `subway fav list` shows it under the table, even before the file exists. In a path that isn't valid Unicode, what isn't is replaced by `�`. |
-| `favorites` | The favorites, sorted by name; empty when there are none yet |
+| `favorites` | The favorites, sorted by name; empty when there are none yet, or none can be read because `favorites` isn't a table, which a note says |
 | `favorites[].name` | Its name, in lowercase, as in `subway home` |
 | `favorites[].station` | The station as the config file saves it, or for a favorite of several stations, the first. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
 | `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
@@ -746,7 +758,7 @@ $ subway fav list --json
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both, as when the file's `direction` can't be read, which a note warns about. |
 | `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
 | `favorites[].stations` | Its stations, in order, one for a favorite of one station, each an object with `station`, `lines`, `unknown_lines` and `direction` as above: its own walking time, lines and direction. A favorite's own `station`, `lines`, `unknown_lines` and `direction` are its first station's. |
-| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station, then one if the default names no favorite |
+| `warnings.notes` | The notes written to stderr, without `Note:`: if the favorites can't be read because `favorites` isn't a table, only the one saying so; otherwise one for each favorite hidden by a command, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station, then one if the default names no favorite |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
