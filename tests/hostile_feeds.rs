@@ -1,6 +1,6 @@
 //! Feeds from a compromised MTA endpoint or CDN: whatever text they carry, no control
-//! character or bidi control reaches the terminal (ALR-2, ARR-3, BRD-9, ALR-LINE), in
-//! JSON output either, where such characters are escaped.
+//! character, bidi control or invisible character reaches the terminal (ALR-2, ARR-3,
+//! BRD-9, ALR-LINE), in JSON output either, where such characters are escaped.
 //!
 //! The fixtures are built here rather than saved, so the escape sequences are readable:
 //! an alerts feed whose headers, descriptions, "when" text and kinds are full of them,
@@ -27,12 +27,23 @@ const NOW: i64 = 1_794_673_435;
 
 /// Escape sequences and other control characters: OSC 0 (window title), OSC 52
 /// (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen), BEL, backspace, DEL, NUL,
-/// carriage return, the one-character CSI U+009B, other C1 controls and every bidi
-/// embedding, override and isolate control.
+/// carriage return, the one-character CSI U+009B, other C1 controls, every bidi
+/// embedding, override and isolate control, and the [`INVISIBLE`] characters.
 const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJmIH4=\u{7}\
     \u{1b}]8;;https://evil.example/\u{1b}\\click\u{1b}]8;;\u{1b}\\\
     \u{1b}[2J\u{1b}[H\u{7}\u{8}\u{8}\u{7f}\u{0}\r\u{9b}31m\u{9b}2J\u{90}q\u{9c}\u{85}\
-    \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+    \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\
+    \u{200e}\u{200f}\u{61c}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}\
+    \u{2061}\u{2062}\u{2063}\u{2064}\u{180e}";
+
+/// The invisible characters, which show nothing: the bidi marks LRM, RLM and ALM, the
+/// zero-width space, non-joiner and joiner, the word joiner, the zero-width no-break
+/// space (byte order mark), the invisible math operators and the Mongolian vowel
+/// separator.
+const INVISIBLE: [char; 13] = [
+    '\u{200e}', '\u{200f}', '\u{61c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
+    '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{180e}',
+];
 
 /// Text in the feed's translation format, in English.
 fn english(text: &str) -> serde_json::Value {
@@ -107,15 +118,23 @@ fn trip_feed() -> Vec<u8> {
 /// A directory with the hostile feeds, as `SUBWAY_FIXTURES` reads them.
 #[cfg(feature = "test-hooks")]
 fn hostile_fixtures() -> tempfile::TempDir {
+    fixtures(&alerts_json())
+}
+
+/// A directory with `alerts` as the alerts feed and the hostile trip feed, as
+/// `SUBWAY_FIXTURES` reads them.
+#[cfg(feature = "test-hooks")]
+fn fixtures(alerts: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("alerts.json"), alerts_json()).unwrap();
+    std::fs::write(dir.path().join("alerts.json"), alerts).unwrap();
     std::fs::write(dir.path().join("gtfs.pb"), trip_feed()).unwrap();
     dir
 }
 
-/// Fails if `output` has a control character other than `\n` (C0, DEL, C1) or a bidi
-/// control. With `color`, Select Graphic Rendition codes (`ESC [ … m`), which the
-/// styles write, are allowed, and there must be some. `what` names the output.
+/// Fails if `output` has a control character other than `\n` (C0, DEL, C1), a bidi
+/// control or an invisible character. With `color`, Select Graphic Rendition codes
+/// (`ESC [ … m`), which the styles write, are allowed, and there must be some. `what`
+/// names the output.
 fn assert_clean(output: &[u8], color: bool, what: &str) {
     let text = std::str::from_utf8(output).unwrap_or_else(|_| panic!("{what}: not UTF-8"));
     let mut styles = 0;
@@ -145,7 +164,8 @@ fn assert_clean(output: &[u8], color: bool, what: &str) {
             }
         }
         let control = (c.is_control() && c != '\n')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || INVISIBLE.contains(&c);
         assert!(!control, "{what}: {c:?} at byte {index}: {text:?}");
     }
     assert_eq!(color, styles > 0, "{what}: {styles} styles");
@@ -207,9 +227,10 @@ fn cli_output_has_no_control_characters() {
 }
 
 /// ALR-2, ARR-3: `subway union sq --json` on the hostile feeds is one valid JSON
-/// object, with no control character or bidi control in the output itself. The trains
-/// have no line, headsign or trip ID, since their route IDs, last stops and trip IDs
-/// carry them, and alert text has them removed, as on the board.
+/// object, with no control character, bidi control or invisible character in the
+/// output itself. The trains have no line, headsign or trip ID, since their route
+/// IDs, last stops and trip IDs carry them, and alert text has them removed, as on
+/// the board.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn json_output_has_no_control_characters() {
@@ -244,15 +265,19 @@ fn json_output_has_no_control_characters() {
     assert_eq!(headers.len(), 2, "{json}");
     for header in headers {
         assert!(header.contains("]0;pwned"), "{header:?}");
-        assert!(!header.contains(|c: char| c.is_control()), "{header:?}");
+        assert!(
+            !header.contains(|c: char| c.is_control() || INVISIBLE.contains(&c)),
+            "{header:?}"
+        );
     }
 }
 
 /// ALR-2: `subway alerts --json`, for the whole system, a station and lines, is one
-/// valid JSON object, with no control character or bidi control in the output itself.
-/// Every piece of alert text has them removed, as in the text list: the header, the
-/// "when", the kind and the description, which keeps only its line breaks between
-/// paragraphs, escaped as `\n`. Route IDs that aren't routes are left out.
+/// valid JSON object, with no control character, bidi control or invisible character
+/// in the output itself. Every piece of alert text has them removed, as in the text
+/// list: the header, the "when", the kind and the description, which keeps only its
+/// line breaks between paragraphs, escaped as `\n`. Route IDs that aren't routes are
+/// left out.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alert_list_json_has_no_control_characters() {
@@ -284,6 +309,7 @@ fn alert_list_json_has_no_control_characters() {
                     !text.contains(|c: char| {
                         (c.is_control() && !allowed.contains(c))
                             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                            || INVISIBLE.contains(&c)
                     }),
                     "{what}: {field} {text:?}"
                 );
@@ -399,16 +425,49 @@ fn json_leaves_out_untrusted_trip_ids() {
     assert!(board.contains(&format!("       {longest}\n")), "{board}");
 }
 
+/// ALR-2: the invisible characters show nothing, so taking them out leaves the alerts
+/// as they look: the text and JSON that `subway alerts` and `subway union sq` print for
+/// the hostile feeds are the same as for the same feeds without them.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn invisible_characters_leave_text_as_it_shows() {
+    let feed = alerts_json();
+    assert!(INVISIBLE.iter().all(|&c| feed.contains(c)));
+    let visible = fixtures(&feed.replace(INVISIBLE, ""));
+    let hostile = fixtures(&feed);
+    let config = tempfile::tempdir().unwrap();
+    for args in [
+        &["alerts"][..],
+        &["alerts", "union", "sq"],
+        &["alerts", "union", "sq", "--json"],
+        &["union sq"],
+        &["union sq", "--json"],
+    ] {
+        let what = format!("subway {}", args.join(" "));
+        let expected = subway(visible.path(), config.path(), args, 80);
+        let output = subway(hostile.path(), config.path(), args, 80);
+        assert!(output.status.success(), "{what}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(expected.stdout).unwrap(),
+            "{what}"
+        );
+    }
+}
+
 /// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
-/// hostile unknown option, as `clap` does, but with every control character and bidi
-/// control gone, from both its copy and the list of unknown lines.
+/// hostile unknown option, as `clap` does, but with every control character, bidi
+/// control and invisible character gone, from both its copy and the list of unknown
+/// lines.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn usage_errors_have_no_control_characters() {
     let fixtures = hostile_fixtures();
     let config = tempfile::tempdir().unwrap();
-    // An argument can't hold a NUL; everything else can.
-    let hostile = HOSTILE.replace('\0', "");
+    // An argument can't hold a NUL; everything else can. The zero-width non-joiner and
+    // joiner are left out: they're kept in what someone typed, as they change how it
+    // shows (see `render::Span`).
+    let hostile = HOSTILE.replace(['\0', '\u{200c}', '\u{200d}'], "");
     let option = format!("--{hostile}");
     let lines = format!("f,{hostile}");
     for (args, what) in [
@@ -516,6 +575,12 @@ fn checker_catches_controls() {
         "\u{85}",
         "\u{202e}",
         "\u{2066}",
+        "\u{200b}",
+        "\u{200d}",
+        "\u{200f}",
+        "\u{61c}",
+        "\u{2060}",
+        "\u{feff}",
     ] {
         assert!(caught(&format!("a{bad}b\n"), false), "{bad:?}");
         assert!(
@@ -523,7 +588,7 @@ fn checker_catches_controls() {
             "{bad:?}"
         );
     }
-    assert!(!caught("plain\ntext · 東京\n", false));
+    assert!(!caught("plain\ntext · 東京 é Москва 🚇 👍🏽\n", false));
     assert!(caught("\u{1b}[1mstyled\u{1b}[0m\n", false));
     assert!(!caught("\u{1b}[1;38;5;231mstyled\u{1b}[0m\n", true));
     assert!(caught("\u{1b}[2J\u{1b}[1mstyled\n", true));

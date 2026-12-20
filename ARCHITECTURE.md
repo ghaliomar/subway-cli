@@ -335,19 +335,30 @@ the MTA's endpoint, or a CDN in front of it, were compromised, they could carry 
 sequences that retitle the terminal, write to the clipboard or clear the screen. So:
 
 - `alerts::parse` removes every control character and bidi control from the alerts'
-  text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`).
+  text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`). It
+  also removes the invisible characters, the bidi marks, zero-width characters,
+  invisible math operators and Mongolian vowel separator (`alerts::is_invisible`):
+  they can't act on the terminal, but they let two alerts that look the same differ,
+  and can confuse a screen reader. Tag characters and the soft hyphen are left out,
+  since they spell flags or can show. Each set has one definition,
+  `alerts::is_bidi_control` and `alerts::is_invisible`, which the rendering, the JSON
+  and `cargo xtask refresh-data` share; the last refuses station data with any of
+  them, or with a line break (`alerts::is_line_break`).
 - Route IDs from either feed must be 1 to 4 ASCII letters and digits
   (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
   alert scope that names one is dropped. Trip IDs, which the board shows only with
   `--trips`, must be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or
   the train has none; one is never cut short, since a shortened ID names no trip.
-- As a second line of defense, `render::Span` drops control characters from any text
-  it's given. Style codes are added only when a line is rendered, so this costs
+- As a second line of defense, `render::Span` drops control characters, bidi controls
+  and invisible characters from any text it's given, but for the zero-width
+  non-joiner and joiner: the feeds' text has lost them already, and text someone
+  typed, such as a favorite's name, needs them to join emoji and shape Persian and
+  Indic words. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
 - JSON output gets feed text after the same checks as the board, and
-  `json::write_line` also escapes every control character and bidi control left in its
-  strings, not only the ASCII ones JSON requires. So JSON printed on a terminal is as
-  harmless as the board.
+  `json::write_line` also escapes every control character, bidi control and invisible
+  character left in its strings, not only the ASCII ones JSON requires. So JSON
+  printed on a terminal is as harmless as the board.
 - Usage errors are rendered by `clap`, not `Span`, and repeat arguments as typed,
   which a script may have taken from anywhere. `commands::error::report_usage`
   passes them through `render::terminal_safe`, which keeps only their styles (SGR

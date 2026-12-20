@@ -55,8 +55,9 @@
 //! The feed's text ends up on the rider's terminal, and a compromised endpoint could
 //! send anything, so [`parse`] doesn't trust it:
 //!
-//! - Control characters and bidi controls are removed from every piece of text
-//!   ([`strip_controls`]), so an alert can't send the terminal escape sequences.
+//! - Control characters, bidi controls and invisible characters are removed from
+//!   every piece of text ([`strip_controls`]), so an alert can't send the terminal
+//!   escape sequences, nor look the same as another while differing.
 //! - Route IDs must look like routes ([`feed_route`]); a scope whose route ID doesn't
 //!   is dropped.
 //! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
@@ -390,7 +391,9 @@ fn collapse(text: &str) -> String {
 /// as text (ALR-2): every control character (C0, DEL and C1, including U+009B, the
 /// one-character escape sequence introducer) and the bidirectional embedding, override
 /// and isolate controls (U+202A to U+202E, U+2066 to U+2069), which can make text
-/// display in another order than it reads.
+/// display in another order than it reads. It also removes the invisible characters
+/// [`is_invisible`] finds, which show nothing but let two texts that look the same
+/// differ.
 ///
 /// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
 /// and words; so does U+001F, the unit separator, which Unicode classes as a segment
@@ -403,6 +406,7 @@ fn collapse(text: &str) -> String {
 ///
 /// assert_eq!(strip_controls("a\u{1b}]0;x\u{7}b\r\nc\td"), "a]0;xb\n\nc d");
 /// assert_eq!(strip_controls("\u{9b}31m\u{202e}red"), "31mred");
+/// assert_eq!(strip_controls("\u{feff}Del\u{200b}ays\u{200f}"), "Delays");
 /// ```
 #[must_use]
 pub fn strip_controls(text: &str) -> String {
@@ -410,7 +414,7 @@ pub fn strip_controls(text: &str) -> String {
         .filter_map(|c| match c {
             c if is_line_break(c) => Some('\n'),
             '\t' | '\u{1f}' => Some(' '),
-            c if c.is_control() || is_bidi_control(c) => None,
+            c if c.is_control() || is_bidi_control(c) || is_invisible(c) => None,
             c => Some(c),
         })
         .collect()
@@ -431,10 +435,65 @@ pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Whether `c` is an invisible formatting character: one of the bidi marks LRM, RLM
+/// and ALM (U+200E, U+200F, U+061C); a zero-width character, the zero-width space,
+/// non-joiner and joiner (U+200B to U+200D), the word joiner (U+2060) or the
+/// zero-width no-break space, also known as the byte order mark (U+FEFF); one of the
+/// invisible math operators, function application, invisible times, separator and
+/// plus (U+2061 to U+2064); or the Mongolian vowel separator (U+180E), zero-width
+/// since Unicode 6.3.
+///
+/// None of them shows, and a mark can't reorder text the way a bidi control can, but
+/// they let two alerts that look the same differ, can confuse a terminal or a screen
+/// reader, and have no place on a transit board. So they're removed from the feeds'
+/// text wherever bidi controls are ([`strip_controls`]), the JSON escapes any left in
+/// a string, and `cargo xtask refresh-data` refuses station data with one, as it does
+/// a bidi control. Taking out the zero-width joiner splits an emoji sequence joined
+/// with it, such as a family, into the emoji it's made of, which still show; other
+/// emoji, accents and scripts are left alone. Text someone typed, such as a
+/// favorite's name, isn't cleaned this way: the terminal output keeps its non-joiners
+/// and joiners, which shape Persian and Indic words and join emoji
+/// ([`Span`](crate::render::Span)).
+///
+/// Two kinds of invisible characters are left out on purpose. The tag characters
+/// (U+E0020 to U+E007F) spell the flags of England, Scotland and Wales, which would
+/// show as a plain black flag without them. The soft hyphen (U+00AD) shows as a hyphen
+/// on many terminals, so taking it out could change what shows.
+///
+/// ```
+/// use subway::alerts::is_invisible;
+///
+/// assert!(is_invisible('\u{200b}'));
+/// assert!(is_invisible('\u{feff}'));
+/// assert!(is_invisible('\u{2062}'));
+/// assert!(!is_invisible('a'));
+/// assert!(!is_invisible('\u{202e}'));
+/// assert!(!is_invisible('\u{ad}'));
+/// ```
+#[must_use]
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+    )
+}
+
 /// Whether `c` ends a line: the line feed and carriage return, the vertical tab and
 /// form feed, the file, group and record separators, and Unicode's next line, line
-/// separator and paragraph separator. Any of them separates paragraphs.
-fn is_line_break(c: char) -> bool {
+/// separator and paragraph separator. Any of them separates paragraphs in an alert
+/// ([`strip_controls`]). All but the last two are control characters; `cargo xtask
+/// refresh-data` refuses station data with any of them, since a name or a label is
+/// one line.
+///
+/// ```
+/// use subway::alerts::is_line_break;
+///
+/// assert!(is_line_break('\n'));
+/// assert!(is_line_break('\u{2028}'));
+/// assert!(!is_line_break(' '));
+/// ```
+#[must_use]
+pub fn is_line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r'
@@ -1374,26 +1433,33 @@ mod tests {
 
     /// Escape sequences and other control characters a hostile feed could send: OSC 0
     /// (window title), OSC 52 (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen),
-    /// BEL, backspace, DEL, the one-character CSI U+009B and bidi overrides.
+    /// BEL, backspace, DEL, the one-character CSI U+009B, bidi overrides, and the
+    /// invisible bidi marks and zero-width characters.
     const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJm\u{1b}\\\
         \u{1b}]8;;https://evil.example\u{1b}\\link\u{1b}]8;;\u{1b}\\\
-        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}";
+        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}\
+        \u{200e}\u{200f}\u{61c}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}\
+        \u{2061}\u{2062}\u{2063}\u{2064}\u{180e}";
 
-    /// Whether `text` has a character that could control the terminal.
+    /// Whether `text` has a character that could control the terminal, or an
+    /// invisible one.
     fn has_controls(text: &str) -> bool {
         text.chars()
-            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c))
+            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c) || is_invisible(c))
     }
 
-    /// ALR-2: control characters and bidi controls are dropped from all the text,
-    /// whatever their kind; line breaks and tabs still separate paragraphs and words.
+    /// ALR-2: control characters, bidi controls and invisible characters are dropped
+    /// from all the text, whatever their kind; line breaks and tabs still separate
+    /// paragraphs and words.
     #[test]
     fn strip_control_characters() {
         assert_eq!(
             strip_controls(HOSTILE),
             "]0;pwned]52;c;cm0gLXJm\\]8;;https://evil.example\\link]8;;\\[2Jx31m"
         );
-        for c in ('\0'..='\u{10ffff}').filter(|&c| c.is_control() || is_bidi_control(c)) {
+        for c in ('\0'..='\u{10ffff}')
+            .filter(|&c| c.is_control() || is_bidi_control(c) || is_invisible(c))
+        {
             let stripped = strip_controls(&format!("a{c}b"));
             assert!(
                 ["ab", "a b", "a\nb"].contains(&stripped.as_str()),
@@ -1404,8 +1470,51 @@ mod tests {
         assert_eq!(clean("a\u{1c}b\u{1f}c"), "a b c");
         assert_eq!(clean_paragraphs("one\u{1e}two\r\nthree"), "one\ntwo\nthree");
         // Ordinary text is left alone.
-        let text = "Délais [6] · 東京 — e\u{301} \u{200b}";
+        let text = "Délais [6] · 東京 — e\u{301} Москва القطار רכבת हिन्दी";
         assert_eq!(strip_controls(text), text);
+    }
+
+    /// ALR-2: the invisible characters are exactly the thirteen listed, and each is
+    /// dropped from the text, leaving what shows as it was. The tag characters and the
+    /// soft hyphen aren't among them.
+    #[test]
+    fn strip_invisible_characters() {
+        let invisible: Vec<char> = ('\0'..='\u{10ffff}').filter(|&c| is_invisible(c)).collect();
+        assert_eq!(
+            invisible,
+            [
+                '\u{61c}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}',
+                '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{feff}'
+            ]
+        );
+        // A flag of tag characters, and the soft hyphen, are left alone.
+        let kept = "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} co\u{ad}op";
+        assert_eq!(strip_controls(kept), kept);
+        for c in invisible {
+            assert_eq!(strip_controls(&format!("a{c}b")), "ab", "{c:?}");
+            assert_eq!(clean(&format!("a {c} b{c}")), "a b", "{c:?}");
+        }
+        assert_eq!(
+            clean("\u{feff}Del\u{200b}ays on\u{200e} the [6]\u{2060} \u{200f}"),
+            "Delays on the [6]"
+        );
+        assert_eq!(
+            clean_paragraphs("First\u{200d}\n\u{200b}\nSecond"),
+            "First\nSecond"
+        );
+    }
+
+    /// ALR-2: emoji are left alone, with their skin tones, variation selectors and
+    /// flags, but a sequence joined with the zero-width joiner, which is invisible,
+    /// comes apart into the emoji it joins, each still there.
+    #[test]
+    fn emoji_are_kept() {
+        let emoji = "🚇 👍🏽 ⚠\u{fe0f} 🇺🇸 1\u{fe0f}\u{20e3}";
+        assert_eq!(strip_controls(emoji), emoji);
+        assert_eq!(
+            strip_controls("👨\u{200d}👩\u{200d}👧 🏳\u{fe0f}\u{200d}🌈"),
+            "👨👩👧 🏳\u{fe0f}🌈"
+        );
     }
 
     /// ALR-2, ALR-3: a hostile feed's header, description, "when" and kind come out

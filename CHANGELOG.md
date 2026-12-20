@@ -184,6 +184,20 @@ versions may change the command-line interface.
   Terminals wide enough for the table with its headers and words whole show the
   borough as before. The JSON keeps `borough`.
 
+### Security
+
+- Invisible characters are removed from the MTA's alert text, as control characters
+  and bidi controls already were: the bidi marks (U+200E, U+200F, U+061C), the
+  zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the invisible math
+  operators (U+2061 to U+2064) and the Mongolian vowel separator (U+180E). They show
+  nothing, but they let two alerts that look the same differ, and can confuse a
+  terminal or a screen reader. The text that shows is unchanged, but for an emoji
+  joined from others with the zero-width joiner, such as a family, which shows as
+  the emoji it's made of. What you typed, such as a favorite's name, keeps its
+  zero-width joiners and non-joiners, which join emoji and shape Persian and Indic
+  words. In JSON, any such character left in a string is escaped, as a control
+  character is (`\u200b`).
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

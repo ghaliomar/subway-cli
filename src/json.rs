@@ -20,17 +20,19 @@
 //!
 //! Some strings come from the MTA's feeds, which are untrusted, and the core checks
 //! them as it reads them, for the JSON as for the board: alert text has its control
-//! characters and bidi controls removed and is cut to length
+//! characters, bidi controls and invisible characters removed and is cut to length
 //! ([`parse`](crate::alerts::parse)), and a route or trip ID that isn't a few printable
 //! ASCII characters isn't used
 //! ([`feed_route`](crate::arrivals::feed_route),
 //! [`feed_trip_id`](crate::arrivals::feed_trip_id)).
 //!
-//! As a second line of defense, [`write_line`] escapes every control character and
-//! bidi control left in a string: `serde_json` escapes the ASCII control characters,
-//! and this also escapes DEL, the C1 controls and the bidi controls, which a terminal
-//! could act on too, as `\u` escapes. So JSON printed on a terminal can't retitle it,
-//! clear it or reorder its text.
+//! As a second line of defense, [`write_line`] escapes every control character, bidi
+//! control and invisible character left in a string: `serde_json` escapes the ASCII
+//! control characters, and this also escapes DEL, the C1 controls and the bidi
+//! controls, which a terminal could act on too, and the invisible bidi marks and
+//! zero-width characters ([`is_invisible`]), as `\u` escapes. So JSON printed on a
+//! terminal can't retitle it, clear it or reorder its text, and a string that looks
+//! the same as another but differs shows the difference.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -38,7 +40,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::ser::Formatter;
 
-use crate::alerts::{self, is_bidi_control};
+use crate::alerts::{self, is_bidi_control, is_invisible};
 use crate::arrivals;
 use crate::config::{self, Favorites};
 use crate::direction::Direction;
@@ -54,8 +56,8 @@ pub const SCHEMA: u32 = 1;
 
 /// Writes `value` as compact JSON on one line, ending with a newline, in a single write,
 /// so a line is never left half written; then flushes `writer`, so a reader gets each
-/// line as soon as it's written. Control characters and bidi controls in strings are
-/// escaped (see the [module docs](self)).
+/// line as soon as it's written. Control characters, bidi controls and invisible
+/// characters in strings are escaped (see the [module docs](self)).
 ///
 /// ```
 /// let mut out = Vec::new();
@@ -89,14 +91,15 @@ pub fn line(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(line)
 }
 
-/// `serde_json`'s compact format, but with every control character and bidi control
-/// in strings escaped, not just the ASCII control characters JSON requires.
+/// `serde_json`'s compact format, but with every control character, bidi control and
+/// invisible character in strings escaped, not just the ASCII control characters JSON
+/// requires.
 struct TerminalSafe;
 
 impl Formatter for TerminalSafe {
     /// Writes a piece of a string that `serde_json` doesn't escape itself, escaping
-    /// DEL, the C1 controls and the bidi controls. They're all in the Basic
-    /// Multilingual Plane, so a `\u` escape of four digits fits each.
+    /// DEL, the C1 controls, the bidi controls and the invisible characters. They're
+    /// all in the Basic Multilingual Plane, so a `\u` escape of four digits fits each.
     fn write_string_fragment<W: ?Sized + Write>(
         &mut self,
         writer: &mut W,
@@ -104,7 +107,7 @@ impl Formatter for TerminalSafe {
     ) -> io::Result<()> {
         let mut start = 0;
         for (index, c) in fragment.char_indices() {
-            if c.is_control() || is_bidi_control(c) {
+            if c.is_control() || is_bidi_control(c) || is_invisible(c) {
                 writer.write_all(&fragment.as_bytes()[start..index])?;
                 write!(writer, "\\u{:04x}", u32::from(c))?;
                 start = index + c.len_utf8();
@@ -969,20 +972,30 @@ mod tests {
         text.strip_suffix('\n').unwrap().to_owned()
     }
 
-    /// Every control character and bidi control in a string is escaped, keys
-    /// included, and the JSON still reads back as the same text. Other characters,
-    /// such as `·` and `↑`, are left as they are.
+    /// Every control character, bidi control and invisible character in a string is
+    /// escaped, keys included, and the JSON still reads back as the same text. Other
+    /// characters, such as `·`, `↑`, accents, other scripts and emoji, are left as
+    /// they are.
     #[test]
     fn controls_are_escaped() {
         let hostile = "a\u{0}\u{7}\u{8}\t\n\r\u{1b}]0;x\u{7f}\u{80}\u{85}\u{9b}\u{9f}\
-                       \u{202a}\u{202e}\u{2066}\u{2069}·↑ b";
+                       \u{202a}\u{202e}\u{2066}\u{2069}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
+                       \u{61c}\u{2060}\u{feff}\u{2061}\u{2062}\u{2063}\u{2064}\u{180e}\
+                       ·↑ é 東京 Москва 🚇 b";
         let value = serde_json::json!({ hostile: [hostile] });
         let json = line(&value);
-        assert_eq!(
-            json,
-            r#"{"a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b":["a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b"]}"#
+        let escaped = concat!(
+            r"a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f",
+            r"\u202a\u202e\u2066\u2069\u200b\u200c\u200d\u200e\u200f\u061c\u2060\ufeff",
+            r"\u2061\u2062\u2063\u2064\u180e",
+            "·↑ é 東京 Москва 🚇 b",
         );
-        assert!(!json.chars().any(|c| c.is_control() || is_bidi_control(c)));
+        assert_eq!(json, format!(r#"{{"{escaped}":["{escaped}"]}}"#));
+        assert!(
+            !json
+                .chars()
+                .any(|c| c.is_control() || is_bidi_control(c) || is_invisible(c))
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             value
