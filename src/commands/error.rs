@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -164,6 +164,15 @@ pub enum CliError {
     /// `--bell` was given without `--watch`: it rings when a train gets close, which
     /// only a board that stays up can see.
     BellWithoutWatch,
+    /// `subway alerts` was given `-d` with one direction, but no station, favorite or
+    /// `-l` for it to narrow: the list for the whole system has no direction, so `-d`
+    /// would do nothing, and a rider expecting a shorter list might not notice.
+    DirectionWithoutTarget {
+        /// The direction given.
+        direction: Direction,
+        /// Whether `--upcoming` was given, for the example.
+        upcoming: bool,
+    },
     /// `--bell` was given where a station shows trains both ways: it rings for one
     /// direction, since a bell for either platform would help no one.
     BellBothWays {
@@ -319,6 +328,7 @@ impl CliError {
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
+            | CliError::DirectionWithoutTarget { .. }
             | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
@@ -420,6 +430,10 @@ impl CliError {
                 "--bell works only with --watch (-w), which keeps the board up to ring when \
                  a train gets close.",
             )],
+            CliError::DirectionWithoutTarget {
+                direction,
+                upcoming,
+            } => vec![direction_without_target(*direction, *upcoming)],
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
@@ -745,6 +759,21 @@ impl CliError {
             _ => Vec::new(),
         }
     }
+}
+
+/// The message for [`CliError::DirectionWithoutTarget`]: what `-d` needs, and an
+/// example with lines, in `direction`, and with `--upcoming` if `upcoming`.
+fn direction_without_target(direction: Direction, upcoming: bool) -> Text {
+    // The direction as parsed, not as typed, which may have spaces around it.
+    let direction = match direction {
+        Direction::North => "up",
+        Direction::South => "down",
+    };
+    let upcoming = if upcoming { " --upcoming" } else { "" };
+    Text::from(format!(
+        "-d needs a station, a favorite or lines to narrow down to one direction, as in \
+         `subway alerts{upcoming} -l L -d {direction}`."
+    ))
 }
 
 /// The message for feeds that all failed (ARR-2, OUT-6): why, then a suggestion to
@@ -1155,6 +1184,38 @@ mod tests {
              <lines> -d <direction> --walk <minutes> --append`, which replaces that \
              station's entry, so give its lines and walking time again."
         );
+    }
+
+    /// OUT-5: `-d` in `subway alerts` without a station, a favorite or `-l` is a usage
+    /// error, exit 2, that says what it needs, with an example in the direction given,
+    /// and with `--upcoming` if it was given.
+    #[test]
+    fn direction_without_target() {
+        for (direction, upcoming, expected) in [
+            (
+                Direction::North,
+                false,
+                "-d needs a station, a favorite or lines to narrow down to one direction, \
+                 as in `subway alerts -l L -d up`.",
+            ),
+            (
+                Direction::South,
+                true,
+                "-d needs a station, a favorite or lines to narrow down to one direction, \
+                 as in `subway alerts --upcoming -l L -d down`.",
+            ),
+        ] {
+            let error = CliError::DirectionWithoutTarget {
+                direction,
+                upcoming,
+            };
+            assert_eq!(error.exit_code(), EXIT_USAGE);
+            let lines = error.message();
+            assert_eq!(
+                lines.iter().map(Text::plain).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
     }
 
     /// CLI-3, OUT-5: without a station or a default favorite, the error says how to

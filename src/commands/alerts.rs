@@ -11,7 +11,9 @@
 //!   ([`Relevant::merge`]).
 //! - For lines given with `-l` alone, those along the whole lines, then the planned
 //!   work and station changes elsewhere on them.
-//! - With neither, the disruptions under way across the system now.
+//! - With neither, the disruptions under way across the system now. `-d` for one
+//!   direction has nothing to narrow there, so it's a usage error
+//!   ([`CliError::DirectionWithoutTarget`]), with `--upcoming` too.
 //!
 //! With `--upcoming`, it lists the alerts starting in the next days instead
 //! ([`alerts::upcoming`]), under the day they next start, in order of that start: those
@@ -37,11 +39,25 @@ use crate::time::{Timestamp, days_later};
 ///
 /// # Errors
 ///
-/// For a station, the station errors of [`find_target`]; a config file that can't be
-/// read isn't an error, but a note on stderr (CFG-3), which the JSON repeats. Then
+/// [`CliError::DirectionWithoutTarget`] for `-d` with one direction but no station,
+/// favorite or `-l` to narrow down, before anything is loaded. For a station, the
+/// station errors of [`find_target`]; a config file that can't be read isn't an error,
+/// but a note on stderr (CFG-3), which the JSON repeats. Then
 /// [`CliError::AlertsUnavailable`] if the alerts can't be loaded (CLI-14), with
 /// `--json` too, and [`CliError::Output`].
 pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
+    // The default favorite doesn't stand in for a station here, so without a station,
+    // a favorite or lines, the list is the whole system's, which `-d` can't narrow.
+    // `-d both` narrows nothing anywhere, so it's accepted.
+    if let Some(direction) = args.filters.direction.as_ref().and_then(|d| d.direction)
+        && args.query().is_none()
+        && args.filters.lines().is_empty()
+    {
+        return Err(CliError::DirectionWithoutTarget {
+            direction,
+            upcoming: args.upcoming,
+        });
+    }
     let target = match args.query() {
         Some(query) => {
             let config = read_config(Uses::Favorites, &mut output.stderr);

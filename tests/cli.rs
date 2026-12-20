@@ -4305,6 +4305,200 @@ fn upcoming_usage_errors() {
     subway(&["union", "sq", "--upcoming"]).code(2).stdout("");
 }
 
+/// The error for `-d` in `subway alerts` without a station, a favorite or `-l`, with
+/// `example` as the command it suggests, wrapped to 80 columns.
+fn direction_without_target(example: &str) -> String {
+    let message = format!(
+        "-d needs a station, a favorite or lines to narrow down to one direction, as in \
+         `{example}`."
+    );
+    // Wrapped as the sink wraps it: words fill each line up to 80 columns.
+    let mut wrapped = String::new();
+    let mut line = String::new();
+    for word in message.split(' ') {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > 80 {
+            wrapped.push_str(&line);
+            wrapped.push('\n');
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    wrapped.push_str(&line);
+    wrapped.push('\n');
+    wrapped
+}
+
+/// OUT-5: `-d` with one direction in `subway alerts` needs a station, a favorite or
+/// `-l` to narrow down; without one, it's a usage error (exit 2), with `--upcoming`
+/// and `--json` too, that says so on stderr, with nothing on stdout. The default
+/// favorite doesn't count, since `subway alerts` doesn't use it: without a station,
+/// the list is always the whole system's. Neither does `-l` with no line in it.
+#[test]
+fn alerts_direction_without_target() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .run(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
+        .success();
+    let with_default = Sandbox::new();
+    with_default
+        .run(&["fav", "add", "home", "bedford", "av", "-l", "L"])
+        .success();
+    with_default.run(&["fav", "default", "home"]).success();
+    let cases: [(&[&str], &str); 9] = [
+        (&["alerts", "-d", "up"], "subway alerts -l L -d up"),
+        (&["alerts", "-d", "N"], "subway alerts -l L -d up"),
+        (&["alerts", "-d", "Downtown"], "subway alerts -l L -d down"),
+        (
+            &["alerts", "-d", "down", "-l", ""],
+            "subway alerts -l L -d down",
+        ),
+        (
+            &["alerts", "--upcoming", "-d", "down"],
+            "subway alerts --upcoming -l L -d down",
+        ),
+        (
+            &["alerts", "-d", "up", "--upcoming"],
+            "subway alerts --upcoming -l L -d up",
+        ),
+        (
+            &["alerts", "--upcoming", "--days", "3", "-d", "s"],
+            "subway alerts --upcoming -l L -d down",
+        ),
+        (
+            &["alerts", "--direction", "north"],
+            "subway alerts -l L -d up",
+        ),
+        (&["alerts", "-d=up"], "subway alerts -l L -d up"),
+    ];
+    for sandbox in [&sandbox, &with_default] {
+        for (args, example) in cases {
+            let expected = direction_without_target(example);
+            sandbox
+                .run(args)
+                .code(2)
+                .stdout("")
+                .stderr(expected.clone());
+            let with_json = [args, &["--json"]].concat();
+            sandbox.run(&with_json).code(2).stdout("").stderr(expected);
+        }
+    }
+}
+
+/// OUT-5, CLI-13: `-d both` in `subway alerts` narrows nothing, so it's accepted
+/// without a station, a favorite or `-l`, and lists what `subway alerts` lists without
+/// it, with `--upcoming` and `--json` too, and with a default favorite, which
+/// `subway alerts` doesn't use. `-d` with a station, a favorite or `-l` narrows to
+/// one direction as before, with `--upcoming` and `--json` too. The usage error comes
+/// before the alerts are loaded, so it's the same when they can't be.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn alerts_direction_with_and_without_target() {
+    let fixtures = Fixtures::with_alerts(&[
+        alert("Delays", "Uptown [L] trains are delayed", "", "L", Some(0)),
+        alert(
+            "Part Suspended",
+            "Downtown [L] trains are suspended",
+            "",
+            "L",
+            Some(1),
+        ),
+    ]);
+    let sandbox = fixtures.sandbox();
+    sandbox
+        .run(&["fav", "add", "work", "union", "sq", "-l", "L", "-d", "down"])
+        .success();
+    sandbox.run(&["fav", "default", "work"]).success();
+
+    // `-d both`, alone: the same as without `-d`.
+    for args in [
+        &["alerts"][..],
+        &["alerts", "--json"],
+        &["alerts", "--upcoming"],
+        &["alerts", "--upcoming", "--json"],
+        &["alerts", "--upcoming", "--days", "2"],
+    ] {
+        let without = sandbox.run(args).success().stderr("").get_output().clone();
+        assert!(!without.stdout.is_empty(), "{args:?}");
+        for both in ["both", "BOTH"] {
+            let with_both = [args, &["-d", both]].concat();
+            sandbox
+                .run(&with_both)
+                .success()
+                .stderr("")
+                .stdout(text(&without.stdout));
+        }
+    }
+    let all = sandbox
+        .run(&["alerts", "-d", "both"])
+        .success()
+        .get_output()
+        .clone();
+    assert!(text(&all.stdout).contains("Uptown"));
+    assert!(text(&all.stdout).contains("Downtown"));
+
+    // With a station, a favorite or lines, `-d` narrows to one direction.
+    for (args, shown, hidden) in [
+        (&["alerts", "-l", "L", "-d", "up"][..], "Uptown", "Downtown"),
+        (&["alerts", "-l", "L", "-d", "down"], "Downtown", "Uptown"),
+        (&["alerts", "union sq", "-d", "up"], "Uptown", "Downtown"),
+        (
+            &["alerts", "union sq", "-l", "L", "-d", "down"],
+            "Downtown",
+            "Uptown",
+        ),
+        (&["alerts", "work"], "Downtown", "Uptown"),
+        (&["alerts", "work", "-d", "up"], "Uptown", "Downtown"),
+    ] {
+        sandbox
+            .run(args)
+            .success()
+            .stderr("")
+            .stdout(contains(shown).and(contains(hidden).not()));
+    }
+    for args in [
+        &["alerts", "-l", "L", "-d", "up", "--json"][..],
+        &["alerts", "union sq", "-d", "up", "--json"],
+        &["alerts", "work", "-d", "up", "--json"],
+        &["alerts", "--upcoming", "-l", "L", "-d", "up", "--json"],
+        &["alerts", "union sq", "--upcoming", "-d", "up", "--json"],
+        &["alerts", "work", "--upcoming", "-d", "up", "--json"],
+    ] {
+        let run = sandbox.run(args).success().stderr("").get_output().clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(json["direction"], "N", "{args:?}");
+    }
+    for args in [
+        &["alerts", "--upcoming", "-l", "L", "-d", "up"][..],
+        &["alerts", "union sq", "--upcoming", "-d", "down"],
+        &["alerts", "work", "--upcoming", "-d", "up"],
+    ] {
+        sandbox.run(args).success().stderr("");
+    }
+
+    // Alone, it's a usage error, even with a default favorite, and before the alerts
+    // are loaded, so it's the same when they can't be.
+    let expected = direction_without_target("subway alerts -l L -d up");
+    sandbox
+        .run(&["alerts", "-d", "up"])
+        .code(2)
+        .stdout("")
+        .stderr(expected.clone());
+    std::fs::remove_file(fixtures.dir.path().join("alerts.json")).unwrap();
+    sandbox
+        .run(&["alerts", "-d", "up", "--json"])
+        .code(2)
+        .stdout("")
+        .stderr(expected);
+    sandbox
+        .run(&["alerts", "-d", "both"])
+        .code(1)
+        .stdout("")
+        .stderr(contains("Couldn't load service alerts"));
+}
+
 /// Runs `subway` with the words of `command` as its arguments in `sandbox`, at
 /// `columns` wide, and checks the exit code, stdout and stderr against the snapshot
 /// `name`. The config file's path, which is in a temporary directory, is written

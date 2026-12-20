@@ -441,6 +441,11 @@ its lines and direction. `-l` and `-d` apply to every station, as on the board.
 The default favorite is only for the board: `subway alerts` without a station is
 always the whole system.
 
+`-d` narrows the alerts for a station, a favorite or lines to one direction, so it
+needs one of them: `subway alerts -d up` alone is a usage error (exit 2), with
+`--upcoming` too, rather than the whole system's list with `-d` ignored. `-d both`
+narrows nothing, so it's accepted anywhere.
+
 ```
 $ subway alerts
 Current disruptions
@@ -1065,7 +1070,7 @@ From a clone of this repository, you can build it with
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
 | 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `-d` in `subway alerts` without a station, a favorite or `-l`, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 
