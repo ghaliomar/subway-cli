@@ -546,10 +546,12 @@ A favorite's name can't be one of `subway`'s commands (`show`, `alerts`, `follow
 `search`, `fav`, `completions`, `help`), since the command would run instead. A favorite with
 such a name, written by hand or saved before a release added the command, is hidden
 by it: showing a station's trains or alerts, and `subway fav list`, say so in a note
-until it's renamed. So is a favorite named like a stop ID, such as `L08`: a stop ID
-always means its station, before any favorite, since it's the one way to name a
-station that can't be mistaken for another, and the commands `subway` suggests rely on
-it.
+until it's renamed. Nor can a name be a stop ID, such as `L08` or `635`, in any case:
+a stop ID always means its station, before any favorite, since it's the one way to
+name a station that can't be mistaken for another, and the commands `subway` suggests
+rely on it. `subway fav add l08 …` is a usage error (exit 2), and nothing is saved. A
+favorite named like a stop ID, written by hand, is hidden by it, with a note, as one
+named after a command is.
 
 Nor can a name have characters that don't show as themselves: control characters,
 line breaks, bidi controls, invisible characters, such as the zero-width space or a
@@ -1092,7 +1094,7 @@ From a clone of this repository, you can build it with
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
 | 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command or a stop ID, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, a favorite's name with a character that doesn't show as itself, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `-d` in `subway alerts` without a station, a favorite or `-l`, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, a favorite's name that's a stop ID or has a character that doesn't show as itself, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `-d` in `subway alerts` without a station, a favorite or `-l`, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 

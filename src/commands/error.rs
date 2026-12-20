@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself or that's a stop ID, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -157,6 +157,14 @@ pub enum CliError {
     HiddenCharacters {
         /// The characters, each once, in the order they first come in the name.
         found: Vec<char>,
+    },
+    /// A favorite can't have this name, because it's a stop ID, which always means its
+    /// station (CLI-8, CLI-16): `subway <name>` would show the station.
+    StopIdName {
+        /// The stop ID, uppercased, as the other messages show stop IDs.
+        stop_id: String,
+        /// The station whose stop ID it is, by name.
+        station: String,
     },
     /// There's no favorite to remove, or to make the default, by this name (CLI-17).
     NoFavorite {
@@ -345,6 +353,7 @@ impl CliError {
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
             | CliError::HiddenCharacters { .. }
+            | CliError::StopIdName { .. }
             | CliError::DirectionWithoutTarget { .. }
             | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
@@ -426,7 +435,8 @@ impl CliError {
             }
             CliError::EmptyName
             | CliError::ReservedName { .. }
-            | CliError::HiddenCharacters { .. } => vec![self.name_message()],
+            | CliError::HiddenCharacters { .. }
+            | CliError::StopIdName { .. } => vec![self.name_message()],
             CliError::NoFavorite { name } => vec![line(&[
                 ("No favorite named ", plain),
                 (name, bold),
@@ -483,6 +493,16 @@ impl CliError {
                 (" is a subway command; pick another name.", plain),
             ]),
             CliError::HiddenCharacters { found } => hidden_characters(found),
+            CliError::StopIdName { stop_id, station } => line(&[
+                (stop_id, bold),
+                (
+                    &format!(
+                        " is the stop ID of {station}, and a stop ID always means its station; \
+                         pick another name."
+                    ),
+                    plain,
+                ),
+            ]),
             _ => Text::new(),
         }
     }
@@ -1161,6 +1181,30 @@ mod tests {
                 .ends_with("this one has U+202E and U+001B. Type the name again without them."),
             "{:?}",
             two.message()
+        );
+    }
+
+    /// CLI-16, OUT-5: a stop ID can't be a favorite's name, a usage error, exit 2, that
+    /// says why, the name in bold.
+    #[test]
+    fn stop_id_name() {
+        let error = CliError::StopIdName {
+            stop_id: "L08".to_owned(),
+            station: "Bedford Av".to_owned(),
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        let lines = error.message();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].plain(),
+            "L08 is the stop ID of Bedford Av, and a stop ID always means its station; pick \
+             another name."
+        );
+        assert!(
+            lines[0]
+                .render(ColorMode::TrueColor)
+                .starts_with("\x1b[1mL08\x1b[0m is"),
+            "{lines:?}"
         );
     }
 

@@ -137,6 +137,10 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` refuses a name that's a stop ID, such as `l08` or `635`, in any
+  case, with a usage error (exit 2) saying that a stop ID always means its station,
+  and saves nothing, as it refuses a command's name. Such a favorite could never be
+  shown by its name, since a typed stop ID now means its station.
 - A stop ID typed on the command line always means its station, before any favorite,
   on the board, in `subway alerts` and in `subway follow`, in any case: `subway L08`
   is Bedford Av even with a favorite called `l08`. Favorites still come before

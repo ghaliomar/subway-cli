@@ -113,8 +113,8 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
-         station when there's no default favorite, a favorite's name with a character \
-         that doesn't show as itself, --walk with a favorite of several \
+         station when there's no default favorite, a favorite's name that's a stop ID \
+         or has a character that doesn't show as itself, --walk with a favorite of several \
          stations, --bell without one direction at each station, -d in subway alerts \
          without a station, a favorite or -l, subway fav rm --station with a station the favorite has more than \
          once and no -l to pick one, subway follow at a station without -l or -d where \

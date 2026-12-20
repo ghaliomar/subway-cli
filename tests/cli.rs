@@ -1145,6 +1145,45 @@ fn fav_add_empty_name() {
     assert!(!sandbox.config_path().exists());
 }
 
+/// CLI-8, CLI-16, OUT-5: a stop ID can't be a favorite's name, in any case or with
+/// spaces around it, since a stop ID always means its station: a usage error (exit 2)
+/// saying so, and nothing is written, to a new config file or one that's there. A
+/// name that only starts like one is fine.
+#[test]
+fn fav_add_stop_id_name() {
+    let sandbox = Sandbox::new();
+    for (name, shown, station) in [
+        ("l08", "L08", "Bedford Av"),
+        ("L08", "L08", "Bedford Av"),
+        ("635", "635", "14 St-Union Sq"),
+        (" r20 ", "R20", "14 St-Union Sq"),
+    ] {
+        sandbox
+            .run(&["fav", "add", name, "union sq"])
+            .code(2)
+            .stdout("")
+            .stderr(predicate::function(move |stderr: &str| {
+                words(stderr).join(" ")
+                    == format!(
+                        "{shown} is the stop ID of {station}, and a stop ID always means its \
+                         station; pick another name."
+                    )
+            }));
+    }
+    assert!(!sandbox.config_path().exists());
+    sandbox.run(&["fav", "add", "home", "635"]).success();
+    let before = std::fs::read(sandbox.config_path()).unwrap();
+    sandbox
+        .run(&["fav", "add", "L08", "bedford av", "--append"])
+        .code(2)
+        .stdout("");
+    assert_eq!(std::fs::read(sandbox.config_path()).unwrap(), before);
+    sandbox
+        .run(&["fav", "add", "l08x", "bedford av"])
+        .success()
+        .stderr("");
+}
+
 /// CLI-16, OUT-5: a name with an invisible character, a bidi control, a control
 /// character, a space other than the plain one or a look-alike that shows nothing is a
 /// usage error (exit 2) naming it, and nothing is written, to a new config file or one
