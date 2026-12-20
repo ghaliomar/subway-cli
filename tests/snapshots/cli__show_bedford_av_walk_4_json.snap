@@ -13,6 +13,7 @@ exit: 0
     "borough": "Brooklyn"
   },
   "updated": "2026-11-14T11:23:55-05:00",
+  "walk": 4,
   "directions": [
     {
       "direction": "N",
@@ -79,6 +80,7 @@ exit: 0
         "lines": ["L"],
         "borough": "Brooklyn"
       },
+      "walk": 4,
       "directions": [
         {
           "direction": "N",

@@ -145,8 +145,19 @@ dimmed when the minutes it shows are below your walking time: `5` with `--walk 6
 but not `6`. The window still counts from now, so `--window 30 --walk 6` shows the
 same trains as `--window 30`. It takes 0 to 60 minutes. A [favorite](#favorites) can
 save a walking time, which `--walk` overrides; `--walk 0` turns it off for one run.
-Dimming needs colors: without them (`NO_COLOR`, or output to a file or a pipe), the
-dimmed times look like the others, so scripts should read `catchable` in the
+Whichever it comes from, the board's header says it, dim, before the time, so you
+know why some times are dimmed:
+
+```
+Bedford Av                                         6 min walk · updated 11:23:55
+```
+
+A favorite of several stations shows each station's own on its board, and nothing
+on the board of a station without one. Where the station's name doesn't fit beside
+both, as on a narrow terminal, the name keeps its line and the walking time moves
+to the line below, under the time. Dimming needs colors: without them (`NO_COLOR`,
+or output to a file or a pipe), the dimmed times look like the others, though the
+header still says the walking time, so scripts should read `catchable` in the
 [JSON](#json-output) instead.
 
 A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
@@ -633,7 +644,7 @@ object with these fields:
 
 ```
 $ subway bedford av -d up --window 4 --json
-{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -641,7 +652,8 @@ $ subway bedford av -d up --window 4 --json
 | `schema` | `1` |
 | `station` | The [station](#stations), or for a favorite of several stations, the first |
 | `updated` | The time the board is for, which the minutes count from |
-| `boards` | Each station's board, in order: one for a station, one for each of a favorite's stations. Each is an object with the station's `station` and `directions`, as described here; the first is also the board's own `station` and `directions`. |
+| `walk` | The walking time to the station's platform, in minutes, from `1` to `60`, which the board's header says (`6 min walk`) and which trains are `catchable` by: the one given with `--walk`, or else saved with the favorite, the default favorite included. For a favorite of several stations, the first station's. `null` without one, or with `--walk 0` or a saved `walk = 0`, which dim nothing. |
+| `boards` | Each station's board, in order: one for a station, one for each of a favorite's stations. Each is an object with the station's `station`, `walk` and `directions`, as described here, each station with its own walking time, `null` for one without; the first is also the board's own `station`, `walk` and `directions`. |
 | `directions` | The directions the board shows, or for a favorite of several stations, the first board's, north before south: both, or the one `-d` or the favorite asks for. At a terminal, the onward side, where no train goes, is left out. When the board shows no direction but names the next train (`No trains in the next 1 min · next in 3 min`), as for a line that only stops at the station when rerouted, it's that train's direction, with `arrivals` empty and the train in `next`. Empty when the board names no train at all: when none of the lines asked for (with `-l` or by the favorite) stop at the station and none of their trains is due there, or with `-d` towards a terminal's onward side. |
 | `directions[].direction` | `"N"` or `"S"`: the MTA's railroad direction, as with `-d` (↑ and ↓ on the board) |
 | `directions[].label` | What the platform signs say for that direction, as the board's heading: `"Uptown & Queens · 8 Av · Uptown & The Bronx"`. Where the signs say nothing but trains still go that way, `"Northbound"` or `"Southbound"`. |
@@ -772,7 +784,8 @@ prints whatever the file holds.
 
 - Colors are used only when the output is a terminal, and never when `NO_COLOR` is set
   to anything but an empty string. Without them, dimmed times, such as those of
-  trains you can't [walk](#reading-the-board) to in time, look like the others.
+  trains you can't [walk](#reading-the-board) to in time, look like the others; the
+  header still says the walking time, as `6 min walk`.
 - Terminals that set `COLORTERM` to `truecolor` or `24bit` get the lines' exact
   colors, and so does Windows Terminal. Others get the nearest of the standard 256
   colors.

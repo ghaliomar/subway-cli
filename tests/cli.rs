@@ -343,7 +343,8 @@ fn window() {
 /// CLI-11, BRD-4: `--walk` keeps every train on the board, counting the window from
 /// now: `--window 30 --walk 6` shows the trains `--window 30` does, with those due
 /// sooner than 6 minutes dimmed. Without colors, as here, dimmed times look like the
-/// others, so the text is the same; `--walk 0` changes nothing either.
+/// others, so the trains' text is the same, and only the header says the walking
+/// time; `--walk 0` changes nothing at all.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn walk_keeps_every_train() {
@@ -354,13 +355,27 @@ fn walk_keeps_every_train() {
     };
     let without = board(&["union sq", "--window", "30"]);
     assert!(without.contains("now"), "{without}");
-    for walk in ["6", "0", "60"] {
+    assert!(!without.contains("walk"), "{without}");
+    let (header, trains) = without.split_once('\n').unwrap();
+    let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    for walk in ["6", "60"] {
+        let with = board(&["union sq", "--window", "30", "--walk", walk]);
+        let (with_header, with_trains) = with.split_once('\n').unwrap();
+        assert_eq!(with_trains, trains, "--walk {walk}");
         assert_eq!(
-            board(&["union sq", "--window", "30", "--walk", walk]),
-            without,
+            words(with_header),
+            words(header).replace("updated", &format!("{walk} min walk · updated")),
             "--walk {walk}"
         );
+        assert_eq!(
+            subway::render::display_width(with_header),
+            subway::render::display_width(header)
+        );
     }
+    assert_eq!(
+        board(&["union sq", "--window", "30", "--walk", "0"]),
+        without
+    );
 }
 
 /// CLI-11, OUT-5: a walking time that isn't a whole number of minutes from 0 to 60 is
@@ -1969,6 +1984,133 @@ fn favorite_with_walk() {
     assert!(!json(&["home", "--walk", "0"]).contains(r#""catchable":false"#));
     // Its alerts don't depend on it.
     sandbox.run(&["alerts", "home"]).success().stderr("");
+}
+
+/// BRD-1, BRD-4, CLI-11: a walking time says so in the board's header, `6 min walk`
+/// before the time, without colors too, as here, where the times it dims look like
+/// the others: from `--walk`, a favorite's saved `walk`, and the default favorite's,
+/// at 40, 80 and 120 columns, the same board each way. Its JSON's `walk`, and its
+/// board's in `boards`, is the walking time. Without one, with `--walk 0`, or with a
+/// favorite's saved `walk = 0`, the header says nothing and `walk` is `null`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn walking_time_in_the_header() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.home]\nstation = \"L08\"\nwalk = 6\n\n\
+         [favorites.zero]\nstation = \"L08\"\nwalk = 0\n",
+    );
+    for columns in [40, 80, 120] {
+        let mut boards = Vec::new();
+        for (name, command) in [
+            ("show_bedford_av_walk_6", "bedford av --walk 6"),
+            ("show_home_walk_6", "home"),
+            ("show_default_walk_6", ""),
+        ] {
+            assert_run_snapshot(&sandbox, &format!("{name}_{columns}"), command, columns);
+            let args: Vec<&str> = command.split_whitespace().collect();
+            let run = sandbox
+                .command(&args)
+                .env("COLUMNS", columns.to_string())
+                .output()
+                .unwrap();
+            boards.push(text(&run.stdout));
+        }
+        assert!(
+            boards[0].lines().next().unwrap().contains("6 min walk"),
+            "{}",
+            boards[0]
+        );
+        assert_eq!(boards[1], boards[0], "{columns}");
+        assert_eq!(boards[2], boards[0], "{columns}");
+    }
+    let json = |args: &[&str]| -> serde_json::Value {
+        let args = [args, &["--json"]].concat();
+        let run = sandbox.run(&args).success().stderr("");
+        serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap()
+    };
+    for (args, walk) in [
+        (&["bedford av", "--walk", "6"][..], serde_json::json!(6)),
+        (&["home"], serde_json::json!(6)),
+        (&[], serde_json::json!(6)),
+        (&["home", "--walk", "3"], serde_json::json!(3)),
+        (&["home", "--walk", "0"], serde_json::Value::Null),
+        (&["zero"], serde_json::Value::Null),
+        (&["bedford av", "--walk", "0"], serde_json::Value::Null),
+        (&["bedford av"], serde_json::Value::Null),
+    ] {
+        let value = json(args);
+        assert_eq!(value["walk"], walk, "{args:?}");
+        assert_eq!(value["boards"][0]["walk"], walk, "{args:?}");
+    }
+    for args in [&["bedford av"][..], &["home", "--walk", "0"]] {
+        let run = sandbox.run(args).success().stderr("");
+        let board = text(&run.get_output().stdout);
+        assert!(!board.contains("min walk"), "{args:?}: {board}");
+    }
+    // A favorite that saves `walk = 0` has no walking time either: its board is the
+    // station's.
+    let zero = sandbox.run(&["zero"]).success().stderr("");
+    let station = sandbox.run(&["bedford av"]).success().stderr("");
+    assert_eq!(
+        text(&zero.get_output().stdout),
+        text(&station.get_output().stdout)
+    );
+}
+
+/// A favorite `walks` of the same two stations as [`COMMUTE`], each with its own
+/// walking time: 4 minutes to 86 St, 9 to 14 St-Union Sq.
+#[cfg(feature = "test-hooks")]
+const WALKS: &str = "[[favorites.walks.stations]]\nstation = \"626\"\nname = \"86 St\"\n\
+                     direction = \"S\"\nwalk = 4\n\n\
+                     [[favorites.walks.stations]]\nstation = \"635\"\n\
+                     name = \"14 St-Union Sq\"\nlines = [\"4\", \"5\", \"6\"]\nwalk = 9\n";
+
+/// BRD-1, BRD-4, CLI-11: with a favorite of several stations, each board's header
+/// says its own walking time, and a station without one says nothing; in the JSON,
+/// each board in `boards` has its own `walk`, `null` without one, and the board's
+/// own `walk` is the first station's.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn walking_times_of_several_stations() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!("{WALKS}\n{COMMUTE}"));
+    assert_run_snapshot(&sandbox, "show_walks_80", "walks", 80);
+    let headers = |name: &str| -> Vec<String> {
+        let run = sandbox.run(&[name]).success().stderr("");
+        text(&run.get_output().stdout)
+            .lines()
+            .filter(|line| line.contains("updated"))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(
+        headers("walks"),
+        [
+            "86 St 4 min walk · updated 11:23:55",
+            "14 St-Union Sq 4 5 6 9 min walk · updated 11:23:55",
+        ]
+    );
+    assert_eq!(
+        headers("commute"),
+        [
+            "86 St 4 min walk · updated 11:23:55",
+            "14 St-Union Sq 4 5 6 updated 11:23:55",
+        ]
+    );
+    for (name, walks) in [("walks", [Some(4), Some(9)]), ("commute", [Some(4), None])] {
+        let run = sandbox.run(&[name, "--json"]).success().stderr("");
+        let value: serde_json::Value =
+            serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+        let listed: Vec<Option<u64>> = value["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|board| board["walk"].as_u64())
+            .collect();
+        assert_eq!(listed, walks, "{name}");
+        assert_eq!(value["walk"], value["boards"][0]["walk"], "{name}");
+    }
 }
 
 /// CLI-16, CFG-5: `fav add --walk` writes `walk` after the favorite's other fields,
@@ -4031,7 +4173,7 @@ fn assert_run_snapshot(sandbox: &Sandbox, name: &str, command: &str, columns: us
         stream(&output.stderr)
     );
     insta::with_settings!({
-        description => format!("subway {command} at {columns} columns"),
+        description => format!("{} at {columns} columns", format!("subway {command}").trim_end()),
         omit_expression => true,
     }, {
         insta::assert_snapshot!(name, run);

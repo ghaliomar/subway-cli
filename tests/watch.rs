@@ -1,6 +1,7 @@
 //! Watch mode on a real terminal (BRD-11): `subway --watch` run on a pseudo-terminal,
 //! the kind of device a terminal emulator gives the programs in it, with its output
-//! read through a model terminal to see what would be left on the screen.
+//! read through a model terminal to see what would be left on the screen. A few
+//! boards without `--watch` are run there too, for what only a terminal gets: color.
 //!
 //! Like the other command-line tests, the runs read the saved feeds and alerts in
 //! `tests/fixtures/` with the clock frozen, so they need the `test-hooks` feature;
@@ -100,6 +101,11 @@ impl Watching {
 
     /// [`Watching::start`], with a config file holding `config`, if it's given.
     fn start_with_config(args: &[&str], config_text: Option<&str>) -> Self {
+        Watching::start_sized(args, config_text, COLUMNS, ROWS)
+    }
+
+    /// [`Watching::start_with_config`], on a terminal `columns` wide and `rows` high.
+    fn start_sized(args: &[&str], config_text: Option<&str>, columns: u16, rows: u16) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         // Not inherited by other tests' processes, which would keep it open.
         rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
@@ -112,7 +118,7 @@ impl Watching {
             .custom_flags(rustix::fs::OFlags::NOCTTY.bits().cast_signed())
             .open(name.to_str().unwrap())
             .unwrap();
-        tcsetwinsize(&terminal, winsize(COLUMNS, ROWS)).unwrap();
+        tcsetwinsize(&terminal, winsize(columns, rows)).unwrap();
 
         let config = tempfile::tempdir().unwrap();
         if let Some(text) = config_text {
@@ -209,8 +215,14 @@ impl Watching {
 
     /// Sends the process `signal`, and returns its exit code, all its output, and
     /// what it wrote to stderr.
-    fn signal(mut self, signal: &str) -> (Option<i32>, String, String) {
+    fn signal(self, signal: &str) -> (Option<i32>, String, String) {
         self.send(signal);
+        self.end()
+    }
+
+    /// Waits for the process to exit, and returns its exit code, all its output, and
+    /// what it wrote to stderr.
+    fn end(mut self) -> (Option<i32>, String, String) {
         let status = self.child.wait().unwrap();
         self.output.extend(self.chunks.iter().flatten());
         let mut stderr = String::new();
@@ -318,6 +330,75 @@ fn watch_the_default_favorite() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stderr, "");
     assert!(output.contains("\x1b[1mBedford Av\x1b[0m"), "{output:?}");
+}
+
+/// BRD-1, BRD-4, BRD-11: on a terminal, in color, the default favorite's walking
+/// time is in the header, dim, before the time, which just fits beside the name at
+/// 40 columns.
+#[test]
+fn watch_shows_the_walking_time() {
+    let config =
+        "[settings]\ndefault = \"home\"\n\n[favorites.home]\nstation = \"L08\"\nwalk = 6\n";
+    let mut watching = Watching::start_with_config(&["-w", "--interval", "10"], Some(config));
+    watching.wait_until(first_frame_drawn);
+    let first = String::from_utf8(watching.output.clone()).unwrap();
+    let (code, output, stderr) = watching.signal("-INT");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    assert!(
+        output.contains("\x1b[1mBedford Av\x1b[0m \x1b[2m6 min walk · updated "),
+        "{output:?}"
+    );
+    let mut screen = Terminal::new(COLUMNS.into(), ROWS.into());
+    screen.write(&first);
+    assert!(
+        screen
+            .row(0)
+            .starts_with("Bedford Av 6 min walk · updated "),
+        "{:?}",
+        screen.row(0)
+    );
+}
+
+/// BRD-1, BRD-4: on a terminal, in color, a favorite's saved walking time and the
+/// default favorite's are in the header, dim, before the time, at 40, 80 and 120
+/// columns: beside the name where it fits, which at 40 columns it just does. The board
+/// is the same either way. Colors are the nearest of the 256, as `COLORTERM` isn't
+/// set; the escape character is shown as `␛`, and the terminal's carriage returns are
+/// left out.
+#[test]
+fn walking_time_in_color() {
+    let config =
+        "[settings]\ndefault = \"home\"\n\n[favorites.home]\nstation = \"L08\"\nwalk = 6\n";
+    for columns in [40, 80, 120] {
+        let mut boards = Vec::new();
+        for (name, args, command) in [
+            ("home", &["home"][..], "subway home"),
+            ("default", &[], "subway"),
+        ] {
+            let (code, output, stderr) =
+                Watching::start_sized(args, Some(config), columns, 24).end();
+            assert_eq!(code, Some(0), "{stderr}");
+            assert_eq!(stderr, "");
+            let board = output.replace('\r', "").replace('\x1b', "␛");
+            assert!(
+                board
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .ends_with("␛[2m6 min walk · updated 11:23:55␛[0m"),
+                "{board}"
+            );
+            insta::with_settings!({
+                description => format!("{command} with walk = 6 saved, on a {columns}-column terminal"),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(format!("terminal_{name}_walk_6_{columns}"), board);
+            });
+            boards.push(board);
+        }
+        assert_eq!(boards[0], boards[1], "{columns}");
+    }
 }
 
 /// BRD-11: with `--json`, watch mode prints one JSON object per refresh, each on a

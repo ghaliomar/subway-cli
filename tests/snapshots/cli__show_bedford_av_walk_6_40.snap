@@ -1,0 +1,13 @@
+---
+source: tests/cli.rs
+description: subway bedford av --walk 6 at 40 columns
+---
+exit: 0
+--- stdout ---
+Bedford Av 6 min walk · updated 11:23:55
+↑ Manhattan
+   L   8 Av                   now   …
+
+↓ Canarsie - Rockaway Parkway
+   L   Canarsie-Rockaway Pkwy   1   …
+--- stderr ---

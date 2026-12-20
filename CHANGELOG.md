@@ -50,6 +50,17 @@ versions may change the command-line interface.
   instead. A station the favorite has more than once, with other lines, is a usage
   error (exit 2) that lists them, until `-l` picks one:
   `subway fav rm usq --station union sq -l L`.
+- With a walking time, from `--walk`, a favorite or the default favorite, the board's
+  header says so, dim, before the time: `6 min walk · updated 11:23:55`. A rider who
+  saved `walk = 6` long ago now sees why some times are dimmed, and so does one
+  without colors (`NO_COLOR`, or output to a file or a pipe), where the dimming
+  doesn't show. A favorite of several stations shows each station's own on its
+  board, and nothing for a station without one. Where the station's name doesn't fit
+  beside both, the walking time moves to the line below, under the time. Without a
+  walking time, or with `--walk 0`, the header is as before. The board's JSON has a
+  new `walk` field, the walking time in minutes, or `null` without one or with 0,
+  and so does each board in `boards`, with its station's own; the top-level one is
+  the first station's.
 
 ### Changed
 

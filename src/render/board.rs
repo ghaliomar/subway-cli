@@ -32,8 +32,9 @@
 //! times line up in both sections. A time of a minute or less is dimmed: that train is
 //! probably leaving before you get there. So is any time below the rider's walking
 //! time to the platform, if they gave one ([`Board::walk`]): those trains stay on the
-//! board, in case they run for it. When the times don't all fit, the row ends in a dim
-//! `…`.
+//! board, in case they run for it, and the header says the walking time, `6 min walk`,
+//! so the dimming has a reason, even without colors, where it doesn't show. When the
+//! times don't all fit, the row ends in a dim `…`.
 //!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
@@ -156,7 +157,8 @@ pub struct Board<'a> {
     /// How many minutes it takes the rider to reach the platform (`--walk`), if they
     /// said: the times of trains due sooner, which they can't walk to in time, are
     /// dimmed ([`Board::catchable`]). They're still shown, and the window still counts
-    /// from [`now`](Board::now). `None`, or `Some(0)`, dims none of them for this.
+    /// from [`now`](Board::now). The header says it ([`Board::walking`]). `None`, or
+    /// `Some(0)`, dims none of them for this, and the header says nothing.
     pub walk: Option<u32>,
     /// The first train in each direction after the window, if the feeds have one
     /// ([`first_after`](crate::arrivals::first_after)), for "next in 52 min" when no
@@ -426,24 +428,65 @@ impl Board<'_> {
     /// The station's name in bold, the `-l` routes' badges, and `updated HH:MM:SS`
     /// (dim, New York time) on the right (BRD-1). A name too long for the line wraps
     /// beside the time.
+    ///
+    /// With a [walking time](Board::walking), the header says so, dim, before the
+    /// time: `6 min walk · updated 11:23:55`. It's text, so it shows without colors
+    /// too, where the dimming it explains doesn't. The station's name comes first: if
+    /// it doesn't fit on the line beside both, it's laid out as without a walking
+    /// time, which moves to the right of the line below, under the time: beside the
+    /// name's second line if it wraps, since the name is wrapped to leave the time's
+    /// room, which is more than it needs; otherwise on a line of its own.
     fn header(&self, width: usize) -> Vec<Text> {
+        let dim = Style::new().dimmed();
         let mut title = Text::styled(self.station.name.as_str(), Style::new().bold());
         for (index, line) in self.wanted().iter().enumerate() {
             title.push(if index == 0 { "  " } else { " " }, Style::new());
             let (route, express) = route_name(line);
             title.push_span(badge(route, express));
         }
-        let updated = Text::styled(
-            format!("updated {}", clock(self.now)),
-            Style::new().dimmed(),
-        );
-        let title_width = width.saturating_sub(updated.width() + 1);
+        let updated = format!("updated {}", clock(self.now));
+        let (right, below) = match self.walking() {
+            Some(minutes) => {
+                let walk = format!("{minutes} min walk");
+                let beside = Text::styled(format!("{walk} · {updated}"), dim);
+                if title.width() + 1 + beside.width() <= width {
+                    (beside, None)
+                } else {
+                    (Text::styled(updated, dim), Some(walk))
+                }
+            }
+            None => (Text::styled(updated, dim), None),
+        };
+        let title_width = width.saturating_sub(right.width() + 1);
         let mut lines = wrap(&title, title_width, None);
         if let Some(first) = lines.first_mut() {
-            first.pad_to(width.saturating_sub(updated.width()).max(first.width() + 1));
-            first.append(updated);
+            first.pad_to(width.saturating_sub(right.width()).max(first.width() + 1));
+            first.append(right);
+        }
+        if let Some(walk) = below {
+            let walk = Text::styled(walk, dim);
+            match lines.get_mut(1) {
+                Some(second) if second.width() + 1 + walk.width() <= width => {
+                    second.pad_to(width - walk.width());
+                    second.append(walk);
+                }
+                _ => {
+                    let mut line = Text::new();
+                    line.pad_to(width.saturating_sub(walk.width()));
+                    line.append(walk);
+                    lines.push(line);
+                }
+            }
         }
         lines
+    }
+
+    /// The walking time in effect, in minutes: [`walk`](Board::walk), unless it's `0`,
+    /// which dims nothing for it, so there's none. It's what the header shows, and the
+    /// board's JSON gives.
+    #[must_use]
+    pub fn walking(&self) -> Option<u32> {
+        self.walk.filter(|&minutes| minutes > 0)
     }
 
     /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5). The
@@ -1526,5 +1569,126 @@ mod tests {
     fn no_flags_without_alerts() {
         let lines = plain(&board("626", &[]), 80);
         assert!(lines.iter().all(|line| !line.contains('⚠')), "{lines:?}");
+    }
+
+    /// BRD-1, BRD-4: with a walking time, the header says it, dim, before the time,
+    /// as text, so it shows without colors too; with none, or 0, it says nothing.
+    #[test]
+    fn header_says_the_walking_time() {
+        let bedford = Board {
+            walk: Some(6),
+            ..board("L08", &[])
+        };
+        let lines = bedford.draw(80);
+        assert_eq!(
+            lines[0].plain(),
+            "Bedford Av                                         6 min walk · updated 08:00:00"
+        );
+        let last = lines[0].spans().last().unwrap();
+        assert_eq!(last.text(), "6 min walk · updated 08:00:00");
+        assert_eq!(last.style(), Style::new().dimmed());
+        assert_eq!(bedford.walking(), Some(6));
+        for walk in [None, Some(0)] {
+            let without = Board {
+                walk,
+                ..board("L08", &[])
+            };
+            assert_eq!(
+                plain(&without, 80),
+                plain(&board("L08", &[]), 80),
+                "{walk:?}"
+            );
+            assert_eq!(without.walking(), None, "{walk:?}");
+        }
+        // Up to an hour.
+        let hour = Board {
+            walk: Some(60),
+            ..board("L08", &[])
+        };
+        assert!(plain(&hour, 80)[0].ends_with(" 60 min walk · updated 08:00:00"));
+    }
+
+    /// BRD-1, BRD-12: the station's name comes before the walking time. Where the name
+    /// doesn't fit on the line beside it and the time, the walking time moves to the
+    /// right of the next line, under the time, beside the name's next line if it
+    /// wraps; the name wraps just as it does without one.
+    #[test]
+    fn walking_time_on_a_narrow_header() {
+        let filter = ["E".to_owned(), "J".to_owned(), "Z".to_owned()];
+        let header = |stop_id: &str, lines: &[String], width: usize| -> Vec<String> {
+            let mut walking = board(stop_id, &[]);
+            walking.lines = lines;
+            walking.walk = Some(6);
+            walking
+                .draw(width)
+                .iter()
+                .take(3)
+                .map(Text::plain)
+                .collect()
+        };
+        // Just fits.
+        assert_eq!(
+            header("L08", &[], 40),
+            [
+                "Bedford Av 6 min walk · updated 08:00:00",
+                "↑ Manhattan",
+                "  No trains in the next 30 min"
+            ]
+        );
+        assert_eq!(
+            header("635", &[], 40)[..2],
+            [
+                "14 St-Union Sq          updated 08:00:00",
+                "                              6 min walk",
+            ]
+        );
+        assert_eq!(
+            header("G06", &filter, 40),
+            [
+                "Sutphin Blvd-Archer     updated 08:00:00",
+                "Av-JFK Airport   E   J        6 min walk",
+                " Z ",
+            ]
+        );
+        // The walking time comes once, dim, and the name and badges are drawn as
+        // without it, at any width; no line is wider than the terminal from 40.
+        for (stop_id, lines) in [
+            ("L08", &[][..]),
+            ("635", &[]),
+            ("G06", &[]),
+            ("G06", &filter),
+        ] {
+            for width in 1..=100 {
+                let mut without = board(stop_id, &[]);
+                without.lines = lines;
+                let walking = Board {
+                    walk: Some(6),
+                    ..without
+                };
+                let drawn = walking.header(width);
+                let text: Vec<String> = drawn.iter().map(Text::plain).collect();
+                let at = format!("{stop_id} at {width}: {text:#?}");
+                let walk_spans: Vec<_> = drawn
+                    .iter()
+                    .flat_map(Text::spans)
+                    .filter(|span| span.text().contains("6 min walk"))
+                    .collect();
+                assert_eq!(walk_spans.len(), 1, "{at}");
+                assert_eq!(walk_spans[0].style(), Style::new().dimmed(), "{at}");
+                let title = |lines: &[Text]| -> Vec<String> {
+                    lines
+                        .iter()
+                        .flat_map(Text::spans)
+                        .filter(|span| span.style() != Style::new().dimmed())
+                        .map(|span| span.text().trim().to_owned())
+                        .filter(|text| !text.is_empty())
+                        .collect()
+                };
+                assert_eq!(title(&drawn), title(&without.header(width)), "{at}");
+                if width >= 40 {
+                    assert!(drawn.iter().all(|line| line.width() <= width), "{at}");
+                }
+            }
+        }
     }
 }
