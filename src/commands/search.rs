@@ -17,6 +17,9 @@ const ELEVATOR_STATUS_URL: &str = "https://www.mta.info/elevator-escalator-statu
 /// [JSON](json::Search). With `--accessible`, only the stations riders who need
 /// step-free access can use on at least one line ([`Complex::is_accessible`]).
 ///
+/// On a terminal too narrow for the table with every header and word whole, the
+/// borough is left out before any word is split; the JSON always has it.
+///
 /// The stop ID is the station's first platform's, which names the whole station in
 /// any command.
 ///
@@ -53,7 +56,10 @@ pub fn run(args: &SearchArgs, output: &mut Output) -> Result<(), CliError> {
         ("Lines", Fit::Wrap),
         ("Borough", Fit::Keep),
         ("Access", Fit::Wrap),
-    ]);
+    ])
+    // The lines and names tell most stations of the same name apart, and the stop IDs
+    // the rest, so the borough goes first when the table is too narrow (OUT-3).
+    .optional("Borough");
     for found in results {
         let station = found.complex;
         table.push(vec![

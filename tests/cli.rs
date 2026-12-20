@@ -932,16 +932,25 @@ fn assert_fits(text: &str, width: usize) {
 
 /// CLI-15, OUT-3: a table too wide for the terminal wraps its cells within their
 /// columns: the lines between badges, then the names between words, keeping the stop
-/// ID and borough whole as long as that's enough. Times Sq-42 St has twelve lines;
-/// Fulton St's results have long names too.
+/// ID and borough whole as long as that's enough, and leaving the borough out first
+/// when the headers and words can't all stay whole. Times Sq-42 St has twelve lines;
+/// Fulton St's results have long names too, one too long at 40 columns even without
+/// the borough; Court Sq's and Union Sq's have long Access cells. Times Sq's, Court
+/// Sq's and Union Sq's are also drawn at 45 columns, still without the borough.
 #[test]
 fn search_tables_fit_the_width() {
     let sandbox = Sandbox::new();
-    for (name, args) in [
-        ("times_sq", &["search", "times", "sq"][..]),
-        ("fulton", &["search", "fulton"]),
+    for (name, args, widths) in [
+        (
+            "times_sq",
+            &["search", "times", "sq"][..],
+            &[80, 60, 45, 40, 20][..],
+        ),
+        ("fulton", &["search", "fulton"], &TABLE_WIDTHS),
+        ("court_sq", &["search", "court", "sq"], &[60, 45, 40]),
+        ("union_sq", &["search", "union", "sq"], &[60, 45, 40]),
     ] {
-        for width in TABLE_WIDTHS {
+        for &width in widths {
             let stdout = run_at(&sandbox, args, width, ACCESSIBILITY_NOTE);
             assert_fits(&stdout, width);
             insta::with_settings!({
@@ -950,6 +959,64 @@ fn search_tables_fit_the_width() {
             }, {
                 insta::assert_snapshot!(format!("search_{name}_{width}"), stdout);
             });
+        }
+    }
+}
+
+/// OUT-3: on a terminal too narrow for a search's table with every header and word
+/// whole, `subway search` leaves out the Borough column, and splits only the words
+/// that can't fit even then, such as Clinton-Washington in Fulton St's results at 40
+/// columns, never `accessible` or `Manhattan`. The borough is back as soon as the
+/// table fits with every header and word whole: for `times sq`, from 46 columns, the
+/// widest header or word of each of the five columns (`Stop ID`, `Tremont`, `Lines`,
+/// `Manhattan`, `accessible`) and the gaps between them, so `Stop ID` never wraps to
+/// make room for it. The JSON keeps the borough at any width.
+#[test]
+fn search_tables_leave_out_the_borough_before_splitting_words() {
+    let sandbox = Sandbox::new();
+    for (args, borough_from, may_split) in [
+        (&["search", "times", "sq"][..], 46, &[][..]),
+        (&["search", "court", "sq"], 53, &[]),
+        (&["search", "union", "sq"], 47, &[]),
+        (&["search", "fulton"], 57, &["Clinton-Washington"]),
+    ] {
+        // Every word the table has at any width, its header's included.
+        let words: Vec<String> = run_at(&sandbox, args, 1000, ACCESSIBILITY_NOTE)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        for width in [40, 45, 60, borough_from - 1, borough_from] {
+            let stdout = run_at(&sandbox, args, width, ACCESSIBILITY_NOTE);
+            assert_fits(&stdout, width);
+            for word in stdout.split_whitespace() {
+                assert!(
+                    words.iter().any(|whole| whole == word)
+                        || may_split.iter().any(|long| long.contains(word)),
+                    "{args:?} at {width}: {word:?} split in\n{stdout}"
+                );
+            }
+            let header = stdout.lines().next().unwrap();
+            assert_eq!(
+                header.contains("Borough"),
+                width >= borough_from,
+                "{args:?} at {width}:\n{stdout}"
+            );
+            assert!(
+                width < borough_from || header.starts_with("Stop ID "),
+                "{args:?} at {width}:\n{stdout}"
+            );
+            assert_eq!(
+                stdout.contains("Manhattan "),
+                width >= borough_from,
+                "{args:?} at {width}:\n{stdout}"
+            );
+        }
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let json: serde_json::Value =
+            serde_json::from_str(&run_at(&sandbox, &json_args, 40, ACCESSIBILITY_NOTE)).unwrap();
+        for station in json["stations"].as_array().unwrap() {
+            assert!(station["borough"].is_string(), "{args:?}: {station}");
         }
     }
 }
