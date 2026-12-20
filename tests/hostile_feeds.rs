@@ -440,6 +440,7 @@ fn colored_output_has_no_control_characters() {
         failures: &[],
         alerts: Some(&on_board),
         hint: "subway alerts union sq",
+        footer: true,
     };
 
     let station_routes: Vec<&str> = station.routes.iter().map(String::as_str).collect();

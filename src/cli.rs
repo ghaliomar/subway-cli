@@ -64,7 +64,9 @@ pub enum Command {
     /// that direction's platform signs, followed by the service alerts that affect
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
-    /// --walk is given.
+    /// --walk is given. A favorite of several stations shows a board for each, one
+    /// above the other, with their alerts under the last; -l and -d apply to all of
+    /// them, and --walk to none, since each has its own walking time.
     ///
     /// Without a station, it shows the default favorite, which `subway fav default`
     /// sets; without one of those either, it's an error.
@@ -140,7 +142,9 @@ Examples:
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
     /// one direction, and with the minutes it takes you to walk to the platform:
-    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. One
+    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. It can show
+    /// several stations too, each with its own lines, direction and walking time:
+    /// add one with `subway fav add <name> <station> --append`. One
     /// favorite can be the default, which `subway` alone shows. Favorites are kept in
     /// a config file; `subway fav list` shows where.
     #[command(
@@ -271,8 +275,9 @@ pub struct ShowArgs {
     /// it, but their times are dimmed, which only shows where there are colors.
     /// --window still counts from now. A favorite can save a walking time (`subway
     /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
-    /// usual (`now` and 1 always are), and turns a favorite's off. With --json, each
-    /// train's `catchable` says whether it's due in this many minutes or more.
+    /// usual (`now` and 1 always are), and turns a favorite's off. With a favorite of
+    /// several stations, each has its own, so --walk is an error there. With --json,
+    /// each train's `catchable` says whether it's due in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
 

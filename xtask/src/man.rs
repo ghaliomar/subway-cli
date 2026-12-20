@@ -108,10 +108,11 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
-         station when there's no default favorite, subway fav rm --station with a station \
-         the favorite has more than once and no -l to pick one, or a station name that \
-         matches several stations. subway with no arguments and no default favorite \
-         prints the help and exits 2 too.",
+         station when there's no default favorite, --walk with a favorite of several \
+         stations, subway fav rm --station with a station the favorite has more than \
+         once and no -l to pick one, or a station name that matches several stations. \
+         subway with no arguments and no default favorite prints the help and exits 2 \
+         too.",
     ),
 ];
 

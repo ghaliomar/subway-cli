@@ -527,6 +527,33 @@ pub struct Relevant<'a> {
 }
 
 impl<'a> Relevant<'a> {
+    /// The alerts of several stations, `parts`, as one, as for a favorite's boards,
+    /// which show them once (ALR-5): each alert once, in the first group it's in for
+    /// any of the stations, [here](Relevant::here) before [line-wide](Relevant::line)
+    /// before [elsewhere](Relevant::elsewhere), so an alert at one station is shown
+    /// under the boards even if it's about other stops on another's lines. Each group
+    /// is sorted for display at `now` again. Alerts are told apart by identity, so the
+    /// parts must come from the same alerts. No direction is flagged: each board flags
+    /// its own.
+    #[must_use]
+    pub fn merge(parts: &[Relevant<'a>], now: Timestamp) -> Relevant<'a> {
+        let mut seen: HashSet<*const Alert> = HashSet::new();
+        let mut group = |alerts: &mut dyn Iterator<Item = &&'a Alert>| {
+            let mut group: Vec<&'a Alert> = alerts
+                .copied()
+                .filter(|&alert| seen.insert(std::ptr::from_ref(alert)))
+                .collect();
+            sort(&mut group, now);
+            group
+        };
+        Relevant {
+            here: group(&mut parts.iter().flat_map(|part| &part.here)),
+            line: group(&mut parts.iter().flat_map(|part| &part.line)),
+            elsewhere: group(&mut parts.iter().flat_map(|part| &part.elsewhere)),
+            flagged_directions: HashSet::new(),
+        }
+    }
+
     /// The alerts for the board under the trains: those [here](Relevant::here) and
     /// [line-wide](Relevant::line), urgent ones first, otherwise in that order.
     #[must_use]
@@ -2104,6 +2131,35 @@ mod tests {
             ]
         );
         assert!(!rel.here.contains(&&all[FUTURE_HERE]));
+    }
+
+    /// ALR-5: the alerts of several stations, merged, have each alert once, in the
+    /// first group it's in for any of them, each group in display order, and no
+    /// direction flagged; one station's, merged alone, are as they were but for flags.
+    #[test]
+    fn merged_alerts() {
+        let all = all();
+        let lex = relevant(&all, now(), &["4", "5", "6"], &["626"], None);
+        // At 68 St, the 6's stops skipped there are here; those at 86 St elsewhere.
+        let hunter = relevant(&all, now(), &["6", "A"], &["621"], None);
+        assert_eq!(hunter.here, [&all[SKIP_ELSEWHERE]]);
+        assert!(hunter.elsewhere.contains(&&all[SKIP_HERE_DOWNTOWN]));
+        let merged = Relevant::merge(&[lex.clone(), hunter], now());
+        assert_eq!(
+            merged.here,
+            [
+                &all[SKIP_ELSEWHERE],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert_eq!(merged.line, [&all[OTHER_LINE], &all[LINE_DELAY]]);
+        assert!(merged.elsewhere.is_empty(), "{:?}", merged.elsewhere);
+        assert!(merged.flagged_directions.is_empty());
+        let mut alone = Relevant::merge(std::slice::from_ref(&lex), now());
+        alone.flagged_directions.clone_from(&lex.flagged_directions);
+        assert_eq!(alone, lex);
+        assert_eq!(Relevant::merge(&[], now()), Relevant::default());
     }
 
     /// ALR-5: alerts for the other direction are left out.

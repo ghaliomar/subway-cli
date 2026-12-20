@@ -6,6 +6,11 @@
 //! loaded and says what didn't. Only when no feed at all loads is there nothing to
 //! show (ARR-2).
 //!
+//! A favorite of several stations gets a board for each, one above the other
+//! ([`draw_boards`]), all from the same fetch. Each flags its own directions with ⚠,
+//! and the last ends with the warnings and the alerts of every station, each once
+//! ([`Relevant::merge`]), since they'd be the same under each.
+//!
 //! # Watch mode
 //!
 //! With `--watch`, the board is fetched and drawn again every `--interval` seconds
@@ -50,15 +55,15 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::target::{Target, Uses, Walk, find_target, read_config};
+use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::{CliError, Output, Sink, source};
-use crate::alerts::{Alert, AlertCache, board_routes, relevant};
-use crate::arrivals::{first_after, stale_minutes, upcoming};
+use crate::alerts::{Alert, AlertCache, Relevant, board_routes, relevant};
+use crate::arrivals::{Arrival, first_after, stale_minutes, upcoming};
 use crate::cli::ShowArgs;
 use crate::config::Settings;
 use crate::feeds::{FeedSet, FeedSource, FetchError};
 use crate::json::{self, FailedFeed};
-use crate::render::{Board, ColorMode, Text};
+use crate::render::{Board, ColorMode, Text, draw_boards};
 use crate::term::{Screen, Stream};
 use crate::time::Timestamp;
 
@@ -322,7 +327,7 @@ impl Sources {
 
 impl Request<'_> {
     /// Fetches the trip feeds and, if `sources` keeps alerts, the alerts, both at once,
-    /// and draws the board `width` columns wide (CLI-11).
+    /// and draws the boards `width` columns wide, one for each station (CLI-11).
     ///
     /// # Errors
     ///
@@ -343,8 +348,9 @@ impl Request<'_> {
         self.to_json(sources, feeds, alerts, source::now())
     }
 
-    /// Draws the board `width` columns wide at `now`, from the trip feeds just
-    /// `fetched` and the `alerts`, if they're shown: the alerts, or why there are none.
+    /// Draws the boards `width` columns wide at `now`, one above the other
+    /// ([`draw_boards`]), from the trip feeds just `fetched` and the `alerts`, if
+    /// they're shown: the alerts, or why there are none.
     ///
     /// # Errors
     ///
@@ -357,7 +363,9 @@ impl Request<'_> {
         now: Timestamp,
         width: usize,
     ) -> Result<Vec<Text>, CliError> {
-        self.view(sources, fetched, alerts, now, |board, _| board.draw(width))
+        self.view(sources, fetched, alerts, now, |boards, _| {
+            draw_boards(boards, width)
+        })
     }
 
     /// The board at `now` as a line of JSON, from the same data as
@@ -374,15 +382,19 @@ impl Request<'_> {
         alerts: Option<Result<Vec<Alert>, FetchError>>,
         now: Timestamp,
     ) -> Result<Vec<u8>, CliError> {
-        let line = self.view(sources, fetched, alerts, now, |board, failed| {
-            json::line(&json::Board::new(board, failed, &self.target.notes))
+        let line = self.view(sources, fetched, alerts, now, |boards, failed| {
+            // Only the first station's board, for now.
+            json::line(&json::Board::new(&boards[0], failed, &self.target.notes))
         })?;
         Ok(line?)
     }
 
-    /// Works out the board at `now` from the trip feeds just `fetched` and the
-    /// `alerts`, if they're shown: the alerts, or why there are none. Then gives it to
-    /// `show`, with the sources that couldn't be loaded on this refresh, for JSON.
+    /// Works out the boards at `now`, one for each of the target's stations, from the
+    /// trip feeds just `fetched` and the `alerts`, if they're shown: the alerts, or why
+    /// there are none. Then gives them to `show`, with the sources that couldn't be
+    /// loaded on this refresh, for JSON. All but the last leave out the warnings and
+    /// alerts, and the last has the alerts of every station
+    /// ([`Board::footer`]).
     ///
     /// If no feed was fetched in watch mode, the trains are from the last feeds in
     /// `sources` that loaded, counted from `now`, and the board warns that the feeds
@@ -398,7 +410,7 @@ impl Request<'_> {
         fetched: FeedSet,
         alerts: Option<Result<Vec<Alert>, FetchError>>,
         now: Timestamp,
-        show: impl FnOnce(&Board, &[FailedFeed]) -> T,
+        show: impl FnOnce(&[Board], &[FailedFeed]) -> T,
     ) -> Result<T, CliError> {
         // The trip feeds that failed on this refresh.
         let failed_now: Vec<(&'static FeedSource, FetchError)>;
@@ -418,14 +430,20 @@ impl Request<'_> {
         let Some(feeds) = &sources.feeds else {
             return Err(CliError::FeedsUnavailable(Vec::new()));
         };
-        // Targets have one station for now.
-        let target = &self.target.stops[0];
-        let station = target.station;
-        let platforms: Vec<&str> = station.stop_ids().collect();
         let window = SignedDuration::from_mins(self.window_minutes.into());
-        let filter = target.filter();
-        let arrivals = upcoming(feeds.messages(), &platforms, now, window, &filter);
-        let later = first_after(feeds.messages(), &platforms, now, window, &filter);
+        let trains: Vec<(Vec<Arrival>, Vec<Arrival>)> = self
+            .target
+            .stops
+            .iter()
+            .map(|stop| {
+                let platforms: Vec<&str> = stop.station.stop_ids().collect();
+                let filter = stop.filter();
+                (
+                    upcoming(feeds.messages(), &platforms, now, window, &filter),
+                    first_after(feeds.messages(), &platforms, now, window, &filter),
+                )
+            })
+            .collect();
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
         // ALR-8). When none could be reached, the warning about retrying says so
@@ -451,28 +469,71 @@ impl Request<'_> {
             }
             None => None,
         };
-        let routes = board_routes(&target.lines, &station.routes, &arrivals);
         let relevant = alerts
             .as_deref()
-            .map(|alerts| relevant(alerts, now, &routes, &platforms, target.direction));
+            .map(|alerts| station_alerts(&self.target.stops, &trains, alerts, now));
+        let merged = relevant.as_ref().map(|(_, merged)| merged);
+        let relevant = relevant.as_ref().map(|(parts, _)| parts);
 
-        let board = Board {
-            station,
-            arrivals: &arrivals,
-            now,
-            lines: &target.lines,
-            direction: target.direction,
-            window_minutes: self.window_minutes,
-            walk: target.walk,
-            later: &later,
-            stale_minutes: stale_minutes(feeds.messages(), now),
-            retrying_every,
-            failures: &failures,
-            alerts: relevant.as_ref(),
-            hint: self.hint,
-        };
-        Ok(show(&board, &failed))
+        let stale = stale_minutes(feeds.messages(), now);
+        let last = self.target.stops.len() - 1;
+        let boards: Vec<Board> = self
+            .target
+            .stops
+            .iter()
+            .zip(&trains)
+            .enumerate()
+            .map(|(index, (stop, (arrivals, later)))| Board {
+                station: stop.station,
+                arrivals,
+                now,
+                lines: &stop.lines,
+                direction: stop.direction,
+                window_minutes: self.window_minutes,
+                walk: stop.walk,
+                later,
+                stale_minutes: stale,
+                retrying_every,
+                failures: &failures,
+                alerts: if index == last {
+                    merged
+                } else {
+                    relevant.map(|parts| &parts[index])
+                },
+                hint: self.hint,
+                footer: index == last,
+            })
+            .collect();
+        Ok(show(&boards, &failed))
     }
+}
+
+/// The `alerts` at `now` for each of `stops`, whose trains are `trains` (arrivals,
+/// then the first after the window), for its board to flag its directions with ⚠; and
+/// those of all of them, each once, with the last station's flags, for the last board,
+/// which lists them (BRD-8, ALR-5).
+fn station_alerts<'a>(
+    stops: &[Stop],
+    trains: &[(Vec<Arrival>, Vec<Arrival>)],
+    alerts: &'a [Alert],
+    now: Timestamp,
+) -> (Vec<Relevant<'a>>, Relevant<'a>) {
+    let parts: Vec<Relevant> = stops
+        .iter()
+        .zip(trains)
+        .map(|(stop, (arrivals, _))| {
+            let platforms: Vec<&str> = stop.station.stop_ids().collect();
+            let routes = board_routes(&stop.lines, &stop.station.routes, arrivals);
+            relevant(alerts, now, &routes, &platforms, stop.direction)
+        })
+        .collect();
+    let mut merged = Relevant::merge(&parts, now);
+    if let Some(last) = parts.last() {
+        merged
+            .flagged_directions
+            .clone_from(&last.flagged_directions);
+    }
+    (parts, merged)
 }
 
 /// Fetches the trip feeds and, if there's a cache, the alerts through it, at the same
@@ -506,7 +567,6 @@ fn fetch(cache: Option<&mut AlertCache>) -> (FeedSet, Option<Result<Vec<Alert>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::target::Stop;
     use crate::feeds::FEEDS;
     use crate::stations::complex_for_stop;
 
@@ -605,6 +665,67 @@ mod tests {
         // Back again: no more warnings.
         let back = request.draw(&mut sources, l_feed(), None, now, 80).unwrap();
         assert_eq!(plain(&back), plain(&first));
+    }
+
+    /// BRD-1 to BRD-8, BRD-11: a target of several stations draws a board for each,
+    /// from the same feeds, in order, with a blank line between them, each with its own
+    /// heading, lines, direction and walking time; the warnings come once, under the
+    /// last, after a blank line.
+    #[test]
+    fn boards_for_several_stations() {
+        let union_sq = Stop {
+            station: complex_for_stop("L03").unwrap(),
+            lines: vec!["L".to_owned()],
+            direction: Some(crate::direction::Direction::South),
+            walk: Some(5),
+        };
+        let target = Target {
+            stops: vec![bedford().stops.remove(0), union_sq.clone()],
+            notes: Vec::new(),
+        };
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+        };
+        let alone = |stop: Stop| Target {
+            stops: vec![stop],
+            notes: Vec::new(),
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let both = plain(&request.draw(&mut sources, l_feed(), None, now, 80).unwrap());
+        let draw_alone = |target: &Target, fetched, now| {
+            let request = Request { target, ..request };
+            plain(
+                &request
+                    .draw(&mut sources_for(Some(30)), fetched, None, now, 80)
+                    .unwrap(),
+            )
+        };
+        let first = draw_alone(&bedford(), l_feed(), now);
+        let second = draw_alone(&alone(union_sq.clone()), l_feed(), now);
+        assert_eq!(
+            both,
+            [first.clone(), vec![String::new()], second.clone()].concat()
+        );
+        assert!(second[0].starts_with("14 St-Union Sq   L  "), "{second:?}");
+
+        // Five minutes on, with the feeds down, the warnings come once, at the end.
+        let later = now + SignedDuration::from_mins(5);
+        let down = plain(
+            &request
+                .draw(&mut sources, outage(), None, later, 80)
+                .unwrap(),
+        );
+        let warnings = [
+            "⚠ Data is 5 min old; times may be off",
+            "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+        ];
+        assert_eq!(down[down.len() - 2..], warnings);
+        assert_eq!(down.iter().filter(|line| line.starts_with('⚠')).count(), 2);
+        // Apart from the last board's trains, which they aren't about.
+        assert_eq!(down[down.len() - 3], "");
     }
 
     /// The words of `line` in dimmed spans.

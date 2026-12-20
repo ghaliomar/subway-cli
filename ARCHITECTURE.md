@@ -125,7 +125,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    and elsewhere on them.
 5. **Layout.** `render::Board` turns all of that, plus the current time and the
    terminal's width, into lines of styled text. Nothing in `render` knows whether it's
-   writing to a terminal.
+   writing to a terminal. A favorite of several stations gets a board for each, from
+   the same fetch, stacked by `render::draw_boards`; only the last has the warnings
+   and alerts (`Board::footer`), the alerts of every station, each once
+   (`alerts::Relevant::merge`).
 6. **Output.** `term` decides, separately for stdout and stderr, whether to use color
    and how many colors, and how wide the output is. The command writes the lines.
    With `--json`, the command builds `json::Board` from the same `render::Board`

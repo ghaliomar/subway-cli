@@ -9,8 +9,14 @@ versions may change the command-line interface.
 
 ### Added
 
-- A favorite can list several stations, such as the two you choose between on the
-  way to work, in a `stations` array of tables in the config file
+- A favorite can show several stations, such as the two you choose between on the
+  way to work: `subway commute` shows a board for each, one above the other, each
+  with its own heading, lines, direction and walking time, all from one fetch, with
+  the alerts for all of them once, under the last board, still at most four with
+  `+ N more`. `-l` and `-d` apply to every station; `--walk` with a favorite of
+  several stations is a usage error (exit 2), since each has its own. It works as the
+  default favorite and with `--watch`, whose frame just gets taller. The stations
+  are listed in a `stations` array of tables in the config file
   (`[[favorites.commute.stations]]`), each with its own `station`, `name`, `lines`,
   `direction` and `walk`, in the order you want them. A favorite of one station is
   still written in its own table, as before. If a favorite has both a list and a

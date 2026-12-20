@@ -810,6 +810,7 @@ mod tests {
             failures: &[],
             alerts,
             hint: "subway alerts bedford av",
+            footer: true,
         }
     }
 

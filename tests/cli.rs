@@ -4030,6 +4030,147 @@ fn board_snapshots() {
     }
 }
 
+/// A favorite `commute` of two stations: 86 St on the Lexington Av line, downtown,
+/// 4 minutes' walk away, and 14 St-Union Sq for the 4, 5 and 6.
+#[cfg(feature = "test-hooks")]
+const COMMUTE: &str = "[[favorites.commute.stations]]\nstation = \"626\"\nname = \"86 St\"\n\
+                       direction = \"S\"\nwalk = 4\n\n\
+                       [[favorites.commute.stations]]\nstation = \"635\"\n\
+                       name = \"14 St-Union Sq\"\nlines = [\"4\", \"5\", \"6\"]\n";
+
+/// A favorite `court` of two stations on different lines: 86 St on the Lexington Av
+/// line, downtown, for any line, and Court Sq for the 7 only.
+#[cfg(feature = "test-hooks")]
+const COURT: &str = "[[favorites.court.stations]]\nstation = \"626\"\ndirection = \"S\"\n\n\
+                     [[favorites.court.stations]]\nstation = \"court sq\"\nlines = [\"7\"]\n";
+
+/// CLI-11, ALR-5, ALR-6: under the boards of a favorite whose stations have different
+/// lines, the alerts are those of each station for its own lines: the 7's delays,
+/// and the 4, 5 and 6's planned work, but nothing for the other lines at Court Sq.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn several_stations_with_their_own_lines() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COURT);
+    assert_run_snapshot(&sandbox, "show_court_100", "court", 100);
+    let wide = sandbox
+        .command(&["court"])
+        .env("COLUMNS", "300")
+        .output()
+        .unwrap();
+    let wide = text(&wide.stdout);
+    assert!(
+        wide.contains("⚠ Delays     7  trains are running with delays"),
+        "{wide}"
+    );
+    assert!(wide.contains("skip 86 St ·"), "{wide}");
+    assert!(!wide.contains(" E  "), "{wide}");
+}
+
+/// CLI-11, BRD-1 to BRD-8: a favorite of several stations shows a board for each,
+/// stacked, each with its own heading, lines, direction and walking time, and the
+/// alerts of all of them, each once, under the last, at most four with how many more
+/// there are and the command that lists them; at 80 columns, and side by side at
+/// 120. `-l` and `-d` apply to every station.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn several_stations_snapshots() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COMMUTE);
+    for columns in [80, 120] {
+        assert_run_snapshot(
+            &sandbox,
+            &format!("show_commute_{columns}"),
+            "commute",
+            columns,
+        );
+    }
+    assert_run_snapshot(
+        &sandbox,
+        "show_commute_l_6_d_up_80",
+        "commute -l 6 -d up",
+        80,
+    );
+}
+
+/// CLI-11, ALR-5: under the boards of a favorite of several stations, an alert about
+/// both is listed once.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn several_stations_list_alerts_once() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COMMUTE);
+    let run = sandbox.run(&["commute"]).success().get_output().clone();
+    let stdout = text(&run.stdout);
+    assert_eq!(stdout.matches("updated 11:23:55").count(), 2, "{stdout}");
+    // The 4, 5 and 6 skip 86 St downtown, which is at one station and elsewhere on
+    // the other's lines.
+    let wide = sandbox
+        .command(&["commute"])
+        .env("COLUMNS", "300")
+        .output()
+        .unwrap();
+    let wide = text(&wide.stdout);
+    assert_eq!(wide.matches("skip 86 St ·").count(), 1, "{wide}");
+    assert_eq!(
+        wide.matches("more alerts on these lines").count(),
+        1,
+        "{wide}"
+    );
+}
+
+/// CLI-11: `--walk` with a favorite of several stations, each of which has its own
+/// walking time, is a usage error, exit 2, that says how to change one, and that that
+/// replaces the station's entry; with a favorite of one station, it still overrides
+/// its walking time.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn walk_with_several_stations() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!(
+        "{COMMUTE}\n[favorites.home]\nstation = \"L08\"\nwalk = 6\n"
+    ));
+    for walk in ["0", "3"] {
+        let run = sandbox
+            .run(&["commute", "--walk", walk])
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        assert_eq!(
+            text(&run.stderr).replace('\n', " "),
+            "--walk can't be used with commute, which has 2 stations, each with its own \
+             walking time. Leave it out, or change a station's with `subway fav add commute \
+             <station> -l <lines> -d <direction> --walk <minutes> --append`, which replaces \
+             that station's entry, so give its lines and direction again. "
+        );
+    }
+    sandbox.run(&["home", "--walk", "3"]).success().stderr("");
+}
+
+/// CLI-3, BRD-11: a favorite of several stations can be the default, which `subway`
+/// alone shows as `subway <name>` does, and watched, each refresh drawing all its
+/// boards; output that isn't a terminal gets them in full, within the 10-second
+/// interval just the first time.
+#[cfg(all(unix, feature = "test-hooks"))]
+#[test]
+fn several_stations_by_default_and_watched() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!("[settings]\ndefault = \"commute\"\n\n{COMMUTE}"));
+    let named = sandbox.run(&["commute"]).success().get_output().clone();
+    sandbox
+        .run(&[])
+        .success()
+        .stdout(text(&named.stdout))
+        .stderr("");
+    let boards = text(&named.stdout);
+    let mut watching = Watching::start(&sandbox, &["--watch", "--interval", "10"]);
+    watching.wait_for(boards.len(), "\n");
+    let (code, output, stderr) = watching.interrupt();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(output, boards);
+}
+
 /// The alerts coming up on the saved alerts, by day: across the system, for a line,
 /// in one direction, and for a station, also with one direction (only the 7's boarding
 /// change is southbound) and one line (without the E and F's work), looking a week

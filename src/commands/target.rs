@@ -734,7 +734,8 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
 ///
 /// [`resolve_station`]'s, for `query` or for a favorite's saved station. For a
 /// favorite, [`CliError::NoStation`] names it, so the user knows which favorite to
-/// fix.
+/// fix. [`CliError::WalkForSeveral`] if `--walk` is given for a favorite of several
+/// stations, each of which has its own walking time.
 pub fn resolve_target(
     query: &str,
     filters: &Filters,
@@ -759,6 +760,13 @@ pub fn resolve_target(
             notes: Vec::new(),
         });
     };
+    // Each station has its own walking time, so one for all of them means nothing.
+    if matches!(walk, Walk::Used(Some(_))) && favorite.stations.len() > 1 {
+        return Err(CliError::WalkForSeveral {
+            name: key,
+            stations: favorite.stations.len(),
+        });
+    }
     let stops = favorite
         .stations
         .iter()
@@ -1584,6 +1592,15 @@ mod tests {
             assert_eq!(stop.direction, Some(Direction::South));
             assert_eq!(stop.walk, None);
         }
+        // --walk, even 0, is for one station.
+        for minutes in [0, 6] {
+            let error = resolve_target("Commute", &none(), Walk::Used(Some(minutes)), &favorites)
+                .unwrap_err();
+            assert!(
+                matches!(&error, CliError::WalkForSeveral { name, stations: 2 } if name == "commute"),
+                "{error:?}"
+            );
+        }
     }
 
     /// CFG-2: a favorite that lists its stations gets a note for a station in its own
@@ -1662,7 +1679,7 @@ mod tests {
                 Walk::Unused,
                 vec![&ignored, &skipped, &bedford_lines, &g28_lines],
             ),
-            (&["L"], Walk::Used(Some(2)), vec![&ignored, &skipped]),
+            (&["L"], Walk::Unused, vec![&ignored, &skipped]),
         ] {
             let (target, written) = find_in(&path, "commute", lines, walk);
             let target = target.unwrap();

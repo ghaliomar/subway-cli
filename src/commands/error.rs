@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, a station a favorite has more than once without `-l` to pick one ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -72,6 +72,14 @@ pub enum CliError {
     NoFavorite {
         /// The name as typed.
         name: String,
+    },
+    /// `--walk` was given with a favorite of several stations (CLI-11): each station
+    /// has its own walking time, so one for all of them would mean nothing.
+    WalkForSeveral {
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// How many stations it has.
+        stations: usize,
     },
     /// `subway fav rm --station` was given a station the favorite doesn't have
     /// (CLI-17).
@@ -162,7 +170,8 @@ impl CliError {
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
             CliError::AmbiguousStation { .. }
             | CliError::NoDefault { .. }
-            | CliError::SeveralEntries { .. } => EXIT_USAGE,
+            | CliError::SeveralEntries { .. }
+            | CliError::WalkForSeveral { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
             | CliError::EmptyName
@@ -253,7 +262,8 @@ impl CliError {
             ])],
             CliError::NotInFavorite { .. }
             | CliError::OnlyStation { .. }
-            | CliError::SeveralEntries { .. } => vec![self.station_message()],
+            | CliError::SeveralEntries { .. }
+            | CliError::WalkForSeveral { .. } => vec![self.station_message()],
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
@@ -271,7 +281,7 @@ impl CliError {
         }
     }
 
-    /// The message for the errors about a favorite's station: one line before
+    /// The message for the errors about a favorite's stations: one line before
     /// wrapping.
     fn station_message(&self) -> Text {
         let bold = Style::new().bold();
@@ -325,6 +335,20 @@ impl CliError {
                 ("; remove the favorite with ", plain),
                 (&format!("`subway fav rm {name}`"), plain),
                 (" instead.", plain),
+            ]),
+            CliError::WalkForSeveral { name, stations } => line(&[
+                ("--walk can't be used with ", plain),
+                (name, bold),
+                (
+                    &format!(
+                        ", which has {stations} stations, each with its own walking time. \
+                         Leave it out, or change a station's with `subway fav add {name} \
+                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
+                         replaces that station's entry, so give its lines and direction \
+                         again."
+                    ),
+                    plain,
+                ),
             ]),
             _ => Text::new(),
         }
@@ -712,6 +736,26 @@ mod tests {
         assert_eq!(
             listed(&items(11)),
             "S1, S2, S3, S4, S5, S6, S7, S8, S9, S10 and 1 more"
+        );
+    }
+
+    /// CLI-11: `--walk` with a favorite of several stations is a usage error, exit 2,
+    /// that says how to give each station its walking time.
+    #[test]
+    fn walk_for_several_stations() {
+        let error = CliError::WalkForSeveral {
+            name: "commute".to_owned(),
+            stations: 2,
+        };
+        assert_eq!(error.exit_code(), EXIT_USAGE);
+        let lines = error.message();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].plain(),
+            "--walk can't be used with commute, which has 2 stations, each with its own \
+             walking time. Leave it out, or change a station's with `subway fav add commute \
+             <station> -l <lines> -d <direction> --walk <minutes> --append`, which replaces \
+             that station's entry, so give its lines and direction again."
         );
     }
 

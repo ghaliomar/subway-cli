@@ -120,6 +120,7 @@ const MAX_ALERTS: usize = 4;
 ///     failures: &[],
 ///     alerts: None,
 ///     hint: "subway alerts bedford av",
+///     footer: true,
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -182,6 +183,12 @@ pub struct Board<'a> {
     /// The command that lists all the alerts for this board, such as `subway alerts
     /// union sq -l L`, for the line that says how many more there are.
     pub hint: &'a str,
+    /// Whether the board ends with its warnings and alerts (BRD-7, BRD-8): `true` for a
+    /// board on its own. Boards stacked for a favorite's stations ([`draw_boards`])
+    /// share them, since they come from the same fetch, so all but the last leave
+    /// them out, and the last has the alerts of every station. The direction
+    /// headings are flagged with ⚠ from [`alerts`](Board::alerts) either way.
+    pub footer: bool,
 }
 
 /// The heading of a direction whose platforms have no label for it, but with trains
@@ -223,6 +230,13 @@ impl Board<'_> {
     /// destinations are cut, and rows show fewer times.
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
+        self.draw_apart(width, false)
+    }
+
+    /// The board as [`draw`](Board::draw) lays it out, with a blank line before its
+    /// warnings too, if `apart`, as under the last of several boards, whose warnings
+    /// are about all of them rather than the last station's trains.
+    fn draw_apart(&self, width: usize, apart: bool) -> Vec<Text> {
         let sections = self.sections();
         let mut lines = self.header(width);
         let side_by_side = sections.len() == 2 && width >= SIDE_BY_SIDE_WIDTH;
@@ -250,7 +264,14 @@ impl Board<'_> {
                 }
             }
         }
-        lines.extend(self.warnings(width));
+        if !self.footer {
+            return lines;
+        }
+        let warnings = self.warnings(width);
+        if apart && !warnings.is_empty() {
+            lines.push(Text::new());
+        }
+        lines.extend(warnings);
         if let Some(alerts) = self.alerts {
             let block = self.alerts_block(alerts, width);
             if !block.is_empty() {
@@ -555,6 +576,24 @@ impl Board<'_> {
     }
 }
 
+/// Several boards laid out for a terminal `width` columns wide, one above the other in
+/// order, with a blank line between them, as `subway` shows a favorite of several
+/// stations (BRD-1 to BRD-8). Each is drawn as it is on its own, its heading
+/// included; whether it ends with warnings and alerts is up to its
+/// [`footer`](Board::footer). Of several boards, the last has a blank line before
+/// its warnings as well as its alerts, since they're about all the boards.
+#[must_use]
+pub fn draw_boards(boards: &[Board], width: usize) -> Vec<Text> {
+    let mut lines = Vec::new();
+    for (index, board) in boards.iter().enumerate() {
+        if index > 0 {
+            lines.push(Text::new());
+        }
+        lines.extend(board.draw_apart(width, boards.len() > 1));
+    }
+    lines
+}
+
 impl Columns {
     /// The badge and destination widths for `sections`, in columns `width` wide.
     ///
@@ -685,6 +724,7 @@ mod tests {
             failures: &[],
             alerts: None,
             hint: "",
+            footer: true,
         }
     }
 

@@ -412,6 +412,14 @@ name = "Nassau Av"
 lines = ["G"]
 ```
 
+`subway commute` then shows a board for each of its stations, one above the other, in
+the list's order, each with its own heading, lines, direction and walking time, all
+from one fetch. The alerts for all of them come once, under the last board, at most
+four as for one station, with the command that lists them all: `subway alerts
+commute`. `-l` and `-d` on the command line apply to every station. `--walk` doesn't,
+since each station has its own walking time: with a favorite of several stations, it's
+a usage error (exit 2).
+
 `subway fav add <name> <station> --append` adds a station to a favorite, after its
 others, with the `-l`, `-d` and `--walk` given, and says which of how many stations it
 is; a favorite of one station then lists both. The same station with other lines is
@@ -534,6 +542,9 @@ output isn't a terminal, each new board is printed after the last one instead of
 replacing it. So it is in the old Windows console window, which can't redraw in
 place; Windows Terminal can. On Windows, the board leaves the console's last column
 empty while watching, since a line that fills a whole row would take two.
+
+A favorite of several stations shows all its boards on every refresh; if they don't
+fit the terminal's height, the frame is cut at the bottom, as a long board is.
 
 With `--json`, watch mode prints a line of JSON for each refresh instead; see
 [JSON output](#json-output).
@@ -771,7 +782,7 @@ From a clone of this repository, you can build it with
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
 | 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, or the default favorite isn't there or is hidden by a command |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 
