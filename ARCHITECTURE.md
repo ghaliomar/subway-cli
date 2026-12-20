@@ -22,8 +22,9 @@ which need no API key, and draws a board in the terminal:
    L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
 ```
 
-It also searches stations (`subway search`), lists alerts in full (`subway alerts`)
-and keeps favorites in a config file (`subway fav`).
+It also follows one train along its trip (`subway follow`), searches stations
+(`subway search`), lists alerts in full (`subway alerts`) and keeps favorites in a
+config file (`subway fav`).
 
 ## Principles
 
@@ -55,15 +56,16 @@ src/
 ├── main.rs           the binary: parse arguments, run a command, exit code
 ├── lib.rs            crate docs and the module list
 ├── cli.rs            clap definitions; makes `show` the default command
-├── commands/         one module per command (show, alerts, search, fav, completions),
+├── commands/         one module per command (show, alerts, follow, search, fav,
+│                     completions),
 │                     plus where output goes, errors and exit codes, and the test hooks
 ├── stations.rs       the bundled station list: complexes, normalization, search, resolve
 ├── fuzzy.rs          the Indel similarity ratio used by search
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, route and line names, trains that
-│                     may not come, stale data
+├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
+│                     names, trains that may not come, stale data
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -78,6 +80,7 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
+    ├── trip.rs       one train's trip, for `subway follow`
     └── alerts.rs     alert lines under the board, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
@@ -136,6 +139,12 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    instead, so the JSON has what the board shows, ⚠ flags and warnings included, and
    prints it on one line. It lists every alert in full, details included, rather
    than the board's first four cut to two lines.
+
+`subway follow` takes the same steps for one train. It picks the train at a station,
+on one line in one direction, among those `arrivals::upcoming` finds, or takes the
+trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
+stops still ahead of it, and `render::TripView` draws it, or `json::Follow` gives it
+as JSON.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
@@ -234,6 +243,22 @@ no train runs, so the rule hardly ever applies there. The rule runs on all eight
 but was measured only on the three recorded, the 1 to 7, L and A C E; of the others,
 the saved N Q R W fixture lists no trip's first stop with only a departure, so the rule
 doesn't apply to it.
+
+### Following one train
+
+A trip ID, such as `063100_6..S01R`, names one train's trip: its scheduled start, in
+hundredths of a minute after midnight, then its shape. `subway follow --trip` takes
+one as `subway <station> --trips` shows it, and looks in every feed for it, since the
+route in the ID doesn't say reliably which feed has it: the Rockaway Park shuttle's
+trips (`H`) are in the A C E feed, and a train can be in a feed that isn't its
+route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`.
+
+The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
+which no train runs, frozen at its first stop with stale predictions, as above.
+`arrivals::trip_stops` follows the copy
+that has left its first stop, or of two alike, the one predicted later at its last
+stop, which the stale copy never is; picking a train at a station counts such a trip
+once.
 
 ### How alerts are grouped
 

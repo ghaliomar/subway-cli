@@ -4,8 +4,8 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one ([`EXIT_USAGE`]) |
+//! | 1 | not found (a station for `subway follow` included), network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, `--walk` with a favorite of several stations, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -15,6 +15,7 @@ use std::process::ExitCode;
 
 use super::{Output, Sink};
 use crate::config::ConfigError;
+use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Style, Text, terminal_safe};
 use crate::stations::Complex;
@@ -31,6 +32,84 @@ pub const EXIT_FAILURE: u8 = 1;
 /// fits several stations: the user has to change the command (OUT-5). `clap` uses the
 /// same code for the usage errors it finds.
 pub const EXIT_USAGE: u8 = 2;
+
+/// What a station has to pick a train to follow on, for [`CliError::PickOneTrain`]: the
+/// lines that stop there and the directions trains leave in, and what was settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrainChoices {
+    /// The station's name.
+    pub station: String,
+    /// The lines that stop at the station, as riders name them.
+    pub lines: Vec<String>,
+    /// The directions trains leave the station in, on the line if one is settled, each
+    /// with its platform signs' labels, or "Northbound" or "Southbound" if they have
+    /// none.
+    pub directions: Vec<(Direction, String)>,
+    /// Whether one line was given with `-l`, or the station has only one.
+    pub line_settled: bool,
+    /// Whether `-l` gave several lines.
+    pub several_lines: bool,
+    /// Whether a direction was given with `-d`, or trains leave the station one way
+    /// only, on the line if one is settled.
+    pub direction_settled: bool,
+    /// A command that picks a train there, with what was given: the rider's first
+    /// line, or the station's, and a direction that line has there, each only if the
+    /// station doesn't settle it.
+    pub example: String,
+    /// The direction given with `-d`, as `up` or `down`, if no train on the lines
+    /// leaves the station that way, so the example leaves it out.
+    pub impossible_direction: Option<String>,
+}
+
+impl TrainChoices {
+    /// The message: what the station has, what picks the train, and an example, then
+    /// its lines and its directions.
+    fn message(&self) -> Vec<Text> {
+        let what = match (self.line_settled, self.direction_settled) {
+            (false, false) => "several lines, both ways",
+            (false, true) => "several lines",
+            _ => "trains both ways",
+        };
+        // Worded from the options the example adds to what was settled.
+        let with_line = !self.line_settled && self.example.contains(" -l ");
+        let with_direction = !self.direction_settled && self.example.contains(" -d ");
+        let pick = match (self.several_lines && with_line, with_line, with_direction) {
+            (true, _, true) => "pick one line with -l and a direction with -d",
+            (true, _, false) => "pick one line with -l",
+            (false, true, false) => "pick the train to follow with -l",
+            (false, false, true) => "pick the train to follow with -d",
+            _ => "pick the train to follow with -l and -d",
+        };
+        let directions: Vec<String> = self
+            .directions
+            .iter()
+            .map(|(direction, label)| match direction {
+                Direction::North => format!("up (↑ {label})"),
+                Direction::South => format!("down (↓ {label})"),
+            })
+            .collect();
+        vec![
+            line(&[
+                (&self.station, Style::new().bold()),
+                (
+                    &format!(" has {what}; {pick}, as in `{}`.", self.example),
+                    Style::new(),
+                ),
+                (
+                    &self
+                        .impossible_direction
+                        .as_ref()
+                        .map_or_else(String::new, |typed| {
+                            format!(" No train leaves there going {typed}.")
+                        }),
+                    Style::new(),
+                ),
+            ]),
+            Text::from(format!("  Lines: {}", self.lines.join(" "))),
+            Text::from(format!("  Directions: {}", directions.join(", "))),
+        ]
+    }
+}
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -146,6 +225,43 @@ pub enum CliError {
         /// The favorite's name, in lowercase, which is the command's.
         name: String,
     },
+    /// No station matches what `subway follow` was given (CLI-9). It takes a station
+    /// or a stop ID, not a favorite, which the message says, since the words may well
+    /// be a favorite's name.
+    NoStationToFollow {
+        /// What was typed.
+        query: String,
+    },
+    /// `subway follow <station>` wasn't given, and the station doesn't settle, one line
+    /// and one direction to pick the train on: what it has instead.
+    PickOneTrain(Box<TrainChoices>),
+    /// `subway follow <station>` found no train, or fewer than `--next` asks for, on
+    /// the line and in the direction asked for, in the next few hours.
+    NoTrainToFollow {
+        /// The station's name.
+        station: String,
+        /// The line, as riders name it.
+        line: String,
+        /// The direction, as the station's platform signs say it, with its arrow:
+        /// "↓ Canarsie - Rockaway Parkway".
+        direction: String,
+        /// How many trains there are.
+        found: usize,
+        /// Which train was asked for, counting from 1 (`--next`).
+        next: u32,
+    },
+    /// The train `subway follow <station>` picked has no trip ID in the feed, or one
+    /// that isn't trusted ([`feed_trip_id`](crate::arrivals::feed_trip_id)), so it
+    /// can't be told from other trains.
+    NoTripId,
+    /// The trip `subway follow --trip` was given isn't in the trip feeds that loaded.
+    TripNotFound {
+        /// The trip ID as given.
+        trip_id: String,
+        /// The trip feeds that couldn't be loaded, each as what it is and why, such as
+        /// `L (timed out)`: the trip may be in one of them.
+        failures: Vec<String>,
+    },
     /// The config file couldn't be found, read, written or parsed (CFG-3). Only
     /// `subway fav` fails with it: `show` and `alerts` go on without favorites, after
     /// a note with the same message.
@@ -174,6 +290,7 @@ impl CliError {
             // failure.
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
             CliError::AmbiguousStation { .. }
+            | CliError::PickOneTrain(_)
             | CliError::NoDefault { .. }
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. } => EXIT_USAGE,
@@ -187,6 +304,10 @@ impl CliError {
             | CliError::HiddenFavorite { .. }
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. }
+            | CliError::NoStationToFollow { .. }
+            | CliError::NoTrainToFollow { .. }
+            | CliError::NoTripId
+            | CliError::TripNotFound { .. }
             | CliError::Config(_)
             | CliError::FeedsUnavailable(_)
             | CliError::AlertsUnavailable(_)
@@ -273,6 +394,11 @@ impl CliError {
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. } => vec![self.default_message()],
+            CliError::PickOneTrain(choices) => choices.message(),
+            CliError::NoStationToFollow { .. }
+            | CliError::NoTrainToFollow { .. }
+            | CliError::NoTripId
+            | CliError::TripNotFound { .. } => self.follow_message(),
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::FeedsUnavailable(failures) => vec![feeds_unavailable(failures)],
             CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
@@ -439,6 +565,69 @@ impl CliError {
                 ),
             ]),
             _ => Text::new(),
+        }
+    }
+}
+
+impl CliError {
+    /// The message for the errors of `subway follow` about the train it picks, one
+    /// [`Text`] per line before wrapping.
+    fn follow_message(&self) -> Vec<Text> {
+        let bold = Style::new().bold();
+        let plain = Style::new();
+        match self {
+            CliError::NoStationToFollow { query } => vec![
+                line(&[
+                    ("No station matches ", plain),
+                    (query, bold),
+                    (". Try a stop ID, or `subway search <words>`.", plain),
+                ]),
+                Text::from("`subway follow` takes a station or stop ID, not a favorite."),
+            ],
+            CliError::NoTrainToFollow {
+                station,
+                line: route,
+                direction,
+                found,
+                next,
+            } => {
+                let horizon = "in the next 3 hours";
+                let message = if *found == 0 {
+                    format!("No {route} train going {direction} is due at {station} {horizon}.")
+                } else {
+                    let trains = if *found == 1 { "train" } else { "trains" };
+                    format!(
+                        "Only {found} {route} {trains} going {direction} due at {station} \
+                         {horizon}, so there's no train {next} to follow."
+                    )
+                };
+                vec![Text::from(message)]
+            }
+            CliError::NoTripId => vec![Text::from(
+                "That train has no trip ID in the MTA's data that subway can use, so it \
+                 can't be followed. Try another with --next.",
+            )],
+            CliError::TripNotFound { trip_id, failures } => {
+                let mut message = line(&[("Trip ", plain), (trip_id, bold)]);
+                if failures.is_empty() {
+                    message.push(" isn't in the MTA's realtime feeds", plain);
+                } else {
+                    message.push(
+                        format!(
+                            " isn't in the MTA's realtime feeds that loaded; couldn't load {}",
+                            listed(failures)
+                        ),
+                        plain,
+                    );
+                }
+                message.push(
+                    ". It may have ended, or not be running yet. `subway <station> --trips` \
+                     shows the trips due at a station.",
+                    plain,
+                );
+                vec![message]
+            }
+            _ => Vec::new(),
         }
     }
 }

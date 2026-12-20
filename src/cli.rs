@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
-use crate::arrivals::{EXPRESS_ROUTES, is_line, line_names};
+use crate::arrivals::{EXPRESS_ROUTES, feed_trip_id, is_line, line_names};
 use crate::config::Settings;
 use crate::direction::{self, Direction};
 use crate::stations::routes;
@@ -46,6 +46,7 @@ Examples:
   subway union sq                 Trains at 14 St-Union Sq
   subway bedford av -l L -d up    Only L trains, towards Manhattan
   subway alerts -l 4,5,6          Service alerts for the 4, 5 and 6
+  subway follow bedford av -d up  Follow the next L towards Manhattan
   subway search 86 st             Find a station, its stop ID and accessibility
   subway fav add home bedford av  Save a favorite, then run `subway home`"
 )]
@@ -113,6 +114,31 @@ Examples:
   subway alerts home --upcoming   The same for a favorite's lines and direction
   subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
+
+    /// Follow one train along its trip
+    ///
+    /// Shows one train's line, where it's going and the stops still ahead of it, with
+    /// the minutes until it's due at each.
+    ///
+    /// Pick the train at a station, a name or a stop ID but not a favorite, with -l
+    /// and -d for its line and direction, which can be left out where the station has
+    /// only one: the next one due there, or with --next, a later one. The station is
+    /// marked on its stop.
+    ///
+    /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
+    /// or the `trip_id` of the board's JSON.
+    #[command(
+        arg_required_else_help = true,
+        override_usage = "subway follow <STATION>... [-l <LINE>] [-d <DIRECTION>] [OPTIONS]\n       \
+                          subway follow --trip <TRIP_ID> [OPTIONS]",
+        after_help = "\
+Examples:
+  subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
+  subway follow bedford av -d up --next 2  The one after it, at Bedford Av
+  subway follow --trip 068150_L..S         The train on that trip
+  subway follow --trip 068150_L..S --json  The same, as JSON"
+    )]
+    Follow(FollowArgs),
 
     /// Find stations, their stop IDs and accessibility
     ///
@@ -431,6 +457,81 @@ impl AlertsArgs {
     }
 }
 
+/// The arguments of `follow`: a station, with the train's line and direction, or a
+/// trip ID.
+#[derive(Debug, Clone, Args)]
+pub struct FollowArgs {
+    /// Station name or stop ID to pick the train at (not a favorite)
+    #[arg(
+        value_name = "STATION",
+        required_unless_present = "trip",
+        conflicts_with = "trip"
+    )]
+    pub station: Vec<String>,
+
+    /// The train's line, such as L, or 6X for the 6 express
+    ///
+    /// Needed where more than one line stops at the station. Lines are named as for
+    /// `subway <station> -l`.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINE",
+        value_parser = check_lines,
+        conflicts_with = "trip"
+    )]
+    pub lines: Vec<String>,
+
+    /// The train's direction: N/up or S/down
+    ///
+    /// Needed where trains leave the station both ways. Accepts the words
+    /// `subway <station> -d` does, but for both.
+    #[arg(
+        short = 'd',
+        long = "direction",
+        value_name = "DIRECTION",
+        value_parser = parse_direction,
+        conflicts_with = "trip"
+    )]
+    pub direction: Option<DirectionArg>,
+
+    /// Which train to follow, counting from the next one due (1 to 10; default 1)
+    ///
+    /// --next 2 is the one after the next, among the trains on that line and in that
+    /// direction due at the station in the next three hours.
+    #[arg(
+        long = "next",
+        value_name = "N",
+        default_value_t = 1,
+        hide_default_value = true,
+        value_parser = parse_next,
+        conflicts_with = "trip"
+    )]
+    pub next: u32,
+
+    /// Follow the train on this trip, without naming a station
+    ///
+    /// The MTA's ID for the trip, exactly as `subway <station> --trips` shows it, or
+    /// as the `trip_id` of the board's JSON.
+    #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
+    pub trip: Option<String>,
+
+    /// Print the trip as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. The README
+    /// describes its fields. Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
+}
+
+impl FollowArgs {
+    /// The station words joined with single spaces (CLI-4), or `None` for a trip ID.
+    #[must_use]
+    pub fn query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+}
+
 /// The arguments of `search`.
 #[derive(Debug, Clone, Args)]
 pub struct SearchArgs {
@@ -478,7 +579,7 @@ pub enum FavCommand {
     /// time; if it has the station with the same lines, that entry is replaced.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
-    /// alerts, search, fav, completions or help.
+    /// alerts, follow, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
@@ -793,6 +894,40 @@ fn parse_window(value: &str) -> Result<u32, String> {
     }
 }
 
+/// The latest train `subway follow --next` can pick, counting from the next one.
+pub const MAX_NEXT: u32 = 10;
+
+/// Parses a `--next` value: a whole number from 1 to [`MAX_NEXT`].
+fn parse_next(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(next) if (1..=MAX_NEXT).contains(&next) => Ok(next),
+        _ => Err(format!("use a whole number from 1 to {MAX_NEXT}")),
+    }
+}
+
+/// Parses a `--trip` value: a trip ID as a feed may give one
+/// ([`feed_trip_id`]), 1 to 64 printable ASCII characters. Anything else names no
+/// trip, so it's a usage error rather than a trip that isn't found.
+///
+/// ```
+/// use subway::cli::parse_trip_id;
+///
+/// assert_eq!(parse_trip_id("066150_L..S").unwrap(), "066150_L..S");
+/// assert!(parse_trip_id("066150 L..S").is_err());
+/// assert!(parse_trip_id("").is_err());
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error.
+pub fn parse_trip_id(value: &str) -> Result<String, String> {
+    feed_trip_id(value).map(str::to_owned).ok_or_else(|| {
+        "use a trip ID as `subway <station> --trips` shows it: 1 to 64 printable ASCII \
+         characters, without spaces"
+            .to_owned()
+    })
+}
+
 /// Parses a `--walk` value: a whole number of minutes from 0 to [`MAX_WALK`].
 ///
 /// ```
@@ -962,7 +1097,15 @@ mod tests {
         );
         assert_eq!(routed(&["home"]), ["subway", "show", "home"]);
         assert_eq!(routed(&["Search", "x"]), ["subway", "show", "Search", "x"]);
-        for first in ["show", "alerts", "search", "fav", "completions", "help"] {
+        for first in [
+            "show",
+            "alerts",
+            "follow",
+            "search",
+            "fav",
+            "completions",
+            "help",
+        ] {
             assert_eq!(routed(&[first, "x"]), ["subway", first, "x"]);
         }
         for flag in TOP_LEVEL_FLAGS {

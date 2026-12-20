@@ -168,6 +168,8 @@ fn help() {
         &["fav", "list", "--help"],
         &["fav", "default", "--help"],
         &["completions", "--help"],
+        &["follow", "--help"],
+        &["help", "follow"],
         &["help", "fav", "add"],
     ] {
         subway(args).success().stdout(contains("Usage:")).stderr("");
@@ -1043,7 +1045,15 @@ fn fav_add_with_direction() {
 #[test]
 fn fav_add_reserved_name() {
     let sandbox = Sandbox::new();
-    for name in ["search", "Show", "alerts", "fav", "help", "completions"] {
+    for name in [
+        "search",
+        "Show",
+        "alerts",
+        "fav",
+        "help",
+        "completions",
+        "Follow",
+    ] {
         sandbox
             .run(&["fav", "add", name, "union sq"])
             .code(1)
@@ -1940,6 +1950,42 @@ fn favorite_hidden_by_a_command() {
         .success()
         .stdout(contains("Bedford Av"))
         .stderr(ACCESSIBILITY_NOTE);
+}
+
+/// CFG-4: `subway follow` hides a favorite called `follow`, written by hand or saved
+/// before the command was added: reading favorites notes it as for any command, and
+/// `subway follow` runs the command, which doesn't read favorites, and so doesn't
+/// note it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_hidden_by_follow() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[favorites.Follow]\nstation = \"L08\"\n");
+    let note = format!(
+        "Note: the favorite \"Follow\" is hidden by the command \"subway follow\"; rename it \
+         in {}.\n",
+        sandbox.config_path().display()
+    );
+    for args in [
+        &["union sq"][..],
+        &["alerts", "union", "sq"],
+        &["fav", "list"],
+    ] {
+        sandbox.run(args).success().stderr(note.clone());
+    }
+    sandbox
+        .run(&["follow"])
+        .code(2)
+        .stdout(contains("Usage: subway follow"));
+    sandbox
+        .run(&["follow", "bedford av", "-d", "down"])
+        .success()
+        .stdout(contains("trip 067700_L..S\n"))
+        .stderr("");
+    sandbox
+        .run(&["fav", "default", "follow"])
+        .code(1)
+        .stderr(contains("is hidden by the command `subway follow`"));
 }
 
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its

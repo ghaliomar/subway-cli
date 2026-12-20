@@ -7,13 +7,16 @@
 //! decides it for each stream), and the caller decides where to write it.
 //!
 //! Routes are drawn as [badges](badge) in their official colors, and alert text is
-//! [wrapped](wrap()) to the terminal's width without ever splitting a badge.
+//! [wrapped](wrap()) to the terminal's width without ever splitting a badge. Besides
+//! the board and the alert lists, [`TripView`] draws one train's trip, for `subway
+//! follow`.
 
 mod alerts;
 mod badge;
 mod board;
 mod color;
 mod styled;
+mod trip;
 mod wrap;
 
 pub use alerts::{BOARD_ALERT_LINES, alert_details, alert_line, alert_list, upcoming_list};
@@ -23,5 +26,6 @@ pub use board::{Board, SIDE_BY_SIDE_WIDTH, Section, draw_boards};
 pub use color::ColorMode;
 pub(crate) use styled::terminal_safe;
 pub use styled::{Span, Text, display_width};
+pub use trip::TripView;
 pub use wrap::{hang, wrap, wrap_hanging};
 pub(crate) use wrap::{widest_part, widest_word};

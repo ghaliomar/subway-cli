@@ -987,7 +987,15 @@ pub enum Put {
 }
 
 /// Names a favorite can't have, because `subway <name>` runs a command instead (CFG-4).
-pub const RESERVED_NAMES: [&str; 6] = ["show", "alerts", "search", "fav", "help", "completions"];
+pub const RESERVED_NAMES: [&str; 7] = [
+    "show",
+    "alerts",
+    "follow",
+    "search",
+    "fav",
+    "help",
+    "completions",
+];
 
 /// Whether `name` is [reserved](RESERVED_NAMES), in any case (CFG-4).
 ///
@@ -2378,10 +2386,12 @@ mod tests {
         for name in [
             "show",
             "alerts",
+            "follow",
             "search",
             "fav",
             "help",
             "completions",
+            "Follow",
             "FAV",
             "Help",
         ] {

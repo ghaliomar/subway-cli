@@ -456,6 +456,102 @@ impl<'a> Arrival<'a> {
     }
 }
 
+/// What `subway follow --json` prints: one train's trip, with the stops still ahead of
+/// it, as the text shows it.
+#[derive(Debug, Serialize)]
+pub struct Follow<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// When the trip is for: what the minutes count from ([`rfc3339`]).
+    updated: String,
+    /// The station the train was picked at, or `None` for a trip given by its ID.
+    station: Option<Station<'a>>,
+    /// The trip.
+    trip: FollowedTrip<'a>,
+    /// What's wrong, or may be.
+    warnings: FollowWarnings<'a>,
+}
+
+/// The trip `subway follow` shows.
+#[derive(Debug, Serialize)]
+struct FollowedTrip<'a> {
+    /// The feed's ID for it.
+    trip_id: &'a str,
+    /// Its line, as riders name it, or `None` if the feed's route isn't one (the text's
+    /// `?`).
+    line: Option<&'a str>,
+    /// Whether it runs as its line's express.
+    express: bool,
+    /// Its railroad direction, `N` or `S`, or `None` if its stops don't say.
+    direction: Option<&'static str>,
+    /// Where it's going, or `None` if nothing says (the text's `?`).
+    headsign: Option<&'a str>,
+    /// The stops still ahead of it, in order.
+    stops: Vec<FollowedStop>,
+}
+
+/// One of the stops still ahead of a followed trip.
+#[derive(Debug, Serialize)]
+struct FollowedStop {
+    /// The stop's ID, with its direction letter, such as `635S`, or `None` if it isn't
+    /// a stop the bundled table knows.
+    stop_id: Option<&'static str>,
+    /// The stop's name, or `None` if it isn't a stop the bundled table knows (the
+    /// text's `?`).
+    name: Option<&'static str>,
+    /// When the train is predicted there ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as the text shows
+    /// them.
+    minutes: i64,
+    /// Whether it's at the station the train was picked at, which the text marks.
+    at_station: bool,
+}
+
+/// What's wrong with the data `subway follow` shows, or may be.
+#[derive(Debug, Serialize)]
+struct FollowWarnings<'a> {
+    /// How many whole minutes old the data is, if the text warns about it.
+    stale_minutes: Option<i64>,
+    /// The sources that couldn't be loaded on this refresh.
+    failed_feeds: &'a [FailedFeed],
+}
+
+impl<'a> Follow<'a> {
+    /// The JSON for `view`, with the sources that `failed` to load.
+    #[must_use]
+    pub fn new(view: &'a render::TripView<'a>, failed: &'a [FailedFeed]) -> Self {
+        let trip = view.trip;
+        Follow {
+            schema: SCHEMA,
+            updated: rfc3339(view.now),
+            station: view.station.map(Station::new),
+            trip: FollowedTrip {
+                trip_id: &trip.trip_id,
+                line: Some(trip.route.as_str()).filter(|&line| line != arrivals::UNKNOWN_ROUTE),
+                express: trip.express,
+                direction: trip.direction.map(Direction::letter),
+                headsign: Some(trip.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+                stops: trip
+                    .stops
+                    .iter()
+                    .map(|stop| FollowedStop {
+                        stop_id: stop.stop_id,
+                        name: Some(stop.name).filter(|&name| name != headsigns::UNKNOWN),
+                        time: rfc3339(stop.time),
+                        minutes: view.minutes(stop),
+                        at_station: view.at_station(stop),
+                    })
+                    .collect(),
+            },
+            warnings: FollowWarnings {
+                stale_minutes: view.stale_minutes,
+                failed_feeds: failed,
+            },
+        }
+    }
+}
+
 /// A service alert, as the board lists it (BRD-8), with what `subway alerts` adds:
 /// when it applies, in the MTA's words, and its details.
 #[derive(Debug, Serialize)]

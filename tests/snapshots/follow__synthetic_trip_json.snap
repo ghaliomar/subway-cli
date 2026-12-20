@@ -1,0 +1,92 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 130600_6..S01R --json, indented"
+---
+{
+  "schema": 1,
+  "station": null,
+  "trip": {
+    "direction": "S",
+    "express": false,
+    "headsign": "Brooklyn Bridge-City Hall",
+    "line": "6",
+    "stops": [
+      {
+        "at_station": false,
+        "minutes": 2,
+        "name": "Grand Central-42 St",
+        "stop_id": "631S",
+        "time": "2026-12-18T21:49:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 4,
+        "name": "33 St",
+        "stop_id": "632S",
+        "time": "2026-12-18T21:51:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 6,
+        "name": "28 St",
+        "stop_id": "633S",
+        "time": "2026-12-18T21:53:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 8,
+        "name": "23 St-Baruch College",
+        "stop_id": "634S",
+        "time": "2026-12-18T21:55:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 12,
+        "name": "14 St-Union Sq",
+        "stop_id": "635S",
+        "time": "2026-12-18T21:59:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 14,
+        "name": "Astor Pl",
+        "stop_id": "636S",
+        "time": "2026-12-18T22:01:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 16,
+        "name": "Bleecker St",
+        "stop_id": "637S",
+        "time": "2026-12-18T22:03:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 18,
+        "name": "Spring St",
+        "stop_id": "638S",
+        "time": "2026-12-18T22:05:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 20,
+        "name": "Canal St",
+        "stop_id": "639S",
+        "time": "2026-12-18T22:07:42-05:00"
+      },
+      {
+        "at_station": false,
+        "minutes": 22,
+        "name": "Brooklyn Bridge-City Hall",
+        "stop_id": "640S",
+        "time": "2026-12-18T22:09:42-05:00"
+      }
+    ],
+    "trip_id": "130600_6..S01R"
+  },
+  "updated": "2026-12-18T21:47:32-05:00",
+  "warnings": {
+    "failed_feeds": [],
+    "stale_minutes": null
+  }
+}

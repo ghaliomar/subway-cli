@@ -1,0 +1,16 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d down at 80 columns, TrueColor"
+---
+␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mBrooklyn Bridge-City Hall␛[0m                                  ␛[2mupdated 21:47:32␛[0m
+␛[2mtrip ␛[0m␛[2m130000_6..S01R␛[0m
+   now  Grand Central-42 St
+     2  33 St
+     4  28 St
+     6  23 St-Baruch College
+␛[1m ›  10  14 St-Union Sq␛[0m
+    12  Astor Pl
+    14  Bleecker St
+    16  Spring St
+    18  Canal St
+    20  Brooklyn Bridge-City Hall

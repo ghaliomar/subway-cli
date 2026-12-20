@@ -1,0 +1,378 @@
+//! One train's trip: the stops still ahead of it, for `subway follow`.
+//!
+//! ```text
+//!  6   Brooklyn Bridge-City Hall                                  updated 04:28:38
+//! trip 023950_6..S01R
+//!      2  125 St
+//!      3  116 St
+//!  ›  15  14 St-Union Sq
+//!     30  Brooklyn Bridge-City Hall
+//! ```
+//!
+//! The header has the train's route badge and where it's going, in bold, and the time
+//! the view is for, as a board's does; under it, dim, the trip's ID, whole, since it's
+//! what names the train in another command. Then a row for each stop still ahead,
+//! with the minutes until the train is due there, `now` within the minute, as on a
+//! board's rows; stops it was due at before now are one row, the last, as `now`. The station the train was picked at, if one was named, is marked
+//! with `›` and bold, so it shows without colors too.
+//!
+//! Warnings, in yellow as under a board, come between the header and the stops,
+//! rather than under them: a trip can have forty stops, more than a terminal has rows,
+//! and watch mode cuts a frame at the bottom.
+
+use super::alerts::yellow;
+use super::{Span, Style, Text, badge, wrap, wrap_hanging};
+use crate::arrivals::{Trip, TripStop};
+use crate::stations::Complex;
+use crate::time::{Timestamp, clock, time_of_day};
+
+/// Columns for a stop's minutes, right-aligned: `now`, or up to 999 minutes. Longer
+/// times, which only a broken feed gives, take what they need.
+const TIME_WIDTH: usize = 3;
+
+/// What `subway follow` shows: one trip, and what the rider asked for.
+/// [`draw`](TripView::draw) lays it out for a terminal width.
+///
+/// Every field is an input, including `now`, so drawing is a pure function.
+#[derive(Debug, Clone, Copy)]
+pub struct TripView<'a> {
+    /// The trip, with the stops still ahead of it.
+    pub trip: &'a Trip,
+    /// The time the view is for: the minutes count from here, and the header says
+    /// "updated" at this time.
+    pub now: Timestamp,
+    /// The station the train was picked at (`subway follow <station>`), whose stop is
+    /// marked; `None` for a trip given by its ID.
+    pub station: Option<&'a Complex>,
+    /// How old the data is, in whole minutes, if it's old enough to warn about
+    /// ([`stale_minutes`](crate::arrivals::stale_minutes)).
+    pub stale_minutes: Option<i64>,
+    /// The sources that couldn't be loaded, each as what it is and why, such as
+    /// `L (timed out)`. Each gets a warning: "Couldn't load …".
+    pub failures: &'a [String],
+}
+
+impl TripView<'_> {
+    /// The view laid out for a terminal `width` columns wide, as lines to print in
+    /// order.
+    ///
+    /// No line is wider than `width`, down to about 40 columns, but for a trip ID too
+    /// long for the line, which is never cut: stop names are cut instead, with `…`.
+    #[must_use]
+    pub fn draw(&self, width: usize) -> Vec<Text> {
+        let mut lines = self.header(width);
+        let mut id = Text::styled("trip ", Style::new().dimmed());
+        id.push_span(Span::atomic(&self.trip.trip_id, Style::new().dimmed()));
+        lines.extend(wrap(&id, width, None));
+        lines.extend(self.warnings(width));
+        lines.extend(self.stops(width));
+        lines
+    }
+
+    /// The route's badge and where the train is going, in bold, with `updated
+    /// HH:MM:SS` (dim, New York time) on the right. A destination too long for the line
+    /// wraps beside the time.
+    fn header(&self, width: usize) -> Vec<Text> {
+        let mut title = Text::from(badge(&self.trip.route, self.trip.express));
+        title.push("  ", Style::new());
+        title.push(self.trip.headsign, Style::new().bold());
+        let updated = Text::styled(
+            format!("updated {}", clock(self.now)),
+            Style::new().dimmed(),
+        );
+        let mut lines = wrap(&title, width.saturating_sub(updated.width() + 1), None);
+        if let Some(first) = lines.first_mut() {
+            first.pad_to(width.saturating_sub(updated.width()).max(first.width() + 1));
+            first.append(updated);
+        }
+        lines
+    }
+
+    /// Warnings in yellow: that the data is old, then each source that couldn't be
+    /// loaded, as under a board. A warning too long for the line wraps under its text.
+    fn warnings(&self, width: usize) -> Vec<Text> {
+        let stale = self
+            .stale_minutes
+            .map(|minutes| format!("Data is {minutes} min old; times may be off"));
+        let failed = self
+            .failures
+            .iter()
+            .map(|failure| format!("Couldn't load {failure}"));
+        let mark = Text::styled("⚠ ", yellow());
+        stale
+            .into_iter()
+            .chain(failed)
+            .flat_map(|warning| wrap_hanging(&mark, &Text::styled(warning, yellow()), width, None))
+            .collect()
+    }
+
+    /// Whether `stop` is at the [station](TripView::station) the train was picked at:
+    /// one of its platforms, in either direction.
+    #[must_use]
+    pub fn at_station(&self, stop: &TripStop) -> bool {
+        self.station.is_some_and(|station| {
+            stop.platform()
+                .is_some_and(|platform| station.stop_ids().any(|id| id == platform))
+        })
+    }
+
+    /// Whole minutes until the train is due at `stop`, rounded down and never below 0,
+    /// as on a board's rows (ARR-6). The view shows 0 as "now".
+    #[must_use]
+    pub fn minutes(&self, stop: &TripStop) -> i64 {
+        (stop.time.duration_since(self.now).as_secs() / 60).max(0)
+    }
+
+    /// A row for each stop: a marker, `›` at the station picked at, the minutes until
+    /// the train is due there, and the stop's name, cut with `…` if it doesn't fit.
+    ///
+    /// Stops the train was due at before now, which a train held at its first stop
+    /// with stale times can have several of, are one row, as `now`, since the feed
+    /// lists them as still ahead: the trip's first stop, if it hasn't left it
+    /// ([`Trip::at_first_stop`]), where the train is; otherwise the last of them,
+    /// which it's at or near. The station picked at keeps its row among them, so its
+    /// `›` stays; while the train is still at its first stop, that row says when it
+    /// was due there, `-` and `due 9:45 PM`, rather than `now`, since it isn't there.
+    fn stops(&self, width: usize) -> Vec<Text> {
+        let stops = &self.trip.stops;
+        let passed = stops.iter().take_while(|stop| stop.time < self.now).count();
+        let shown = if self.trip.at_first_stop {
+            0
+        } else {
+            passed.saturating_sub(1)
+        };
+        stops
+            .iter()
+            .enumerate()
+            .filter(|&(index, stop)| index >= passed || index == shown || self.at_station(stop))
+            .map(|(index, stop)| {
+                let here = self.at_station(stop);
+                let style = if here {
+                    Style::new().bold()
+                } else {
+                    Style::new()
+                };
+                // A stop kept among those passed, the station picked at, while the
+                // train is still at its first stop: it isn't there now, so the row
+                // says when it was due instead.
+                let behind = self.trip.at_first_stop && index > 0 && index < passed;
+                let minutes = self.minutes(stop);
+                let time = if behind {
+                    "-".to_owned()
+                } else if minutes == 0 {
+                    "now".to_owned()
+                } else {
+                    minutes.to_string()
+                };
+                let due = behind.then(|| {
+                    Text::styled(
+                        format!(", due {}", time_of_day(stop.time)),
+                        Style::new().dimmed(),
+                    )
+                });
+                let marker = if here { '›' } else { ' ' };
+                let mut row = Text::styled(format!(" {marker} {time:>TIME_WIDTH$}  "), style);
+                let mut name = Text::styled(stop.name, style);
+                let after = due.as_ref().map_or(0, Text::width);
+                name.truncate(width.saturating_sub(row.width() + after).max(1));
+                row.append(name);
+                row.extend(due.into_iter().flat_map(|due| due.spans().to_vec()));
+                row
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+    use crate::direction::Direction;
+    use crate::headsigns::known_stop;
+    use crate::stations::complex_for_stop;
+
+    /// The tests' "now": 2026-11-14 08:00 in New York.
+    fn now() -> Timestamp {
+        "2026-11-14T08:00:00-05:00".parse().unwrap()
+    }
+
+    /// A stop at `stop_id`, `seconds` from now.
+    fn stop(stop_id: &str, seconds: i64) -> TripStop {
+        let (stop_id, name) = known_stop(stop_id).unwrap();
+        TripStop {
+            stop_id: Some(stop_id),
+            name,
+            time: now() + SignedDuration::from_secs(seconds),
+        }
+    }
+
+    /// A downtown 6 from 86 St to Brooklyn Bridge.
+    fn six() -> Trip {
+        Trip {
+            trip_id: "023950_6..S01R".to_owned(),
+            route: "6".to_owned(),
+            express: false,
+            direction: Some(Direction::South),
+            headsign: "Brooklyn Bridge-City Hall",
+            stops: vec![
+                stop("626S", -10),
+                stop("627S", 70),
+                stop("635S", 610),
+                stop("640S", 1250),
+            ],
+            at_first_stop: false,
+        }
+    }
+
+    /// A view of `trip` at [`now`], with nothing to warn about.
+    fn view(trip: &Trip) -> TripView<'_> {
+        TripView {
+            trip,
+            now: now(),
+            station: None,
+            stale_minutes: None,
+            failures: &[],
+        }
+    }
+
+    /// The view's plain text, a line at a time.
+    fn plain(view: &TripView, width: usize) -> Vec<String> {
+        view.draw(width).iter().map(Text::plain).collect()
+    }
+
+    /// The header has the badge, the destination and the time; the trip ID follows,
+    /// then a row for each stop, with the minutes until the train is due there, `now`
+    /// within the minute or a little past it.
+    #[test]
+    fn layout() {
+        let trip = six();
+        assert_eq!(
+            plain(&view(&trip), 60),
+            [
+                " 6   Brooklyn Bridge-City Hall              updated 08:00:00",
+                "trip 023950_6..S01R",
+                "   now  86 St",
+                "     1  77 St",
+                "    10  14 St-Union Sq",
+                "    20  Brooklyn Bridge-City Hall",
+            ]
+        );
+    }
+
+    /// The station picked at is marked with `›`, in bold, and nothing else is.
+    #[test]
+    fn station_is_marked() {
+        let trip = six();
+        let marked = TripView {
+            station: complex_for_stop("635"),
+            ..view(&trip)
+        };
+        let lines = marked.draw(60);
+        assert_eq!(lines[4].plain(), " ›  10  14 St-Union Sq");
+        assert!(
+            lines[4]
+                .spans()
+                .iter()
+                .all(|span| span.style() == Style::new().bold())
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.plain().contains('›'))
+                .count(),
+            1
+        );
+        // The header's styles: a badge, then the destination in bold, the time dim.
+        let spans = lines[0].spans();
+        assert!(spans[0].is_atomic());
+        assert_eq!(spans[2].text(), "Brooklyn Bridge-City Hall");
+        assert_eq!(spans[2].style(), Style::new().bold());
+        assert_eq!(spans.last().unwrap().style(), Style::new().dimmed());
+    }
+
+    /// Warnings come in yellow under the trip ID, before the stops.
+    #[test]
+    fn warnings_before_the_stops() {
+        let trip = six();
+        let failures = ["L (timed out)".to_owned()];
+        let warned = TripView {
+            stale_minutes: Some(5),
+            failures: &failures,
+            ..view(&trip)
+        };
+        let lines = warned.draw(60);
+        assert_eq!(
+            lines[2..4].iter().map(Text::plain).collect::<Vec<_>>(),
+            [
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't load L (timed out)"
+            ]
+        );
+        assert!(lines[2].spans().iter().all(|span| span.style() == yellow()));
+        assert_eq!(lines[4].plain(), "   now  86 St");
+    }
+
+    /// On a narrow terminal, the destination wraps beside the time, and stop names are
+    /// cut with `…`; a trip ID too long for the line is never cut.
+    #[test]
+    fn narrow() {
+        let mut trip = six();
+        assert_eq!(
+            plain(&view(&trip), 40)[..3],
+            [
+                " 6   Brooklyn           updated 08:00:00",
+                "Bridge-City Hall",
+                "trip 023950_6..S01R",
+            ]
+        );
+        assert_eq!(plain(&view(&trip), 30)[7], "    20  Brooklyn Bridge-City …");
+        trip.trip_id = "1".repeat(64);
+        let lines = plain(&view(&trip), 40);
+        assert!(lines.contains(&"1".repeat(64)), "{lines:?}");
+    }
+
+    /// Stops the train was due at before now are one row, the last of them, as `now`:
+    /// a train held at its first stop with stale times shows where it is, once. A
+    /// moving train, due at its next stop in a moment, is shown as it is.
+    #[test]
+    fn passed_stops_are_one_row() {
+        let mut stale = six();
+        stale.stops[0].time = now() - SignedDuration::from_mins(9);
+        stale.stops[1].time = now() - SignedDuration::from_mins(7);
+        stale.stops[2].time = now() - SignedDuration::from_secs(1);
+        let lines = plain(&view(&stale), 60);
+        assert_eq!(
+            lines[2..],
+            [
+                "   now  14 St-Union Sq",
+                "    20  Brooklyn Bridge-City Hall"
+            ]
+        );
+        // Held at its first stop, the train is there, not at the last stop it was due
+        // at; and the station picked at keeps its row, though it was due before now.
+        let held = Trip {
+            at_first_stop: true,
+            ..stale.clone()
+        };
+        let marked = TripView {
+            station: complex_for_stop("627"),
+            ..view(&held)
+        };
+        assert_eq!(
+            plain(&marked, 60)[2..],
+            [
+                "   now  86 St",
+                " ›   -  77 St, due 7:53 AM",
+                "    20  Brooklyn Bridge-City Hall"
+            ]
+        );
+        let moving = six();
+        assert_eq!(
+            plain(&view(&moving), 60)[2],
+            "   now  86 St",
+            "due 10 s ago"
+        );
+        assert_eq!(plain(&view(&moving), 60).len(), 6);
+    }
+}

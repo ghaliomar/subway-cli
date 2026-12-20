@@ -77,6 +77,20 @@ versions may change the command-line interface.
   row of its own, with its ID after its time, dim and whole; where the IDs don't fit
   there, as on a narrow terminal, each goes on the line below its row. `next in 52
   min` names the train's ID too. The JSON has always had them, as `trip_id`.
+- `subway follow` shows one train: its line, where it's going, and every stop still
+  ahead of it, with the minutes until it's due at each. Pick it at a station, a name
+  or a stop ID but not a favorite, with its line and direction,
+  `subway follow union sq -l L -d down`, the next one due there,
+  or `--next 2` for the one after it; the station's stop is marked with `›`. `-l` and
+  `-d` can be left out where the station has only one line, or trains leaving one
+  way; otherwise leaving them out is a usage error (exit 2) that lists the station's
+  lines and directions. Or pick it by its trip ID, as `--trips` or the board's JSON
+  gives it: `subway follow --trip 068150_L..S`; one that isn't in the MTA's feeds is
+  an error (exit 1), and one that isn't a trip ID a usage error (exit 2). Where the
+  MTA's data lists a trip twice, the train and its schedule's copy still at its first
+  stop, it follows the train. With `--json`, it prints the trip as JSON, described in
+  the README. `follow` can't be a favorite's name; a favorite called `follow`, written
+  by hand, is hidden by the command, with the usual note.
 
 ### Changed
 
