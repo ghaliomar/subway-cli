@@ -2377,6 +2377,217 @@ fn favorite_with_invalid_walk() {
     );
 }
 
+/// Favorites whose `direction` `subway` can't read: misspelled, empty and of the
+/// wrong type, a favorite of several stations with one misspelled, and `up`, whose
+/// direction reads, `home` being the default.
+#[cfg(feature = "test-hooks")]
+const UNREADABLE_DIRECTIONS: &str = "[settings]\ndefault = \"home\"\n\n\
+     [favorites.home]\nstation = \"L08\"\ndirection = \"nroth\"\n\n\
+     [favorites.empty]\nstation = \"L08\"\ndirection = \"\"\n\n\
+     [favorites.number]\nstation = \"L08\"\ndirection = 1\n\n\
+     [favorites.up]\nstation = \"L08\"\ndirection = \"uptown\"\n\n\
+     [[favorites.commute.stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+     direction = \"northbound\"\n\n\
+     [[favorites.commute.stations]]\nstation = \"G28\"\ndirection = \"S\"\n";
+
+/// The note about the favorite `name`'s `direction`, `value` as TOML, that can't be
+/// read, at its station `at` for a favorite of several stations, ending with how to
+/// fix it where the config file's path is `path`: `"elsewhere"`, `"above"` or
+/// `"json"`.
+#[cfg(feature = "test-hooks")]
+fn direction_note(name: &str, value: &str, at: Option<&str>, path: &str) -> String {
+    let (subject, there, fix) = match at {
+        Some(station) => (
+            format!("At {station}, favorite \"{name}\""),
+            " there",
+            format!("save the station again with subway fav add {name} <station> --append."),
+        ),
+        None => (
+            format!("Favorite \"{name}\""),
+            "",
+            "save it again with subway fav add.".to_owned(),
+        ),
+    };
+    let path = match path {
+        "elsewhere" => " (subway fav list shows where)",
+        "above" => " above",
+        _ => " (its path is in the JSON's config_file)",
+    };
+    format!(
+        "{subject} has direction = {value}, which isn't N/up/uptown or S/down/downtown, so \
+         the favorite shows both directions{there} until it's fixed. Fix the favorite in \
+         the config file{path}, or {fix}"
+    )
+}
+
+/// What a run wrote to stderr, its lines joined with spaces, as wrapped notes are
+/// read whole.
+#[cfg(feature = "test-hooks")]
+fn joined_stderr(run: &std::process::Output) -> String {
+    text(&run.stderr).replace('\n', " ")
+}
+
+/// The JSON's `warnings.notes` of a run that printed JSON.
+#[cfg(feature = "test-hooks")]
+fn json_notes(run: &std::process::Output) -> serde_json::Value {
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    json["warnings"]["notes"].clone()
+}
+
+/// CFG-2: a favorite's `direction` that `subway` can't read, misspelled, empty or of
+/// the wrong type, means both directions, after a note on stderr and in the JSON's
+/// notes, wherever the favorite is used: its board, by name or as the default, and
+/// its alerts. Not with `-d`, which overrides it, nor for a direction that reads.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_with_unreadable_direction() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(UNREADABLE_DIRECTIONS);
+    for (name, value) in [("home", "\"nroth\""), ("empty", "\"\""), ("number", "1")] {
+        let note = direction_note(name, value, None, "elsewhere");
+        let run = sandbox
+            .run(&[name, "--no-alerts", "--json"])
+            .success()
+            .get_output()
+            .clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {note} "), "{name}");
+        assert_eq!(json_notes(&run), serde_json::json!([note]), "{name}");
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        let directions: Vec<&serde_json::Value> = json["directions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|direction| &direction["direction"])
+            .collect();
+        assert_eq!(directions, ["N", "S"], "{name}");
+        let run = sandbox.run(&[name]).success().get_output().clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {note} "), "{name}");
+        assert!(text(&run.stdout).contains("Canarsie"), "{name}");
+
+        let run = sandbox
+            .run(&["alerts", name])
+            .success()
+            .get_output()
+            .clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {note} "), "{name}");
+        let run = sandbox
+            .run(&["alerts", name, "--json"])
+            .success()
+            .get_output()
+            .clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {note} "), "{name}");
+        assert_eq!(json_notes(&run), serde_json::json!([note]), "{name}");
+
+        // -d overrides the favorite's direction, so it's no concern.
+        for given in ["up", "both"] {
+            sandbox
+                .run(&[name, "-d", given, "--no-alerts"])
+                .success()
+                .stderr("");
+            sandbox
+                .run(&["alerts", name, "-d", given])
+                .success()
+                .stderr("");
+        }
+    }
+    // The default favorite gets it too.
+    let note = direction_note("home", "\"nroth\"", None, "elsewhere");
+    let run = sandbox.run(&["--no-alerts"]).success().get_output().clone();
+    assert_eq!(joined_stderr(&run), format!("Note: {note} "));
+    // A direction that reads gets none.
+    sandbox.run(&["up", "--no-alerts"]).success().stderr("");
+    sandbox.run(&["alerts", "up"]).success().stderr("");
+}
+
+/// CFG-2: for a favorite of several stations, the note about a `direction` that
+/// can't be read says which station, and to save that station again, on its boards
+/// and its alerts, and in their JSON.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn several_stations_with_unreadable_direction() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(UNREADABLE_DIRECTIONS);
+    let note = direction_note("commute", "\"northbound\"", Some("Bedford Av"), "elsewhere");
+    for args in [&["commute", "--no-alerts"][..], &["alerts", "commute"]] {
+        let run = sandbox.run(args).success().get_output().clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {note} "), "{args:?}");
+    }
+    for args in [
+        &["commute", "--no-alerts", "--json"][..],
+        &["alerts", "commute", "--json"],
+    ] {
+        let run = sandbox.run(args).success().get_output().clone();
+        assert_eq!(json_notes(&run), serde_json::json!([note]), "{args:?}");
+    }
+}
+
+/// CFG-2, CFG-5: `subway fav list` notes each favorite's `direction` that can't be
+/// read, saying which station for a favorite of several, on stderr and in the JSON's
+/// notes, and lists the favorite in both directions. `fav add` and `fav rm` keep the
+/// values as written.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn fav_list_with_unreadable_directions() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(UNREADABLE_DIRECTIONS);
+    let listed = [
+        ("commute", "\"northbound\"", Some("Bedford Av")),
+        ("empty", "\"\"", None),
+        ("home", "\"nroth\"", None),
+        ("number", "1", None),
+    ];
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    let expected: Vec<String> = listed
+        .iter()
+        .map(|&(name, value, at)| format!("Note: {} ", direction_note(name, value, at, "above")))
+        .collect();
+    assert_eq!(joined_stderr(&run), expected.concat());
+    assert!(
+        text(&run.stdout).contains("\nnumber          L08         all    both\n"),
+        "{}",
+        text(&run.stdout)
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let expected: Vec<String> = listed
+        .iter()
+        .map(|&(name, value, at)| direction_note(name, value, at, "json"))
+        .collect();
+    assert_eq!(json_notes(&run), serde_json::json!(expected));
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    for favorite in json["favorites"].as_array().unwrap() {
+        let expected = match favorite["name"].as_str().unwrap() {
+            "up" => serde_json::json!("N"),
+            _ => serde_json::Value::Null,
+        };
+        assert_eq!(favorite["direction"], expected, "{favorite}");
+    }
+
+    sandbox.run(&["fav", "add", "work", "union sq"]).success();
+    sandbox.run(&["fav", "rm", "work"]).success();
+    let written = std::fs::read_to_string(sandbox.config_path())
+        .unwrap()
+        .replace("\r\n", "\n");
+    for entry in [
+        "[favorites.\"home\"]\nstation = \"L08\"\ndirection = \"nroth\"\n",
+        "[favorites.\"empty\"]\nstation = \"L08\"\ndirection = \"\"\n",
+        "[favorites.\"number\"]\nstation = \"L08\"\ndirection = 1\n",
+        "[[favorites.\"commute\".stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
+         direction = \"northbound\"\n",
+    ] {
+        assert!(written.contains(entry), "{entry}: {written}");
+    }
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(json_notes(&run), serde_json::json!(expected));
+}
+
 /// A directory of feeds and alerts for one test: copies of the saved trip feeds, and
 /// whatever alerts the test writes.
 #[cfg(feature = "test-hooks")]

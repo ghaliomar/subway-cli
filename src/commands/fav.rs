@@ -45,7 +45,7 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// name on the first. The default favorite's name is followed by `(default)`. With no
 /// favorites, says how to add one. A favorite hidden by a command gets a note on
 /// stderr (CFG-4), and so does one naming lines that don't exist (CFG-2), one whose
-/// `walk` isn't valid, and a default that isn't one of the favorites
+/// `direction` can't be read, one whose `walk` isn't valid, and a default that isn't one of the favorites
 /// (`default_gone_note`). Other problems in `[settings]` don't, as only `show` uses
 /// the settings.
 ///
@@ -161,13 +161,14 @@ fn station_cells(stop: &Stop) -> [Text; 3] {
 }
 
 /// The [note]s about the favorites in `config`, in the order of their names: for each,
-/// what the reader left out or ignored of it, such as lines that don't exist and a
-/// `walk` that isn't valid (CFG-2); then for each entry skipped because its `stations`
+/// what the reader left out or ignored of it, such as lines that don't exist, a
+/// `direction` that can't be read and a `walk` that isn't valid (CFG-2); then for each entry skipped because its `stations`
 /// has no station, that it's skipped. Each says the config file's path is where `path`
 /// says.
 fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
     let used = Used {
         lines: true,
+        direction: true,
         walk: true,
     };
     let favorites = config.favorites().iter().flat_map(|(name, favorite)| {

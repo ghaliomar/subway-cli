@@ -262,7 +262,8 @@ pub enum Walk {
 /// user's `config` first (CLI-8, CFG-2).
 ///
 /// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
-/// subway lines, a note on `stderr` says so (CFG-2), and so does one if its walking
+/// subway lines, a note on `stderr` says so (CFG-2), and so does one if its direction
+/// is used (no `-d`) but the file's `direction` can't be read, and one if its walking
 /// time would be used (the command uses one, and `--walk` isn't given) but the file's
 /// `walk` isn't valid. The target keeps them, after the notes about the config file
 /// ([`Target::notes`]). This runs once, even in watch mode, so the notes come once.
@@ -305,9 +306,11 @@ pub fn find_target(
         && result.is_ok()
     {
         // The favorite's lines apply only without -l, and so do the warnings about
-        // them; its walking times only without --walk, for a command that uses them.
+        // them; its directions only without -d; its walking times only without
+        // --walk, for a command that uses them.
         let used = Used {
             lines: filters.lines().is_empty(),
+            direction: filters.direction.is_none(),
             walk: walk == Walk::Used(None),
         };
         let problems = favorite_problems.get(&key).cloned().unwrap_or_default();
@@ -333,6 +336,8 @@ pub fn find_target(
 pub(crate) struct Used {
     /// Its stations' lines: unless `-l` gives some.
     pub lines: bool,
+    /// Its stations' directions: unless `-d` gives one, `both` included.
+    pub direction: bool,
     /// Its stations' walking times: for a command that shows trains, unless `--walk`
     /// gives one.
     pub walk: bool,
@@ -343,7 +348,8 @@ pub(crate) struct Used {
 /// is `used` (CFG-2): that the station in its own table is ignored for its list
 /// ([`ignored_note`]), that entries of its list without a station are left out
 /// ([`skipped_stations_note`]), then for each station, in order, that it names lines
-/// that don't exist ([`unknown_lines_note`]) and that its `walk` isn't valid
+/// that don't exist ([`unknown_lines_note`]), that its `direction` can't be read
+/// ([`invalid_direction_note`]) and that its `walk` isn't valid
 /// ([`invalid_walk_note`]).
 pub(crate) fn favorite_notes(
     name: &str,
@@ -369,6 +375,15 @@ pub(crate) fn favorite_notes(
         let at = several.then(|| station_label(stop));
         if used.lines {
             notes.extend(unknown_lines_note(name, stop, at, path));
+        }
+        if used.direction {
+            notes.extend(
+                problems
+                    .invalid_directions
+                    .iter()
+                    .filter(|(station, _)| *station == index)
+                    .map(|(_, value)| invalid_direction_note(name, value, at, path)),
+            );
         }
         if used.walk {
             notes.extend(
@@ -452,6 +467,28 @@ fn unknown_lines_note(
     let mut text = note(&format!("{subject} names {names}, {what}{instead}."));
     push_fix_favorite(&mut text, path, fix_station(name, at));
     Some(text)
+}
+
+/// The [note] that the favorite `name` has a `direction`, `value` as TOML, that isn't
+/// one subway reads ([`direction::parse`](crate::direction::parse)), such as a typo,
+/// so it shows both directions, and how to fix it, in the config file whose path is
+/// where `path` says. For a favorite of several stations, it says which station, `at`.
+///
+/// ```text
+/// Note: Favorite "home" has direction = "nroth", which isn't N/up/uptown or
+/// S/down/downtown, so the favorite shows both directions until it's fixed. Fix the
+/// favorite in the config file (subway fav list shows where), or save it again with
+/// subway fav add.
+/// ```
+fn invalid_direction_note(name: &str, value: &str, at: Option<&str>, path: PathShown) -> Text {
+    let subject = favorite_subject(name, at);
+    let there = if at.is_some() { " there" } else { "" };
+    let mut text = note(&format!(
+        "{subject} has direction = {value}, which isn't N/up/uptown or S/down/downtown, so \
+         the favorite shows both directions{there} until it's fixed."
+    ));
+    push_fix_favorite(&mut text, path, fix_station(name, at));
+    text
 }
 
 /// The [note] that the favorite `name` has a `walk`, `value` as TOML, that isn't a
@@ -1534,6 +1571,117 @@ mod tests {
         assert_eq!(stderr, "");
     }
 
+    /// CFG-2: the note about a favorite's `direction` that can't be read quotes it as
+    /// TOML, says the favorite shows both directions until it's fixed and how to fix
+    /// it, pointing to the config file's path wherever the output has it; for one of
+    /// several stations, it says which, and to save that station again.
+    #[test]
+    fn invalid_direction_notes() {
+        let note = |path| invalid_direction_note("home", "\"nroth\"", None, path).plain();
+        let says = "Note: Favorite \"home\" has direction = \"nroth\", which isn't \
+                    N/up/uptown or S/down/downtown, so the favorite shows both directions \
+                    until it's fixed. Fix the favorite in the config file";
+        assert_eq!(
+            note(PathShown::Elsewhere),
+            format!("{says} (subway fav list shows where), or save it again with subway fav add.")
+        );
+        assert_eq!(
+            note(PathShown::Above),
+            format!("{says} above, or save it again with subway fav add.")
+        );
+        assert_eq!(
+            note(PathShown::InJson),
+            format!(
+                "{says} (its path is in the JSON's config_file), or save it again with \
+                 subway fav add."
+            )
+        );
+        assert_eq!(
+            invalid_direction_note("commute", "1", Some("Nassau Av"), PathShown::Above).plain(),
+            "Note: At Nassau Av, favorite \"commute\" has direction = 1, which isn't \
+             N/up/uptown or S/down/downtown, so the favorite shows both directions there \
+             until it's fixed. Fix the favorite in the config file above, or save the station \
+             again with subway fav add commute <station> --append."
+        );
+    }
+
+    /// CFG-2, CLI-8: a favorite whose `direction` can't be read, misspelled, empty or
+    /// of the wrong type, shows both directions, after a note on stderr, which the
+    /// target keeps, between those about its lines and its walking time, for `show`
+    /// and `alerts` alike; with `-d`, `both` included, its direction isn't used, so
+    /// there's no note. A direction that reads, in any of its words, gets none.
+    #[test]
+    fn favorite_with_invalid_direction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[favorites.home]\nstation = \"L08\"\nlines = [\"ZZ\"]\ndirection = \"nroth\"\n\
+             walk = 90\n\
+             [favorites.empty]\nstation = \"L08\"\ndirection = \"\"\n\
+             [favorites.number]\nstation = \"L08\"\ndirection = 1\n\
+             [favorites.up]\nstation = \"L08\"\ndirection = \" Uptown \"\n\
+             [favorites.both]\nstation = \"L08\"\ndirection = \"both\"\n",
+        )
+        .unwrap();
+        let find = |query: &str, direction: Option<&str>, walk| {
+            let mut stderr = Vec::new();
+            let mut sink = Sink::new(&mut stderr, ColorMode::Off, 400);
+            let config = config::load_config(&path).map(|config| (config, path.clone()));
+            let config = user_config(config, Uses::FavoritesAndSettings, &mut sink);
+            let given = filters(&[], direction);
+            let target = find_target(query, &given, walk, config, &mut sink).unwrap();
+            drop(sink);
+            (target, String::from_utf8(stderr).unwrap())
+        };
+        let fix = " Fix the favorite in the config file (subway fav list shows where), or save \
+                   it again with subway fav add.";
+        let says = |name: &str, value: &str| {
+            format!(
+                "Favorite \"{name}\" has direction = {value}, which isn't N/up/uptown or \
+                 S/down/downtown, so the favorite shows both directions until it's fixed.{fix}"
+            )
+        };
+        let lines = format!(
+            "Favorite \"home\" names ZZ, which isn't a subway line, so the favorite shows every \
+             line.{fix}"
+        );
+        let walk = format!(
+            "Favorite \"home\" has walk = 90, which isn't a whole number of minutes from 0 to \
+             60, so it's ignored.{fix}"
+        );
+        let direction = says("home", "\"nroth\"");
+        let (target, stderr) = find("home", None, Walk::Used(None));
+        assert_eq!(target.stops[0].direction, None);
+        assert_eq!(target.notes, [&*lines, &direction, &walk]);
+        assert_eq!(
+            stderr,
+            format!("Note: {lines}\nNote: {direction}\nNote: {walk}\n")
+        );
+        let (target, stderr) = find("home", None, Walk::Unused);
+        assert_eq!(target.notes, [&*lines, &direction]);
+        assert_eq!(stderr, format!("Note: {lines}\nNote: {direction}\n"));
+        for given in ["up", "both"] {
+            let (target, stderr) = find("home", Some(given), Walk::Unused);
+            assert_eq!(target.notes, [&*lines], "{given}");
+            assert_eq!(stderr, format!("Note: {lines}\n"), "{given}");
+        }
+
+        for (name, value) in [("empty", "\"\""), ("number", "1")] {
+            let note = says(name, value);
+            let (target, stderr) = find(name, None, Walk::Used(None));
+            assert_eq!(target.stops[0].direction, None, "{name}");
+            assert_eq!(target.notes, [&*note], "{name}");
+            assert_eq!(stderr, format!("Note: {note}\n"), "{name}");
+        }
+        for (name, expected) in [("up", Some(Direction::North)), ("both", None)] {
+            let (target, stderr) = find(name, None, Walk::Used(None));
+            assert_eq!(target.stops[0].direction, expected, "{name}");
+            assert_eq!(target.notes, Vec::<String>::new(), "{name}");
+            assert_eq!(stderr, "", "{name}");
+        }
+    }
+
     /// The target for `query` among the favorites in the config file at `path`, with
     /// `-l` lines `lines` and the walking time `walk`, and what was written to stderr,
     /// at 400 columns, so each note is on a line.
@@ -1550,6 +1698,15 @@ mod tests {
         let target = find_target(query, &filters(lines, None), walk, config, &mut sink);
         drop(sink);
         (target, String::from_utf8(stderr).unwrap())
+    }
+
+    /// The `notes` as written to stderr, each after "Note:" on a line of its own.
+    fn as_written(notes: &[&String]) -> String {
+        notes
+            .iter()
+            .map(|note| format!("Note: {note}\n"))
+            .collect::<Vec<_>>()
+            .concat()
     }
 
     /// CLI-8: a favorite of several stations is a target of each, in order, with its
@@ -1606,8 +1763,10 @@ mod tests {
     /// CFG-2: a favorite that lists its stations gets a note for a station in its own
     /// table, which is ignored, and for entries of the list without a station, which
     /// are left out, whatever is used of it; then for each station, saying which, a
-    /// note for lines that don't exist, unless `-l` is given, and for a `walk` that
-    /// isn't valid, when its walking time would be used. The target keeps the notes.
+    /// note for lines that don't exist, unless `-l` is given, for a `direction` that
+    /// can't be read, and for a `walk` that isn't valid, when its walking time would be
+    /// used; a station after an entry without one is still named right. The target
+    /// keeps the notes.
     #[test]
     fn notes_for_several_stations() {
         let dir = tempfile::tempdir().unwrap();
@@ -1616,9 +1775,10 @@ mod tests {
             &path,
             "[favorites.commute]\nstation = \"635\"\nwalk = 3\n\n\
              [[favorites.commute.stations]]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
-             lines = [\"L\", \"ZZ\"]\nwalk = 90\n\n\
+             lines = [\"L\", \"ZZ\"]\ndirection = \"sideways\"\nwalk = 90\n\n\
              [[favorites.commute.stations]]\nstop = \"x\"\n\n\
-             [[favorites.commute.stations]]\nstation = \"G28\"\nlines = [\"QQ\"]\nwalk = \"4\"\n",
+             [[favorites.commute.stations]]\nstation = \"G28\"\nlines = [\"QQ\"]\nwalk = \"4\"\n\n\
+             [[favorites.commute.stations]]\nstation = \"635\"\ndirection = false\n",
         )
         .unwrap();
         // Saving the favorite again would make it one station: its own notes say to
@@ -1637,6 +1797,11 @@ mod tests {
             "At Bedford Av, favorite \"commute\" names ZZ, which isn't a subway line; it's \
              left out.{fix}"
         );
+        let bedford_direction = format!(
+            "At Bedford Av, favorite \"commute\" has direction = \"sideways\", which isn't \
+             N/up/uptown or S/down/downtown, so the favorite shows both directions there until \
+             it's fixed.{fix}"
+        );
         let bedford_walk = format!(
             "At Bedford Av, favorite \"commute\" has walk = 90, which isn't a whole number of \
              minutes from 0 to 60, so it's ignored.{fix}"
@@ -1649,13 +1814,10 @@ mod tests {
             "At G28, favorite \"commute\" has walk = \"4\", which isn't a whole number of \
              minutes from 0 to 60, so it's ignored.{fix}"
         );
-        let stderr = |notes: &[&String]| -> String {
-            notes
-                .iter()
-                .map(|note| format!("Note: {note}\n"))
-                .collect::<Vec<_>>()
-                .concat()
-        };
+        let union_direction = format!(
+            "At 635, favorite \"commute\" has direction = false, which isn't N/up/uptown or \
+             S/down/downtown, so the favorite shows both directions there until it's fixed.{fix}"
+        );
         for (lines, walk, expected) in [
             (
                 &[][..],
@@ -1664,29 +1826,49 @@ mod tests {
                     &ignored,
                     &skipped,
                     &bedford_lines,
+                    &bedford_direction,
                     &bedford_walk,
                     &g28_lines,
                     &g28_walk,
+                    &union_direction,
                 ],
             ),
             (
                 &["L"],
                 Walk::Used(None),
-                vec![&ignored, &skipped, &bedford_walk, &g28_walk],
+                vec![
+                    &ignored,
+                    &skipped,
+                    &bedford_direction,
+                    &bedford_walk,
+                    &g28_walk,
+                    &union_direction,
+                ],
             ),
             (
                 &[],
                 Walk::Unused,
-                vec![&ignored, &skipped, &bedford_lines, &g28_lines],
+                vec![
+                    &ignored,
+                    &skipped,
+                    &bedford_lines,
+                    &bedford_direction,
+                    &g28_lines,
+                    &union_direction,
+                ],
             ),
-            (&["L"], Walk::Unused, vec![&ignored, &skipped]),
+            (
+                &["L"],
+                Walk::Unused,
+                vec![&ignored, &skipped, &bedford_direction, &union_direction],
+            ),
         ] {
             let (target, written) = find_in(&path, "commute", lines, walk);
             let target = target.unwrap();
-            assert_eq!(target.stops.len(), 2, "{lines:?} {walk:?}");
+            assert_eq!(target.stops.len(), 3, "{lines:?} {walk:?}");
             let notes: Vec<&String> = target.notes.iter().collect();
             assert_eq!(notes, expected, "{lines:?} {walk:?}");
-            assert_eq!(written, stderr(&expected), "{lines:?} {walk:?}");
+            assert_eq!(written, as_written(&expected), "{lines:?} {walk:?}");
         }
     }
 

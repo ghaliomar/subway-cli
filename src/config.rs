@@ -51,11 +51,13 @@
 //! written back, even of one station.
 //!
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
-//! favorite without a `station` is skipped, an unknown direction means both, a line
-//! that doesn't exist is left out with a warning where the favorite is used
-//! ([`Stop::known_lines`]), and so is a `walk` that isn't a whole number of
-//! minutes from 0 to [`MAX_WALK`] ([`FavoriteProblems::invalid_walks`]). Other values
-//! of the wrong type are ignored. Only a file that isn't TOML at all is an error
+//! favorite without a `station` is skipped, a line that doesn't exist is left out
+//! with a warning where the favorite is used ([`Stop::known_lines`]), and so is a
+//! `walk` that isn't a whole number of minutes from 0 to [`MAX_WALK`]
+//! ([`FavoriteProblems::invalid_walks`]); a `direction` that isn't one
+//! [`direction::parse`] reads means both, with a warning too
+//! ([`FavoriteProblems::invalid_directions`]). Other values of the wrong type are
+//! ignored. Only a file that isn't TOML at all is an error
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
 //!
 //! In `stations`, an entry without a `station` string is left out, with a warning
@@ -352,7 +354,8 @@ pub struct Stop {
     /// The file may name lines that don't exist ([`Stop::unknown_lines`]): edited by
     /// hand, or saved by 0.1.0, which didn't check `-l`.
     pub lines: Vec<String>,
-    /// Only show this direction. `None` means both.
+    /// Only show this direction. `None` means both, as when the file's value isn't
+    /// one [`direction::parse`] reads ([`FavoriteProblems::invalid_directions`]).
     pub direction: Option<Direction>,
     /// How many minutes it takes to walk to the station's platform, from 0 to
     /// [`MAX_WALK`], so trains due sooner are dimmed, as with `--walk`, which overrides
@@ -482,13 +485,20 @@ pub struct FavoriteProblems {
     /// as `90` or `"6"`, so that station has no walking time: the station's index in
     /// [`Favorite::stations`], and the value, as TOML.
     pub invalid_walks: Vec<(usize, String)>,
+    /// Each `direction` that isn't one [`direction::parse`] reads, such as `"nroth"`,
+    /// `""` or `1`, so that station shows both directions: the station's index in
+    /// [`Favorite::stations`], and the value, as TOML.
+    pub invalid_directions: Vec<(usize, String)>,
 }
 
 impl FavoriteProblems {
     /// Whether there's nothing to warn about.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.ignored.is_empty() && self.skipped_stations == 0 && self.invalid_walks.is_empty()
+        self.ignored.is_empty()
+            && self.skipped_stations == 0
+            && self.invalid_walks.is_empty()
+            && self.invalid_directions.is_empty()
     }
 }
 
@@ -705,15 +715,29 @@ impl Config {
         let Some(entry) = self.entries.get(name) else {
             return FavoriteProblems::default();
         };
-        let invalid_walks = entry
-            .station_parts()
-            .into_iter()
+        let parts = entry.station_parts();
+        let invalid_walks = parts
+            .iter()
             .enumerate()
             .filter_map(|(index, (kept, _))| Some((index, toml_value(kept.get("walk")?))))
+            .collect();
+        // A direction is kept as written whenever it isn't `N` or `S`, so `up` and
+        // `both` are kept too, though they read.
+        let invalid_directions = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (kept, _))| {
+                let value = kept.get("direction")?;
+                let reads = value
+                    .as_str()
+                    .is_some_and(|word| direction::parse(word).is_ok());
+                (!reads).then(|| (index, toml_value(value)))
+            })
             .collect();
         if !entry.listed {
             return FavoriteProblems {
                 invalid_walks,
+                invalid_directions,
                 ..FavoriteProblems::default()
             };
         }
@@ -728,6 +752,7 @@ impl Config {
                 .filter(|entry| matches!(entry, StationEntry::Skipped(_)))
                 .count(),
             invalid_walks,
+            invalid_directions,
         }
     }
 
@@ -1196,7 +1221,8 @@ fn parse_stop(entry: &toml::Table) -> Option<(Stop, toml::Table)> {
         None => Vec::new(),
     };
     let direction = match entry.get("direction") {
-        // A typo shouldn't lose the favorite: show both directions instead.
+        // A typo shouldn't lose the favorite: show both directions instead, with a
+        // warning ([`FavoriteProblems::invalid_directions`]).
         Some(toml::Value::String(word)) => direction::parse(word).unwrap_or(None),
         _ => None,
     };
@@ -3380,6 +3406,79 @@ station = 635
         assert_eq!(invalid_walk(&read, "h").as_deref(), Some("\"\\u001b[2J\""));
     }
 
+    /// CFG-2, CFG-5: a `direction` that [`direction::parse`] reads, in any case and
+    /// with spaces around it, is the favorite's direction, or both for `both`, and
+    /// isn't a problem, even though anything but `N` and `S` is kept as written. One
+    /// it doesn't read, misspelled, empty or of the wrong type, means both, is what
+    /// [`FavoriteProblems::invalid_directions`] gives, as TOML and escaped, for the
+    /// note, with the index of its station in a list, and is written back as it was,
+    /// so the file reads the same.
+    #[test]
+    fn unreadable_directions() {
+        let entries = [
+            ("a", "\"N\"", Some(Direction::North)),
+            ("b", "\"up\"", Some(Direction::North)),
+            ("c", "\" Uptown \"", Some(Direction::North)),
+            ("d", "\"down\"", Some(Direction::South)),
+            ("e", "\"both\"", None),
+            ("f", "\"nroth\"", None),
+            ("g", "\"northbound\"", None),
+            ("h", "\"\"", None),
+            ("i", "1", None),
+            ("j", "[\"N\"]", None),
+            ("k", "\"\\u001b[2J\"", None),
+        ];
+        let mut text = String::new();
+        for (name, direction, _) in entries {
+            writeln!(
+                text,
+                "[favorites.{name}]\nstation = \"L08\"\ndirection = {direction}"
+            )
+            .unwrap();
+        }
+        text.push_str(
+            "[[favorites.list.stations]]\nstation = \"L08\"\ndirection = \"S\"\n\
+             [[favorites.list.stations]]\nstation = \"G28\"\ndirection = true\n",
+        );
+        let mut config = parse_config(&text).unwrap();
+        for (name, direction, expected) in entries {
+            assert_eq!(
+                config.favorites[name].stations[0].direction, expected,
+                "{direction}"
+            );
+            let invalid = config.favorite_problems(name).invalid_directions;
+            if "fghijk".contains(name) {
+                assert_eq!(invalid, [(0, direction.to_owned())], "{direction}");
+            } else {
+                assert_eq!(config.favorite_problems(name), FavoriteProblems::default());
+            }
+        }
+        assert_eq!(config.favorites["list"].stations[1].direction, None);
+        assert_eq!(
+            config.favorite_problems("list").invalid_directions,
+            [(1, "true".to_owned())]
+        );
+
+        config.add_favorite("z".to_owned(), at("L03"));
+        let written = round_trip_text(&config);
+        for (name, direction, _) in entries {
+            let entry =
+                format!("[favorites.\"{name}\"]\nstation = \"L08\"\ndirection = {direction}\n\n");
+            assert!(written.contains(&entry), "{entry}: {written}");
+        }
+        assert!(
+            written
+                .contains("[[favorites.\"list\".stations]]\nstation = \"G28\"\ndirection = true\n"),
+            "{written}"
+        );
+        let read = parse_config(&written).unwrap();
+        assert!(read.same_as(&config));
+        assert_eq!(
+            read.favorite_problems("k").invalid_directions,
+            [(0, "\"\\u001b[2J\"".to_owned())]
+        );
+    }
+
     /// CFG-5: a file in which a release that didn't read `walk` kept it as a key it
     /// didn't know, after the favorite's fields and among its other unknown keys in
     /// sorted order, now reads it as the walking time, keeps the other keys, and is
@@ -3561,6 +3660,7 @@ station = 635
                 ignored: vec!["station", "name", "walk"],
                 skipped_stations: 1,
                 invalid_walks: Vec::new(),
+                invalid_directions: Vec::new(),
             }
         );
         assert_eq!(
