@@ -66,6 +66,7 @@ src/
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
 ├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
 │                     names, trains that may not come, stale data
+├── bell.rs           which trains watch mode rings the terminal bell for, once each
 ├── trips.rs          following one trip from one refresh to the next: renamed,
 │                     missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
