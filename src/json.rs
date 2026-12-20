@@ -262,13 +262,16 @@ pub struct Board<'a> {
     station: Station<'a>,
     /// When the board is for: what the minutes count from ([`rfc3339`]).
     updated: String,
+    /// The walking time to the station, or a favorite's first station
+    /// ([`BoardStation::walk`]).
+    walk: Option<u32>,
     /// The directions the board shows, or the first board of a favorite's
     /// ([`BoardStation::directions`]).
     directions: Vec<Section<'a>>,
     /// Each station's board, in order: one for a station, one for each of a
-    /// favorite's stations. The first is the board [`station`](Board::station) and
-    /// [`directions`](Board::directions) are, as they were before a favorite could
-    /// have several stations.
+    /// favorite's stations. The first is the board [`station`](Board::station),
+    /// [`walk`](Board::walk) and [`directions`](Board::directions) are, as they were
+    /// before a favorite could have several stations.
     boards: Vec<BoardStation<'a>>,
     /// The service alerts for the stations and lines on the boards, at the stations
     /// first, then line-wide, then elsewhere on the lines, each once; `None` with
@@ -284,6 +287,11 @@ pub struct Board<'a> {
 struct BoardStation<'a> {
     /// The station.
     station: Station<'a>,
+    /// The walking time to its platform in effect, in minutes, which its board's header
+    /// says and dims the trains due sooner for: `--walk`'s, or else the favorite's
+    /// for the station ([`walking`](render::Board::walking)). `None` without one,
+    /// or with `0`.
+    walk: Option<u32>,
     /// The directions the board shows, north before south ([`render::Board::sections`]).
     /// When it shows none but names the next train after the window, that train's
     /// direction ([`render::Board::next_section`]). Otherwise none: when no platform of
@@ -321,6 +329,7 @@ impl<'a> BoardStation<'a> {
             .collect();
         BoardStation {
             station: Station::new(board.station),
+            walk: board.walking(),
             directions,
         }
     }
@@ -361,12 +370,14 @@ impl<'a> Board<'a> {
         });
         let BoardStation {
             station,
+            walk,
             directions,
         } = BoardStation::new(first);
         Board {
             schema: SCHEMA,
             station,
             updated: rfc3339(now),
+            walk,
             directions,
             boards: boards.iter().map(BoardStation::new).collect(),
             alerts,
@@ -947,7 +958,7 @@ mod tests {
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
-                r#""updated":"2026-11-14T11:23:55-05:00","#,
+                r#""updated":"2026-11-14T11:23:55-05:00","walk":null,"#,
                 r#""directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
                 r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
@@ -957,7 +968,7 @@ mod tests {
                 r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
                 r#"}],"#,
                 r#""boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
-                r#""directions":["#,
+                r#""walk":null,"directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
                 r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
                 r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
@@ -974,9 +985,10 @@ mod tests {
     }
 
     /// CLI-11, BRD-3, BRD-8: boards for a favorite's stations have each station's
-    /// board in `boards`, in order, each with its own directions, flagged from its own
-    /// alerts; the first is also `station` and `directions`, and the alerts are the
-    /// last board's, which has those of every station.
+    /// board in `boards`, in order, each with its own walking time, `null` for a
+    /// station without one, and its own directions, flagged from its own alerts; the
+    /// first is also `station`, `walk` and `directions`, and the alerts are the last
+    /// board's, which has those of every station.
     #[test]
     fn boards_of_several_stations() {
         use crate::direction::Direction::{North, South};
@@ -1007,6 +1019,7 @@ mod tests {
         let boards = [
             render::Board {
                 direction: Some(North),
+                walk: Some(6),
                 footer: false,
                 ..bedford(&arrivals, &[], Some(&first))
             },
@@ -1022,6 +1035,7 @@ mod tests {
         let summary = |board: &serde_json::Value| {
             (
                 board["station"]["name"].as_str().unwrap().to_owned(),
+                board["walk"].as_u64(),
                 board["directions"]
                     .as_array()
                     .unwrap()
@@ -1045,13 +1059,19 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("Bedford Av".to_owned(), vec![("N".to_owned(), true, 1)]),
+                (
+                    "Bedford Av".to_owned(),
+                    Some(6),
+                    vec![("N".to_owned(), true, 1)]
+                ),
                 (
                     "14 St-Union Sq".to_owned(),
+                    None,
                     vec![("S".to_owned(), false, 1)]
                 ),
             ]
         );
+        assert_eq!(value["boards"][1]["walk"], serde_json::Value::Null);
         assert_eq!(summary(&value), listed[0]);
         let headers: Vec<&str> = value["alerts"]
             .as_array()
@@ -1079,7 +1099,9 @@ mod tests {
 
     /// BRD-4, BRD-5: with a walking time, a train is `catchable` if the minutes until
     /// it, rounded down, are at least the walking time, in `arrivals` and in `next`
-    /// alike; without one, or with 0, every train is.
+    /// alike; without one, or with 0, every train is. The board's `walk`, and its
+    /// board's in `boards`, is the walking time, `null` without one or with 0, which
+    /// dims nothing, as the board's header then says nothing.
     #[test]
     fn catchable() {
         use crate::direction::Direction::{North, South};
@@ -1090,12 +1112,12 @@ mod tests {
             l_train(North, "8 Av", 180, None),
         ];
         let later = [l_train(South, "Canarsie-Rockaway Pkwy", 3125, None)];
-        for (walk, expected) in [
-            (None, [true, true, true, true]),
-            (Some(0), [true, true, true, true]),
-            (Some(3), [false, false, true, true]),
-            (Some(52), [false, false, false, true]),
-            (Some(53), [false, false, false, false]),
+        for (walk, shown, expected) in [
+            (None, None, [true, true, true, true]),
+            (Some(0), None, [true, true, true, true]),
+            (Some(3), Some(3), [false, false, true, true]),
+            (Some(52), Some(52), [false, false, false, true]),
+            (Some(53), Some(53), [false, false, false, false]),
         ] {
             let board = render::Board {
                 walk,
@@ -1113,6 +1135,8 @@ mod tests {
                 .collect();
             catchable.push(directions[1]["next"]["catchable"].as_bool().unwrap());
             assert_eq!(catchable, expected, "{walk:?}");
+            assert_eq!(value["walk"], serde_json::json!(shown), "{walk:?}");
+            assert_eq!(value["boards"][0]["walk"], value["walk"], "{walk:?}");
         }
     }
 

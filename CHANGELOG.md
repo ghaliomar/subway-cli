@@ -57,7 +57,10 @@ versions may change the command-line interface.
   doesn't show. A favorite of several stations shows each station's own on its
   board, and nothing for a station without one. Where the station's name doesn't fit
   beside both, the walking time moves to the line below, under the time. Without a
-  walking time, or with `--walk 0`, the header is as before.
+  walking time, or with `--walk 0`, the header is as before. The board's JSON has a
+  new `walk` field, the walking time in minutes, or `null` without one or with 0,
+  and so does each board in `boards`, with its station's own; the top-level one is
+  the first station's.
 
 ### Changed
 

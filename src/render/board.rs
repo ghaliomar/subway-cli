@@ -482,7 +482,8 @@ impl Board<'_> {
     }
 
     /// The walking time in effect, in minutes: [`walk`](Board::walk), unless it's `0`,
-    /// which dims nothing for it, so there's none. It's what the header shows.
+    /// which dims nothing for it, so there's none. It's what the header shows, and the
+    /// board's JSON gives.
     #[must_use]
     pub fn walking(&self) -> Option<u32> {
         self.walk.filter(|&minutes| minutes > 0)

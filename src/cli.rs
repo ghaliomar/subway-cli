@@ -279,7 +279,8 @@ pub struct ShowArgs {
     /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
     /// usual (`now` and 1 always are), and turns a favorite's off. With a favorite of
     /// several stations, each has its own, so --walk is an error there. With --json,
-    /// each train's `catchable` says whether it's due in this many minutes or more.
+    /// the board's `walk` gives it, and each train's `catchable` says whether it's due
+    /// in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
 
