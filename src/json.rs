@@ -565,8 +565,8 @@ impl<'a> AlertList<'a> {
     }
 }
 
-/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, and
-/// where the config file is.
+/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, each
+/// with its stations, and where the config file is.
 #[derive(Debug, Serialize)]
 pub struct FavoriteList<'a> {
     /// [`SCHEMA`].
@@ -604,13 +604,39 @@ impl<'a> FavoriteList<'a> {
     }
 }
 
-/// A favorite (CFG-2): a station, with the lines and direction to show there, and the
-/// time it takes to walk to it.
+/// A favorite (CFG-2): its stations, each with the lines and direction to show there,
+/// and the time it takes to walk to it. Its first station's are its own fields too,
+/// as they were before a favorite could have several.
 #[derive(Debug, Serialize)]
 struct Favorite<'a> {
     /// Its name, in lowercase, as `subway <name>` uses it.
     name: &'a str,
-    /// Its station.
+    /// Its first station, with the lines and direction to show there.
+    #[serde(flatten)]
+    first: FavoriteStop<'a>,
+    /// Whether it's the default favorite, which `subway` alone shows.
+    default: bool,
+    /// Its stations, in order, each with the lines and direction to show there: one
+    /// for a favorite of one station.
+    stations: Vec<FavoriteStop<'a>>,
+}
+
+impl<'a> Favorite<'a> {
+    /// The JSON for `favorite`, saved as `name`, which is the `default` one or not.
+    fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
+        Favorite {
+            name,
+            first: FavoriteStop::new(&favorite.stations[0]),
+            default,
+            stations: favorite.stations.iter().map(FavoriteStop::new).collect(),
+        }
+    }
+}
+
+/// One of a favorite's stations, with the lines and direction to show there.
+#[derive(Debug, Serialize)]
+struct FavoriteStop<'a> {
+    /// The station.
     station: FavoriteStation<'a>,
     /// The lines it shows, those of its saved lines that are subway lines
     /// ([`known_lines`](config::Stop::known_lines)), as `-l` takes them; empty for
@@ -621,22 +647,16 @@ struct Favorite<'a> {
     unknown_lines: Vec<String>,
     /// The one direction it shows, `N` or `S`, or `None` for both.
     direction: Option<&'static str>,
-    /// Whether it's the default favorite, which `subway` alone shows.
-    default: bool,
 }
 
-impl<'a> Favorite<'a> {
-    /// The JSON for `favorite`, saved as `name`, which is the `default` one or not.
-    fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
-        // Favorites have one station for now.
-        let stop = &favorite.stations[0];
-        Favorite {
-            name,
+impl<'a> FavoriteStop<'a> {
+    /// The JSON for a favorite's station, `stop`.
+    fn new(stop: &'a config::Stop) -> Self {
+        FavoriteStop {
             station: FavoriteStation::new(stop),
             lines: stop.known_lines(),
             unknown_lines: stop.unknown_lines(),
             direction: stop.direction.map(Direction::letter),
-            default,
         }
     }
 }
@@ -1170,9 +1190,13 @@ mod tests {
             concat!(
                 r#"{"schema":1,"config_file":"config.toml","favorites":["#,
                 r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
-                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"}]},"#,
                 r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
-                r#""lines":[],"unknown_lines":[],"direction":null,"default":false}],"#,
+                r#""lines":[],"unknown_lines":[],"direction":null,"default":false,"#,
+                r#""stations":[{"station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
+                r#""lines":[],"unknown_lines":[],"direction":null}]}],"#,
                 r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
             )
         );
@@ -1185,6 +1209,48 @@ mod tests {
         assert_eq!(
             line(&FavoriteList::new(Path::new("c.toml"), &empty, None, &[])),
             r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
+        );
+    }
+
+    /// CLI-18, CFG-2: a favorite of several stations has each, in order, in
+    /// `stations`, with its own walking time, lines and direction; its own fields are
+    /// its first station's.
+    #[test]
+    fn favorite_list_with_several_stations() {
+        let commute = config::Favorite {
+            stations: vec![
+                config::Stop {
+                    station: "L08".to_owned(),
+                    name: "Bedford Av".to_owned(),
+                    lines: vec!["L".to_owned()],
+                    direction: Some(crate::direction::Direction::North),
+                    walk: Some(6),
+                },
+                config::Stop {
+                    station: "G28".to_owned(),
+                    lines: vec!["G".to_owned(), "QQ".to_owned()],
+                    ..config::Stop::default()
+                },
+            ],
+        };
+        let favorites = Favorites::from([("commute".to_owned(), commute)]);
+        assert_eq!(
+            line(&FavoriteList::new(
+                Path::new("c.toml"),
+                &favorites,
+                None,
+                &[]
+            )),
+            concat!(
+                r#"{"schema":1,"config_file":"c.toml","favorites":["#,
+                r#"{"name":"commute","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N","default":false,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N"},"#,
+                r#"{"station":{"name":"Nassau Av","stop_id":"G28","walk":null},"#,
+                r#""lines":["G"],"unknown_lines":["QQ"],"direction":null}]}],"#,
+                r#""warnings":{"notes":[]}}"#,
+            )
         );
     }
 

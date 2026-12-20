@@ -491,7 +491,8 @@ Examples:
     /// List favorites
     ///
     /// Shows each favorite's station, lines, direction and walking time, if any, sorted
-    /// by name, and then where the config file is. The default favorite is marked.
+    /// by name, and then where the config file is. A favorite of several stations has
+    /// a row for each. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list

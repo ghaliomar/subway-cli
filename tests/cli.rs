@@ -1568,6 +1568,20 @@ fn fav_list_json_snapshots() {
     assert_json_snapshot(&sandbox, "fav_list_json", "fav list --json");
 }
 
+/// CLI-18: `fav list` lists each station of a favorite on a row of its own, in
+/// order, with its own walking time, lines and direction, and the favorite's name on
+/// the first; `fav list --json` has them in each favorite's `stations`, its own
+/// fields being its first station's.
+#[test]
+fn fav_list_with_several_stations() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!(
+        "[settings]\ndefault = \"commute\"\n\n{COMMUTE}\n[favorites.home]\nstation = \"L08\"\n"
+    ));
+    assert_run_snapshot(&sandbox, "fav_list_commute", "fav list", 80);
+    assert_json_snapshot(&sandbox, "fav_list_commute_json", "fav list --json");
+}
+
 /// CFG-3, OUT-5: with `--json`, `fav list`'s errors are what they are without it: a
 /// config file that isn't TOML, or that can't be read, here because it's a directory,
 /// is the same message on stderr and exit code, and nothing on stdout.
@@ -4032,7 +4046,6 @@ fn board_snapshots() {
 
 /// A favorite `commute` of two stations: 86 St on the Lexington Av line, downtown,
 /// 4 minutes' walk away, and 14 St-Union Sq for the 4, 5 and 6.
-#[cfg(feature = "test-hooks")]
 const COMMUTE: &str = "[[favorites.commute.stations]]\nstation = \"626\"\nname = \"86 St\"\n\
                        direction = \"S\"\nwalk = 4\n\n\
                        [[favorites.commute.stations]]\nstation = \"635\"\n\

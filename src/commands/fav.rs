@@ -41,7 +41,8 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 
 /// Lists the favorites (CLI-18), sorted by name, as a table of name, station, with the
 /// walking time to it if there's one, lines and direction, followed by the config
-/// file's path. The default favorite's name is followed by `(default)`. With no
+/// file's path. A favorite of several stations has a row for each, in order, with its
+/// name on the first. The default favorite's name is followed by `(default)`. With no
 /// favorites, says how to add one. A favorite hidden by a command gets a note on
 /// stderr (CFG-4), and so does one naming lines that don't exist (CFG-2), one whose
 /// `walk` isn't valid, and a default that isn't one of the favorites
@@ -101,44 +102,17 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         ("Direction", Fit::Keep),
     ]);
     for (name, favorite) in &favorites {
-        // Favorites have one station for now.
-        let favorite = &favorite.stations[0];
-        let station = if favorite.name.is_empty() {
-            &favorite.station
-        } else {
-            &favorite.name
-        };
-        // The walking time belongs to the station, so it goes with it, on the next
-        // line, whole, if they don't fit on one.
-        let station = match favorite.walk {
-            Some(minutes) => format!("{station}\n({minutes} min walk)"),
-            None => station.clone(),
-        };
-        let lines = if favorite.lines.is_empty() {
-            Text::from("all")
-        } else {
-            badges(&favorite.lines)
-        };
-        // A favorite written by hand may name its station rather than give a stop
-        // ID. The list doesn't search for it, so a name that's ambiguous or no longer
-        // matches can't get in the way; its direction gets the generic label.
-        let direction = favorite.direction.map_or_else(
-            || "both".to_owned(),
-            |direction| {
-                let station = stations::complex_for_stop(&favorite.station);
-                direction_label(station, direction, &favorite.known_lines())
-            },
-        );
         let mut name_cell = Text::from(name.as_str());
         if default.as_ref() == Some(name) {
             name_cell.push(" (default)", Style::new());
         }
-        table.push(vec![
-            name_cell,
-            Text::from(station),
-            lines,
-            Text::from(direction),
-        ]);
+        // Each station on a row of its own, the favorite's name on the first.
+        let mut name_cell = Some(name_cell);
+        for stop in &favorite.stations {
+            let mut row = vec![name_cell.take().unwrap_or_default()];
+            row.extend(station_cells(stop));
+            table.push(row);
+        }
     }
     for line in table.lines(output.stdout.width()) {
         output.stdout.line(&line)?;
@@ -157,6 +131,33 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         output.stderr.wrapped(gone)?;
     }
     Ok(())
+}
+
+/// The cells of `subway fav list`'s table for a favorite's station, `stop`: the
+/// station, with the walking time to it if there's one, its lines, and its direction.
+fn station_cells(stop: &Stop) -> [Text; 3] {
+    // The walking time belongs to the station, so it goes with it, on the next line,
+    // whole, if they don't fit on one.
+    let station = match stop.walk {
+        Some(minutes) => format!("{}\n({minutes} min walk)", station_label(stop)),
+        None => station_label(stop).to_owned(),
+    };
+    let lines = if stop.lines.is_empty() {
+        Text::from("all")
+    } else {
+        badges(&stop.lines)
+    };
+    // A favorite written by hand may name its station rather than give a stop ID. The
+    // list doesn't search for it, so a name that's ambiguous or no longer matches
+    // can't get in the way; its direction gets the generic label.
+    let direction = stop.direction.map_or_else(
+        || "both".to_owned(),
+        |direction| {
+            let station = stations::complex_for_stop(&stop.station);
+            direction_label(station, direction, &stop.known_lines())
+        },
+    );
+    [Text::from(station), lines, Text::from(direction)]
 }
 
 /// The [note]s about the favorites in `config`, in the order of their names: for each,

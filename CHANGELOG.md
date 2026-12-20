@@ -19,7 +19,10 @@ versions may change the command-line interface.
   `subway alerts commute` lists the alerts for all of the stations, each once, with
   `--upcoming` too; its JSON has a new `stations` field, each station the list is
   for, while `station` stays the first, and is `null` with `stations` for lines or
-  the whole system. The stations are listed in a `stations` array of tables in the
+  the whole system. `subway fav list` lists each station on a row of its own, and its
+  JSON has a new `stations` field on each favorite, with each station's `station`,
+  `lines`, `unknown_lines` and `direction`, while the favorite's own fields stay the
+  first station's. The stations are listed in a `stations` array of tables in the
   config file (`[[favorites.commute.stations]]`), each with its own `station`,
   `name`, `lines`, `direction` and `walk`, in the order you want them. A favorite of
   one station is still written in its own table, as before. If a favorite has both

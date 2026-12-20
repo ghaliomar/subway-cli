@@ -454,9 +454,11 @@ with a warning when its name is used and in `subway fav list`.
 
 `walk` belongs to the station: it's how long it takes you to get to that station's
 platform. `subway fav list` shows it next to the station, and its JSON in the
-station's object. `subway fav add` with a name that's taken replaces that favorite
-whole, so `subway fav add home bedford av` without `--walk` saves `home` without a
-walking time, whatever it had before; so does `--walk 0`.
+station's object. For a favorite of several stations, `subway fav list` lists each
+station on a row of its own, with its own walking time, lines and direction.
+`subway fav add` with a name that's taken replaces that favorite whole, so
+`subway fav add home bedford av` without `--walk` saves `home` without a walking time,
+whatever it had before; so does `--walk 0`.
 
 `subway fav add` and `subway fav rm` rewrite the file. They keep everything else in
 it as it was, even keys and values in favorites that `subway` doesn't read or can't
@@ -723,7 +725,7 @@ $ subway search 86 st lex --json
 
 ```
 $ subway fav list --json
-{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N","default":true},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false}],"warnings":{"notes":[]}}
+{"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N","default":true,"stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N"}]},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false,"stations":[{"station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null}]}],"warnings":{"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -732,7 +734,7 @@ $ subway fav list --json
 | `config_file` | Where the config file is, as `subway fav list` shows it under the table, even before the file exists. In a path that isn't valid Unicode, what isn't is replaced by `�`. |
 | `favorites` | The favorites, sorted by name; empty when there are none yet |
 | `favorites[].name` | Its name, in lowercase, as in `subway home` |
-| `favorites[].station` | The station as the config file saves it. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
+| `favorites[].station` | The station as the config file saves it, or for a favorite of several stations, the first. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
 | `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
 | `favorites[].station.stop_id` | The stop ID the favorite is saved with, such as `"L08"`, which names the station in any command. `null` when the file gives the station by name, which is only looked up when the favorite is used. |
 | `favorites[].station.walk` | How many minutes it takes to walk to the station's platform, as saved with `--walk`, from `0` to `60`. `null` when it's saved without one, or the file's `walk` isn't valid, which a note warns about. |
@@ -740,7 +742,8 @@ $ subway fav list --json
 | `favorites[].unknown_lines` | The lines saved with it that don't exist, such as a typo in a file edited by hand, which it leaves out, with a note; otherwise empty |
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both. |
 | `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
-| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then for each favorite, one if it names lines that don't exist and one if its `walk` isn't valid, then one if the default names no favorite |
+| `favorites[].stations` | Its stations, in order, one for a favorite of one station, each an object with `station`, `lines`, `unknown_lines` and `direction` as above: its own walking time, lines and direction. A favorite's own `station`, `lines`, `unknown_lines` and `direction` are its first station's. |
+| `warnings.notes` | The notes written to stderr, without `Note:`: one for each favorite hidden by a command, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station, then one if the default names no favorite |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
