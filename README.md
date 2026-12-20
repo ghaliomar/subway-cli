@@ -815,11 +815,12 @@ terminal's width:
 - Errors are unchanged: text on stderr, with the same [exit codes](#exit-codes), and
   nothing on stdout. A name that matches several stations is still exit 2, so scripts
   should use stop IDs, which `subway search` gives.
-- Text from the MTA's feeds is checked as it is for the board: control characters and
-  bidi controls are removed from alert text, which is cut to a sensible length, and
-  a route or trip ID that isn't a few printable ASCII characters isn't used. Any
-  control or bidi character left in a string is escaped too (`\u001b`), so the JSON
-  is safe to print on a terminal.
+- Text from the MTA's feeds is checked as it is for the board: control characters,
+  bidi controls and invisible characters such as zero-width spaces are removed from
+  alert text, which is cut to a sensible length, and a route or trip ID that isn't a
+  few printable ASCII characters isn't used. Any control, bidi or invisible character
+  left in a string is escaped too (`\u001b`, `\u200b`), so the JSON is safe to print
+  on a terminal.
 
 The JSON is part of `subway`'s public interface, as the command line is. Every object
 has `schema`, the format's version, now `1`. New fields can be added without changing
@@ -1026,9 +1027,9 @@ If the config file isn't valid TOML or can't be read, `subway fav list` says so 
 stderr and exits 1, with `--json` too.
 
 Favorites' names, stations and lines come as written in the config file. Like all
-strings in the JSON, they have their control characters escaped, but they aren't
-cleaned as the MTA's text is, so a script that prints the decoded values as they are
-prints whatever the file holds.
+strings in the JSON, they have their control, bidi and invisible characters escaped,
+but they aren't cleaned as the MTA's text is, so a script that prints the decoded
+values as they are prints whatever the file holds.
 
 ## Colors and width
 

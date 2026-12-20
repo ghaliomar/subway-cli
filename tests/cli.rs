@@ -1305,6 +1305,47 @@ fn fav_changes_keep_what_favorites_hold() {
         .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
 }
 
+/// A favorite's name and its station's `name` show as typed, zero-width joiners and
+/// non-joiners included: they join an emoji such as a family and shape a Persian word,
+/// so `fav list` and the board's alerts hint keep them, while the JSON escapes them
+/// as it does the other invisible characters. The feeds' text has them removed; this
+/// isn't the feeds' text.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_names_keep_joiners() {
+    let family = "family 👨\u{200d}👩\u{200d}👧";
+    let persian = "می\u{200c}خوام";
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&format!(
+        "[favorites.\"{family}\"]\nstation = \"635\"\nname = \"{persian}\"\n\n\
+         [favorites.\"{persian}\"]\nstation = \"635\"\nname = \"{family}\"\n"
+    ));
+    let list = sandbox.run(&["fav", "list"]).success().stderr("");
+    let list = text(&list.get_output().stdout);
+    for (name, station) in [(family, persian), (persian, family)] {
+        assert!(
+            list.lines().any(|line| line.starts_with(name)
+                && line[name.len()..].trim_start().starts_with(station)),
+            "{list:?}"
+        );
+    }
+
+    let json = sandbox.run(&["fav", "list", "--json"]).success();
+    let json = text(&json.get_output().stdout);
+    assert!(json.contains(r"family 👨\u200d👩\u200d👧"), "{json}");
+    assert!(json.contains(r"می\u200cخوام"), "{json}");
+    assert!(!json.contains(['\u{200c}', '\u{200d}']), "{json}");
+
+    for name in [family, persian] {
+        let board = sandbox.run(&[name]).success().stderr("");
+        let board = text(&board.get_output().stdout);
+        assert!(
+            board.contains(&format!("· subway alerts {name}\n")),
+            "{board}"
+        );
+    }
+}
+
 /// CFG-2, CFG-5: favorites that list their stations are kept as they are when `fav
 /// add` and `fav rm` change another one: each station's table, what's in it that
 /// `subway` doesn't read, a station in the favorite's own table that the list
