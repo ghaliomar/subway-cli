@@ -17,9 +17,7 @@ use crate::arrivals::Filter;
 use crate::cli::{
     DEFAULT_INTERVAL, DEFAULT_WINDOW, Filters, MAX_WALK, MAX_WINDOW, MIN_INTERVAL, subcommand_names,
 };
-use crate::config::{
-    self, Config, ConfigError, Favorite, Favorites, Setting, SettingProblem, Settings,
-};
+use crate::config::{self, Config, ConfigError, Favorites, Setting, SettingProblem, Settings};
 use crate::direction::Direction;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
@@ -27,10 +25,21 @@ use crate::stations::{self, Complex, Resolution};
 use super::output::{note, note_message};
 use super::{CliError, Sink};
 
-/// A station, with the lines and direction to show there, and the walking time to it:
-/// what `show` and `alerts` work from.
+/// What `show` and `alerts` work from: the station typed, or a favorite's stations,
+/// each with the lines and direction to show there, and the walking time to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
+    /// The stations, in the order they're shown. Never empty.
+    pub stops: Vec<Stop>,
+    /// The notes written to stderr while finding the target ([`find_target`]), as
+    /// plain text without their "Note:", for output that repeats them, such as JSON.
+    pub notes: Vec<String>,
+}
+
+/// One of a [`Target`]'s stations, with the lines and direction to show there, and
+/// the walking time to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stop {
     /// The station.
     pub station: &'static Complex,
     /// Only these routes, uppercased; empty for all.
@@ -42,13 +51,10 @@ pub struct Target {
     /// favorite's. `None` for no walking time, or for a command that doesn't show
     /// trains ([`Walk::Unused`]).
     pub walk: Option<u32>,
-    /// The notes written to stderr while finding the target ([`find_target`]), as
-    /// plain text without their "Note:", for output that repeats them, such as JSON.
-    pub notes: Vec<String>,
 }
 
-impl Target {
-    /// The arrivals filter for the target's lines and direction.
+impl Stop {
+    /// The arrivals filter for the station's lines and direction.
     #[must_use]
     pub fn filter(&self) -> Filter {
         Filter {
@@ -273,12 +279,15 @@ pub fn find_target(
     if let Some(favorite) = favorites.get(&key)
         && result.is_ok()
         && filters.lines().is_empty()
-        && let Some(warning) = unknown_lines_note(&key, favorite, PathShown::Elsewhere)
     {
-        // Nothing more can be done if stderr is broken, and the board can still be
-        // shown.
-        let _ = stderr.wrapped(&warning);
-        notes.push(note_message(&warning));
+        for stop in &favorite.stations {
+            if let Some(warning) = unknown_lines_note(&key, stop, PathShown::Elsewhere) {
+                // Nothing more can be done if stderr is broken, and the board can
+                // still be shown.
+                let _ = stderr.wrapped(&warning);
+                notes.push(note_message(&warning));
+            }
+        }
     }
     // So does the favorite's walking time, without --walk.
     if let Some(value) = invalid_walks.get(&key)
@@ -312,18 +321,18 @@ pub(crate) enum PathShown {
     InJson,
 }
 
-/// The [note] that the favorite `name` names lines that aren't subway lines, if it
-/// does (CFG-2), what's shown instead (its other lines, [`Favorite::known_lines`], or
-/// every line if it has none) and how to fix it, in the config file whose path is
-/// where `path` says.
+/// The [note] that the station `stop` of the favorite `name` names lines that aren't
+/// subway lines, if it does (CFG-2), what's shown instead (its other lines,
+/// [`config::Stop::known_lines`], or every line if it has none) and how to fix it, in
+/// the config file whose path is where `path` says.
 ///
 /// ```text
 /// Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix the
 /// favorite in the config file (subway fav list shows where), or save it again with
 /// subway fav add.
 /// ```
-pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShown) -> Option<Text> {
-    let unknown = favorite.unknown_lines();
+pub(crate) fn unknown_lines_note(name: &str, stop: &config::Stop, path: PathShown) -> Option<Text> {
+    let unknown = stop.unknown_lines();
     let (last, rest) = unknown.split_last()?;
     let names = if rest.is_empty() {
         last.clone()
@@ -335,7 +344,7 @@ pub(crate) fn unknown_lines_note(name: &str, favorite: &Favorite, path: PathShow
     } else {
         "which aren't subway lines"
     };
-    let instead = match (favorite.known_lines().is_empty(), rest.is_empty()) {
+    let instead = match (stop.known_lines().is_empty(), rest.is_empty()) {
         (true, _) => ", so the favorite shows every line",
         (false, true) => "; it's left out",
         (false, false) => "; they're left out",
@@ -510,16 +519,16 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
 /// `walk` gives, if the command uses one.
 ///
 /// If `query`, lowercased, is the name of one of `favorites`, it's that favorite's
-/// station. Its saved lines that are subway lines ([`Favorite::known_lines`]) apply
-/// unless `-l` gave some, and its saved direction
-/// unless `-d` gave one; `-d both` overrides a saved direction. So does its walking
-/// time, for a command that uses one, unless `--walk` gave one; `--walk 0` turns it
-/// off. Otherwise `query` is [resolved as a station](resolve_station), with the
-/// options as given.
+/// stations. Each one's saved lines that are subway lines
+/// ([`config::Stop::known_lines`]) apply unless `-l` gave some, and its saved
+/// direction unless `-d` gave one; `-d both` overrides a saved direction. So does its
+/// walking time, for a command that uses one, unless `--walk` gave one; `--walk 0`
+/// turns it off. Otherwise `query` is [resolved as a station](resolve_station), with
+/// the options as given.
 ///
 /// # Errors
 ///
-/// [`resolve_station`]'s, for `query` or for the favorite's saved station. For a
+/// [`resolve_station`]'s, for `query` or for a favorite's saved station. For a
 /// favorite, [`CliError::NoStation`] names it, so the user knows which favorite to
 /// fix.
 pub fn resolve_target(
@@ -532,7 +541,7 @@ pub fn resolve_target(
     let direction = filters.direction.as_ref().map(|given| given.direction);
     let key = query.to_lowercase();
     let Some(favorite) = favorites.get(&key) else {
-        return Ok(Target {
+        let stop = Stop {
             station: resolve_station(query)?,
             lines,
             direction: direction.flatten(),
@@ -540,29 +549,41 @@ pub fn resolve_target(
                 Walk::Unused => None,
                 Walk::Used(given) => given,
             },
+        };
+        return Ok(Target {
+            stops: vec![stop],
             notes: Vec::new(),
         });
     };
-    let station = resolve_station(&favorite.station).map_err(|error| match error {
-        CliError::NoStation { query, .. } => CliError::NoStation {
-            query,
-            favorite: Some(key),
-            favorites_skipped: false,
-        },
-        error => error,
-    })?;
+    let stops = favorite
+        .stations
+        .iter()
+        .map(|saved| {
+            let station = resolve_station(&saved.station).map_err(|error| match error {
+                CliError::NoStation { query, .. } => CliError::NoStation {
+                    query,
+                    favorite: Some(key.clone()),
+                    favorites_skipped: false,
+                },
+                error => error,
+            })?;
+            Ok(Stop {
+                station,
+                lines: if lines.is_empty() {
+                    saved.known_lines()
+                } else {
+                    lines.clone()
+                },
+                direction: direction.unwrap_or(saved.direction),
+                walk: match walk {
+                    Walk::Unused => None,
+                    Walk::Used(given) => given.or(saved.walk),
+                },
+            })
+        })
+        .collect::<Result<_, CliError>>()?;
     Ok(Target {
-        station,
-        lines: if lines.is_empty() {
-            favorite.known_lines()
-        } else {
-            lines
-        },
-        direction: direction.unwrap_or(favorite.direction),
-        walk: match walk {
-            Walk::Unused => None,
-            Walk::Used(given) => given.or(favorite.walk),
-        },
+        stops,
         notes: Vec::new(),
     })
 }
@@ -574,7 +595,7 @@ mod tests {
 
     use super::*;
     use crate::cli::parse_direction;
-    use crate::config::Favorite;
+    use crate::config::{Favorite, Stop};
     use crate::render::ColorMode;
 
     /// CFG-2: the note about a favorite's unknown lines names them all, says what's
@@ -582,7 +603,7 @@ mod tests {
     /// the output has it; there's none without unknown lines.
     #[test]
     fn unknown_lines_notes() {
-        let with = |lines: &[&str]| Favorite {
+        let with = |lines: &[&str]| Stop {
             station: "A41".to_owned(),
             name: String::new(),
             lines: lines.iter().map(|&line| line.to_owned()).collect(),
@@ -670,17 +691,17 @@ mod tests {
     /// walk from it; and `home` at Bedford Av, saved as a name rather than a stop ID, as
     /// a hand edit might.
     fn favorites() -> Favorites {
-        let work = Favorite {
+        let work = Favorite::from(Stop {
             station: "L03".to_owned(),
             name: "14 St-Union Sq".to_owned(),
             lines: vec!["L".to_owned()],
             direction: Some(Direction::South),
             walk: Some(4),
-        };
-        let home = Favorite {
+        });
+        let home = Favorite::from(Stop {
             station: "bedford av".to_owned(),
-            ..Favorite::default()
-        };
+            ..Stop::default()
+        });
         Favorites::from([("work".to_owned(), work), ("home".to_owned(), home)])
     }
 
@@ -688,9 +709,9 @@ mod tests {
     #[test]
     fn station_without_quotes() {
         let target = resolve_target("union sq", &none(), Walk::Unused, &Favorites::new()).unwrap();
-        assert_eq!(target.station.name, "14 St-Union Sq");
-        assert_eq!(target.lines, Vec::<String>::new());
-        assert_eq!(target.direction, None);
+        assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
+        assert_eq!(target.stops[0].lines, Vec::<String>::new());
+        assert_eq!(target.stops[0].direction, None);
     }
 
     /// CLI-5, CLI-6, CLI-8: a station's filters are the options given.
@@ -698,11 +719,11 @@ mod tests {
     fn direction_and_line_filters() {
         let given = filters(&["l"], Some("down"));
         let target = resolve_target("union sq", &given, Walk::Unused, &Favorites::new()).unwrap();
-        assert_eq!(target.station.name, "14 St-Union Sq");
-        assert_eq!(target.lines, ["L"]);
-        assert_eq!(target.direction, Some(Direction::South));
+        assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
+        assert_eq!(target.stops[0].lines, ["L"]);
+        assert_eq!(target.stops[0].direction, Some(Direction::South));
         assert_eq!(
-            target.filter(),
+            target.stops[0].filter(),
             Filter {
                 lines: vec!["L".to_owned()],
                 direction: Some(Direction::South)
@@ -710,7 +731,7 @@ mod tests {
         );
         let both = filters(&[], Some("both"));
         let target = resolve_target("union sq", &both, Walk::Unused, &Favorites::new()).unwrap();
-        assert_eq!(target.direction, None);
+        assert_eq!(target.stops[0].direction, None);
     }
 
     /// CLI-8, CLI-11: the walking time is the one `--walk` gives, or else for a
@@ -732,7 +753,7 @@ mod tests {
             ("home", Walk::Used(Some(3)), Some(3)),
         ] {
             let target = resolve_target(query, &none(), walk, &favorites()).unwrap();
-            assert_eq!(target.walk, expected, "{query} {walk:?}");
+            assert_eq!(target.stops[0].walk, expected, "{query} {walk:?}");
         }
     }
 
@@ -740,10 +761,10 @@ mod tests {
     #[test]
     fn favorite() {
         let target = resolve_target("Work", &none(), Walk::Unused, &favorites()).unwrap();
-        assert_eq!(target.station.first_stop_id(), "R20");
-        assert!(target.station.has_stop("L03"));
-        assert_eq!(target.lines, ["L"]);
-        assert_eq!(target.direction, Some(Direction::South));
+        assert_eq!(target.stops[0].station.first_stop_id(), "R20");
+        assert!(target.stops[0].station.has_stop("L03"));
+        assert_eq!(target.stops[0].lines, ["L"]);
+        assert_eq!(target.stops[0].direction, Some(Direction::South));
     }
 
     /// CLI-8: `-l` and `-d` override a favorite's lines and direction, and `-d both`
@@ -752,8 +773,8 @@ mod tests {
     fn options_override_a_favorite() {
         let target =
             resolve_target("work", &filters(&["4"], None), Walk::Unused, &favorites()).unwrap();
-        assert_eq!(target.lines, ["4"]);
-        assert_eq!(target.direction, Some(Direction::South));
+        assert_eq!(target.stops[0].lines, ["4"]);
+        assert_eq!(target.stops[0].direction, Some(Direction::South));
 
         let target = resolve_target(
             "work",
@@ -762,8 +783,8 @@ mod tests {
             &favorites(),
         )
         .unwrap();
-        assert_eq!(target.lines, ["L"]);
-        assert_eq!(target.direction, Some(Direction::North));
+        assert_eq!(target.stops[0].lines, ["L"]);
+        assert_eq!(target.stops[0].direction, Some(Direction::North));
 
         let target = resolve_target(
             "work",
@@ -772,20 +793,20 @@ mod tests {
             &favorites(),
         )
         .unwrap();
-        assert_eq!(target.direction, None);
+        assert_eq!(target.stops[0].direction, None);
 
         // `-l ,` names no lines, so the favorite's apply.
         let target =
             resolve_target("work", &filters(&[","], None), Walk::Unused, &favorites()).unwrap();
-        assert_eq!(target.lines, ["L"]);
+        assert_eq!(target.stops[0].lines, ["L"]);
     }
 
     /// CLI-8, CFG-2: a favorite saved with a station name resolves that name.
     #[test]
     fn favorite_saved_as_a_name() {
         let target = resolve_target("home", &none(), Walk::Unused, &favorites()).unwrap();
-        assert_eq!(target.station.name, "Bedford Av");
-        assert_eq!(target.direction, None);
+        assert_eq!(target.stops[0].station.name, "Bedford Av");
+        assert_eq!(target.stops[0].direction, None);
     }
 
     /// CLI-8: a favorite's name only counts as a whole; anything else is a station
@@ -794,8 +815,8 @@ mod tests {
     fn not_a_favorite() {
         // "work work" happens to look most like York St.
         let target = resolve_target("work work", &none(), Walk::Unused, &favorites()).unwrap();
-        assert_eq!(target.station.name, "York St");
-        assert_eq!(target.lines, Vec::<String>::new());
+        assert_eq!(target.stops[0].station.name, "York St");
+        assert_eq!(target.stops[0].lines, Vec::<String>::new());
     }
 
     /// CLI-9: nothing matches.
@@ -811,10 +832,10 @@ mod tests {
     /// CLI-9: a favorite whose saved station matches nothing is named, in lowercase.
     #[test]
     fn favorite_station_gone() {
-        let gone = Favorite {
+        let gone = Favorite::from(Stop {
             station: "Z99".to_owned(),
-            ..Favorite::default()
-        };
+            ..Stop::default()
+        });
         let favorites = Favorites::from([("gone".to_owned(), gone)]);
         let error = resolve_target("Gone", &none(), Walk::Unused, &favorites).unwrap_err();
         assert!(
@@ -882,7 +903,7 @@ mod tests {
         for (error, says) in errors {
             let (target, stderr) = among("bedford av", Err(error(&path)));
             let target = target.unwrap();
-            assert_eq!(target.station.name, "Bedford Av");
+            assert_eq!(target.stops[0].station.name, "Bedford Av");
             let note = format!("{says} Skipping favorites.");
             assert_eq!(stderr, format!("Note: {note}\n"));
             assert_eq!(target.notes, [note]);
@@ -936,7 +957,7 @@ mod tests {
     #[test]
     fn hidden_favorites_when_read() {
         let mut favorites = favorites();
-        favorites.insert("show".to_owned(), Favorite::default());
+        favorites.insert("show".to_owned(), Favorite::from(Stop::default()));
         let mut stderr = Vec::new();
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 20);
         let config = user_config(loaded(Ok(favorites)), Uses::Favorites, &mut sink);
@@ -1064,7 +1085,7 @@ mod tests {
             ..UserConfig::default()
         };
         let mut with_search = favorites();
-        with_search.insert("search".to_owned(), Favorite::default());
+        with_search.insert("search".to_owned(), Favorite::from(Stop::default()));
         assert_eq!(
             config(Some("work"), favorites())
                 .default_favorite()
@@ -1194,7 +1215,7 @@ mod tests {
     fn readable_config() {
         let (target, stderr) = among("work", Ok(favorites()));
         let target = target.unwrap();
-        assert_eq!(target.lines, ["L"]);
+        assert_eq!(target.stops[0].lines, ["L"]);
         assert_eq!(target.notes, Vec::<String>::new());
         assert_eq!(stderr, "");
     }
@@ -1204,15 +1225,15 @@ mod tests {
     /// used, so there's no note.
     #[test]
     fn favorite_with_unknown_lines() {
-        let home = Favorite {
+        let home = Favorite::from(Stop {
             station: "L08".to_owned(),
             lines: vec!["L".to_owned(), "ZZ".to_owned()],
-            ..Favorite::default()
-        };
+            ..Stop::default()
+        });
         let favorites = || Ok(Favorites::from([("home".to_owned(), home.clone())]));
         let (target, stderr) = among("home", favorites());
         let target = target.unwrap();
-        assert_eq!(target.lines, ["L"]);
+        assert_eq!(target.stops[0].lines, ["L"]);
         let message = "Favorite \"home\" names ZZ, which isn't a subway line; it's left out. \
                        Fix the favorite in the config file (subway fav list shows where), or \
                        save it again with subway fav add.";
@@ -1285,7 +1306,7 @@ mod tests {
                     from 0 to 60, so it's ignored. Fix the favorite in the config file \
                     (subway fav list shows where), or save it again with subway fav add.";
         let (target, stderr) = find("home", Walk::Used(None));
-        assert_eq!(target.walk, None);
+        assert_eq!(target.stops[0].walk, None);
         assert_eq!(target.notes, [lines, walk]);
         assert_eq!(stderr, format!("Note: {lines}\nNote: {walk}\n"));
 
@@ -1296,7 +1317,7 @@ mod tests {
         }
         // Another favorite's walk is no concern.
         let (target, stderr) = find("work", Walk::Used(None));
-        assert_eq!(target.walk, Some(5));
+        assert_eq!(target.stops[0].walk, Some(5));
         assert_eq!(target.notes, Vec::<String>::new());
         assert_eq!(stderr, "");
     }

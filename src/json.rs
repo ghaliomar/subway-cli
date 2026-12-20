@@ -603,11 +603,11 @@ struct Favorite<'a> {
     /// Its station.
     station: FavoriteStation<'a>,
     /// The lines it shows, those of its saved lines that are subway lines
-    /// ([`known_lines`](config::Favorite::known_lines)), as `-l` takes them; empty for
+    /// ([`known_lines`](config::Stop::known_lines)), as `-l` takes them; empty for
     /// every line.
     lines: Vec<String>,
     /// Its saved lines that aren't subway lines and are left out
-    /// ([`unknown_lines`](config::Favorite::unknown_lines)), which a note warns about.
+    /// ([`unknown_lines`](config::Stop::unknown_lines)), which a note warns about.
     unknown_lines: Vec<String>,
     /// The one direction it shows, `N` or `S`, or `None` for both.
     direction: Option<&'static str>,
@@ -618,12 +618,14 @@ struct Favorite<'a> {
 impl<'a> Favorite<'a> {
     /// The JSON for `favorite`, saved as `name`, which is the `default` one or not.
     fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
+        // Favorites have one station for now.
+        let stop = &favorite.stations[0];
         Favorite {
             name,
-            station: FavoriteStation::new(favorite),
-            lines: favorite.known_lines(),
-            unknown_lines: favorite.unknown_lines(),
-            direction: favorite.direction.map(Direction::letter),
+            station: FavoriteStation::new(stop),
+            lines: stop.known_lines(),
+            unknown_lines: stop.unknown_lines(),
+            direction: stop.direction.map(Direction::letter),
             default,
         }
     }
@@ -642,14 +644,14 @@ struct FavoriteStation<'a> {
     /// otherwise `None`, as for a station given by name.
     stop_id: Option<String>,
     /// How many minutes it takes to walk to the station's platform, as saved with the
-    /// favorite ([`walk`](config::Favorite::walk)), or `None` if it has no valid one.
+    /// favorite ([`walk`](config::Stop::walk)), or `None` if it has no valid one.
     /// It's here rather than on the favorite, since it belongs to the station.
     walk: Option<u32>,
 }
 
 impl<'a> FavoriteStation<'a> {
-    /// The station of `favorite`.
-    fn new(favorite: &'a config::Favorite) -> Self {
+    /// The JSON for a favorite's station, `favorite`.
+    fn new(favorite: &'a config::Stop) -> Self {
         let known = complex_for_stop(&favorite.station);
         let name = if !favorite.name.is_empty() {
             &favorite.name
@@ -1133,20 +1135,20 @@ mod tests {
         let favorites = Favorites::from([
             (
                 "home".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "l08".to_owned(),
                     name: String::new(),
                     lines: vec!["L".to_owned(), "ZZ".to_owned()],
                     direction: Some(crate::direction::Direction::North),
                     walk: Some(6),
-                },
+                }),
             ),
             (
                 "x\u{1b}]0;x\u{7}".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "bedford\u{9b}2J".to_owned(),
-                    ..config::Favorite::default()
-                },
+                    ..config::Stop::default()
+                }),
             ),
         ]);
         let notes = ["Favorite \"home\" names ZZ.".to_owned()];

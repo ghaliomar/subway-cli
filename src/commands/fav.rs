@@ -18,7 +18,7 @@ use crate::arrivals::{line_route, route_name};
 use crate::cli::{
     FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
 };
-use crate::config::{self, Change, Config, ConfigError, Favorite};
+use crate::config::{self, Change, Config, ConfigError, Favorite, Stop};
 use crate::direction::Direction;
 use crate::json;
 use crate::render::{Style, Text};
@@ -100,6 +100,8 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         ("Direction", Fit::Keep),
     ]);
     for (name, favorite) in &favorites {
+        // Favorites have one station for now.
+        let favorite = &favorite.stations[0];
         let station = if favorite.name.is_empty() {
             &favorite.station
         } else {
@@ -167,9 +169,11 @@ fn favorite_notes(config: &Config, path: PathShown) -> Vec<Text> {
             let walk = config
                 .invalid_walk(name)
                 .map(|value| invalid_walk_note(name, &value, path));
-            unknown_lines_note(name, favorite, path)
-                .into_iter()
-                .chain(walk)
+            let lines = favorite
+                .stations
+                .iter()
+                .filter_map(move |stop| unknown_lines_note(name, stop, path));
+            lines.chain(walk)
         })
         .collect()
 }
@@ -395,13 +399,13 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = config::load_config(&path)?;
     config.add_favorite(
         key.clone(),
-        Favorite {
+        Favorite::from(Stop {
             station: station.first_stop_id().to_owned(),
             name: station.name.clone(),
             lines: lines.clone(),
             direction,
             walk,
-        },
+        }),
     );
     config::save_config(&path, &config)
         .map_err(|error| error.for_change(Change::Add(key.clone())))?;

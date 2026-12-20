@@ -418,7 +418,8 @@ impl Request<'_> {
         let Some(feeds) = &sources.feeds else {
             return Err(CliError::FeedsUnavailable(Vec::new()));
         };
-        let target = self.target;
+        // Targets have one station for now.
+        let target = &self.target.stops[0];
         let station = target.station;
         let platforms: Vec<&str> = station.stop_ids().collect();
         let window = SignedDuration::from_mins(self.window_minutes.into());
@@ -505,6 +506,7 @@ fn fetch(cache: Option<&mut AlertCache>) -> (FeedSet, Option<Result<Vec<Alert>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::target::Stop;
     use crate::feeds::FEEDS;
     use crate::stations::complex_for_stop;
 
@@ -540,11 +542,14 @@ mod tests {
 
     /// Bedford Av, both directions, all lines.
     fn bedford() -> Target {
-        Target {
+        let stop = Stop {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),
             direction: None,
             walk: None,
+        };
+        Target {
+            stops: vec![stop],
             notes: Vec::new(),
         }
     }
@@ -621,7 +626,7 @@ mod tests {
     #[test]
     fn walking_time_in_watch_mode() {
         let mut target = bedford();
-        target.walk = Some(6);
+        target.stops[0].walk = Some(6);
         let request = Request {
             target: &target,
             window_minutes: 30,

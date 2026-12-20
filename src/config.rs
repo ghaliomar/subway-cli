@@ -34,7 +34,7 @@
 //! People edit the file by hand, so reading it is forgiving: names are lowercased, a
 //! favorite without a `station` is skipped, an unknown direction means both, a line
 //! that doesn't exist is left out with a warning where the favorite is used
-//! ([`Favorite::known_lines`]), and so is a `walk` that isn't a whole number of
+//! ([`Stop::known_lines`]), and so is a `walk` that isn't a whole number of
 //! minutes from 0 to [`MAX_WALK`] ([`Config::invalid_walk`]). Other values of the
 //! wrong type are ignored. Only a file that isn't TOML at all is an error
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
@@ -272,10 +272,27 @@ fn at_position(position: Option<(usize, usize)>) -> String {
     })
 }
 
-/// A saved station, with the lines and direction to show there, and the time it takes
-/// to walk to its platform (CFG-2).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A favorite: a short name for its stations, each with the lines and direction to
+/// show there (CFG-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Favorite {
+    /// Its stations, in the order they're shown. Never empty.
+    pub stations: Vec<Stop>,
+}
+
+impl From<Stop> for Favorite {
+    /// A favorite of one station.
+    fn from(stop: Stop) -> Self {
+        Favorite {
+            stations: vec![stop],
+        }
+    }
+}
+
+/// One of a favorite's stations, with the lines and direction to show there, and the
+/// time it takes to walk to its platform (CFG-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
     /// A stop ID or a station query. The command line saves the first stop ID of the
     /// station; people editing the file may write a name.
     pub station: String,
@@ -283,8 +300,8 @@ pub struct Favorite {
     pub name: String,
     /// Only show these lines, as [`line_name`](crate::arrivals::line_name) gives them,
     /// without repeats: `F` for every F, `FX` for the F express only. Empty means all.
-    /// The file may name lines that don't exist ([`Favorite::unknown_lines`]): edited
-    /// by hand, or saved by 0.1.0, which didn't check `-l`.
+    /// The file may name lines that don't exist ([`Stop::unknown_lines`]): edited by
+    /// hand, or saved by 0.1.0, which didn't check `-l`.
     pub lines: Vec<String>,
     /// Only show this direction. `None` means both.
     pub direction: Option<Direction>,
@@ -295,8 +312,8 @@ pub struct Favorite {
     pub walk: Option<u32>,
 }
 
-impl Favorite {
-    /// The favorite's lines that are subway lines ([`is_line`]), the ones it shows
+impl Stop {
+    /// The station's lines that are subway lines ([`is_line`]), the ones it shows
     /// (CFG-2). A typo shouldn't lose the favorite, so the others are left out, with a
     /// warning where the favorite is used; if none is left, it shows all lines.
     #[must_use]
@@ -304,7 +321,7 @@ impl Favorite {
         self.lines.iter().filter(|l| is_line(l)).cloned().collect()
     }
 
-    /// The favorite's lines that aren't subway lines ([`is_line`]), such as a typo in
+    /// The station's lines that aren't subway lines ([`is_line`]), such as a typo in
     /// a hand-edited file, for the warning (CFG-2).
     #[must_use]
     pub fn unknown_lines(&self) -> Vec<String> {
@@ -781,14 +798,14 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
         .and_then(toml::Value::as_integer)
         .and_then(|minutes| u32::try_from(minutes).ok())
         .filter(|&minutes| minutes <= MAX_WALK);
-    let favorite = Favorite {
+    let stop = Stop {
         station: station.clone(),
         name: entry.get("name").and_then(text_of).unwrap_or_default(),
         lines: line_names(lines.iter().map(String::as_str)),
         direction,
         walk,
     };
-    let written = favorite_fields(&favorite);
+    let written = favorite_fields(&stop);
     let kept = written
         .iter()
         .filter_map(|(key, value)| {
@@ -801,32 +818,28 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, toml::Table, toml::T
         .filter(|(key, _)| !FAVORITE_KEYS.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    Some((favorite, kept, unknown))
+    Some((Favorite::from(stop), kept, unknown))
 }
 
-/// The fields of `favorite`, in [`FAVORITE_KEYS`] order, as they're written: each with
-/// its value, or `None` for an empty one, which is left out.
-fn favorite_fields(favorite: &Favorite) -> [(&'static str, Option<toml::Value>); 5] {
+/// The fields of `stop`, in [`FAVORITE_KEYS`] order, as they're written: each with its
+/// value, or `None` for an empty one, which is left out.
+fn favorite_fields(stop: &Stop) -> [(&'static str, Option<toml::Value>); 5] {
     let text = |text: &str| toml::Value::String(text.to_owned());
     [
-        ("station", Some(text(&favorite.station))),
-        (
-            "name",
-            (!favorite.name.is_empty()).then(|| text(&favorite.name)),
-        ),
+        ("station", Some(text(&stop.station))),
+        ("name", (!stop.name.is_empty()).then(|| text(&stop.name))),
         (
             "lines",
-            (!favorite.lines.is_empty())
-                .then(|| toml::Value::Array(favorite.lines.iter().map(|l| text(l)).collect())),
+            (!stop.lines.is_empty())
+                .then(|| toml::Value::Array(stop.lines.iter().map(|l| text(l)).collect())),
         ),
         (
             "direction",
-            favorite.direction.map(|direction| text(direction.letter())),
+            stop.direction.map(|direction| text(direction.letter())),
         ),
         (
             "walk",
-            favorite
-                .walk
+            stop.walk
                 .map(|minutes| toml::Value::Integer(minutes.into())),
         ),
     ]
@@ -1119,9 +1132,9 @@ fn sync_parent(path: &Path) {
 /// by earlier releases are written back the same.
 ///
 /// ```
-/// use subway::config::{config_to_toml, Config, Favorite, Favorites};
+/// use subway::config::{config_to_toml, Config, Favorite, Favorites, Stop};
 ///
-/// let work = Favorite { station: "635".into(), ..Favorite::default() };
+/// let work = Favorite::from(Stop { station: "635".into(), ..Stop::default() });
 /// let favorites = Favorites::from([("work".to_owned(), work)]);
 /// assert_eq!(
 ///     config_to_toml(&Config::from(favorites)),
@@ -1208,7 +1221,8 @@ fn push_favorite(
     entry: &FavoriteEntry,
 ) {
     lines.push(format!("[{}]", path.join(".")));
-    for (key, value) in favorite_fields(favorite) {
+    // Favorites have one station for now.
+    for (key, value) in favorite_fields(&favorite.stations[0]) {
         if let Some(value) = entry.kept.get(key).or(value.as_ref()) {
             lines.push(format!("{key} = {}", toml_value(value)));
         }
@@ -1476,12 +1490,17 @@ mod tests {
         load_text(text).1.unwrap()
     }
 
-    /// A favorite with only a station.
-    fn at(station: &str) -> Favorite {
-        Favorite {
+    /// A station with only a stop ID or query.
+    fn stop(station: &str) -> Stop {
+        Stop {
             station: station.to_owned(),
-            ..Favorite::default()
+            ..Stop::default()
         }
+    }
+
+    /// A favorite of one station, with only a stop ID or query.
+    fn at(station: &str) -> Favorite {
+        Favorite::from(stop(station))
     }
 
     /// CFG-2: a missing file means no favorites.
@@ -1500,10 +1519,10 @@ mod tests {
     fn hand_edited_file() {
         let favorites =
             load_ok("[favorites.Gym]\nstation = \"court sq\"\nlines = [\"g\", \"7\"]\n");
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             lines: vec!["G".to_owned(), "7".to_owned()],
-            ..at("court sq")
-        };
+            ..stop("court sq")
+        });
         assert_eq!(favorites, Favorites::from([("gym".to_owned(), expected)]));
     }
 
@@ -1514,7 +1533,7 @@ mod tests {
         let favorites = load_ok(
             "[favorites.a]\nstation = \"x\"\nlines = [\"\", \" 4\", \"4 5\", \"6,6x\", \"f\", \"F\"]\n",
         );
-        assert_eq!(favorites["a"].lines, ["4", "5", "6", "6X", "F"]);
+        assert_eq!(favorites["a"].stations[0].lines, ["4", "5", "6", "6X", "F"]);
     }
 
     /// CFG-2, CLI-5: lines given as feed route IDs are named as with `-l`: the S for
@@ -1522,7 +1541,7 @@ mod tests {
     #[test]
     fn hand_edited_feed_ids() {
         let favorites = load_ok("[favorites.a]\nstation = \"jay st\"\nlines = [\"fx\", \"GS\"]\n");
-        assert_eq!(favorites["a"].lines, ["FX", "S"]);
+        assert_eq!(favorites["a"].stations[0].lines, ["FX", "S"]);
     }
 
     /// CFG-2, CLI-6: directions use the command line's words, and an unknown one means
@@ -1533,8 +1552,8 @@ mod tests {
             "[favorites.a]\nstation = \"L08\"\ndirection = \"downtown\"\n\
              [favorites.b]\nstation = \"L08\"\ndirection = \"sideways\"\n",
         );
-        assert_eq!(favorites["a"].direction, Some(Direction::South));
-        assert_eq!(favorites["b"].direction, None);
+        assert_eq!(favorites["a"].stations[0].direction, Some(Direction::South));
+        assert_eq!(favorites["b"].stations[0].direction, None);
     }
 
     /// CFG-2: every field, as the command line writes them.
@@ -1544,13 +1563,13 @@ mod tests {
             "[favorites.\"home\"]\nstation = \"L08\"\nname = \"Bedford Av\"\n\
              lines = [\"L\"]\ndirection = \"N\"\nwalk = 6\n",
         );
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             station: "L08".to_owned(),
             name: "Bedford Av".to_owned(),
             lines: vec!["L".to_owned()],
             direction: Some(Direction::North),
             walk: Some(6),
-        };
+        });
         assert_eq!(favorites, Favorites::from([("home".to_owned(), expected)]));
     }
 
@@ -1573,10 +1592,10 @@ mod tests {
             "[favorites]\na = 3\nb = { station = 4 }\nc = { name = \"x\" }\n\
              d = { station = \"ok\", direction = \" UP \" }\n",
         );
-        let expected = Favorite {
+        let expected = Favorite::from(Stop {
             direction: Some(Direction::North),
-            ..at("ok")
-        };
+            ..stop("ok")
+        });
         assert_eq!(favorites, Favorites::from([("d".to_owned(), expected)]));
     }
 
@@ -1589,11 +1608,11 @@ mod tests {
              direction = 1\n\
              [favorites.b]\nstation = \"x\"\nname = true\nlines = { a = 1 }\n",
         );
-        let a = Favorite {
+        let a = Favorite::from(Stop {
             name: "5".to_owned(),
             lines: vec!["7".to_owned(), "Q".to_owned()],
-            ..at("x")
-        };
+            ..stop("x")
+        });
         assert_eq!(favorites["a"], a);
         assert_eq!(favorites["b"], at("x"));
     }
@@ -1602,11 +1621,11 @@ mod tests {
     #[test]
     fn single_line() {
         assert_eq!(
-            load_ok("[favorites.a]\nstation = \"x\"\nlines = \"sir\"\n")["a"].lines,
+            load_ok("[favorites.a]\nstation = \"x\"\nlines = \"sir\"\n")["a"].stations[0].lines,
             ["SIR"]
         );
         assert_eq!(
-            load_ok("[favorites.a]\nstation = \"x\"\nlines = 7\n")["a"].lines,
+            load_ok("[favorites.a]\nstation = \"x\"\nlines = 7\n")["a"].stations[0].lines,
             ["7"]
         );
     }
@@ -1748,29 +1767,29 @@ mod tests {
         Favorites::from([
             (
                 "home".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     station: "L08".to_owned(),
                     name: "Bedford Av".to_owned(),
                     lines: vec!["L".to_owned()],
                     direction: Some(Direction::North),
                     walk: Some(6),
-                },
+                }),
             ),
             (
                 "work".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     name: "14 St-Union Sq".to_owned(),
                     walk: Some(0),
-                    ..at("635")
-                },
+                    ..stop("635")
+                }),
             ),
             (
                 "odd \"name\"".to_owned(),
-                Favorite {
+                Favorite::from(Stop {
                     name: "Quote \"test\"".to_owned(),
                     lines: vec!["N".to_owned(), "Q".to_owned()],
-                    ..at("R20")
-                },
+                    ..stop("R20")
+                }),
             ),
         ])
     }
@@ -1847,11 +1866,11 @@ mod tests {
             .collect();
         let favorites = Favorites::from([(
             awkward.to_lowercase(),
-            Favorite {
+            Favorite::from(Stop {
                 name: awkward.to_owned(),
                 lines: vec![line.to_ascii_uppercase()],
-                ..at(awkward)
-            },
+                ..stop(awkward)
+            }),
         )]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -2317,14 +2336,14 @@ station = 635
         )
         .unwrap();
         assert_eq!(config.entries["home"].kept.len(), 3);
-        assert_eq!(config.favorites["home"].walk, Some(6));
-        let new = Favorite {
+        assert_eq!(config.favorites["home"].stations[0].walk, Some(6));
+        let new = Favorite::from(Stop {
             station: "R20".to_owned(),
             name: "14 St-Union Sq".to_owned(),
             lines: vec!["N".to_owned()],
             direction: Some(Direction::South),
             walk: None,
-        };
+        });
         config.add_favorite("home".to_owned(), new);
         assert_eq!(
             round_trip_text(&config),
@@ -2555,8 +2574,8 @@ station = 635
                     [favorites.e]\nstation = \"G22\"\nname = \"Court Sq\"\nlines = [\"G\"]\ndirection = \"S\"\n";
         let mut config = parse_config(text).unwrap();
         let favorites = config.favorites.clone();
-        assert_eq!(favorites["b"].lines, ["4", "Q"]);
-        assert_eq!(favorites["c"].name, "42");
+        assert_eq!(favorites["b"].stations[0].lines, ["4", "Q"]);
+        assert_eq!(favorites["c"].stations[0].name, "42");
         config.add_favorite("z".to_owned(), at("L03"));
         let written = round_trip_text(&config);
         assert_eq!(
@@ -2616,7 +2635,11 @@ station = 635
         }
         text.push_str("[favorites.k]\nstation = \"L08\"\n");
         let mut config = parse_config(&text).unwrap();
-        let walks: Vec<Option<u32>> = config.favorites.values().map(|f| f.walk).collect();
+        let walks: Vec<Option<u32>> = config
+            .favorites
+            .values()
+            .map(|f| f.stations[0].walk)
+            .collect();
         assert_eq!(
             walks,
             [
@@ -2674,8 +2697,8 @@ station = 635
                      direction = \"N\"\ncolor = \"red\"\nwalk = 6\nzone = 1\n\n\
                      [favorites.\"work\"]\nstation = \"635\"\nwalk = 90\n";
         let config = parse_config(older).unwrap();
-        assert_eq!(config.favorites["home"].walk, Some(6));
-        assert_eq!(config.favorites["work"].walk, None);
+        assert_eq!(config.favorites["home"].stations[0].walk, Some(6));
+        assert_eq!(config.favorites["work"].stations[0].walk, None);
         assert_eq!(config.invalid_walk("work").as_deref(), Some("90"));
         let unknown: Vec<&String> = config.entries["home"].unknown.keys().collect();
         assert_eq!(unknown, ["color", "zone"]);
@@ -2728,7 +2751,7 @@ station = 635
                 kept.insert("direction".to_owned(), toml::Value::String("UP".to_owned()));
             }),
             ("a favorite", |c| {
-                c.favorites.get_mut("home").unwrap().station = "L03".to_owned();
+                c.favorites.get_mut("home").unwrap().stations[0].station = "L03".to_owned();
             }),
             ("another favorite", |c| {
                 c.add_favorite("gym".to_owned(), at("G22"));

@@ -20,7 +20,7 @@
 //! the same order, each with its group, and with what the title says: the station,
 //! the lines and the direction.
 
-use super::target::{Target, Uses, Walk, find_target, read_config};
+use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::{CliError, Output, source};
 use crate::alerts::{self, Alert, disruptions, line_routes, relevant};
 use crate::cli::AlertsArgs;
@@ -61,6 +61,8 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
     }
 
     let list = if let Some(target) = &target {
+        // Targets have one station for now.
+        let target = &target.stops[0];
         let station = target.station;
         let routes = target_routes(target);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
@@ -160,6 +162,8 @@ fn run_upcoming(
     };
     let heading = format!("Alerts starting in {horizon}");
     let (title, station, routes, direction, found) = if let Some(target) = target {
+        // Targets have one station for now.
+        let target = &target.stops[0];
         let station = target.station;
         let routes = target_routes(target);
         let stop_ids: Vec<&str> = station.stop_ids().collect();
@@ -203,7 +207,7 @@ fn run_upcoming(
 
 /// The routes a station's alerts are for: those of the lines asked for or saved with
 /// the favorite, or else the station's ([`line_routes`]).
-fn target_routes(target: &Target) -> Vec<&str> {
+fn target_routes(target: &Stop) -> Vec<&str> {
     line_routes(if target.lines.is_empty() {
         &target.station.routes
     } else {
