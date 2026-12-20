@@ -116,6 +116,23 @@ pub(super) fn note_message(note: &Text) -> String {
     }
 }
 
+/// `word` as a shell would take it as one argument, for a command in a message that's
+/// meant to be copied, such as one with a favorite's name: as it is if it's made only
+/// of letters, digits and `-_.,+@%/:=`, which no shell treats specially, and otherwise
+/// in single quotes, each single quote in it written `'\''`, so a name with a space,
+/// a `;` or a `$` is copied as the one word it is.
+pub(super) fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.,+@%/:=".contains(c));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// Both output streams.
 pub struct Output<'a> {
     /// Standard output, for results (OUT-1).
@@ -174,6 +191,20 @@ mod tests {
         assert_eq!(text.plain(), "Note: Skipping favorites.");
         assert_eq!(note_message(&text), "Skipping favorites.");
         assert_eq!(note_message(&Text::from("Other text")), "Other text");
+    }
+
+    /// A word for a command is quoted for the shell where it isn't a plain word, so it
+    /// can be pasted as it is.
+    #[test]
+    fn shell_words() {
+        assert_eq!(shell_word("home"), "home");
+        assert_eq!(shell_word("work-2"), "work-2");
+        assert_eq!(shell_word("my home"), "'my home'");
+        assert_eq!(shell_word("a;b"), "'a;b'");
+        assert_eq!(shell_word("$home"), "'$home'");
+        assert_eq!(shell_word("bob's"), "'bob'\\''s'");
+        assert_eq!(shell_word("café"), "'café'");
+        assert_eq!(shell_word(""), "''");
     }
 
     /// OUT-3: messages wrap to the sink's width, between words.
