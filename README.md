@@ -358,6 +358,7 @@ subway fav default home                    # make home the default: `subway` alo
 subway fav list
 subway fav list --json                     # the same, as JSON for scripts
 subway fav rm work
+subway fav rm commute --station nassau av  # remove one station from a favorite
 ```
 
 A favorite's name can't be one of `subway`'s commands (`show`, `alerts`, `search`,
@@ -423,7 +424,12 @@ That's how to change one station's walking time:
 added or replaced the station. A name that fits several stations, one of which is the
 favorite's, means that one. Without a favorite of that name, `--append` saves one, as
 without it; without `--append`, `subway fav add` replaces the favorite whole, all its
-stations included.
+stations included. `subway fav rm <name> --station <station>` removes one station from
+a favorite, which keeps the others; it won't remove a favorite's last station, so
+remove the favorite with `subway fav rm <name>` instead. If the favorite has the
+station more than once, with other lines, it lists them and asks which (exit 2): pick
+one with `-l`, as in `subway fav rm usq --station union sq -l L`, giving the lines in
+any order, as its board shows them, or `-l ''` for one without lines.
 
 A favorite of one station is written in its own table, as above, and one that lists
 its stations keeps its list, even of one. If a favorite has both, a `stations` list and
@@ -764,8 +770,8 @@ From a clone of this repository, you can build it with
 | Code | Meaning |
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
-| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, or the default favorite isn't there or is hidden by a command |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, or the default favorite isn't there or is hidden by a command |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 

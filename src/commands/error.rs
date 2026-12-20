@@ -4,8 +4,8 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found, network failure, config error, reserved name, a default favorite that's gone or hidden ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, no station and no default favorite ([`EXIT_USAGE`]) |
+//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station, no station and no default favorite, a station a favorite has more than once without `-l` to pick one ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -18,6 +18,10 @@ use crate::config::ConfigError;
 use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Style, Text, terminal_safe};
 use crate::stations::Complex;
+
+/// The most of a favorite's stations [`CliError::NotInFavorite`]'s message lists; it
+/// says how many more there are.
+const MAX_LISTED: usize = 10;
 
 /// The exit code for a command that couldn't do what was asked: something wasn't
 /// found, the network failed, or the config file is broken (OUT-5).
@@ -68,6 +72,38 @@ pub enum CliError {
     NoFavorite {
         /// The name as typed.
         name: String,
+    },
+    /// `subway fav rm --station` was given a station the favorite doesn't have
+    /// (CLI-17).
+    NotInFavorite {
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// The station's name.
+        station: String,
+        /// The favorite's stations, as the config file names them.
+        stations: Vec<String>,
+    },
+    /// `subway fav rm --station` was given a station the favorite has several entries
+    /// of, with different lines, and no `-l` to pick one (CLI-17).
+    SeveralEntries {
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// The station's name.
+        station: String,
+        /// The entries, as the config file names them, each with its lines.
+        entries: Vec<String>,
+        /// The command that removes one of them, for the message.
+        example: String,
+        /// Whether one of them has no lines, which `-l ''` picks.
+        lineless: bool,
+    },
+    /// `subway fav rm --station` was given a favorite's only station (CLI-17): a
+    /// favorite can't be left without one.
+    OnlyStation {
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// The station's name.
+        station: String,
     },
     /// `subway fav default` was given a favorite that a command hides (CFG-4), so
     /// `subway` alone couldn't show it either.
@@ -124,12 +160,16 @@ impl CliError {
             // A reader that stops early, as `subway search st | head` does, isn't a
             // failure.
             CliError::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
-            CliError::AmbiguousStation { .. } | CliError::NoDefault { .. } => EXIT_USAGE,
+            CliError::AmbiguousStation { .. }
+            | CliError::NoDefault { .. }
+            | CliError::SeveralEntries { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
             | CliError::EmptyName
             | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
+            | CliError::NotInFavorite { .. }
+            | CliError::OnlyStation { .. }
             | CliError::HiddenFavorite { .. }
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. }
@@ -211,6 +251,9 @@ impl CliError {
                 (name, bold),
                 (".", plain),
             ])],
+            CliError::NotInFavorite { .. }
+            | CliError::OnlyStation { .. }
+            | CliError::SeveralEntries { .. } => vec![self.station_message()],
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
@@ -225,6 +268,65 @@ impl CliError {
             CliError::Interrupt(error) => vec![Text::from(format!(
                 "Couldn't start watching: Ctrl-C can't be caught ({error})."
             ))],
+        }
+    }
+
+    /// The message for the errors about a favorite's station: one line before
+    /// wrapping.
+    fn station_message(&self) -> Text {
+        let bold = Style::new().bold();
+        let plain = Style::new();
+        match self {
+            CliError::NotInFavorite {
+                name,
+                station,
+                stations,
+            } => {
+                let is = if stations.len() == 1 {
+                    "its station is"
+                } else {
+                    "its stations are"
+                };
+                line(&[
+                    (name, bold),
+                    (
+                        &format!(" doesn't have {station}; {is} {}.", listed(stations)),
+                        plain,
+                    ),
+                ])
+            }
+            CliError::SeveralEntries {
+                name,
+                station,
+                entries,
+                example,
+                lineless,
+            } => {
+                let lineless = if *lineless {
+                    "; -l '' picks the one without lines"
+                } else {
+                    ""
+                };
+                line(&[
+                    (name, bold),
+                    (
+                        &format!(
+                            " has {station} more than once, with other lines: {}. Pick one \
+                             with -l, as in `{example}`{lineless}.",
+                            listed(entries)
+                        ),
+                        plain,
+                    ),
+                ])
+            }
+            CliError::OnlyStation { name, station } => line(&[
+                (&format!("{station} is the only station of "), plain),
+                (name, bold),
+                ("; remove the favorite with ", plain),
+                (&format!("`subway fav rm {name}`"), plain),
+                (" instead.", plain),
+            ]),
+            _ => Text::new(),
         }
     }
 
@@ -328,6 +430,23 @@ fn feeds_unavailable(failures: &[(&FeedSource, FetchError)]) -> Text {
         message.push_str(" Check your connection and try again.");
     }
     Text::from(message)
+}
+
+/// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past
+/// [`MAX_LISTED`] of them, the first that many and how many more there are.
+fn listed(items: &[String]) -> String {
+    if items.len() > MAX_LISTED {
+        return format!(
+            "{} and {} more",
+            items[..MAX_LISTED].join(", "),
+            items.len() - MAX_LISTED
+        );
+    }
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 
 /// A line of text from pieces in their styles.
@@ -503,6 +622,96 @@ mod tests {
         assert_eq!(
             lines[0].render(ColorMode::TrueColor),
             "No station matches \x1b[1mxyzzy\x1b[0m. Try a stop ID, or `subway search <words>`."
+        );
+    }
+
+    /// CLI-17: removing a station a favorite doesn't have says which it has, the first
+    /// ten of them and how many more; removing one it has several entries of says to
+    /// pick one with `-l` (exit 2); and
+    /// removing its only station says to remove the favorite instead; both exit 1.
+    #[test]
+    fn favorite_station_errors() {
+        let stations = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        for (error, expected) in [
+            (
+                CliError::NotInFavorite {
+                    name: "commute".to_owned(),
+                    station: "Court Sq".to_owned(),
+                    stations: stations(&["Bedford Av", "G28", "Nassau Av"]),
+                },
+                "commute doesn't have Court Sq; its stations are Bedford Av, G28 and Nassau Av.",
+            ),
+            (
+                CliError::NotInFavorite {
+                    name: "many".to_owned(),
+                    station: "Court Sq".to_owned(),
+                    stations: (1..=12).map(|i| format!("S{i}")).collect(),
+                },
+                "many doesn't have Court Sq; its stations are S1, S2, S3, S4, S5, S6, S7, S8, \
+                 S9, S10 and 2 more.",
+            ),
+            (
+                CliError::NotInFavorite {
+                    name: "home".to_owned(),
+                    station: "Court Sq".to_owned(),
+                    stations: stations(&["Bedford Av"]),
+                },
+                "home doesn't have Court Sq; its station is Bedford Av.",
+            ),
+            (
+                CliError::OnlyStation {
+                    name: "home".to_owned(),
+                    station: "Bedford Av".to_owned(),
+                },
+                "Bedford Av is the only station of home; remove the favorite with \
+                 `subway fav rm home` instead.",
+            ),
+        ] {
+            assert_eq!(error.exit_code(), EXIT_FAILURE, "{error:?}");
+            let lines = error.message();
+            assert_eq!(lines.len(), 1, "{error:?}");
+            assert_eq!(lines[0].plain(), expected);
+        }
+        // A station the favorite has more than once, without -l, is a usage error,
+        // which says how to pick one without lines when there's one.
+        for (lineless, end) in [
+            (false, "`."),
+            (true, "`; -l '' picks the one without lines."),
+        ] {
+            let error = CliError::SeveralEntries {
+                name: "usq".to_owned(),
+                station: "14 St-Union Sq".to_owned(),
+                entries: stations(&["14 St-Union Sq (4 5 6)", "14 St-Union Sq (L)"]),
+                example: "subway fav rm usq --station union sq -l 4,5,6".to_owned(),
+                lineless,
+            };
+            assert_eq!(error.exit_code(), EXIT_USAGE);
+            assert_eq!(
+                error.message()[0].plain(),
+                format!(
+                    "usq has 14 St-Union Sq more than once, with other lines: 14 St-Union Sq \
+                     (4 5 6) and 14 St-Union Sq (L). Pick one with -l, as in \
+                     `subway fav rm usq --station union sq -l 4,5,6{end}"
+                )
+            );
+        }
+    }
+
+    /// Lists in messages name every item up to ten, and past that, the first ten and
+    /// how many more there are.
+    #[test]
+    fn listed_items() {
+        let items = |count: usize| (1..=count).map(|i| format!("S{i}")).collect::<Vec<_>>();
+        assert_eq!(listed(&[]), "");
+        assert_eq!(listed(&items(1)), "S1");
+        assert_eq!(listed(&items(2)), "S1 and S2");
+        assert_eq!(
+            listed(&items(10)),
+            "S1, S2, S3, S4, S5, S6, S7, S8, S9 and S10"
+        );
+        assert_eq!(
+            listed(&items(11)),
+            "S1, S2, S3, S4, S5, S6, S7, S8, S9, S10 and 1 more"
         );
     }
 

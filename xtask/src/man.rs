@@ -101,15 +101,17 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "1",
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
-         read or write the config file, a favorite's name is taken by a command, or the \
-         default favorite isn't there or is hidden by a command.",
+         read or write the config file, a favorite's name is taken by a command, subway \
+         fav rm --station was given a station the favorite doesn't have or its last one, \
+         or the default favorite isn't there or is hidden by a command.",
     ),
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
-         station when there's no default favorite, or a station name that matches several \
-         stations. subway with no arguments and no default favorite prints the help and \
-         exits 2 too.",
+         station when there's no default favorite, subway fav rm --station with a station \
+         the favorite has more than once and no -l to pick one, or a station name that \
+         matches several stations. subway with no arguments and no default favorite \
+         prints the help and exits 2 too.",
     ),
 ];
 

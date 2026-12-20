@@ -30,6 +30,11 @@ versions may change the command-line interface.
   which is how to change one station's walking time. It says whether it added or
   replaced the station. Without a favorite of that name, it saves one; without
   `--append`, `subway fav add` still replaces the favorite whole.
+  `subway fav rm commute --station nassau av` removes one station from a favorite; a
+  station it doesn't have, or its last one, is an error (exit 1) that says what to do
+  instead. A station the favorite has more than once, with other lines, is a usage
+  error (exit 2) that lists them, until `-l` picks one:
+  `subway fav rm usq --station union sq -l L`.
 
 ### Changed
 

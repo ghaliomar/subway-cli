@@ -471,12 +471,15 @@ Examples:
   subway fav add commute nassau av -l G --append")]
     Add(FavAddArgs),
 
-    /// Remove a favorite
+    /// Remove a favorite, or one of its stations
     ///
-    /// The name can be typed in any case.
+    /// The name can be typed in any case. With --station, only that station is removed
+    /// from the favorite, which keeps its others.
     #[command(after_help = "\
 Examples:
-  subway fav rm work")]
+  subway fav rm work
+  subway fav rm commute --station nassau av
+  subway fav rm usq --station union sq -l L")]
     Rm(FavRmArgs),
 
     /// List favorites
@@ -565,6 +568,45 @@ pub struct FavRmArgs {
     /// Favorite to remove
     #[arg(value_name = "NAME")]
     pub name: String,
+
+    /// Remove only this station from the favorite (a name or a stop ID)
+    ///
+    /// The favorite keeps its other stations. Its last station can't be removed this
+    /// way: remove the favorite instead. If the favorite has the station more than
+    /// once, with other lines, pick the one to remove with -l.
+    #[arg(long = "station", value_name = "STATION", num_args = 1..)]
+    pub station: Vec<String>,
+
+    /// With --station, remove the station's entry with exactly these lines
+    ///
+    /// For a favorite that has the station more than once, with other lines, such as
+    /// Union Sq's 4, 5 and 6 and its L: the lines in any order, as its board shows
+    /// them, leaving out saved lines that don't exist; -l '' for an entry without
+    /// lines.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINES",
+        value_parser = check_lines,
+        requires = "station"
+    )]
+    pub lines: Vec<String>,
+}
+
+impl FavRmArgs {
+    /// The `--station` words joined with single spaces (CLI-4), or `None` if it wasn't
+    /// given.
+    #[must_use]
+    pub fn station_query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// The lines given with `-l`, as [`parse_lines`] gives them, or `None` if `-l`
+    /// wasn't given; `-l ''` gives none, for an entry without lines.
+    #[must_use]
+    pub fn lines(&self) -> Option<Vec<String>> {
+        (!self.lines.is_empty()).then(|| parse_lines(&self.lines))
+    }
 }
 
 /// The arguments of `fav default`: a name, or `--clear`.
