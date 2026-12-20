@@ -580,20 +580,7 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 /// [`CliError::Config`] if the config file can't be locked, read or written, and
 /// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
-    let name = args.name.trim();
-    if name.is_empty() {
-        return Err(CliError::EmptyName);
-    }
-    let found = hidden_characters(name);
-    if !found.is_empty() {
-        return Err(CliError::HiddenCharacters { found });
-    }
-    let key = name.to_lowercase();
-    if config::is_reserved(&key) {
-        return Err(CliError::ReservedName {
-            name: name.to_owned(),
-        });
-    }
+    let key = check_name(&args.name)?;
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
@@ -680,6 +667,33 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     // Not wrapped, so the path can be copied whole.
     output.stdout.line(&saved)?;
     Ok(())
+}
+
+/// The name `fav add` saves a favorite under, for `name` as typed: trimmed of the
+/// whitespace around it and lowercased.
+///
+/// # Errors
+///
+/// [`CliError::EmptyName`] if nothing's left, [`CliError::HiddenCharacters`] if it has
+/// characters that don't show as themselves ([`hidden_characters`]), and
+/// [`CliError::ReservedName`] for a command's name, all checked before the config file
+/// is touched.
+fn check_name(name: &str) -> Result<String, CliError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CliError::EmptyName);
+    }
+    let found = hidden_characters(name);
+    if !found.is_empty() {
+        return Err(CliError::HiddenCharacters { found });
+    }
+    let key = name.to_lowercase();
+    if config::is_reserved(&key) {
+        return Err(CliError::ReservedName {
+            name: name.to_owned(),
+        });
+    }
+    Ok(key)
 }
 
 /// The characters in a favorite's `name` that don't show as themselves, each once, in

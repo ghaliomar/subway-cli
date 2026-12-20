@@ -424,16 +424,9 @@ impl CliError {
             CliError::NoSearchResults { accessible: true } => {
                 vec![Text::from("No matching accessible stations.")]
             }
-            CliError::EmptyName => vec![line(&[
-                ("A favorite needs a name, such as ", plain),
-                ("home", bold),
-                (".", plain),
-            ])],
-            CliError::ReservedName { name } => vec![line(&[
-                (name, bold),
-                (" is a subway command; pick another name.", plain),
-            ])],
-            CliError::HiddenCharacters { found } => vec![hidden_characters(found)],
+            CliError::EmptyName
+            | CliError::ReservedName { .. }
+            | CliError::HiddenCharacters { .. } => vec![self.name_message()],
             CliError::NoFavorite { name } => vec![line(&[
                 ("No favorite named ", plain),
                 (name, bold),
@@ -471,6 +464,26 @@ impl CliError {
             CliError::Interrupt(error) => vec![Text::from(format!(
                 "Couldn't start watching: Ctrl-C can't be caught ({error})."
             ))],
+        }
+    }
+
+    /// The message for the errors about the name `fav add` was given: one line before
+    /// wrapping.
+    fn name_message(&self) -> Text {
+        let bold = Style::new().bold();
+        let plain = Style::new();
+        match self {
+            CliError::EmptyName => line(&[
+                ("A favorite needs a name, such as ", plain),
+                ("home", bold),
+                (".", plain),
+            ]),
+            CliError::ReservedName { name } => line(&[
+                (name, bold),
+                (" is a subway command; pick another name.", plain),
+            ]),
+            CliError::HiddenCharacters { found } => hidden_characters(found),
+            _ => Text::new(),
         }
     }
 
