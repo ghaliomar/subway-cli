@@ -40,6 +40,7 @@ fn bdfm_feed() -> Vec<u8> {
             trip: TripDescriptor {
                 trip_id: Some(trip_id.to_owned()),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: stops.iter().map(|&(id, at)| stop(id, at)).collect(),
         }),
@@ -90,6 +91,7 @@ fn ace_feed() -> Vec<u8> {
                 trip: TripDescriptor {
                     trip_id: Some("098000_A..S".to_owned()),
                     route_id: Some("A".to_owned()),
+                    nyct: None,
                 },
                 stop_time_update: vec![stop("A41S", 600), stop("A42S", 720)],
             }),

@@ -311,11 +311,26 @@ break `cargo install`. Generating code in an xtask would work, but adds a genera
 maintain and about a thousand undocumented lines for fields nobody reads.
 
 The board needs a handful of fields: the trip ID, the route ID, the stop time updates
-and the feed header's timestamp. `gtfs_rt.rs` declares just those messages with
+and the feed header's timestamp, and of the MTA's extensions, only `is_assigned`,
+whether a train runs the trip yet. `gtfs_rt.rs` declares just those messages with
 `#[derive(prost::Message)]`, which is what the generator would emit for them, with
 field numbers from the official `gtfs-realtime.proto`. The decoder skips fields a
-message doesn't declare, so everything else in the feed, the MTA's extensions
-included, is ignored. If more fields are needed, add them the same way.
+message doesn't declare, so everything else in the feed is ignored. If more fields
+are needed, add them the same way.
+
+The MTA's extensions are proto2 extensions: its `nyct-subway.proto` extends the trip
+descriptor with a `NyctTripDescriptor` at field 1001. On the wire, an extension is an
+ordinary field with its number, so `gtfs_rt::TripDescriptor` declares it as one,
+`nyct`, without any extension support from `prost`. It's declared as bytes and decoded
+only when `TripDescriptor::is_assigned` reads it, so an extension that doesn't decode,
+garbage or an `is_assigned` of the wrong type, counts as no extension rather than
+failing the whole feed, which would take every 1 to 7 train off the board. Of that
+message, only `is_assigned` is declared, not the train's ID, a string nothing reads.
+One case can't be tolerated without a hand-written decoder: a field 1001 that isn't
+length-delimited at all, such as a varint, fails the feed as bad data, as any declared
+field with the wrong wire type does in `prost`, where it was skipped before. Tests in
+`gtfs_rt.rs` pin both behaviors. Every snapshot of the 24-hour recording of the 1 to
+7, L and A C E feeds carries it as declared.
 
 ### Fuzzy matching: a hand-rolled Indel ratio
 

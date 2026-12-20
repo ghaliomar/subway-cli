@@ -477,6 +477,7 @@ mod tests {
             trip: TripDescriptor {
                 trip_id: Some(trip_id.to_owned()),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: stops,
         }
