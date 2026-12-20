@@ -349,9 +349,9 @@ every platform. Tests don't change the real environment: `std::env::set_var` is
 `unsafe` in Rust 2024, and unsafe code is forbidden in this crate.
 
 The file is TOML, read leniently, because people edit it by hand: a favorite without a
-station is skipped, an unknown direction means both, a line that doesn't exist, or a
-`walk` out of range, is left out with a warning when the favorite is used and in
-`subway fav list` (`config::Config::favorite_problems` says what for), a key in
+station is skipped, a line that doesn't exist, or a `walk` out of range, is left out,
+and a direction it can't read means both, each with a warning when the favorite is used
+and in `subway fav list` (`config::Config::favorite_problems` says what for), a key in
 `[settings]` that isn't a setting, or a setting with a bad value, is left out with a
 note when a board is shown, and only a file that isn't TOML at all is an error, which
 says where the problem is. Only `subway fav` stops at that error (or at a file it can't
