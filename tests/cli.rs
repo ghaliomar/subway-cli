@@ -1313,7 +1313,8 @@ fn fav_add_replaces_the_whole_entry() {
 }
 
 /// CFG-5, OUT-5: where `favorites` isn't a table of favorites, `fav add` leaves the
-/// file as it was, and says so, exiting 1; `fav rm` finds no favorite to remove.
+/// file as it was, and says so, exiting 1; `fav rm` finds no favorite to remove,
+/// after the note that the favorites can't be read.
 #[test]
 fn fav_add_where_favorites_isnt_a_table() {
     let sandbox = Sandbox::new();
@@ -1329,14 +1330,254 @@ fn fav_add_where_favorites_isnt_a_table() {
              instead.\n",
             sandbox.config_path().display()
         ));
-    sandbox
-        .run(&["fav", "rm", "home"])
-        .code(1)
-        .stderr("No favorite named home.\n");
+    sandbox.run(&["fav", "rm", "home"]).code(1).stderr(format!(
+        "Note: {}\nNo favorite named home.\n",
+        favorites_not_a_table_note(&sandbox)
+    ));
     assert_eq!(
         std::fs::read_to_string(sandbox.config_path()).unwrap(),
         text
     );
+}
+
+/// Ways to write `favorites` that aren't a table, so none of the favorites can be
+/// read: a number, an array, and an array of tables, an easy slip beside
+/// `[[favorites.<name>.stations]]`. Each comes first in a file, so `[settings]` can
+/// follow it.
+const FAVORITES_NOT_A_TABLE: [&str; 3] = [
+    "favorites = 3\n",
+    "favorites = [\"home\"]\n",
+    "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n",
+];
+
+/// Config files with no favorites yet, that get no note about them: no file, an empty
+/// one, an empty `[favorites]`, and settings alone. `None` for no file.
+const NO_FAVORITES_YET: [Option<&str>; 4] = [
+    None,
+    Some(""),
+    Some("[favorites]\n"),
+    Some("[settings]\nalerts = false\n"),
+];
+
+/// The note that the favorites in `sandbox`'s config file can't be read, since
+/// `favorites` isn't a table, without its "Note:".
+fn favorites_not_a_table_note(sandbox: &Sandbox) -> String {
+    format!(
+        "the favorites in {} can't be read, since favorites isn't a table; each favorite \
+         should be a table of its own, named in its header, such as [favorites.home].",
+        sandbox.config_path().display()
+    )
+}
+
+/// CFG-2, CLI-9, OUT-5: where `favorites` isn't a table, a favorite's name gets a
+/// note on stderr, on one line, so the path can be copied whole, saying the favorites
+/// can't be read and how one should look; then the error that no station matches,
+/// pointing back to the note, exiting 1, for its board and its alerts, with `--json`
+/// too. A station's board and alerts get the note too, in the JSON's notes as well,
+/// and `[settings]` still applies (here `alerts = false`). `fav add` still refuses,
+/// leaving the file as it was. A config file with no favorites yet gets no note.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorites_not_a_table() {
+    let clean = Sandbox::new()
+        .run(&["bedford av", "--no-alerts"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    for favorites in FAVORITES_NOT_A_TABLE {
+        let sandbox = Sandbox::new();
+        let text = format!("{favorites}\n[settings]\nalerts = false\n");
+        sandbox.write_config(&text);
+        let note = favorites_not_a_table_note(&sandbox);
+        let stderr = format!("Note: {note}\n");
+        for args in [
+            &["home"][..],
+            &["home", "--json"],
+            &["alerts", "home"],
+            &["alerts", "home", "--json"],
+        ] {
+            sandbox.run(args).code(1).stdout("").stderr(format!(
+                "{stderr}No station matches home. If it's a favorite, see the note \
+                     above; otherwise try a\nstop ID, or `subway search <words>`.\n"
+            ));
+        }
+        sandbox
+            .run(&["bedford av"])
+            .success()
+            .stdout(clean.clone())
+            .stderr(stderr.clone());
+        let run = sandbox
+            .run(&["bedford av", "--json"])
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        assert_eq!(json_notes(&run), serde_json::json!([note]), "{favorites}");
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(json["alerts"], serde_json::Value::Null, "{favorites}");
+        sandbox
+            .run(&["alerts", "bedford av"])
+            .success()
+            .stderr(stderr.clone());
+        let run = sandbox
+            .run(&["alerts", "bedford av", "--json"])
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        assert_eq!(json_notes(&run), serde_json::json!([note]), "{favorites}");
+
+        sandbox
+            .run(&["fav", "add", "home", "bedford av"])
+            .code(1)
+            .stderr(contains(
+                "isn't a table of favorites, so the file is left as it was",
+            ));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.config_path()).unwrap(),
+            text
+        );
+    }
+
+    for text in NO_FAVORITES_YET {
+        let sandbox = Sandbox::new();
+        if let Some(text) = text {
+            sandbox.write_config(text);
+        }
+        sandbox
+            .run(&["bedford av", "--no-alerts"])
+            .success()
+            .stderr("");
+        sandbox.run(&["alerts", "bedford av"]).success().stderr("");
+        for args in [&["home"][..], &["alerts", "home"]] {
+            sandbox
+                .run(args)
+                .code(1)
+                .stderr("No station matches home. Try a stop ID, or `subway search <words>`.\n");
+        }
+    }
+}
+
+/// CLI-3, CFG-2, OUT-5: where `favorites` isn't a table, the default favorite can't
+/// be shown: `subway` alone gives the note that the favorites can't be read, then says
+/// the default can't be shown and points back to the note, exiting 1, with `--json`
+/// too, rather than say there are no favorites and to save one, which `fav add`
+/// can't.
+#[test]
+fn default_favorite_where_favorites_isnt_a_table() {
+    for favorites in FAVORITES_NOT_A_TABLE {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("{favorites}\n[settings]\ndefault = \"home\"\n"));
+        let expected = format!(
+            "Note: {}\nThe default favorite \"home\" can't be shown, since the favorites in \
+             the config\nfile can't be read (see the note above). Name a station, as in \
+             `subway union sq\n-w`, or fix the file.\n",
+            favorites_not_a_table_note(&sandbox)
+        );
+        for args in [&[][..], &["-w"], &["--json"]] {
+            sandbox
+                .run(args)
+                .code(1)
+                .stdout("")
+                .stderr(expected.clone());
+        }
+    }
+}
+
+/// CLI-17, CFG-2, OUT-5: where `favorites` isn't a table, `fav rm`, with `--station`
+/// too, and `fav default` find no favorite of the name, exiting 1, as before, but
+/// first give the note that the favorites can't be read, and how one should look,
+/// since the file may well hold the favorite. The file is left as it was. A config
+/// file with no favorites yet gets no note.
+#[test]
+fn fav_rm_and_default_where_favorites_isnt_a_table() {
+    let commands: [&[&str]; 3] = [
+        &["fav", "rm", "home"],
+        &["fav", "rm", "home", "--station", "L08"],
+        &["fav", "default", "home"],
+    ];
+    for favorites in FAVORITES_NOT_A_TABLE {
+        let sandbox = Sandbox::new();
+        let text = format!("{favorites}\n[settings]\nwindow = 20\n");
+        sandbox.write_config(&text);
+        let expected = format!(
+            "Note: {}\nNo favorite named home.\n",
+            favorites_not_a_table_note(&sandbox)
+        );
+        for args in commands {
+            sandbox
+                .run(args)
+                .code(1)
+                .stdout("")
+                .stderr(expected.clone());
+        }
+        assert_eq!(
+            std::fs::read_to_string(sandbox.config_path()).unwrap(),
+            text
+        );
+    }
+    for text in NO_FAVORITES_YET {
+        let sandbox = Sandbox::new();
+        if let Some(text) = text {
+            sandbox.write_config(text);
+        }
+        for args in commands {
+            sandbox
+                .run(args)
+                .code(1)
+                .stdout("")
+                .stderr("No favorite named home.\n");
+        }
+    }
+}
+
+/// CLI-18, CFG-2: where `favorites` isn't a table, `fav list` gives the note that the
+/// favorites can't be read, and how one should look, first, then says there are none
+/// to list, rather than none yet, since there may well be some and `fav add` can't
+/// save one there. It says nothing about a default that names none of them, which
+/// may well be among them. With `--json`, the note is in the JSON's notes, and there
+/// are no favorites. A config file with no favorites yet gets no note.
+#[test]
+fn fav_list_where_favorites_isnt_a_table() {
+    for favorites in FAVORITES_NOT_A_TABLE {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("{favorites}\n[settings]\ndefault = \"home\"\n"));
+        let note = favorites_not_a_table_note(&sandbox);
+        sandbox
+            .run(&["fav", "list"])
+            .success()
+            .stdout("No favorites to list; see the note above.\n")
+            .stderr(format!("Note: {note}\n"));
+        let run = sandbox
+            .run(&["fav", "list", "--json"])
+            .success()
+            .stderr(format!("Note: {note}\n"))
+            .get_output()
+            .clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
+        assert_eq!(json["favorites"], serde_json::json!([]));
+    }
+    for text in NO_FAVORITES_YET {
+        let sandbox = Sandbox::new();
+        if let Some(text) = text {
+            sandbox.write_config(text);
+        }
+        sandbox
+            .run(&["fav", "list"])
+            .success()
+            .stdout("No favorites yet. Add one with subway fav add home bedford av.\n")
+            .stderr("");
+        let run = sandbox
+            .run(&["fav", "list", "--json"])
+            .success()
+            .stderr("")
+            .get_output()
+            .clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(json["warnings"]["notes"], serde_json::json!([]));
+    }
 }
 
 /// CLI-16, CLI-17, CFG-5: `fav add` and `fav rm` run at the same time don't lose

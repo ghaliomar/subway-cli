@@ -43,8 +43,9 @@ pub enum CliError {
         /// have been renamed or removed since it was saved, or mistyped in the file.
         favorite: Option<String>,
         /// Whether favorites were skipped because the config file couldn't be read
-        /// (CFG-3), so `query` may have been meant as one: the note about the file
-        /// then comes just before this error.
+        /// (CFG-3), or can't be read because its `favorites` isn't a table, so `query`
+        /// may have been meant as one: the note about the file then comes just before
+        /// this error.
         favorites_skipped: bool,
     },
     /// Several stations match what was typed about equally well (CLI-10).
@@ -134,6 +135,10 @@ pub enum CliError {
         name: String,
         /// Whether there are any favorites, one of which could be the default instead.
         any_favorites: bool,
+        /// Whether the favorites can't be read, because the config file's `favorites`
+        /// isn't a table, so the default may well be among them: the note about the
+        /// file then comes just before this error.
+        favorites_unreadable: bool,
     },
     /// The default favorite is hidden by a command (CFG-4), as the note before this
     /// error says.
@@ -388,7 +393,22 @@ impl CliError {
             ),
             CliError::DefaultGone {
                 name,
+                favorites_unreadable: true,
+                ..
+            } => line(&[
+                ("The default favorite \"", plain),
+                (name, bold),
+                (
+                    "\" can't be shown, since the favorites in the config file can't be read \
+                     (see the note above). Name a station, as in `subway union sq -w`, or fix \
+                     the file.",
+                    plain,
+                ),
+            ]),
+            CliError::DefaultGone {
+                name,
                 any_favorites,
+                favorites_unreadable: false,
             } => {
                 let fix = if *any_favorites {
                     "\" isn't one of your favorites. Make another one the default with \
@@ -763,7 +783,8 @@ mod tests {
     /// set one, or to fix the config file if it was skipped, and exits 2 as a usage
     /// error. A default that's gone or hidden by a command says how to fix it, with
     /// the favorite's name in quotes, and exits 1, as `fav default` with a hidden
-    /// favorite does. With no favorites at all, it says to save one first.
+    /// favorite does. With no favorites at all, it says to save one first, unless the
+    /// favorites can't be read, when it points to the note about the file instead.
     #[test]
     fn default_favorite_errors() {
         let name = || "home".to_owned();
@@ -791,6 +812,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: name(),
                     any_favorites: true,
+                    favorites_unreadable: false,
                 },
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites. Make another one \
@@ -801,12 +823,24 @@ mod tests {
                 CliError::DefaultGone {
                     name: name(),
                     any_favorites: false,
+                    favorites_unreadable: false,
                 },
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites, and there are none \
                  yet. Save one with `subway fav add <name> <station>`, then make it the \
                  default with `subway fav default <name>`, or clear the default with \
                  `subway fav default --clear`.",
+            ),
+            (
+                CliError::DefaultGone {
+                    name: name(),
+                    any_favorites: false,
+                    favorites_unreadable: true,
+                },
+                EXIT_FAILURE,
+                "The default favorite \"home\" can't be shown, since the favorites in the \
+                 config file can't be read (see the note above). Name a station, as in \
+                 `subway union sq -w`, or fix the file.",
             ),
             (
                 CliError::DefaultHidden { name: search() },
@@ -832,6 +866,7 @@ mod tests {
         let lines = CliError::DefaultGone {
             name: name(),
             any_favorites: true,
+            favorites_unreadable: false,
         }
         .message();
         assert!(

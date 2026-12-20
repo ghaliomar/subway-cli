@@ -57,7 +57,9 @@
 //! ([`FavoriteProblems::invalid_walks`]); a `direction` that isn't one
 //! [`direction::parse`] reads means both, with a warning too
 //! ([`FavoriteProblems::invalid_directions`]). Other values of the wrong type are
-//! ignored. Only a file that isn't TOML at all is an error
+//! ignored. A `favorites` that isn't a table, such as `[[favorites]]`, has no
+//! favorites the reader can read, which is noted wherever favorites are read
+//! ([`Config::favorites_not_a_table`]). Only a file that isn't TOML at all is an error
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
 //!
 //! In `stations`, an entry without a `station` string is left out, with a warning
@@ -771,6 +773,16 @@ impl Config {
             })
             .map(|(key, _)| key.as_str())
             .collect()
+    }
+
+    /// Whether the file has a `favorites` that isn't a table, such as `favorites = 3`,
+    /// `favorites = ["home"]` or `[[favorites]]`, so none of its favorites can be read:
+    /// there may well be some in it, written the wrong way, which gets a note wherever
+    /// favorites are read. It's kept with the rest, as read, and saving a favorite
+    /// fails ([`Unwritable::FavoritesNotATable`]).
+    #[must_use]
+    pub fn favorites_not_a_table(&self) -> bool {
+        self.rest.contains_key("favorites")
     }
 
     /// The settings from the `[settings]` table.
@@ -3149,6 +3161,39 @@ station = 635
             added.add_favorite("home".to_owned(), at("L08"));
             refused(text, &added, Unwritable::FavoritesNotATable);
         }
+    }
+
+    /// CFG-2: a `favorites` that isn't a table, whatever it is instead, is told apart
+    /// from one that's missing or empty, which only means no favorites yet, so the
+    /// commands can say why there are none. The settings still read.
+    #[test]
+    fn favorites_that_arent_a_table() {
+        for text in [
+            "favorites = 3\n",
+            "favorites = [\"home\"]\n",
+            "favorites = \"home\"\n",
+            "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n",
+            "[settings]\nwindow = 20\n\n[[favorites]]\nstation = \"L08\"\n",
+        ] {
+            let config = parse_config(text).unwrap();
+            assert!(config.favorites_not_a_table(), "{text}");
+            assert_eq!(config.favorites, Favorites::new(), "{text}");
+        }
+        let config = parse_config("favorites = 3\n\n[settings]\nwindow = 20\n").unwrap();
+        assert!(config.favorites_not_a_table());
+        assert_eq!(config.settings().window, Some(20));
+        for text in [
+            "",
+            "[favorites]\n",
+            "favorites = {}\n",
+            "[settings]\nwindow = 20\n",
+            "[favorites.home]\nstation = \"L08\"\n",
+            "[favorites]\nhome = 3\n",
+        ] {
+            let config = parse_config(text).unwrap();
+            assert!(!config.favorites_not_a_table(), "{text}");
+        }
+        assert!(!Config::default().favorites_not_a_table());
     }
 
     /// The messages of a file left as it was say which change couldn't be saved, why,

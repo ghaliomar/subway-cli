@@ -89,6 +89,9 @@ pub struct UserConfig {
     path: PathBuf,
     /// Whether the file couldn't be found, read or parsed, so favorites were skipped.
     skipped: bool,
+    /// Whether the file's `favorites` isn't a table, so none of its favorites can be
+    /// read ([`Config::favorites_not_a_table`]), though the settings can.
+    favorites_unreadable: bool,
     /// The notes written to stderr about the file, without their "Note:".
     notes: Vec<String>,
 }
@@ -116,7 +119,9 @@ impl UserConfig {
     /// # Errors
     ///
     /// [`CliError::NoDefault`] if there's no default, or the config file was skipped;
-    /// [`CliError::DefaultGone`] if no favorite has its name; and
+    /// [`CliError::DefaultGone`] if no favorite has its name, which may be because
+    /// the favorites can't be read, as [`read_config`] has already written a note
+    /// about; and
     /// [`CliError::DefaultHidden`] if a command hides the favorite, which
     /// [`read_config`] has already written a note about.
     pub fn default_favorite(&self) -> Result<String, CliError> {
@@ -129,6 +134,7 @@ impl UserConfig {
             return Err(CliError::DefaultGone {
                 name: name.clone(),
                 any_favorites: !self.favorites.is_empty(),
+                favorites_unreadable: self.favorites_unreadable,
             });
         }
         if subcommand_names().contains(name) {
@@ -185,8 +191,10 @@ pub enum Uses {
 /// what the command uses it for is skipped, and it's as if there were no file
 /// (CFG-3): a broken config file shouldn't keep anyone from a station's trains.
 /// `subway fav` stops instead, since it would overwrite a file it couldn't read.
-/// Otherwise, each favorite hidden by a command gets a note (`hidden_favorite_notes`).
-/// This runs once, even in watch mode, so the notes come once.
+/// Otherwise, a `favorites` that isn't a table gets a note, since none of the
+/// favorites can be read (`favorites_not_a_table_note`), and each favorite hidden
+/// by a command gets one (`hidden_favorite_notes`). This runs once, even in watch
+/// mode, so the notes come once.
 pub fn read_config(uses: Uses, stderr: &mut Sink) -> UserConfig {
     let loaded = config::config_path()
         .and_then(|path| config::load_config(&path).map(|config| (config, path)));
@@ -203,7 +211,12 @@ fn user_config(
     match loaded {
         Ok((config, path)) => {
             let mut notes = Vec::new();
-            for note in hidden_favorite_notes(&config, &path) {
+            let favorites_unreadable = config.favorites_not_a_table();
+            let unreadable = favorites_unreadable.then(|| favorites_not_a_table_note(&path));
+            for note in unreadable
+                .into_iter()
+                .chain(hidden_favorite_notes(&config, &path))
+            {
                 // Not wrapped, so the path can be copied whole. Nothing more can be
                 // done if stderr is broken, and the board can still be shown.
                 let _ = stderr.line(&note);
@@ -226,6 +239,7 @@ fn user_config(
                 favorite_problems,
                 stationless,
                 favorites: config.into_favorites(),
+                favorites_unreadable,
                 path,
                 notes,
                 ..UserConfig::default()
@@ -268,8 +282,10 @@ pub enum Walk {
 /// `walk` isn't valid. The target keeps them, after the notes about the config file
 /// ([`Target::notes`]). This runs once, even in watch mode, so the notes come once.
 ///
-/// When favorites were skipped and no station matches, the error says `query` may
-/// have been meant as a favorite, rather than only suggesting a stop ID or a search.
+/// When favorites were skipped, or can't be read because `favorites` isn't a table,
+/// and no station matches, the error says `query` may have been meant as a favorite,
+/// pointing to the note about the file, rather than only suggesting a stop ID or a
+/// search.
 ///
 /// # Errors
 ///
@@ -286,6 +302,7 @@ pub fn find_target(
         favorite_problems,
         stationless,
         skipped,
+        favorites_unreadable,
         mut notes,
         ..
     } = config;
@@ -325,7 +342,7 @@ pub fn find_target(
         Ok(target) => target.notes = notes,
         Err(CliError::NoStation {
             favorites_skipped, ..
-        }) => *favorites_skipped = skipped,
+        }) => *favorites_skipped = skipped || favorites_unreadable,
         Err(_) => {}
     }
     result
@@ -669,6 +686,26 @@ pub(crate) fn hidden_favorite_notes(config: &Config, path: &Path) -> Vec<Text> {
             ))
         })
         .collect()
+}
+
+/// The [note] that the favorites in the config file at `path` can't be read, because
+/// its `favorites` isn't a table ([`Config::favorites_not_a_table`]), such as
+/// `favorites = 3` or `[[favorites]]`, and how each should be written instead, with its
+/// name in the table's header rather than in a `name` key, as in `[[favorites]]`. There
+/// may well be favorites in it, so it's said wherever favorites are read, rather than
+/// that there are none.
+///
+/// ```text
+/// Note: the favorites in /home/me/.config/subway/config.toml can't be read, since
+/// favorites isn't a table; each favorite should be a table of its own, named in its
+/// header, such as [favorites.home].
+/// ```
+pub(crate) fn favorites_not_a_table_note(path: &Path) -> Text {
+    note(&format!(
+        "the favorites in {} can't be read, since favorites isn't a table; each favorite \
+         should be a table of its own, named in its header, such as [favorites.home].",
+        path.display()
+    ))
 }
 
 /// The [note] that `problem` in the `[settings]` table of the config file at `path`
@@ -1362,6 +1399,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "gym".to_owned(),
                     any_favorites: true,
+                    favorites_unreadable: false,
                 },
             ),
             (
@@ -1369,6 +1407,18 @@ mod tests {
                 CliError::DefaultGone {
                     name: "gym".to_owned(),
                     any_favorites: false,
+                    favorites_unreadable: false,
+                },
+            ),
+            (
+                UserConfig {
+                    favorites_unreadable: true,
+                    ..config(Some("gym"), Favorites::new())
+                },
+                CliError::DefaultGone {
+                    name: "gym".to_owned(),
+                    any_favorites: false,
+                    favorites_unreadable: true,
                 },
             ),
             (
@@ -1376,6 +1426,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "search".to_owned(),
                     any_favorites: true,
+                    favorites_unreadable: false,
                 },
             ),
             (
@@ -1387,6 +1438,87 @@ mod tests {
         ] {
             let error = config.default_favorite().unwrap_err();
             assert_eq!(format!("{error:?}"), format!("{expected:?}"));
+        }
+    }
+
+    /// CFG-2, CLI-9, OUT-1: a config file whose `favorites` isn't a table has its
+    /// favorites read as none, after a note on stderr, on one line however long, so the
+    /// path can be copied whole, saying why and how a favorite should look; the
+    /// target keeps it. A query that matches no station may have been meant as a
+    /// favorite, so the error points to the note. The settings still read, and a
+    /// missing or empty `favorites` gets no note.
+    #[test]
+    fn favorites_not_a_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let note = format!(
+            "the favorites in {} can't be read, since favorites isn't a table; each \
+             favorite should be a table of its own, named in its header, such as \
+             [favorites.home].",
+            path.display()
+        );
+        let read = |text: &str, uses| {
+            std::fs::write(&path, text).unwrap();
+            let loaded = config::load_config(&path).map(|config| (config, path.clone()));
+            let mut stderr = Vec::new();
+            let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
+            let config = user_config(loaded, uses, &mut sink);
+            drop(sink);
+            (config, String::from_utf8(stderr).unwrap())
+        };
+        for text in [
+            "favorites = 3\n",
+            "favorites = [\"home\"]\n",
+            "[[favorites]]\nname = \"home\"\nstation = \"L08\"\n",
+        ] {
+            let (config, stderr) = read(text, Uses::Favorites);
+            assert_eq!(stderr, format!("Note: {note}\n"), "{text}");
+            let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
+            let target = find_target("bedford av", &none(), Walk::Unused, config, &mut sink);
+            assert_eq!(target.unwrap().notes, std::slice::from_ref(&note), "{text}");
+
+            let (config, _) = read(text, Uses::Favorites);
+            let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
+            let error = find_target("home", &none(), Walk::Unused, config, &mut sink);
+            assert!(
+                matches!(
+                    &error,
+                    Err(CliError::NoStation { query, favorite: None, favorites_skipped: true })
+                        if query == "home"
+                ),
+                "{text}: {error:?}"
+            );
+        }
+        let (mut config, stderr) = read(
+            "favorites = 3\n\n[settings]\nwindow = 20\ndefault = \"home\"\n",
+            Uses::FavoritesAndSettings,
+        );
+        assert_eq!(stderr, format!("Note: {note}\n"));
+        let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
+        assert_eq!(config.settings(&mut sink).window, Some(20));
+        assert!(matches!(
+            config.default_favorite(),
+            Err(CliError::DefaultGone {
+                favorites_unreadable: true,
+                ..
+            })
+        ));
+        for text in ["", "[favorites]\n", "[settings]\nwindow = 20\n"] {
+            let (config, stderr) = read(text, Uses::FavoritesAndSettings);
+            assert_eq!(stderr, "", "{text}");
+            assert!(config.notes.is_empty(), "{text}");
+            let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
+            let error = find_target("home", &none(), Walk::Unused, config, &mut sink);
+            assert!(
+                matches!(
+                    &error,
+                    Err(CliError::NoStation {
+                        favorites_skipped: false,
+                        ..
+                    })
+                ),
+                "{text}: {error:?}"
+            );
         }
     }
 
