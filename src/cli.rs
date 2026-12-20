@@ -273,8 +273,9 @@ pub struct ShowArgs {
     /// Minutes to walk to the platform; sooner trains are dimmed (0 to 60)
     ///
     /// Trains due in fewer minutes than this stay on the board, in case you run for
-    /// it, but their times are dimmed, which only shows where there are colors.
-    /// --window still counts from now. A favorite can save a walking time (`subway
+    /// it, but their times are dimmed, which only shows where there are colors; the
+    /// board's header says the walking time either way ("6 min walk"). --window still
+    /// counts from now. A favorite can save a walking time (`subway
     /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
     /// usual (`now` and 1 always are), and turns a favorite's off. With a favorite of
     /// several stations, each has its own, so --walk is an error there. With --json,

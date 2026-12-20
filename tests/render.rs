@@ -385,25 +385,53 @@ fn color_snapshots() {
     }
 }
 
-/// BRD-4: `subway union sq --walk 6` in color, at 80 columns and side by side at 120:
-/// the times below 6 minutes are dimmed, as those of a minute or less always are, and
-/// the trains are the same as without `--walk`. The escape character is shown as `␛`.
+/// Lines in color, in 24-bit mode, with the escape character shown as `␛`.
+fn truecolor(lines: &[Text]) -> String {
+    lines
+        .iter()
+        .map(|line| line.render(ColorMode::TrueColor).replace('\u{1b}', "␛") + "\n")
+        .collect()
+}
+
+/// BRD-1, BRD-4: `subway union sq --walk 6`, with color off and in color, at 40, 80
+/// and side by side at 120 columns: the times below 6 minutes are dimmed, as those of a
+/// minute or less always are, and the header says `6 min walk`, dim, with color off
+/// too; at 40 columns, where the name doesn't fit beside it and the time, under the
+/// time. The trains are the same as without `--walk`, and so is the rest of the
+/// header. The escape character is shown as `␛`.
 #[test]
 fn walk_snapshots() {
     let without = Scenario::new("635", "union sq");
     let with = Scenario::new("635", "union sq").walk(6);
-    for width in [80, 120] {
+    for width in [40, 80, 120] {
         let lines = with.draw(width);
-        assert_eq!(plain(&lines), plain(&without.draw(width)), "{width}");
-        let text: String = lines
-            .iter()
-            .map(|line| line.render(ColorMode::TrueColor).replace('\u{1b}', "␛") + "\n")
-            .collect();
+        let plain_lines = plain(&lines);
+        let header = if width < 44 { 2 } else { 1 };
+        let rows = |text: &str| -> Vec<String> {
+            text.lines()
+                .skip_while(|line| !line.starts_with('↑'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let before = plain(&without.draw(width));
+        assert_eq!(rows(&plain_lines), rows(&before), "{width}");
+        assert_eq!(
+            plain_lines.lines().count(),
+            before.lines().count() + header - 1,
+            "{width}"
+        );
+        assert!(plain_lines.contains("6 min walk"), "{width}");
+        insta::with_settings!({
+            description => format!("subway union sq --walk 6 at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_union_sq_walk_6_{width}"), plain_lines);
+        });
         insta::with_settings!({
             description => format!("subway union sq --walk 6 at {width} columns, TrueColor"),
             omit_expression => true,
         }, {
-            insta::assert_snapshot!(format!("board_union_sq_walk_6_{width}_truecolor"), text);
+            insta::assert_snapshot!(format!("board_union_sq_walk_6_{width}_truecolor"), truecolor(&lines));
         });
     }
 }
@@ -481,6 +509,56 @@ fn commute() -> Vec<Scenario> {
     ]
 }
 
+/// A favorite of the same two stations as [`commute`], each with its own walking time:
+/// 4 minutes to 86 St, 9 to 14 St-Union Sq.
+fn two_walks() -> Vec<Scenario> {
+    vec![
+        Scenario::new("626", "commute").direction("down").walk(4),
+        Scenario::new("635", "commute")
+            .lines(&["4", "5", "6"])
+            .walk(9),
+    ]
+}
+
+/// BRD-1, BRD-4: a favorite of two stations, each with its own walking time: each
+/// board's header says its own, and dims its own trains for it, with color off and
+/// in color, at 40, 80 and side by side at 120 columns. A station without one says
+/// nothing, as for [`commute`]'s second. The escape character is shown as `␛`.
+#[test]
+fn stacked_walk_snapshots() {
+    let hint = "subway alerts commute";
+    for (width, lines) in
+        [40, 80, 120]
+            .into_iter()
+            .zip(draw_stacked(&two_walks(), hint, [40, 80, 120]))
+    {
+        let text = plain(&lines);
+        assert_eq!(text.matches("4 min walk").count(), 1, "{text}");
+        assert_eq!(text.matches("9 min walk").count(), 1, "{text}");
+        insta::with_settings!({
+            description => format!("subway commute, of 86 St lex -d down with 4 min walk and union sq -l 4,5,6 with 9, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_commute_walks_{width}"), text);
+        });
+        insta::with_settings!({
+            description => format!("subway commute, of 86 St lex -d down with 4 min walk and union sq -l 4,5,6 with 9, at {width} columns, TrueColor"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_commute_walks_{width}_truecolor"), truecolor(&lines));
+        });
+    }
+    let text = plain(&draw_stacked(&commute(), hint, [80]).remove(0));
+    assert_eq!(text.matches("min walk").count(), 1, "{text}");
+    assert!(
+        text.lines()
+            .next()
+            .unwrap()
+            .ends_with("4 min walk · updated 11:23:55"),
+        "{text}"
+    );
+}
+
 /// BRD-1 to BRD-8, ALR-5: a favorite of two stations, one board each, stacked, each
 /// with its own heading, the first with its ⚠ for a service change downtown, and the
 /// alerts of both under the last, each once, at most four, with how many more there
@@ -501,10 +579,7 @@ fn stacked_board_snapshots() {
         });
     }
     let lines = draw_stacked(&commute(), hint, [80]).remove(0);
-    let text: String = lines
-        .iter()
-        .map(|line| line.render(ColorMode::TrueColor).replace('\u{1b}', "␛") + "\n")
-        .collect();
+    let text = truecolor(&lines);
     insta::with_settings!({
         description => "subway commute, of 86 St lex -d down and union sq -l 4,5,6, at 80 columns, TrueColor",
         omit_expression => true,
@@ -562,6 +637,13 @@ fn nothing_overflows() {
     for (width, lines) in ALL_WIDTHS.zip(draw_stacked(&commute(), hint, ALL_WIDTHS)) {
         assert_fits(&lines, width, "commute");
     }
+    for (width, lines) in ALL_WIDTHS.zip(draw_stacked(&two_walks(), hint, ALL_WIDTHS)) {
+        assert_fits(&lines, width, "commute with walks");
+    }
+    let walk = Scenario::new("635", "union sq").walk(6);
+    for (width, lines) in ALL_WIDTHS.zip(walk.draw_at(ALL_WIDTHS)) {
+        assert_fits(&lines, width, "union sq --walk 6");
+    }
     for (name, list) in alert_lists(&ALERTS) {
         for width in ALL_WIDTHS {
             assert_fits(&draw_list(&list, width), width, name);
@@ -570,8 +652,9 @@ fn nothing_overflows() {
 }
 
 /// BRD-1 to BRD-8, ALR-LINE, BRD-10: every station's board and alert list fits too,
-/// from the fixtures, with and without a line filter, at the widths where the layout
-/// changes and a few between. Station names and platform labels vary more than the
+/// from the fixtures, with and without a line filter, the filtered one with the
+/// longest walking time in its header, at the widths where the layout changes and a
+/// few between. Station names and platform labels vary more than the
 /// fixture scenarios show: long names, long headings, reroutes.
 #[test]
 fn no_station_overflows() {
@@ -589,6 +672,7 @@ fn no_station_overflows() {
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
             )
+            .walk(60)
             .with_alerts();
         for scenario in [all, filtered] {
             for (width, lines) in widths.into_iter().zip(scenario.draw_at(widths)) {

@@ -1,0 +1,24 @@
+---
+source: tests/render.rs
+description: "subway union sq --walk 6 at 40 columns, TrueColor"
+---
+␛[1m14 St-Union Sq␛[0m          ␛[2mupdated 11:23:55␛[0m
+                              ␛[2m6 min walk␛[0m
+␛[1m↑ Uptown & Queens · 8 Av · Uptown & The␛[0m
+  ␛[1mBronx␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Woodlawn                 ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Pelham Bay Park          ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m N ␛[0m  Astoria-Ditmars Blvd     ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  8 Av                     ␛[2m  2   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m Q ␛[0m  96 St                    ␛[2m  3   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m R ␛[0m  Forest Hills-71 Av       ␛[2m  4   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Eastchester-Dyre Av       18
+
+␛[1m↓ Downtown & Brooklyn · Brooklyn␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;167;169;172m L ␛[0m  Canarsie-Rockaway Pkwy   ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Crown Hts-Utica Av       ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha… ␛[2m  1   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m Q ␛[0m  Coney Island-Stillwell … ␛[2m  3   …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m N ␛[0m  Coney Island-Stillwell …   6 ␛[2m  …␛[0m
+  ␛[1m␛[38;2;0;0;0m␛[48;2;252;204;10m R ␛[0m  Bay Ridge-95 St            7  20
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Bowling Green             12

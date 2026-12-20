@@ -1,0 +1,12 @@
+---
+source: tests/watch.rs
+description: "subway with walk = 6 saved, on a 80-column terminal"
+---
+␛[1mBedford Av␛[0m                                         ␛[2m6 min walk · updated 11:23:55␛[0m
+␛[1m↑ Manhattan␛[0m
+  ␛[1m␛[38;5;16m␛[48;5;248m L ␛[0m  8 Av                   ␛[2mnow   3 ␛[0m 11  16  23  26
+
+␛[1m↓ Canarsie - Rockaway Parkway␛[0m
+  ␛[1m␛[38;5;16m␛[48;5;248m L ␛[0m  Canarsie-Rockaway Pkwy ␛[2m  1 ␛[0m  6  10  15  19  24  28
+
+␛[1m␛[33m⚠ ␛[0m␛[33mDelays    ␛[0m␛[1m␛[38;5;16m␛[48;5;248m L ␛[0m trains are delayed while we fix a signal

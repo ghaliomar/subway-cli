@@ -2,7 +2,7 @@
 source: tests/render.rs
 description: "subway commute, of 86 St lex -d down and union sq -l 4,5,6, at 80 columns, TrueColor"
 ---
-␛[1m86 St␛[0m                                                           ␛[2mupdated 11:23:55␛[0m
+␛[1m86 St␛[0m                                              ␛[2m4 min walk · updated 11:23:55␛[0m
 ␛[1m↓ Downtown & Brooklyn␛[0m␛[1m␛[33m ⚠␛[0m
   ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha… ␛[2mnow ␛[0m  7  16  22
   ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Crown Hts-Utica Av       ␛[2m  3 ␛[0m 13  18  26

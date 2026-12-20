@@ -145,8 +145,19 @@ dimmed when the minutes it shows are below your walking time: `5` with `--walk 6
 but not `6`. The window still counts from now, so `--window 30 --walk 6` shows the
 same trains as `--window 30`. It takes 0 to 60 minutes. A [favorite](#favorites) can
 save a walking time, which `--walk` overrides; `--walk 0` turns it off for one run.
-Dimming needs colors: without them (`NO_COLOR`, or output to a file or a pipe), the
-dimmed times look like the others, so scripts should read `catchable` in the
+Whichever it comes from, the board's header says it, dim, before the time, so you
+know why some times are dimmed:
+
+```
+Bedford Av                                         6 min walk · updated 11:23:55
+```
+
+A favorite of several stations shows each station's own on its board, and nothing
+on the board of a station without one. Where the station's name doesn't fit beside
+both, as on a narrow terminal, the name keeps its line and the walking time moves
+to the line below, under the time. Dimming needs colors: without them (`NO_COLOR`,
+or output to a file or a pipe), the dimmed times look like the others, though the
+header still says the walking time, so scripts should read `catchable` in the
 [JSON](#json-output) instead.
 
 A ◆ after a line, as in `6◆`, marks an express: the 6 and 7 expresses, and the F
@@ -772,7 +783,8 @@ prints whatever the file holds.
 
 - Colors are used only when the output is a terminal, and never when `NO_COLOR` is set
   to anything but an empty string. Without them, dimmed times, such as those of
-  trains you can't [walk](#reading-the-board) to in time, look like the others.
+  trains you can't [walk](#reading-the-board) to in time, look like the others; the
+  header still says the walking time, as `6 min walk`.
 - Terminals that set `COLORTERM` to `truecolor` or `24bit` get the lines' exact
   colors, and so does Windows Terminal. Others get the nearest of the standard 256
   colors.

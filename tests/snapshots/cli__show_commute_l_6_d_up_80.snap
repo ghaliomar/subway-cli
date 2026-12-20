@@ -4,7 +4,7 @@ description: subway commute -l 6 -d up at 80 columns
 ---
 exit: 0
 --- stdout ---
-86 St   6                                                       updated 11:23:55
+86 St   6                                          4 min walk · updated 11:23:55
 ↑ Uptown & The Bronx
    6   Pelham Bay Park   1   7  14  23
 

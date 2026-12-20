@@ -1,0 +1,32 @@
+---
+source: tests/render.rs
+description: "subway commute, of 86 St lex -d down with 4 min walk and union sq -l 4,5,6 with 9, at 40 columns, TrueColor"
+---
+␛[1m86 St␛[0m      ␛[2m4 min walk · updated 11:23:55␛[0m
+␛[1m↓ Downtown & Brooklyn␛[0m␛[1m␛[33m ⚠␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha… ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Crown Hts-Utica Av       ␛[2m  3   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Bowling Green             18
+
+␛[1m14 St-Union Sq␛[0m  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m ␛[2mupdated 11:23:55␛[0m
+␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m                           ␛[2m9 min walk␛[0m
+␛[1m↑ Uptown & The Bronx␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Woodlawn                 ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Pelham Bay Park          ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Eastchester-Dyre Av       18
+
+␛[1m↓ Downtown & Brooklyn␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m  Crown Hts-Utica Av       ␛[2mnow   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  Brooklyn Bridge-City Ha… ␛[2m  1   …␛[0m
+  ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m  Bowling Green             12
+
+␛[2m• Planned   In Manhattan, downtown ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m
+            ␛[2mlocal and ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m␛[2m skip 116 St,…␛[0m
+␛[2m• Planned   In Manhattan, downtown ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 4 ␛[0m
+            ␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m␛[2m ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m␛[2m skip 86 St · Nov 13…␛[0m
+␛[2m• Reduced   ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 5 ␛[0m␛[2m runs every 20 minutes ·␛[0m
+            ␛[2mNov 14 - 15, Sat and Sun,…␛[0m
+␛[2m• Reduced   ␛[0m␛[1m␛[2m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m␛[2m runs every 8 minutes ·␛[0m
+            ␛[2mNov 14 - 15, Nov 21 - 22,…␛[0m
+␛[2m  + 2 more alerts on these lines ·␛[0m
+  ␛[2msubway alerts commute␛[0m
