@@ -252,39 +252,49 @@ fn access(access: Access) -> &'static str {
 }
 
 /// What `subway show --json` prints: a board of upcoming trains at a station
-/// (CLI-11), with what the text board says.
+/// (CLI-11), with what the text board says, or for a favorite of several stations,
+/// the boards of all of them.
 #[derive(Debug, Serialize)]
 pub struct Board<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station.
+    /// The station, or a favorite's first station.
     station: Station<'a>,
     /// When the board is for: what the minutes count from ([`rfc3339`]).
     updated: String,
+    /// The directions the board shows, or the first board of a favorite's
+    /// ([`BoardStation::directions`]).
+    directions: Vec<Section<'a>>,
+    /// Each station's board, in order: one for a station, one for each of a
+    /// favorite's stations. The first is the board [`station`](Board::station) and
+    /// [`directions`](Board::directions) are, as they were before a favorite could
+    /// have several stations.
+    boards: Vec<BoardStation<'a>>,
+    /// The service alerts for the stations and lines on the boards, at the stations
+    /// first, then line-wide, then elsewhere on the lines, each once; `None` with
+    /// `--no-alerts`, or if they couldn't be loaded, which [`Warnings::failed_feeds`]
+    /// then says.
+    alerts: Option<Vec<Alert<'a>>>,
+    /// What's wrong, or may be.
+    warnings: Warnings<'a>,
+}
+
+/// One station's board, among the boards of [`Board::boards`].
+#[derive(Debug, Serialize)]
+struct BoardStation<'a> {
+    /// The station.
+    station: Station<'a>,
     /// The directions the board shows, north before south ([`render::Board::sections`]).
     /// When it shows none but names the next train after the window, that train's
     /// direction ([`render::Board::next_section`]). Otherwise none: when no platform of
     /// the station serves the lines asked for and none of their trains is due, or when
     /// the one direction asked for is a terminal's onward side.
     directions: Vec<Section<'a>>,
-    /// The service alerts for the station and lines on the board, at the station first,
-    /// then line-wide, then elsewhere on the lines; `None` with `--no-alerts`, or if
-    /// they couldn't be loaded, which [`Warnings::failed_feeds`] then says.
-    alerts: Option<Vec<Alert<'a>>>,
-    /// What's wrong, or may be.
-    warnings: Warnings<'a>,
 }
 
-impl<'a> Board<'a> {
-    /// The JSON for `board`, the sources that `failed` to load and the `notes` written
-    /// to stderr.
-    #[must_use]
-    pub fn new(
-        board: &'a render::Board<'a>,
-        failed: &'a [FailedFeed],
-        notes: &'a [String],
-    ) -> Self {
-        let now = board.now;
+impl<'a> BoardStation<'a> {
+    /// The JSON for `board`'s station and directions.
+    fn new(board: &'a render::Board<'a>) -> Self {
         let mut sections = board.sections();
         sections.extend(board.next_section());
         let directions = sections
@@ -309,7 +319,33 @@ impl<'a> Board<'a> {
                     .collect(),
             })
             .collect();
-        let alerts = board.alerts.map(|relevant| {
+        BoardStation {
+            station: Station::new(board.station),
+            directions,
+        }
+    }
+}
+
+impl<'a> Board<'a> {
+    /// The JSON for `boards`, one for each station, the last of which has the alerts
+    /// of all of them, as `subway show` draws them, the sources that `failed` to load
+    /// and the `notes` written to stderr.
+    ///
+    /// # Panics
+    ///
+    /// If there are no `boards`.
+    #[must_use]
+    pub fn new(
+        boards: &'a [render::Board<'a>],
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let (first, last) = (
+            boards.first().expect("a board"),
+            boards.last().expect("a board"),
+        );
+        let now = first.now;
+        let alerts = last.alerts.map(|relevant| {
             [
                 (Group::Here, &relevant.here),
                 (Group::Line, &relevant.line),
@@ -323,14 +359,19 @@ impl<'a> Board<'a> {
             })
             .collect()
         });
+        let BoardStation {
+            station,
+            directions,
+        } = BoardStation::new(first);
         Board {
             schema: SCHEMA,
-            station: Station::new(board.station),
+            station,
             updated: rfc3339(now),
             directions,
+            boards: boards.iter().map(BoardStation::new).collect(),
             alerts,
             warnings: Warnings {
-                stale_minutes: board.stale_minutes,
+                stale_minutes: first.stale_minutes,
                 failed_feeds: failed,
                 notes,
             },
@@ -902,7 +943,7 @@ mod tests {
         )];
         let notes = ["Skipping favorites.".to_owned()];
         assert_eq!(
-            line(&Board::new(&board, &failed, &notes)),
+            line(&Board::new(std::slice::from_ref(&board), &failed, &notes)),
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
@@ -915,12 +956,110 @@ mod tests {
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
                 r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
                 r#"}],"#,
+                r#""boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""directions":["#,
+                r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
+                r#"],"next":null},"#,
+                r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
+                r#"}]}],"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
                 r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
                 r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
                 r#""notes":["Skipping favorites."]}}"#,
             )
         );
+    }
+
+    /// CLI-11, BRD-3, BRD-8: boards for a favorite's stations have each station's
+    /// board in `boards`, in order, each with its own directions, flagged from its own
+    /// alerts; the first is also `station` and `directions`, and the alerts are the
+    /// last board's, which has those of every station.
+    #[test]
+    fn boards_of_several_stations() {
+        use crate::direction::Direction::{North, South};
+
+        let arrivals = [l_train(North, "8 Av", 59, None)];
+        let union_sq = [arrivals::Arrival {
+            platform: "L03".to_owned(),
+            ..l_train(South, "Canarsie-Rockaway Pkwy", 200, None)
+        }];
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let first = alerts::Relevant {
+            flagged_directions: [North].into(),
+            ..alerts::Relevant::default()
+        };
+        let merged = alerts::Relevant {
+            line: vec![&alert],
+            ..alerts::Relevant::default()
+        };
+        let boards = [
+            render::Board {
+                direction: Some(North),
+                footer: false,
+                ..bedford(&arrivals, &[], Some(&first))
+            },
+            render::Board {
+                station: complex_for_stop("L03").unwrap(),
+                lines: &[],
+                direction: Some(South),
+                ..bedford(&union_sq, &[], Some(&merged))
+            },
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(&line(&Board::new(&boards, &[], &[]))).unwrap();
+        let summary = |board: &serde_json::Value| {
+            (
+                board["station"]["name"].as_str().unwrap().to_owned(),
+                board["directions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| {
+                        (
+                            d["direction"].as_str().unwrap().to_owned(),
+                            d["service_change"].as_bool().unwrap(),
+                            d["arrivals"].as_array().unwrap().len(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let listed: Vec<_> = value["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(summary)
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Bedford Av".to_owned(), vec![("N".to_owned(), true, 1)]),
+                (
+                    "14 St-Union Sq".to_owned(),
+                    vec![("S".to_owned(), false, 1)]
+                ),
+            ]
+        );
+        assert_eq!(summary(&value), listed[0]);
+        let headers: Vec<&str> = value["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| alert["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(headers, ["[L] trains are delayed"]);
     }
 
     /// A train whose route isn't a line, or whose destination nothing says, has `null`
@@ -963,7 +1102,8 @@ mod tests {
                 ..bedford(&arrivals, &later, None)
             };
             let value: serde_json::Value =
-                serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+                serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                    .unwrap();
             let directions = value["directions"].as_array().unwrap();
             let mut catchable: Vec<bool> = directions[0]["arrivals"]
                 .as_array()
@@ -1012,7 +1152,7 @@ mod tests {
     #[test]
     fn board_alerts() {
         let board = bedford(&[], &[], None);
-        let json = line(&Board::new(&board, &[], &[]));
+        let json = line(&Board::new(std::slice::from_ref(&board), &[], &[]));
         assert!(json.contains(r#","alerts":null,"#), "{json}");
         assert!(
             json.contains(r#""warnings":{"stale_minutes":5,"failed_feeds":[],"notes":[]}"#),
@@ -1042,7 +1182,8 @@ mod tests {
         };
         let board = bedford(&[], &[], Some(&relevant));
         let value: serde_json::Value =
-            serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+            serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                .unwrap();
         let groups: Vec<(&str, &str, bool)> = value["alerts"]
             .as_array()
             .unwrap()

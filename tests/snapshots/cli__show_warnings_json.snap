@@ -29,6 +29,32 @@ exit: 0
       "next": null
     }
   ],
+  "boards": [
+    {
+      "station": {
+        "name": "Bedford Av",
+        "stop_ids": ["L08"],
+        "lines": ["L"],
+        "borough": "Brooklyn"
+      },
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Manhattan",
+          "service_change": false,
+          "arrivals": [],
+          "next": null
+        },
+        {
+          "direction": "S",
+          "label": "Canarsie - Rockaway Parkway",
+          "service_change": false,
+          "arrivals": [],
+          "next": null
+        }
+      ]
+    }
+  ],
   "alerts": null,
   "warnings": {
     "stale_minutes": 5,

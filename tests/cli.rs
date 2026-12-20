@@ -4106,6 +4106,39 @@ fn several_stations_snapshots() {
     );
 }
 
+/// CLI-11, BRD-1 to BRD-8: with `--json`, a favorite of several stations has each
+/// station's board in `boards`, in order, each with its own directions and trains,
+/// the first also as `station` and `directions`, and the alerts of all of them, each
+/// once.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn several_stations_json_snapshot() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(COMMUTE);
+    assert_json_snapshot(&sandbox, "show_commute_json", "commute --window 10 --json");
+    let run = sandbox
+        .run(&["commute", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    let boards = json["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 2);
+    assert_eq!(boards[0]["station"], json["station"]);
+    assert_eq!(boards[0]["directions"], json["directions"]);
+    assert_eq!(boards[1]["station"]["name"], "14 St-Union Sq");
+    let mut headers: Vec<&str> = json["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alert| alert["header"].as_str().unwrap())
+        .collect();
+    let listed = headers.len();
+    headers.sort_unstable();
+    headers.dedup();
+    assert_eq!(headers.len(), listed);
+}
+
 /// CLI-11, ALR-5: under the boards of a favorite of several stations, an alert about
 /// both is listed once.
 #[cfg(feature = "test-hooks")]

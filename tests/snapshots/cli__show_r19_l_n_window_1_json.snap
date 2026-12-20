@@ -31,6 +31,34 @@ exit: 0
       }
     }
   ],
+  "boards": [
+    {
+      "station": {
+        "name": "23 St",
+        "stop_ids": ["R19"],
+        "lines": ["R", "W"],
+        "borough": "Manhattan"
+      },
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Uptown & Queens",
+          "service_change": false,
+          "arrivals": [],
+          "next": {
+            "line": "N",
+            "express": false,
+            "headsign": "Astoria-Ditmars Blvd",
+            "stop_id": "R19N",
+            "trip_id": "062900_N..N34R",
+            "time": "2026-11-14T11:26:19-05:00",
+            "minutes": 2,
+            "catchable": true
+          }
+        }
+      ]
+    }
+  ],
   "alerts": [],
   "warnings": {
     "stale_minutes": null,

@@ -15,7 +15,10 @@ versions may change the command-line interface.
   the alerts for all of them once, under the last board, still at most four with
   `+ N more`. `-l` and `-d` apply to every station; `--walk` with a favorite of
   several stations is a usage error (exit 2), since each has its own. It works as the
-  default favorite and with `--watch`, whose frame just gets taller.
+  default favorite and with `--watch`, whose frame just gets taller. With `--json`,
+  the board has a new `boards` field, with each station's `station` and
+  `directions`, one entry for a single station too; `station` and `directions` stay
+  the first station's, and `alerts` has those of all of them, each once.
   `subway alerts commute` lists the alerts for all of the stations, each once, with
   `--upcoming` too; its JSON has a new `stations` field, each station the list is
   for, while `station` stays the first, and is `null` with `stations` for lines or

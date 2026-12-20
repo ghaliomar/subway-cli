@@ -43,9 +43,10 @@
 //!
 //! With `--json`, the board is printed as [JSON](json::Board) instead: one object on
 //! one line, from the same data: the trains, the ⚠ on a direction, the alerts and the
-//! warnings, and the notes written to stderr too. It lists every alert in full, as
-//! `subway alerts` does, rather than the board's first four cut to two lines, and
-//! gives when they start as a time rather than as the board words it. With
+//! warnings, and the notes written to stderr too; for a favorite of several stations,
+//! each station's board. It lists every alert in full, as `subway alerts` does,
+//! rather than the board's first four cut to two lines, and gives when they start as
+//! a time rather than as the board words it. With
 //! `--watch`, each refresh prints one more line (JSON Lines), even on a terminal:
 //! nothing is redrawn in place. Errors are the same as without `--json`, on stderr.
 
@@ -383,8 +384,7 @@ impl Request<'_> {
         now: Timestamp,
     ) -> Result<Vec<u8>, CliError> {
         let line = self.view(sources, fetched, alerts, now, |boards, failed| {
-            // Only the first station's board, for now.
-            json::line(&json::Board::new(&boards[0], failed, &self.target.notes))
+            json::line(&json::Board::new(boards, failed, &self.target.notes))
         })?;
         Ok(line?)
     }
