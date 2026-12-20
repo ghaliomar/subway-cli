@@ -325,6 +325,46 @@ fn direction_and_line_filters() {
     .stderr("");
 }
 
+/// CLI-11, BRD-4: `--trips` gives each train's trip ID on the board, on a row of its
+/// own, and they're the IDs the JSON gives as `trip_id`, for the same trains in the
+/// same order; the JSON is the same with `--trips` as without.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn trip_ids_on_the_board_and_in_the_json() {
+    let sandbox = Sandbox::new();
+    let args = ["union sq", "-d", "down", "--no-alerts"];
+    let board = text(
+        &sandbox
+            .run(&[&args[..], &["--trips"]].concat())
+            .success()
+            .stderr("")
+            .get_output()
+            .stdout,
+    );
+    let shown: Vec<&str> = board
+        .lines()
+        .filter(|line| line.starts_with("   "))
+        .map(|row| row.rsplit(' ').next().unwrap())
+        .collect();
+    let json_ids = |extra: &[&str]| -> Vec<String> {
+        let run = sandbox
+            .run(&[&args[..], &["--json"], extra].concat())
+            .success();
+        let json: serde_json::Value =
+            serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+        json["directions"][0]["arrivals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arrival| arrival["trip_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let ids = json_ids(&[]);
+    assert_eq!(shown, ids, "{board}");
+    assert!(ids.contains(&"063250_6..S01X035".to_owned()), "{ids:?}");
+    assert_eq!(json_ids(&["--trips"]), ids);
+}
+
 /// CLI-11, BRD-5: the window bounds the trains shown, and a section without any says
 /// so, and when the next train that way is due.
 #[cfg(feature = "test-hooks")]

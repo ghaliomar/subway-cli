@@ -93,6 +93,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         target: &target,
         window_minutes: args.window_minutes(&settings),
         hint: &args.alerts_hint(&query),
+        trips: args.trips,
     };
     let mut sources = Sources::new(args, &settings);
     if args.json {
@@ -298,6 +299,8 @@ struct Request<'a> {
     window_minutes: u32,
     /// The command that lists all the alerts for this board (CLI-12).
     hint: &'a str,
+    /// Whether to give each train's trip ID (`--trips`, [`Board::trips`]).
+    trips: bool,
 }
 
 /// What boards are drawn from, kept from one board to the next in watch mode.
@@ -502,6 +505,7 @@ impl Request<'_> {
                 },
                 hint: self.hint,
                 footer: index == last,
+                trips: self.trips,
             })
             .collect();
         Ok(show(&boards, &failed))
@@ -629,6 +633,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -687,6 +692,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let alone = |stop: Stop| Target {
             stops: vec![stop],
@@ -752,6 +758,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -828,6 +835,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -879,6 +887,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let now = snapshot_now();
         for interval in [Some(30), None] {
@@ -962,6 +971,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(45));
         let now = snapshot_now();

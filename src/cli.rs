@@ -80,7 +80,8 @@ Examples:
   subway bedford av --walk 6      Dim the trains due in under 6 minutes
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
-  subway union sq --json          The board as JSON, for scripts")]
+  subway union sq --json          The board as JSON, for scripts
+  subway union sq --trips         Each train's trip ID")]
     Show(ShowArgs),
 
     /// Show service alerts in full for a station, lines, or everywhere
@@ -298,6 +299,14 @@ pub struct ShowArgs {
     /// `[settings]` table; `subway fav list` shows where the file is.
     #[arg(long = "no-alerts", overrides_with = "alerts")]
     pub no_alerts: bool,
+
+    /// Show each train's trip ID, the MTA's name for its trip
+    ///
+    /// Each train gets a row of its own, with its trip ID after its time, or on the line
+    /// below where it doesn't fit, as on a narrow terminal. IDs are shown whole, as the
+    /// MTA gives them, such as `063100_6..S01R`. The JSON always has them, as `trip_id`.
+    #[arg(long = "trips")]
+    pub trips: bool,
 
     /// Print the board as JSON, for scripts
     ///
@@ -1076,8 +1085,10 @@ mod tests {
         assert_eq!(args.window_minutes(&none), 30);
         assert!(args.show_alerts(&none));
         assert!(!args.json);
+        assert!(!args.trips);
         assert_eq!(args.walk, None);
         assert!(show(&["x", "--json", "-w"]).json);
+        assert!(show(&["--trips", "x"]).trips);
         assert!(show(&["--json", "x"]).json);
 
         let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);

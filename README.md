@@ -85,6 +85,7 @@ subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
+subway union sq --trips          # each train's trip ID
 subway search bedford            # find stations, their stop IDs and accessibility
 subway search bedford --json     # the same, as JSON for scripts
 subway search 86 st --accessible # only the stations with step-free access
@@ -195,6 +196,24 @@ under the trains (under the last board, for a favorite of several stations):
    4   New Lots Av                9  18
 ? train hasn't left its first stop on time, so it may not come
 ```
+
+**Trip IDs:** `--trips` gives each train's trip ID, the MTA's name for its trip, such
+as `063100_6..S01R`. Each train then has a row of its own, soonest first, with its ID
+after its time, dim:
+
+```
+$ subway bedford av -d down --window 10 --trips
+Bedford Av                                                      updated 11:23:55
+↓ Canarsie - Rockaway Parkway
+   L   Canarsie-Rockaway Pkwy   1  067700_L..S
+   L   Canarsie-Rockaway Pkwy   6  068150_L..S
+```
+
+IDs are always shown whole: where they don't fit beside the times with the
+destinations uncut, as on a narrow terminal, each goes on the line below its row,
+under the destination. When no train is due in the window, `next in 52 min` is
+followed by the next train's ID. The [JSON](#json-output) always has them, as
+`trip_id`.
 
 The next train after the window can be marked too: `next in 52 min?`. Marked trains
 aren't hidden, since a few real trains a day leave that late and still come. Nor are all
@@ -708,7 +727,7 @@ A train, in `arrivals` or `next`:
 | `express` | Whether it runs as its line's express (◆ on the board), such as the 6 express |
 | `headsign` | Where it's going, such as `"8 Av"`, or `null` if neither the MTA's schedule nor the train's last stop says (`?` on the board) |
 | `stop_id` | The platform and direction it arrives at, such as `"L08N"` |
-| `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
+| `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`, as `--trips` shows it. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
 | `catchable` | Whether you can walk to it in time: `true` when `minutes` is at least the walking time given with `--walk` or saved with the favorite, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down, while the board's `next in 52 min` rounds up. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |

@@ -898,6 +898,7 @@ mod tests {
             alerts,
             hint: "subway alerts bedford av",
             footer: true,
+            trips: false,
         }
     }
 

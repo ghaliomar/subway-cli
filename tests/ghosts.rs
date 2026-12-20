@@ -233,6 +233,7 @@ fn board<'a>(
         alerts: None,
         hint: "",
         footer: true,
+        trips: false,
     }
 }
 

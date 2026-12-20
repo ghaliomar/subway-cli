@@ -72,6 +72,11 @@ versions may change the command-line interface.
   under the last board for a favorite of several stations. They're marked rather than
   hidden, since a few real trains a day leave that late and still come. With
   `--json`, each train has a new `likely_ghost` field, `true` for those.
+- `subway union sq --trips` gives each train's trip ID, the MTA's name for its trip,
+  such as `063100_6..S01R`, so you can name exactly that train. Each train then has a
+  row of its own, with its ID after its time, dim and whole; where the IDs don't fit
+  there, as on a narrow terminal, each goes on the line below its row. `next in 52
+  min` names the train's ID too. The JSON has always had them, as `trip_id`.
 
 ### Changed
 

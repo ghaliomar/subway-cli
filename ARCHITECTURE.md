@@ -276,9 +276,9 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
   text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`).
 - Route IDs from either feed must be 1 to 4 ASCII letters and digits
   (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
-  alert scope that names one is dropped. Trip IDs, which the board doesn't show, must
-  be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or the train has
-  none.
+  alert scope that names one is dropped. Trip IDs, which the board shows only with
+  `--trips`, must be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or
+  the train has none; one is never cut short, since a shortened ID names no trip.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
