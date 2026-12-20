@@ -82,6 +82,7 @@ subway union sq -l L             # only some lines (-l 4,5,6 or -l 4 -l 5)
 subway jay st -l FX              # only the F express (6X and 7X work the same way)
 subway union sq -d up            # one direction: N/up or S/down (also uptown/downtown)
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
+subway bedford av -d up -w --bell 5  # ...and ring the bell when a train is 5 minutes away
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
@@ -727,6 +728,45 @@ fit the terminal's height, the frame is cut at the bottom, as a long board is.
 With `--json`, watch mode prints a line of JSON for each refresh instead; see
 [JSON output](#json-output).
 
+### The bell
+
+`--bell 5` rings the terminal's bell when a train on the board gets to 5 minutes
+away, so you can watch the board in another window and still know when it's time to
+go. It rings once per train: a prediction that goes from 5 to 6 and back to 5
+doesn't ring again, and the next train rings when it gets there. A train that's
+already that close when you start watching rings at once.
+
+With a walking time, from `--walk` or the favorite, the minutes count from when you
+have to leave: `--walk 6 --bell 2` rings when a train is 8 minutes away, and a train
+you can no longer walk to in time, under 6 minutes, doesn't ring. A train marked `?`,
+which may not come, doesn't ring either, unless it's no longer marked and still
+within reach. A train the MTA's data gives no trip ID can't be told apart from one
+refresh to the next, so it never rings; nearly all have one. The bell looks as far
+ahead as it needs, so `--walk 30 --bell 5` rings for a train 35 minutes away even
+though the board shows the next 30.
+
+It needs one direction, from `-d` or the favorite, since a bell for either platform
+helps no one: without one it's a usage error (exit 2). At the end of a line, where
+the board shows one direction, that's the one it rings for. `-l` narrows which trains
+count. For a favorite of several stations, every station needs a direction, from
+`-d` for all of them or saved for each; each counts its own walking time, and a train
+rings once, at whichever station it first comes within reach of. `--bell` works only
+with `--watch`, takes 1 to 60 minutes, and can't be used with `--json`.
+
+A train stays within reach for one minute more than the bell's minutes, as the board
+rounds minutes down, so it can come and go between two refreshes that are further
+apart: with `--bell 1`, refreshes 3 minutes apart can miss it. On a terminal, `subway`
+says so, in a note on stderr, when `--interval` (or the `interval` setting) is longer
+than that.
+
+The bell is written only when the output is a terminal, never into a pipe or a file.
+What it does is the terminal's choice: a sound, a flash, a notification or a mark on
+the window. iTerm2 can post a notification; Windows Terminal can play a sound or
+flash the window or its taskbar button; tmux marks the window the bell rang in, and
+by default passes the bell on to the terminal it runs in. Some terminals do nothing
+unless their settings say otherwise: if you hear nothing, look for the bell in your
+terminal's settings.
+
 `subway follow --watch` [follows a train](#following-a-train) the same way, and ends
 by itself when the train's trip does.
 
@@ -1003,7 +1043,7 @@ From a clone of this repository, you can build it with
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
 | 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 

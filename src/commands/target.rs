@@ -111,6 +111,13 @@ impl UserConfig {
         self.settings.clone()
     }
 
+    /// Whether `query`, in any case, is the name of one of the favorites, which
+    /// [`find_target`] would take it for.
+    #[must_use]
+    pub fn is_favorite(&self, query: &str) -> bool {
+        self.favorites.contains_key(&query.to_lowercase())
+    }
+
     /// The notes written to stderr about the file so far, without their "Note:", for
     /// output that repeats them, such as JSON.
     #[must_use]

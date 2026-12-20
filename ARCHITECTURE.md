@@ -153,7 +153,10 @@ as JSON.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
-them at most every 2½ minutes and keeps the last good copy when a fetch fails.
+them at most every 2½ minutes and keeps the last good copy when a fetch fails. With
+`--bell`, `bell::should_ring` decides from each refresh's trains, a pure function of
+them, the time and the trains that have rung, whether a train has come within reach;
+the frame then rings the bell (`term::Screen::ring`), on a terminal only.
 
 ## The domain, for newcomers
 
