@@ -105,6 +105,10 @@ prints the help, and options alone, as in `subway -w`, are a usage error that sa
 how to set one. `subway --help` lists the commands, and `subway help <command>`
 explains each one.
 
+The commands `subway` suggests, in its errors and notes and under the board, quote
+names and words as POSIX shells such as bash and zsh, and fish, read them, so they
+can be pasted as they are; in PowerShell, a quoted name may need its quotes adjusted.
+
 Lines are routes as riders name them, plus `6X`, `7X` and `FX` for an express alone.
 A line that doesn't exist, such as `-l AX`, is an error that lists the lines there
 are. Alerts don't tell a route's express from its local, so `subway alerts -l FX` is

@@ -13,6 +13,7 @@
 use std::io::{self, Write as _};
 use std::process::ExitCode;
 
+use super::output::shell_word;
 use super::{Output, Sink};
 use crate::config::ConfigError;
 use crate::direction::Direction;
@@ -508,7 +509,7 @@ impl CliError {
                 (&format!("{station} is the only station of "), plain),
                 (name, bold),
                 ("; remove the favorite with ", plain),
-                (&format!("`subway fav rm {name}`"), plain),
+                (&format!("`subway fav rm {}`", shell_word(name)), plain),
                 (" instead.", plain),
             ]),
             CliError::WalkForSeveral { name, stations } => line(&[
@@ -517,10 +518,11 @@ impl CliError {
                 (
                     &format!(
                         ", which has {stations} stations, each with its own walking time. \
-                         Leave it out, or change a station's with `subway fav add {name} \
+                         Leave it out, or change a station's with `subway fav add {} \
                          <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
                          replaces that station's entry, so give its lines and direction \
-                         again."
+                         again.",
+                        shell_word(name)
                     ),
                     plain,
                 ),
@@ -591,11 +593,12 @@ impl CliError {
                 (
                     &format!(
                         " shows trains both ways at {}. Pick one for all of them with -d up \
-                         or -d down, or save one for a station with `subway fav add {name} \
+                         or -d down, or save one for a station with `subway fav add {} \
                          <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
                          replaces that station's entry, so give its lines and walking time \
                          again.",
-                        listed(stations)
+                        listed(stations),
+                        shell_word(name)
                     ),
                     plain,
                 ),
@@ -1184,6 +1187,54 @@ mod tests {
              <lines> -d <direction> --walk <minutes> --append`, which replaces that \
              station's entry, so give its lines and walking time again."
         );
+    }
+
+    /// A favorite's name in a command meant to be copied is quoted for the shell where
+    /// it isn't a plain word, so `my home` and `a;b` paste as the one name they are; in
+    /// the prose around it, it's as saved.
+    #[test]
+    fn favorite_names_in_commands_are_quoted() {
+        for (name, quoted) in [("my home", "'my home'"), ("a;b", "'a;b'"), ("home", "home")] {
+            let only = CliError::OnlyStation {
+                name: name.to_owned(),
+                station: "Bedford Av".to_owned(),
+            };
+            assert_eq!(
+                only.message()[0].plain(),
+                format!(
+                    "Bedford Av is the only station of {name}; remove the favorite with \
+                     `subway fav rm {quoted}` instead."
+                )
+            );
+            let walk = CliError::WalkForSeveral {
+                name: name.to_owned(),
+                stations: 2,
+            };
+            assert_eq!(
+                walk.message()[0].plain(),
+                format!(
+                    "--walk can't be used with {name}, which has 2 stations, each with its own \
+                     walking time. Leave it out, or change a station's with `subway fav add \
+                     {quoted} <station> -l <lines> -d <direction> --walk <minutes> --append`, \
+                     which replaces that station's entry, so give its lines and direction \
+                     again."
+                )
+            );
+            let bell = CliError::BellBothWays {
+                favorite: Some(name.to_owned()),
+                stations: vec!["Bedford Av".to_owned()],
+                several: true,
+                example: None,
+            };
+            assert!(
+                bell.message()[0].plain().starts_with(&format!(
+                    "--bell rings for one direction at each station, and {name} shows trains \
+                     both ways at Bedford Av. Pick one for all of them with -d up or -d down, \
+                     or save one for a station with `subway fav add {quoted} <station> "
+                )),
+                "{name}"
+            );
+        }
     }
 
     /// OUT-5: `-d` in `subway alerts` without a station, a favorite or `-l` is a usage

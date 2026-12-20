@@ -117,20 +117,69 @@ pub(super) fn note_message(note: &Text) -> String {
 }
 
 /// `word` as a shell would take it as one argument, for a command in a message that's
-/// meant to be copied, such as one with a favorite's name: as it is if it's made only
-/// of letters, digits and `-_.,+@%/:=`, which no shell treats specially, and otherwise
-/// in single quotes, each single quote in it written `'\''`, so a name with a space,
-/// a `;` or a `$` is copied as the one word it is.
+/// meant to be copied, such as one with a favorite's name, so a name with a space, a
+/// `;` or a `$` is copied as the one word it is.
+///
+/// A word that starts with a letter or a digit, and has only those and `-_.,+@%/:=`,
+/// which no shell treats specially there, is as it is. Any other is quoted the same
+/// way for POSIX shells, such as bash and zsh, and for fish: in single quotes, but for
+/// each single quote, written `"'"`, and each backslash, written `"\\"`, both in double
+/// quotes. Inside single quotes fish reads `\'` and `\\` as escapes where POSIX shells
+/// don't, so a backslash there could end the quotes in fish and run the rest; outside
+/// them, in double quotes, both kinds read `"\\"` as one backslash and `"'"` as a
+/// quote. A leading `-` or `=` is quoted too, as zsh expands `=ls` and a program
+/// reads `-w` as an option, though quoting can't stop the latter.
 pub(super) fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
+    let plain = word
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
         && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.,+@%/:=".contains(c));
     if plain {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
+        return word.to_owned();
     }
+    let mut quoted = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, quoted: &mut String| {
+        if !run.is_empty() {
+            quoted.push('\'');
+            quoted.push_str(run);
+            quoted.push('\'');
+            run.clear();
+        }
+    };
+    for c in word.chars() {
+        match c {
+            '\'' => {
+                flush(&mut run, &mut quoted);
+                quoted.push_str("\"'\"");
+            }
+            '\\' => {
+                flush(&mut run, &mut quoted);
+                quoted.push_str("\"\\\\\"");
+            }
+            c => run.push(c),
+        }
+    }
+    flush(&mut run, &mut quoted);
+    if quoted.is_empty() {
+        quoted.push_str("''");
+    }
+    quoted
+}
+
+/// `words`, typed as a station's name, as a command line should give them: each word
+/// as [`shell_word`] gives it, joined by spaces. `subway` joins the words it's given
+/// with single spaces, so `w 4 st '&' wash sq` means what `w 4 st & wash sq` was
+/// meant to, while words that need no quotes, as in `union sq`, stay as typed.
+pub(super) fn shell_words(words: &str) -> String {
+    words
+        .split_whitespace()
+        .map(shell_word)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Both output streams.
@@ -193,18 +242,130 @@ mod tests {
         assert_eq!(note_message(&Text::from("Other text")), "Other text");
     }
 
+    /// Words a command could need quoted, for the shells: a backslash, alone, at the
+    /// end, before a quote and doubled, quotes, `$`, a backtick, `;`, `&`, spaces, a
+    /// leading `=`, `-` or `~`, braces, globs and letters beyond ASCII.
+    const AWKWARD: &[&str] = &[
+        "home",
+        "my home",
+        "a;b",
+        "$HOME",
+        "`id`",
+        "$(id)",
+        "bob's",
+        "'",
+        "''",
+        "\\",
+        "x\\",
+        "a\\\\b",
+        "\\';echo INJECTED;#",
+        "\\'\\'",
+        "\"quoted\"",
+        "a&b",
+        "=ls",
+        "-w",
+        "~",
+        "{a,b}",
+        "*",
+        "café",
+        "",
+        "  two  spaces ",
+    ];
+
     /// A word for a command is quoted for the shell where it isn't a plain word, so it
-    /// can be pasted as it is.
+    /// can be pasted as it is, the same way for POSIX shells and fish: no backslash
+    /// inside single quotes.
     #[test]
-    fn shell_words() {
+    fn words_for_shells() {
         assert_eq!(shell_word("home"), "home");
         assert_eq!(shell_word("work-2"), "work-2");
+        assert_eq!(shell_word("86"), "86");
         assert_eq!(shell_word("my home"), "'my home'");
         assert_eq!(shell_word("a;b"), "'a;b'");
         assert_eq!(shell_word("$home"), "'$home'");
-        assert_eq!(shell_word("bob's"), "'bob'\\''s'");
+        assert_eq!(shell_word("bob's"), "'bob'\"'\"'s'");
         assert_eq!(shell_word("café"), "'café'");
         assert_eq!(shell_word(""), "''");
+        assert_eq!(shell_word("'"), "\"'\"");
+        assert_eq!(shell_word("x\\"), "'x'\"\\\\\"");
+        assert_eq!(
+            shell_word("\\';echo INJECTED;#"),
+            "\"\\\\\"\"'\"';echo INJECTED;#'"
+        );
+        assert_eq!(shell_word("=ls"), "'=ls'");
+        assert_eq!(shell_word("-w"), "'-w'");
+        assert_eq!(shell_word("a=b"), "a=b");
+        assert_eq!(shell_words("w 4 st & wash sq"), "w 4 st '&' wash sq");
+        assert_eq!(shell_words("union  sq"), "union sq");
+        for word in AWKWARD {
+            let quoted = shell_word(word);
+            // Single-quoted runs never hold a backslash or a quote.
+            let mut inside = false;
+            let mut double = false;
+            for c in quoted.chars() {
+                match c {
+                    '\'' if !double => inside = !inside,
+                    '"' if !inside => double = !double,
+                    '\\' => assert!(double, "{word:?}: {quoted}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The shells installed here read each [`shell_word`] as the word it was made
+    /// from: `printf` prints it back, alone. Fish reads backslashes in single quotes
+    /// as escapes, so a word with one must not be single-quoted for it; a shell that
+    /// isn't installed is skipped.
+    #[cfg(unix)]
+    #[test]
+    fn shells_read_shell_words_back() {
+        use std::process::Command;
+
+        let shells: [(&str, &[&str]); 4] = [
+            ("sh", &[]),
+            ("bash", &["--norc", "--noprofile"]),
+            ("zsh", &["-f"]),
+            ("fish", &["--no-config"]),
+        ];
+        for (shell, options) in shells {
+            let installed = Command::new(shell)
+                .args(options)
+                .args(["-c", "true"])
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if !installed {
+                eprintln!("{shell} isn't installed: skipped");
+                continue;
+            }
+            for word in AWKWARD {
+                let script = format!("printf '[%s]\\n' {}", shell_word(word));
+                let output = Command::new(shell)
+                    .args(options)
+                    .args(["-c", &script])
+                    .env("HOME", "/nonexistent")
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    format!("[{word}]\n"),
+                    "{shell}: {script} (stderr: {})",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            // Words joined for a station, each read as one word.
+            let script = format!("printf '[%s]' {}", shell_words("w 4 st & $wash 'sq"));
+            let output = Command::new(shell)
+                .args(options)
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "[w][4][st][&][$wash]['sq]",
+                "{shell}"
+            );
+        }
     }
 
     /// OUT-3: messages wrap to the sink's width, between words.

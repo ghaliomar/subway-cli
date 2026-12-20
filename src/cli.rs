@@ -415,8 +415,9 @@ impl ShowArgs {
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
     /// "+ N more" line: `subway alerts` with `station`, the station as typed or the
-    /// default favorite's name, then `-l` with the lines given, if any, joined by
-    /// commas, then `-d` with the direction as typed, if given.
+    /// default favorite's name, as a command line should give it (a favorite's name
+    /// with a space quoted for the shell, say), then `-l` with the lines given, if any,
+    /// joined by commas, then `-d` with the direction as typed, if given.
     ///
     /// ```
     /// use clap::Parser as _;

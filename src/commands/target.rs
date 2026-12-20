@@ -25,7 +25,7 @@ use crate::direction::Direction;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
-use super::output::{note, note_message};
+use super::output::{note, note_message, shell_word};
 use super::{CliError, Sink};
 
 /// What `show` and `alerts` work from: the station typed, or a favorite's stations,
@@ -636,7 +636,8 @@ enum Fix<'a> {
 /// Ends a [note] about a favorite with how to fix it, in the config file whose path is
 /// where `path` says: " Fix the favorite in the config file (subway fav list shows
 /// where), or save it again with subway fav add.", or as `fix` says, with the commands
-/// in bold.
+/// in bold, and the favorite's name in them quoted for the shell where it isn't a plain
+/// word ([`shell_word`]).
 fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
     let (plain, bold) = (Style::new(), Style::new().bold());
     text.push(" Fix the favorite in the config file", plain);
@@ -661,7 +662,10 @@ fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
         }
         Fix::Station(name) => {
             text.push(", or save the station again with ", plain)
-                .push(format!("subway fav add {name} <station> --append"), bold)
+                .push(
+                    format!("subway fav add {} <station> --append", shell_word(name)),
+                    bold,
+                )
                 .push(".", plain);
         }
         Fix::File => {

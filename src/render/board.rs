@@ -482,13 +482,22 @@ impl Board<'_> {
         let more = candidates.len() - shown + alerts.elsewhere.len();
         if more > 0 {
             let plural = if more == 1 { "" } else { "s" };
-            let mut text = format!("+ {more} more alert{plural} on these lines");
-            if !self.hint.is_empty() {
-                text = format!("{text} · {}", self.hint);
-            }
             let dim = Style::new().dimmed();
+            let mut text = Text::styled(format!("+ {more} more alert{plural} on these lines"), dim);
             let indent = Text::styled("  ", dim);
-            lines.extend(wrap_hanging(&indent, &Text::styled(text, dim), width, None));
+            if !self.hint.is_empty() {
+                // The command is kept whole, on the next line if it doesn't fit beside
+                // the count, so it can be copied as one: a name split over two lines
+                // would paste as two commands. Only one wider than a whole line is
+                // wrapped, as no line of the board is wider than the terminal.
+                text.push(" · ", dim);
+                if indent.width() + display_width(self.hint) <= width {
+                    text.push_span(Span::atomic(self.hint, dim));
+                } else {
+                    text.push(self.hint, dim);
+                }
+            }
+            lines.extend(wrap_hanging(&indent, &text, width, None));
         }
         lines
     }
@@ -1789,9 +1798,16 @@ mod tests {
         let flag = lines[4].spans().last().unwrap();
         assert_eq!(flag.text(), " ⚠");
         assert_eq!(flag.style(), yellow().bold());
-        // The count is dim.
-        assert_eq!(lines[10].spans().len(), 1);
-        assert_eq!(lines[10].spans()[0].style(), Style::new().dimmed());
+        // The count is dim, and the command whole.
+        assert!(
+            lines[10]
+                .spans()
+                .iter()
+                .all(|span| span.style() == Style::new().dimmed())
+        );
+        let command = lines[10].spans().last().unwrap();
+        assert_eq!(command.text(), "subway alerts 86 st lex");
+        assert!(command.is_atomic());
     }
 
     /// BRD-8: at most four alerts, and the count says how many more there are.
@@ -1821,7 +1837,8 @@ mod tests {
 
     /// BRD-8: with nothing to show, there's no alerts block at all, not even the blank
     /// line; with only alerts elsewhere, just the count. A count too long for the line
-    /// wraps under its text.
+    /// wraps under its text, but the command isn't split: it goes on the next line,
+    /// whole, so it can be copied as one, unless it's wider than a line by itself.
     #[test]
     fn alerts_block_only_when_needed() {
         let none = Relevant::default();
@@ -1836,14 +1853,35 @@ mod tests {
         };
         lex.alerts = Some(&elsewhere);
         lex.hint = "subway alerts lexington av/59 st -l 4,5,6 -d downtown";
-        let lines = plain(&lex, 50);
+        let lines = plain(&lex, 60);
         assert_eq!(
             lines[lines.len() - 3..],
             [
                 "",
-                "  + 1 more alert on these lines · subway alerts",
-                "  lexington av/59 st -l 4,5,6 -d downtown",
+                "  + 1 more alert on these lines ·",
+                "  subway alerts lexington av/59 st -l 4,5,6 -d downtown",
             ]
+        );
+        lex.hint = "subway alerts 'my long home name'";
+        let lines = plain(&lex, 40);
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "  + 1 more alert on these lines ·",
+                "  subway alerts 'my long home name'",
+            ]
+        );
+        // It's still whole where it fills its line exactly, though its first words would
+        // fit beside the count, and wraps one column short of that, as any text does.
+        lex.hint = "subway alerts lexington av/59 st -l 4,5,6 -d downtown";
+        let command = format!("  {}", lex.hint);
+        let exact = command.len();
+        assert_eq!(plain(&lex, exact).last(), Some(&command));
+        assert_ne!(plain(&lex, exact - 1).last(), Some(&command));
+        let lines = plain(&lex, 30);
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 30),
+            "{lines:?}"
         );
     }
 

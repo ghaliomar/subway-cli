@@ -1336,14 +1336,120 @@ fn favorite_names_keep_joiners() {
     assert!(json.contains(r"می\u200cخوام"), "{json}");
     assert!(!json.contains(['\u{200c}', '\u{200d}']), "{json}");
 
+    // Quoted in the hint, as neither is a plain word for the shell.
     for name in [family, persian] {
         let board = sandbox.run(&[name]).success().stderr("");
         let board = text(&board.get_output().stdout);
         assert!(
-            board.contains(&format!("· subway alerts {name}\n")),
+            board.contains(&format!("· subway alerts '{name}'\n")),
             "{board}"
         );
     }
+}
+
+/// A favorite's name in a command meant to be copied is quoted for the shell where it
+/// isn't a plain word, so `my home` and `a;b`, which `fav add` accepts, paste as the
+/// name they are, in POSIX shells and fish alike: in the board's alerts hint, the
+/// notes about a favorite's station, and the errors that suggest a command. A
+/// station's words are quoted each, where they need it. The prose around them names
+/// the favorite as saved.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_names_are_quoted_in_suggested_commands() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.\"my home\"]\nstation = \"635\"\n\n\
+         [[favorites.\"a;b\".stations]]\nstation = \"L08\"\nlines = [\"L\", \"ZZ\"]\n\n\
+         [[favorites.\"a;b\".stations]]\nstation = \"635\"\nlines = [\"4\"]\n\n\
+         [[favorites.\"a;b\".stations]]\nstation = \"635\"\nlines = [\"6\"]\n",
+    );
+    let flat = |stream: &[u8]| words(&text(stream)).join(" ");
+
+    let board = sandbox.run(&["my home"]).success().stderr("");
+    assert!(
+        text(&board.get_output().stdout).contains("· subway alerts 'my home'\n"),
+        "{}",
+        text(&board.get_output().stdout)
+    );
+    // A backslash and a quote, which would end single quotes in fish, go in double
+    // quotes; a station's words are quoted each, where they need it.
+    let injection = "\\';echo INJECTED;#";
+    let other = Sandbox::new();
+    other.write_config("[favorites.\"\\\\';echo INJECTED;#\"]\nstation = \"635\"\n");
+    let board = other.run(&[injection]).success().stderr("");
+    assert!(
+        text(&board.get_output().stdout)
+            .contains("· subway alerts \"\\\\\"\"'\"';echo INJECTED;#'\n"),
+        "{}",
+        text(&board.get_output().stdout)
+    );
+    let board = other.run(&["w", "4", "st", "&", "wash", "sq"]).success();
+    assert!(
+        text(&board.get_output().stdout).contains("· subway alerts w 4 st '&' wash sq\n"),
+        "{}",
+        text(&board.get_output().stdout)
+    );
+
+    let board = sandbox.run(&["a;b", "--no-alerts"]).success();
+    let stderr = flat(&board.get_output().stderr);
+    assert!(
+        stderr.contains(
+            "At L08, favorite \"a;b\" names ZZ, which isn't a subway line; it's left \
+             out. Fix the favorite in the config file (subway fav list shows where), or save \
+             the station again with subway fav add 'a;b' <station> --append."
+        ),
+        "{stderr}"
+    );
+
+    let walk = sandbox.run(&["a;b", "--walk", "3"]).code(2).stdout("");
+    let stderr = flat(&walk.get_output().stderr);
+    assert!(stderr.starts_with("--walk can't be used with a;b, which has 3 stations"));
+    assert!(
+        stderr.contains("`subway fav add 'a;b' <station> -l <lines>"),
+        "{stderr}"
+    );
+
+    let rm = sandbox
+        .run(&["fav", "rm", "a;b", "--station", "union", "sq"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    assert!(
+        stderr.starts_with("a;b has 14 St-Union Sq more than once"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("as in `subway fav rm 'a;b' --station union sq -l 4`"),
+        "{stderr}"
+    );
+    let only = sandbox
+        .run(&["fav", "rm", "my home", "--station", "635"])
+        .code(1)
+        .stdout("");
+    assert_eq!(
+        flat(&only.get_output().stderr),
+        "14 St-Union Sq is the only station of my home; remove the favorite with \
+         `subway fav rm 'my home'` instead."
+    );
+
+    let bell = sandbox
+        .run(&["my home", "-w", "--bell", "2"])
+        .code(2)
+        .stdout("");
+    let stderr = text(&bell.get_output().stderr);
+    assert!(
+        stderr.ends_with("\n  subway fav add 'my home' R20 -d up\n"),
+        "{stderr}"
+    );
+    let bell = sandbox
+        .run(&["a;b", "-w", "--bell", "2"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&bell.get_output().stderr);
+    assert!(
+        stderr.contains("save one for a station with `subway fav add 'a;b' <station> -l"),
+        "{stderr}"
+    );
 }
 
 /// CFG-2, CFG-5: favorites that list their stations are kept as they are when `fav

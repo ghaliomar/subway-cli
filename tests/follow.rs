@@ -1189,6 +1189,66 @@ fn favorites_that_dont_pick_a_train() {
     }
 }
 
+/// The words of `command` as a POSIX shell would split them, for commands that quote
+/// words in single quotes, and a single quote or a backslash in double quotes, as
+/// `subway` writes them: enough for the commands it suggests.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for c in command.chars() {
+        if escaped {
+            word.get_or_insert_with(String::new).push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\'' if !double => {
+                single = !single;
+                word.get_or_insert_with(String::new);
+            }
+            '"' if !single => {
+                double = !double;
+                word.get_or_insert_with(String::new);
+            }
+            '\\' if !single => escaped = true,
+            c if c.is_whitespace() && !single && !double => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// A favorite whose name isn't a plain word for the shell, such as `my home` or `a;b`,
+/// is quoted in the command the usage error suggests, which picks a train when pasted.
+#[test]
+fn favorite_names_are_quoted_in_suggestions() {
+    let config = "[favorites.\"my home\"]\nstation = \"635\"\n\n\
+                  [favorites.\"a;b\"]\nstation = \"635\"\n\n\
+                  [favorites.\"bob's \\\\\"]\nstation = \"635\"\n";
+    for (name, quoted) in [
+        ("my home", "'my home'"),
+        ("a;b", "'a;b'"),
+        ("bob's \\", "'bob'\"'\"'s '\"\\\\\""),
+    ] {
+        let run = with_config(config, &["follow", name]);
+        assert_eq!((run.code, run.stdout.as_str()), (2, ""));
+        let start = run.stderr.find("`subway ").unwrap() + 1;
+        let end = start + run.stderr[start..].find('`').unwrap();
+        let command = run.stderr[start..end].replace('\n', " ");
+        assert!(
+            command.starts_with(&format!("subway follow {quoted} -l ")),
+            "{command}"
+        );
+        let args = shell_words(&command);
+        assert_eq!(args[..3], ["subway", "follow", name]);
+        let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+        let again = with_config(config, &args);
+        assert_eq!(again.code, 0, "{args:?}: {}", again.stderr);
+    }
+}
+
 /// Favorites of several stations whose first is 14 St-Union Sq, with one of its lines
 /// or with a line that doesn't stop there, and one saving a direction without lines.
 const SEVERAL: &str = r#"

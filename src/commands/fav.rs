@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::output::{note, note_message};
+use super::output::{note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
     PathShown, Used, favorite_notes, favorites_not_a_table_note, hidden_favorite_notes,
@@ -466,7 +466,11 @@ fn remove_station(
             .unwrap_or_default()
             .join(",");
         return Err(CliError::SeveralEntries {
-            example: format!("subway fav rm {key} --station {query} -l {pick}"),
+            example: format!(
+                "subway fav rm {} --station {} -l {pick}",
+                shell_word(&key),
+                shell_words(query)
+            ),
             lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
             name: key,
             station: station.name.clone(),

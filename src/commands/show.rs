@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::output::{note, shell_word};
+use super::output::{note, shell_word, shell_words};
 use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, source};
@@ -130,10 +130,17 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
             }
         }
     }
+    // A favorite's name in the hint is quoted for the shell as one word where it
+    // isn't a plain word; a station's words each.
+    let typed_query = if favorite {
+        shell_word(&query)
+    } else {
+        shell_words(&query)
+    };
     let request = Request {
         target: &target,
         window_minutes: args.window_minutes(&settings),
-        hint: &args.alerts_hint(&query),
+        hint: &args.alerts_hint(&typed_query),
         trips: args.trips,
     };
     if args.json {

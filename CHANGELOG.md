@@ -174,6 +174,20 @@ versions may change the command-line interface.
 
 ### Fixed
 
+- A command that `subway` suggests with a favorite's name in it now quotes the name
+  for the shell when it isn't a plain word, so it can be pasted as it is: `subway fav
+  rm 'my home'`, `subway alerts 'my home'` under the board, `subway follow 'a;b' -l L
+  -d up`, and the others in errors and notes about a favorite. A name with a space,
+  a `;` or a `$`, which `subway fav add` accepts, made a suggestion that failed or
+  ran something else when pasted. A station's words are quoted each where they need
+  it, as in `subway alerts w 4 st '&' wash sq`. The quotes read the same in POSIX
+  shells and in fish, which reads a backslash in single quotes as an escape: so a
+  quote or a backslash goes in double quotes, as in `'bob'"'"'s'`. `--bell`'s
+  suggestion, which quoted a name the POSIX way only, now does the same. Under the
+  board, the `subway alerts` command is no longer split over two lines on a narrow
+  terminal, where pasting both would split a name or run half a command: when it
+  doesn't fit beside the count, it moves to a line of its own, and only one too long
+  for a whole line still wraps.
 - On a narrow terminal, `subway search` leaves out the Borough column when the table
   can't fit with every header and word whole, rather than splitting words such as
   `accessible` and `Manhattan` in the middle, as it did at 40 columns since the
