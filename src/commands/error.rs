@@ -4,7 +4,7 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
+//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
 //! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
@@ -231,11 +231,14 @@ pub enum CliError {
         /// The station's name.
         station: String,
     },
-    /// `subway fav default` was given a favorite that a command hides (CFG-4), so
-    /// `subway` alone couldn't show it either.
+    /// `subway fav default` was given a favorite that a command hides (CFG-4), or a
+    /// stop ID, so `subway` alone couldn't show it either.
     HiddenFavorite {
-        /// The favorite's name, in lowercase, which is the command's.
+        /// The favorite's name, in lowercase, which is the command's or the stop ID.
         name: String,
+        /// The station whose stop ID the name is, by name, if that's what hides it,
+        /// rather than a command.
+        station: Option<String>,
     },
     /// `show` was given no station, and there's no default favorite to show instead
     /// (CLI-3): options alone, as in `subway -w`, or `subway show`.
@@ -257,11 +260,14 @@ pub enum CliError {
         /// file then comes just before this error.
         favorites_unreadable: bool,
     },
-    /// The default favorite is hidden by a command (CFG-4), as the note before this
-    /// error says.
+    /// The default favorite is hidden by a command (CFG-4), or a stop ID, as the note
+    /// before this error says.
     DefaultHidden {
-        /// The favorite's name, in lowercase, which is the command's.
+        /// The favorite's name, in lowercase, which is the command's or the stop ID.
         name: String,
+        /// The station whose stop ID the name is, by name, if that's what hides it,
+        /// rather than a command.
+        station: Option<String>,
     },
     /// `subway follow` was given a favorite of several stations: it follows a train
     /// at one station.
@@ -624,14 +630,14 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
-            CliError::HiddenFavorite { name } => line(&[
+            CliError::HiddenFavorite { name, station } => line(&[
                 ("The favorite \"", plain),
                 (name, bold),
                 (
                     &format!(
-                        "\" is hidden by the command `subway {name}`, so it can't be the \
-                         default. Rename it in the config file (`subway fav list` shows \
-                         where) first."
+                        "\" is hidden by {}, so it can't be the default. Rename it in the \
+                         config file (`subway fav list` shows where) first.",
+                        hider(name, station.as_deref())
                     ),
                     plain,
                 ),
@@ -685,14 +691,14 @@ impl CliError {
                     (fix, plain),
                 ])
             }
-            CliError::DefaultHidden { name } => line(&[
+            CliError::DefaultHidden { name, station } => line(&[
                 ("The default favorite \"", plain),
                 (name, bold),
                 (
                     &format!(
-                        "\" is hidden by the command `subway {name}`. Rename it as the note \
-                         above says, then make it the default again with \
-                         `subway fav default <name>`."
+                        "\" is hidden by {}. Rename it as the note above says, then make it \
+                         the default again with `subway fav default <name>`.",
+                        hider(name, station.as_deref())
                     ),
                     plain,
                 ),
@@ -772,6 +778,19 @@ impl CliError {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// What hides the favorite `name`, for [`CliError::HiddenFavorite`] and
+/// [`CliError::DefaultHidden`]: the command of that name, or if it's the stop ID of a
+/// `station`, the stop ID, which always means its station.
+fn hider(name: &str, station: Option<&str>) -> String {
+    match station {
+        Some(station) => format!(
+            "the stop ID {}, which always means its station, {station}",
+            name.trim().to_uppercase()
+        ),
+        None => format!("the command `subway {name}`"),
     }
 }
 
@@ -1324,6 +1343,37 @@ mod tests {
         }
     }
 
+    /// A favorite named like a stop ID is hidden by it, as one named after a command is
+    /// by the command, so it can't be the default, which is shown as if typed: the
+    /// messages say which stop ID and station hide it, exit 1.
+    #[test]
+    fn favorites_hidden_by_a_stop_id() {
+        let station = || Some("Bedford Av".to_owned());
+        for (error, expected) in [
+            (
+                CliError::DefaultHidden {
+                    name: "l08".to_owned(),
+                    station: station(),
+                },
+                "The default favorite \"l08\" is hidden by the stop ID L08, which always means \
+                 its station, Bedford Av. Rename it as the note above says, then make it the \
+                 default again with `subway fav default <name>`.",
+            ),
+            (
+                CliError::HiddenFavorite {
+                    name: "l08".to_owned(),
+                    station: station(),
+                },
+                "The favorite \"l08\" is hidden by the stop ID L08, which always means its \
+                 station, Bedford Av, so it can't be the default. Rename it in the config file \
+                 (`subway fav list` shows where) first.",
+            ),
+        ] {
+            assert_eq!(error.exit_code(), EXIT_FAILURE, "{error:?}");
+            assert_eq!(error.message()[0].plain(), expected);
+        }
+    }
+
     /// CLI-3, OUT-5: without a station or a default favorite, the error says how to
     /// set one, or to fix the config file if it was skipped, and exits 2 as a usage
     /// error. A default that's gone or hidden by a command says how to fix it, with
@@ -1388,14 +1438,20 @@ mod tests {
                  `subway union sq -w`, or fix the file.",
             ),
             (
-                CliError::DefaultHidden { name: search() },
+                CliError::DefaultHidden {
+                    name: search(),
+                    station: None,
+                },
                 EXIT_FAILURE,
                 "The default favorite \"search\" is hidden by the command `subway search`. \
                  Rename it as the note above says, then make it the default again with \
                  `subway fav default <name>`.",
             ),
             (
-                CliError::HiddenFavorite { name: search() },
+                CliError::HiddenFavorite {
+                    name: search(),
+                    station: None,
+                },
                 EXIT_FAILURE,
                 "The favorite \"search\" is hidden by the command `subway search`, so it can't \
                  be the default. Rename it in the config file (`subway fav list` shows where) \

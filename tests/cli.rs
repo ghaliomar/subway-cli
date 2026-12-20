@@ -2269,6 +2269,137 @@ fn favorite_hidden_by_follow() {
         .stderr(contains("is hidden by the command `subway follow`"));
 }
 
+/// CLI-8, CFG-4: a typed stop ID always means its station, before favorites, on the
+/// board, in `subway alerts` and in `subway follow`, with JSON too: each shows what it
+/// shows without a favorite of that name, in any case. A favorite named `L08`, written
+/// by hand, is hidden by it: wherever favorites are read, a note names it, the stop ID
+/// and its station, and says to rename it, on stderr and in the JSON's notes; `subway
+/// fav list` still lists it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn stop_ids_before_favorites() {
+    let plain = Sandbox::new();
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.L08]\nstation = \"635\"\nlines = [\"6\"]\n\n[favorites.home]\nstation = \"635\"\n",
+    );
+    let note = format!(
+        "the favorite \"L08\" is hidden by the stop ID L08, which always means its station, \
+         Bedford Av, so the favorite can't be shown by that name; rename it in {}.",
+        sandbox.config_path().display()
+    );
+    let stderr = format!("Note: {note}\n");
+    for args in [
+        &["L08"][..],
+        &["l08", "-d", "up"],
+        &["alerts", "L08"],
+        &["alerts", "l08", "--upcoming"],
+        &["follow", "L08", "-d", "up"],
+        &["follow", "l08", "-d", "down", "--next", "2"],
+    ] {
+        let without = plain.run(args).success().stderr("").get_output().clone();
+        let with = sandbox
+            .run(args)
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        assert_eq!(text(&with.stdout), text(&without.stdout), "{args:?}");
+        assert!(
+            text(&with.stdout).contains("Bedford Av"),
+            "{args:?}: {}",
+            text(&with.stdout)
+        );
+
+        let json_args = [args, &["--json"]].concat();
+        let run = sandbox
+            .run(&json_args)
+            .success()
+            .stderr(stderr.clone())
+            .get_output()
+            .clone();
+        let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+        assert_eq!(json["station"]["name"], "Bedford Av", "{args:?}");
+        assert_eq!(
+            json["warnings"]["notes"],
+            serde_json::json!([note]),
+            "{args:?}"
+        );
+    }
+    // Other favorites and stations aren't affected, and the list still has it.
+    sandbox
+        .run(&["home", "--no-alerts"])
+        .success()
+        .stderr(stderr.clone())
+        .stdout(predicate::str::starts_with("14 St-Union Sq"));
+    sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stderr(stderr.clone())
+        .stdout(contains("\nl08  "));
+    let list = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&list.stdout)).unwrap();
+    assert!(
+        json["warnings"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("the favorite \"L08\" is hidden by the stop ID L08"),
+        "{json}"
+    );
+}
+
+/// CLI-8: `subway follow`'s suggested command names the station by its stop ID, and
+/// still picks a train there with a favorite named like that stop ID: here, `commute`
+/// starts at Bedford Av, and `l08` saves Union Sq's 6.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn follow_suggestions_with_a_stop_id_favorite() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.l08]\nstation = \"635\"\nlines = [\"6\"]\ndirection = \"S\"\n\n\
+         [[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n\n\
+         [[favorites.commute.stations]]\nstation = \"G33\"\n",
+    );
+    let error = sandbox
+        .run(&["follow", "commute"])
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    let stderr = words(&text(&error.stderr)).join(" ");
+    assert!(
+        stderr.contains("commute has 2 stations; follow a train at one of them, as in `subway follow L08 -d up`."),
+        "{stderr}"
+    );
+    let at_bedford = sandbox
+        .run(&["follow", "L08", "-d", "up"])
+        .success()
+        .get_output()
+        .clone();
+    let view = text(&at_bedford.stdout);
+    assert!(view.starts_with(" L "), "{view}");
+    assert!(view.contains(" › now  Bedford Av\n"), "{view}");
+
+    // Without -d, the station is named as typed, and the suggestion picks a train
+    // there too, not at the favorite's station.
+    let error = sandbox.run(&["follow", "l08"]).code(2).get_output().clone();
+    let stderr = words(&text(&error.stderr)).join(" ");
+    assert!(
+        stderr.contains("Bedford Av has trains both ways; pick the train to follow with -d, as in `subway follow l08 -d up`."),
+        "{stderr}"
+    );
+    let suggested = sandbox
+        .run(&["follow", "l08", "-d", "up"])
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(text(&suggested.stdout), view);
+}
+
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
 /// lines apply unless `-l` gives others.
 #[cfg(feature = "test-hooks")]
@@ -3783,6 +3914,47 @@ fn default_favorite_hidden_by_a_command() {
         );
     let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
     assert_eq!(config, "[favorites.search]\nstation = \"L08\"\n");
+}
+
+/// CLI-3, CFG-4, OUT-5: a default favorite named like a stop ID can't be shown, since
+/// `subway` alone shows it as if its name had been typed, and a typed stop ID is its
+/// station: after the note about the hidden favorite, `subway` alone says so, exiting
+/// 1, rather than show Bedford Av. `fav default` won't make such a favorite the
+/// default.
+#[test]
+fn default_favorite_hidden_by_a_stop_id() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[settings]\ndefault = \"l08\"\n\n[favorites.L08]\nstation = \"635\"\n");
+    let note = format!(
+        "Note: the favorite \"L08\" is hidden by the stop ID L08, which always means its \
+         station, Bedford Av, so the favorite can't be shown by that name; rename it in {}.\n",
+        sandbox.config_path().display()
+    );
+    let error = "The default favorite \"l08\" is hidden by the stop ID L08, which always means its\n\
+                 station, Bedford Av. Rename it as the note above says, then make it the default\n\
+                 again with `subway fav default <name>`.\n";
+    for args in [&[][..], &["-l", "L"]] {
+        sandbox
+            .run(args)
+            .code(1)
+            .stdout("")
+            .stderr(format!("{note}{error}"));
+    }
+    let text = "[favorites.L08]\nstation = \"635\"\n";
+    sandbox.write_config(text);
+    sandbox
+        .run(&["fav", "default", "l08"])
+        .code(1)
+        .stdout("")
+        .stderr(
+            "The favorite \"l08\" is hidden by the stop ID L08, which always means its station,\n\
+             Bedford Av, so it can't be the default. Rename it in the config file (`subway\n\
+             fav list` shows where) first.\n",
+        );
+    assert_eq!(
+        std::fs::read_to_string(sandbox.config_path()).unwrap(),
+        text
+    );
 }
 
 /// CLI-3, CLI-11: a `default` that isn't a string is left out like any setting, with

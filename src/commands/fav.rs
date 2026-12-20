@@ -13,7 +13,7 @@ use super::output::{note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
     PathShown, Used, favorite_notes, favorites_not_a_table_note, hidden_favorite_notes,
-    resolve_station, stationless_note,
+    resolve_station, station_by_stop_id, stationless_note,
 };
 use super::{CliError, Output};
 use crate::alerts::is_line_break;
@@ -49,9 +49,9 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// favorites can be read, gets a note on stderr first, saying how they should look
 /// (`favorites_not_a_table_note`); then it says there are none to list, rather than
 /// none yet, since there may well be some, and `subway fav add` can't save one there.
-/// A favorite hidden by a command gets a note on stderr (CFG-4), and so does one
-/// naming lines that don't exist (CFG-2), one whose `direction` can't be read, one
-/// whose `walk` isn't valid, and a default that isn't one of the favorites
+/// A favorite hidden by a command or a stop ID gets a note on stderr (CFG-4), and so
+/// does one naming lines that don't exist (CFG-2), one whose `direction` can't be
+/// read, one whose `walk` isn't valid, and a default that isn't one of the favorites
 /// (`default_gone_note`). Other problems in `[settings]` don't, as only `show` uses
 /// the settings.
 ///
@@ -249,10 +249,10 @@ fn default_gone_note(config: &Config) -> Option<Text> {
 /// # Errors
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, after a note if the
-/// favorites can't be read because `favorites` isn't a table, [`CliError::HiddenFavorite`]
-/// if a command hides it (CFG-4), [`CliError::Config`] if the config file can't be
-/// locked, read or written, or its `settings` isn't a table to save the default in,
-/// and [`CliError::Output`].
+/// favorites can't be read because `favorites` isn't a table,
+/// [`CliError::HiddenFavorite`] if a command or a stop ID hides it (CFG-4),
+/// [`CliError::Config`] if the config file can't be locked, read or written, or its
+/// `settings` isn't a table to save the default in, and [`CliError::Output`].
 pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
@@ -266,7 +266,16 @@ pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliErro
             return Err(no_favorite(name, &config, &path, output));
         }
         if subcommand_names().contains(&key) {
-            return Err(CliError::HiddenFavorite { name: key });
+            return Err(CliError::HiddenFavorite {
+                name: key,
+                station: None,
+            });
+        }
+        if let Some(station) = station_by_stop_id(&key) {
+            return Err(CliError::HiddenFavorite {
+                name: key,
+                station: Some(station.name.clone()),
+            });
         }
         if config.settings().default.as_ref() == Some(&key) {
             message

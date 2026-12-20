@@ -8,9 +8,9 @@
 //!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
 //!   leaving them out is a usage error that lists the station's lines and directions
 //!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
-//!   of one station, whose name wins over a station's, as for a board
-//!   ([`find_target`]), and whose saved lines and direction apply unless `-l` or `-d`
-//!   gives others; a favorite of several stations is a usage error
+//!   of one station, whose name wins over a station's but not over a stop ID, as for
+//!   a board ([`find_target`]), and whose saved lines and direction apply unless `-l`
+//!   or `-d` gives others; a favorite of several stations is a usage error
 //!   ([`CliError::FavoriteOfSeveralStations`]). `subway follow` alone doesn't stand
 //!   for the default favorite, as `subway` alone does: it prints the help.
 //! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
@@ -147,9 +147,9 @@ impl Pick {
     /// How `args` pick the train: by `--trip`, or at the station or one-station
     /// favorite their words name, with the favorite's lines and direction unless `-l`
     /// or `-d` gives others, as for a board, then with what the station settles. A
-    /// favorite's name wins over a station's, as for a board; its walking time doesn't
-    /// count. Gives the notes written to stderr about the user's `config` and the
-    /// favorite, for the JSON.
+    /// favorite's name wins over a station's but not over a stop ID, as for a board;
+    /// its walking time doesn't count. Gives the notes written to stderr about the
+    /// user's `config` and the favorite, for the JSON.
     ///
     /// # Errors
     ///

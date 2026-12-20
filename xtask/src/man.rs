@@ -105,7 +105,8 @@ const EXIT_STATUS: &[(&str, &str)] = &[
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
          read or write the config file, a favorite's name is taken by a command, subway \
          fav rm --station was given a station the favorite doesn't have or its last one, \
-         the default favorite isn't there or is hidden by a command, subway follow found \
+         the default favorite isn't there or is hidden by a command or a stop ID, subway \
+         follow found \
          no train to follow at the station, or the trip given with --trip isn't in the \
          MTA's feeds.",
     ),

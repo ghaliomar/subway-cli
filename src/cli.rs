@@ -63,7 +63,8 @@ pub enum Command {
     ///
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
-    /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
+    /// them. The station can be a name, a stop ID from `subway search`, or a favorite,
+    /// whose name comes before a station's; a stop ID always means its station.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
     /// --walk is given. A favorite of several stations shows a board for each, one
     /// above the other, with their alerts under the last; -l and -d apply to all of
@@ -181,8 +182,9 @@ Examples:
     /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. It can show
     /// several stations too, each with its own lines, direction and walking time:
     /// add one with `subway fav add <name> <station> --append`. One
-    /// favorite can be the default, which `subway` alone shows. Favorites are kept in
-    /// a config file; `subway fav list` shows where.
+    /// favorite can be the default, which `subway` alone shows. A favorite's name
+    /// comes before a station's, but a stop ID always means its station. Favorites are
+    /// kept in a config file; `subway fav list` shows where.
     #[command(
         subcommand,
         subcommand_required = true,

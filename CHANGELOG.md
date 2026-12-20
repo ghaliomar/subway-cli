@@ -137,6 +137,17 @@ versions may change the command-line interface.
 
 ### Changed
 
+- A stop ID typed on the command line always means its station, before any favorite,
+  on the board, in `subway alerts` and in `subway follow`, in any case: `subway L08`
+  is Bedford Av even with a favorite called `l08`. Favorites still come before
+  station names. Stop IDs are the one way to name a station that can't be mistaken
+  for another, and the commands `subway` suggests rely on them, as `subway follow
+  commute`'s `subway follow L08 -d up`, which such a favorite used to take over. A
+  favorite named like a stop ID, written by hand, is hidden by it: wherever favorites
+  are read, a note on stderr, and in the JSON's notes, names it, the stop ID and its
+  station, and says to rename it, as for a favorite hidden by a command. Such a
+  favorite can't be the default either: `subway` alone says so (exit 1), as does
+  `subway fav default` with its name.
 - `subway fav add` refuses a name with a character that doesn't show as itself: a
   control character, a line break, a bidi control, an invisible character, such as
   the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
