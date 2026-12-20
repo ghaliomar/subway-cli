@@ -1,0 +1,1125 @@
+//! `subway follow`: one train along its trip.
+//!
+//! The train is picked one of two ways:
+//!
+//! - **At a station**, with its line and direction (`subway follow union sq -l L -d
+//!   down`): the next train due there on that line in that direction, or with
+//!   `--next`, a later one. `-l` and `-d` can be left out where the station settles
+//!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
+//!   leaving them out is a usage error that lists the station's lines and directions
+//!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
+//!   of one station, whose name wins over a station's, as for a board
+//!   ([`find_target`]), and whose saved lines and direction apply unless `-l` or `-d`
+//!   gives others; a favorite of several stations is a usage error
+//!   ([`CliError::FavoriteOfSeveralStations`]). `subway follow` alone doesn't stand
+//!   for the default favorite, as `subway` alone does: it prints the help.
+//! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
+//!   --trips` or the board's JSON gives it. The route in an ID doesn't say reliably
+//!   which feed has the trip: the Rockaway Park shuttle's (`H`) are in the A C E
+//!   feed, and a train can be in a feed that isn't its route's, as a D was in the A C
+//!   E feed of the snapshot in `tests/fixtures/ghosts/`. So every feed is fetched and
+//!   searched, as for a board.
+//!
+//! Either way, the train is then the trip of that ID ([`trip_stops`]), with the stops
+//! still ahead of it, drawn by [`TripView`]. A trip the feeds list twice is taken
+//! once, the copy that's running.
+//!
+//! With `--json`, the trip is printed as [JSON](json::Follow) instead: one object on
+//! one line, from the same data.
+
+use std::collections::HashSet;
+use std::io::{self, Write as _};
+use std::time::Duration;
+
+use super::target::{Stop, UserConfig, Uses, Walk, find_target, read_config};
+use super::watch::{Frame, watch, watch_json};
+use super::{CliError, Output, Sink, TrainChoices, source};
+use crate::arrivals::{Filter, NEXT_HORIZON, line_route, stale_minutes, trip_stops, upcoming};
+use crate::cli::{Filters, FollowArgs};
+use crate::direction::Direction;
+use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
+use crate::json::{self, FailedFeed};
+use crate::render::{Text, TripView};
+use crate::stations::Complex;
+use crate::time::Timestamp;
+use crate::trips::Followed;
+
+/// Shows the train `args` picks, or with `--json`, prints it as JSON; with `--watch`,
+/// again every `--interval` seconds, until its trip ends or is lost.
+///
+/// # Errors
+///
+/// [`find_target`]'s errors for the station or favorite;
+/// [`CliError::FavoriteOfSeveralStations`] for a favorite of several stations;
+/// [`CliError::PickOneTrain`] if the station, the favorite and the options don't settle
+/// one line and one direction, before anything is fetched; [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode,
+/// none has since watching began; [`CliError::NoTrainToFollow`] and
+/// [`CliError::NoTripId`] if there's no train to pick at the station;
+/// [`CliError::TripNotFound`] if no feed has the trip; [`CliError::Output`]; and in
+/// watch mode, [`CliError::Interrupt`].
+pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
+    let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
+    let settings = config.settings(&mut output.stderr);
+    let (pick, notes) = Pick::new(args, config, &mut output.stderr)?;
+    let mut session = None;
+    if args.watch {
+        let interval = Duration::from_secs(args.interval_seconds(&settings));
+        if args.json {
+            return watch_json(interval, &mut output.stdout, || {
+                let (current, now) = refresh(&mut session, &pick, interval, &notes)?;
+                Ok(Frame {
+                    content: current.json(now)?,
+                    last: current.followed.is_over(),
+                })
+            });
+        }
+        return watch(interval, &mut output.stdout, |width| {
+            let (current, now) = refresh(&mut session, &pick, interval, &notes)?;
+            Ok(Frame {
+                content: current.draw(now, width),
+                last: current.followed.is_over(),
+            })
+        });
+    }
+    let (session, now) = refresh(&mut session, &pick, Duration::ZERO, &notes)?;
+    if args.json {
+        output.stdout.write_all(&session.json(now)?)?;
+        return Ok(());
+    }
+    for line in session.draw(now, output.stdout.width()) {
+        output.stdout.line(&line)?;
+    }
+    Ok(())
+}
+
+/// Fetches the trip feeds and follows the train into them: picks it, the first time,
+/// into a new `session`, with the `notes` written to stderr, or follows it on from the
+/// last refresh, retrying every `interval` if no feed loads. Gives the session and the
+/// time it's as of.
+///
+/// # Errors
+///
+/// [`Session::start`]'s, the first time.
+fn refresh<'a>(
+    session: &'a mut Option<Session>,
+    pick: &Pick,
+    interval: Duration,
+    notes: &[String],
+) -> Result<(&'a Session, Timestamp), CliError> {
+    let fetched = source::trip_feeds();
+    let now = source::now();
+    let session = match session {
+        Some(session) => {
+            session.refresh(fetched, now, interval);
+            session
+        }
+        None => session.insert(Session {
+            notes: notes.to_vec(),
+            ..Session::start(pick, fetched, now)?
+        }),
+    };
+    Ok((session, now))
+}
+
+/// How the train to follow is picked.
+#[derive(Debug, Clone, PartialEq)]
+enum Pick {
+    /// At a station, on a line, in a direction: the `next`th train due there,
+    /// counting from 1.
+    AtStation {
+        /// The station.
+        station: &'static Complex,
+        /// The line, as [`line_name`](crate::arrivals::line_name) gives it.
+        line: String,
+        /// The direction.
+        direction: Direction,
+        /// Which train, counting from 1 (`--next`).
+        next: u32,
+    },
+    /// By its trip ID, already checked to be one a feed may give.
+    ByTrip(String),
+}
+
+impl Pick {
+    /// How `args` pick the train: by `--trip`, or at the station or one-station
+    /// favorite their words name, with the favorite's lines and direction unless `-l`
+    /// or `-d` gives others, as for a board, then with what the station settles. A
+    /// favorite's name wins over a station's, as for a board; its walking time doesn't
+    /// count. Gives the notes written to stderr about the user's `config` and the
+    /// favorite, for the JSON.
+    ///
+    /// # Errors
+    ///
+    /// [`find_target`]'s, [`CliError::FavoriteOfSeveralStations`] for a favorite of
+    /// several stations, and [`CliError::PickOneTrain`] if the station and the options
+    /// don't settle one line and one direction.
+    fn new(
+        args: &FollowArgs,
+        config: UserConfig,
+        stderr: &mut Sink,
+    ) -> Result<(Self, Vec<String>), CliError> {
+        let Some(query) = args.query() else {
+            // `clap` requires a station or a trip ID.
+            let notes = config.notes().to_vec();
+            return Ok((Pick::ByTrip(args.trip.clone().unwrap_or_default()), notes));
+        };
+        let filters = Filters {
+            lines: args.lines.clone(),
+            direction: args.direction.clone(),
+        };
+        let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
+        let [stop] = target.stops.as_slice() else {
+            return Err(several_stations(&query, &target.stops));
+        };
+        // The direction as typed, or as the favorite saves it.
+        let typed = match &args.direction {
+            Some(given) => given.direction.map(|_| given.typed.clone()),
+            None => stop.direction.map(|way| word(way).to_owned()),
+        };
+        let pick = pick_at(
+            &query,
+            stop.station,
+            &stop.lines,
+            stop.direction,
+            typed.as_deref(),
+            args.next,
+        )?;
+        Ok((pick, target.notes))
+    }
+
+    /// The station the train is picked at, if it is.
+    fn station(&self) -> Option<&'static Complex> {
+        match self {
+            Pick::AtStation { station, .. } => Some(station),
+            Pick::ByTrip(_) => None,
+        }
+    }
+
+    /// The trip ID of the train picked, in `feeds` at `now`.
+    ///
+    /// At a station, the trains are those due there on the line and in the direction
+    /// within [`NEXT_HORIZON`], soonest first, as the board would list them, but a trip
+    /// the feeds list twice counts once.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::NoTrainToFollow`] if there aren't as many trains as `next` asks
+    /// for, and [`CliError::NoTripId`] if the one picked has no trip ID.
+    fn trip_id(&self, feeds: &FeedSet, now: Timestamp) -> Result<String, CliError> {
+        let (station, line, direction, next) = match self {
+            Pick::ByTrip(trip_id) => return Ok(trip_id.clone()),
+            Pick::AtStation {
+                station,
+                line,
+                direction,
+                next,
+            } => (station, line, *direction, *next),
+        };
+        let platforms: Vec<&str> = station.stop_ids().collect();
+        let filter = Filter {
+            lines: vec![line.clone()],
+            direction: Some(direction),
+        };
+        let mut seen = HashSet::new();
+        let trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
+            .into_iter()
+            .filter(|train| {
+                train
+                    .trip_id
+                    .as_ref()
+                    .is_none_or(|trip_id| seen.insert(trip_id.clone()))
+            })
+            .collect();
+        let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
+        let Some(train) = trains.get(index) else {
+            let label = directions(station, Some(line))
+                .into_iter()
+                .find(|(way, _)| *way == direction)
+                .map_or_else(|| unlabeled(direction).to_owned(), |(_, label)| label);
+            let arrow = match direction {
+                Direction::North => '↑',
+                Direction::South => '↓',
+            };
+            return Err(CliError::NoTrainToFollow {
+                station: station.name.clone(),
+                line: line.clone(),
+                direction: format!("{arrow} {label}"),
+                found: trains.len(),
+                next,
+            });
+        };
+        train.trip_id.clone().ok_or(CliError::NoTripId)
+    }
+}
+
+/// The train at `station`, typed as `query`, on the line of those `given` (with `-l`,
+/// or saved with a favorite), or the station's only one, going `direction` (`typed`
+/// so), or the station's only way: the `next`th due there.
+///
+/// # Errors
+///
+/// [`CliError::PickOneTrain`] if that doesn't settle one line and one direction.
+fn pick_at(
+    query: &str,
+    station: &'static Complex,
+    given: &[String],
+    direction: Option<Direction>,
+    typed: Option<&str>,
+    next: u32,
+) -> Result<Pick, CliError> {
+    let line = match given {
+        [line] => Some(line.clone()),
+        [] if station.routes.len() == 1 => Some(station.routes[0].clone()),
+        _ => None,
+    };
+    let directions = directions(station, line.as_deref());
+    let settled = match (direction, directions.as_slice()) {
+        (Some(direction), _) => Some(direction),
+        (None, [(direction, _)]) => Some(*direction),
+        (None, _) => None,
+    };
+    match (line, settled) {
+        (Some(line), Some(direction)) => Ok(Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+        }),
+        (line, settled) => Err(CliError::PickOneTrain(Box::new(TrainChoices {
+            station: station.name.clone(),
+            lines: station.routes.clone(),
+            line_settled: line.is_some(),
+            several_lines: given.len() > 1,
+            direction_settled: settled.is_some(),
+            example: example(query, station, given, direction, typed),
+            impossible_direction: direction
+                .filter(|way| {
+                    !candidate_lines(station, given)
+                        .iter()
+                        .any(|line| leaves(station, line).contains(way))
+                })
+                .map(|way| word(way).to_owned()),
+            directions,
+        }))),
+    }
+}
+
+/// How `-d` names `direction`: `up` or `down`.
+fn word(direction: Direction) -> &'static str {
+    match direction {
+        Direction::North => "up",
+        Direction::South => "down",
+    }
+}
+
+/// The error for `subway follow` with a favorite of several `stops`, typed as `query`:
+/// it lists them, with a command that picks a train at the first, by its stop ID, with
+/// its saved direction and those of its saved lines that stop there.
+fn several_stations(query: &str, stops: &[Stop]) -> CliError {
+    let stations = stops
+        .iter()
+        .map(|stop| {
+            let name = stop.station.name.clone();
+            if stop.lines.is_empty() {
+                name
+            } else {
+                format!("{name} ({})", stop.lines.join(" "))
+            }
+        })
+        .collect();
+    let example = stops.first().map_or_else(String::new, |first| {
+        let station = first.station;
+        let stop_id = station.first_stop_id();
+        let typed = first.direction.map(word);
+        // Its saved lines that stop there; one that doesn't would follow no train.
+        let lines: Vec<String> = first
+            .lines
+            .iter()
+            .filter(|line| station.routes.iter().any(|route| route == line_route(line)))
+            .cloned()
+            .collect();
+        match pick_at(stop_id, station, &lines, first.direction, typed, 1) {
+            Ok(Pick::AtStation {
+                line, direction, ..
+            }) => {
+                let mut example = format!("subway follow {stop_id}");
+                if station.routes.len() != 1 {
+                    example.push_str(" -l ");
+                    example.push_str(&line);
+                }
+                if directions(station, Some(&line)).len() != 1 {
+                    example.push_str(" -d ");
+                    example.push_str(word(direction));
+                }
+                example
+            }
+            Err(CliError::PickOneTrain(choices)) => choices.example,
+            Ok(Pick::ByTrip(_)) | Err(_) => format!("subway follow {stop_id}"),
+        }
+    });
+    CliError::FavoriteOfSeveralStations {
+        name: query.to_lowercase(),
+        stations,
+        example,
+    }
+}
+
+/// A command that picks a train at `station`, typed as `query`, for the message that
+/// the options don't pick one ([`TrainChoices::example`]): with the rider's first line of
+/// those `given`, or else the station's first, preferring one that leaves in the
+/// direction given, if any, then that direction if the line leaves that way, or else
+/// the line's first there. Each only
+/// if the station doesn't settle it, so the command picks a train on a line that stops
+/// there, in a direction it leaves in.
+fn example(
+    query: &str,
+    station: &Complex,
+    given: &[String],
+    direction: Option<Direction>,
+    typed: Option<&str>,
+) -> String {
+    let lines = candidate_lines(station, given);
+    let leaves = |line: &str| leaves(station, line);
+    let line = lines
+        .iter()
+        .find(|line| direction.is_none_or(|way| leaves(line).contains(&way)))
+        .or(lines.first())
+        .map_or("L", String::as_str);
+    let mut example = format!("subway follow {query}");
+    if station.routes.len() != 1 {
+        example.push_str(" -l ");
+        example.push_str(line);
+    }
+    let ways = leaves(line);
+    // The direction as typed, if the line leaves that way: not, say, up at a terminal
+    // where every line ends.
+    let typed = typed.filter(|_| direction.is_some_and(|way| ways.contains(&way)));
+    let way = match (typed, ways.as_slice()) {
+        (Some(typed), _) => Some(typed),
+        (None, [_]) => None,
+        (None, [Direction::South, ..]) => Some("down"),
+        (None, _) => Some("up"),
+    };
+    if let Some(way) = way {
+        example.push_str(" -d ");
+        example.push_str(way);
+    }
+    example
+}
+
+/// The lines an example may pick a train on at `station`, of those `given` with `-l`:
+/// those that stop there, or else all those given, or without any, the station's.
+fn candidate_lines(station: &Complex, given: &[String]) -> Vec<String> {
+    let stopping: Vec<String> = given
+        .iter()
+        .filter(|line| station.routes.iter().any(|route| route == line_route(line)))
+        .cloned()
+        .collect();
+    match (stopping.is_empty(), given.is_empty()) {
+        (false, _) => stopping,
+        (true, false) => given.to_vec(),
+        (true, true) => station.routes.clone(),
+    }
+}
+
+/// The directions trains on `line` leave `station` in ([`directions`]).
+fn leaves(station: &Complex, line: &str) -> Vec<Direction> {
+    directions(station, Some(line))
+        .into_iter()
+        .map(|(way, _)| way)
+        .collect()
+}
+
+/// The directions trains on `line`, or on any line, leave `station` in, north before
+/// south, each with its platform signs' labels, each once, joined by ` · `, as a
+/// board's headings say them. Only platforms serving the line's route count. A
+/// direction whose platforms have no label, a terminal's onward side, is left out;
+/// if both are, as for a line that doesn't stop at the station, both are listed, as
+/// "Northbound" and "Southbound".
+fn directions(station: &Complex, line: Option<&str>) -> Vec<(Direction, String)> {
+    let route = line.map(line_route);
+    let platforms: Vec<_> = station
+        .platforms
+        .iter()
+        .filter(|platform| route.is_none_or(|route| platform.routes.iter().any(|r| r == route)))
+        .collect();
+    let labeled: Vec<(Direction, String)> = [Direction::North, Direction::South]
+        .into_iter()
+        .filter_map(|direction| {
+            let mut labels: Vec<&str> = Vec::new();
+            for platform in &platforms {
+                let label = platform.label(direction);
+                if !label.is_empty() && !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            (!labels.is_empty()).then(|| (direction, labels.join(" · ")))
+        })
+        .collect();
+    if labeled.is_empty() {
+        [Direction::North, Direction::South]
+            .into_iter()
+            .map(|direction| (direction, unlabeled(direction).to_owned()))
+            .collect()
+    } else {
+        labeled
+    }
+}
+
+/// What a direction is called where the platform signs say nothing.
+fn unlabeled(direction: Direction) -> &'static str {
+    match direction {
+        Direction::North => "Northbound",
+        Direction::South => "Southbound",
+    }
+}
+
+/// The train being followed, and the data it's shown from, kept from one refresh to
+/// the next in watch mode.
+#[derive(Debug, Clone, PartialEq)]
+struct Session {
+    /// The station the train was picked at, if it was.
+    station: Option<&'static Complex>,
+    /// The trip, and what became of it.
+    followed: Followed,
+    /// The feed the trip is in: on each refresh, it's looked for there, and so are
+    /// trips that continue it.
+    source: &'static FeedSource,
+    /// The last trip feeds of which at least one loaded.
+    feeds: FeedSet,
+    /// The trip feeds that couldn't be loaded on the latest refresh.
+    failed: Vec<(&'static FeedSource, FetchError)>,
+    /// In watch mode, when no feed loaded on the latest refresh, so the trip is as the
+    /// last feeds that did have it: the seconds until the next try.
+    retrying_every: Option<u64>,
+    /// The notes written to stderr, such as about the config file's settings, for the
+    /// JSON.
+    notes: Vec<String>,
+}
+
+impl Session {
+    /// Picks the train as `pick` says in the feeds just `fetched`, at `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::FeedsUnavailable`] if no feed loaded, [`Pick::trip_id`]'s errors,
+    /// and [`CliError::TripNotFound`] if no feed has the trip.
+    fn start(pick: &Pick, fetched: FeedSet, now: Timestamp) -> Result<Self, CliError> {
+        if fetched.all_failed() {
+            return Err(CliError::FeedsUnavailable(fetched.failures));
+        }
+        let trip_id = pick.trip_id(&fetched, now)?;
+        let Some((index, trip)) = trip_stops(fetched.messages(), &trip_id, now) else {
+            return Err(CliError::TripNotFound {
+                trip_id,
+                failures: failures(&fetched.failures),
+            });
+        };
+        let feed = &fetched.feeds[index];
+        Ok(Session {
+            station: pick.station(),
+            followed: Followed::found(trip, &feed.message, now),
+            source: feed.source,
+            failed: fetched.failures.clone(),
+            feeds: fetched,
+            retrying_every: None,
+            notes: Vec::new(),
+        })
+    }
+
+    /// Follows the trip into the feeds just `fetched`, at `now` ([`Followed::next`]):
+    /// in its feed, if that loaded and still has it; otherwise in any other feed that
+    /// does, which it's then followed in, as a train can move to another route's feed;
+    /// otherwise in its feed, if that loaded, where something may have taken over. If
+    /// no feed loaded, the trip stays as it was, from the last feeds that loaded, and
+    /// the view says it's retrying every `interval`.
+    fn refresh(&mut self, fetched: FeedSet, now: Timestamp, interval: Duration) {
+        if fetched.all_failed() {
+            self.failed = fetched.failures;
+            self.retrying_every = Some(interval.as_secs());
+            return;
+        }
+        self.retrying_every = None;
+        self.failed.clone_from(&fetched.failures);
+        let trip_id = self.followed.trip.trip_id.as_str();
+        let own = fetched.feeds.iter().find(|feed| feed.source == self.source);
+        let has = |feed: &&Feed| trip_stops([&feed.message], trip_id, now).is_some();
+        let elsewhere = fetched
+            .feeds
+            .iter()
+            .filter(|feed| feed.source != self.source)
+            .find(has);
+        match (own, elsewhere) {
+            (Some(own), _) if has(&own) => self.followed = self.followed.next(&own.message, now),
+            (_, Some(other)) if !self.followed.is_over() => {
+                self.followed = self.followed.next(&other.message, now);
+                self.source = other.source;
+            }
+            (Some(own), _) => self.followed = self.followed.next(&own.message, now),
+            (None, _) => {}
+        }
+        self.feeds = fetched;
+    }
+
+    /// The feeds that couldn't be loaded on the latest refresh, as the view warns
+    /// about them: none when none could be reached, which it warns about instead.
+    fn warnings(&self) -> Vec<String> {
+        if self.retrying_every.is_some() {
+            Vec::new()
+        } else {
+            failures(&self.failed)
+        }
+    }
+
+    /// The view of the train at `now`, with `failures` to warn about.
+    fn view<'a>(&'a self, now: Timestamp, failures: &'a [String]) -> TripView<'a> {
+        TripView {
+            followed: &self.followed,
+            now,
+            station: self.station,
+            stale_minutes: stale_minutes(self.feeds.messages(), now),
+            retrying_every: self.retrying_every,
+            failures,
+        }
+    }
+
+    /// The train at `now`, laid out `width` columns wide.
+    fn draw(&self, now: Timestamp, width: usize) -> Vec<Text> {
+        self.view(now, &self.warnings()).draw(width)
+    }
+
+    /// The train at `now` as a line of JSON, with every feed that failed on the latest
+    /// refresh.
+    fn json(&self, now: Timestamp) -> io::Result<Vec<u8>> {
+        let failed: Vec<FailedFeed> = self
+            .failed
+            .iter()
+            .map(|(source, error)| FailedFeed::trip_feed(source, error))
+            .collect();
+        let warnings = self.warnings();
+        json::line(&json::Follow::new(
+            &self.view(now, &warnings),
+            &failed,
+            &self.notes,
+        ))
+    }
+}
+
+/// Each of the feeds that `failed`, as what it carries and why, as
+/// [`TripView::failures`] lists them: "L (timed out)" (ARR-2).
+fn failures(failed: &[(&'static FeedSource, FetchError)]) -> Vec<String> {
+    failed
+        .iter()
+        .map(|(source, error)| format!("{} ({error})", source.lines))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use crate::feeds::FEEDS;
+    use crate::stations::complex_for_stop;
+    use crate::trips::Status;
+
+    /// The arguments of `subway follow` with `words`.
+    fn args(words: &[&str]) -> FollowArgs {
+        let cli = Cli::parse_from([&["subway", "follow"], words].concat());
+        match cli.command {
+            Command::Follow(args) => args,
+            other => panic!("not follow: {other:?}"),
+        }
+    }
+
+    /// What `subway follow` with `words` picks.
+    fn pick(words: &[&str]) -> Result<Pick, CliError> {
+        let mut stderr = Vec::new();
+        let mut sink = Sink::new(&mut stderr, crate::render::ColorMode::Off, 80);
+        Pick::new(&args(words), UserConfig::default(), &mut sink).map(|(pick, _)| pick)
+    }
+
+    /// At a station, `-l` and `-d` pick the line and direction, and `--next` the train;
+    /// a trip ID is taken as it is.
+    #[test]
+    fn picks() {
+        let union_sq = complex_for_stop("635").unwrap();
+        assert_eq!(
+            pick(&["union", "sq", "-l", "l", "-d", "S", "--next", "2"]).unwrap(),
+            Pick::AtStation {
+                station: union_sq,
+                line: "L".to_owned(),
+                direction: Direction::South,
+                next: 2,
+            }
+        );
+        assert_eq!(
+            pick(&["--trip", "066150_L..S"]).unwrap(),
+            Pick::ByTrip("066150_L..S".to_owned())
+        );
+    }
+
+    /// The station settles what it has only one of: Bedford Av's line, the L, and the
+    /// direction at a terminal, Canarsie-Rockaway Pkwy, where trains leave one way.
+    #[test]
+    fn the_station_settles_what_it_can() {
+        assert_eq!(
+            pick(&["bedford", "av", "-d", "up"]).unwrap(),
+            Pick::AtStation {
+                station: complex_for_stop("L08").unwrap(),
+                line: "L".to_owned(),
+                direction: Direction::North,
+                next: 1,
+            }
+        );
+        assert_eq!(
+            pick(&["L29"]).unwrap(),
+            Pick::AtStation {
+                station: complex_for_stop("L29").unwrap(),
+                line: "L".to_owned(),
+                direction: Direction::North,
+                next: 1,
+            }
+        );
+    }
+
+    /// Without one line and one direction, it's a usage error that lists the
+    /// station's lines and directions, with what's settled or given; `-d both` and
+    /// several lines settle nothing.
+    #[test]
+    fn several_lines_or_directions() {
+        let error = |words: &[&str]| match pick(words) {
+            Err(error @ CliError::PickOneTrain(_)) => {
+                assert_eq!(error.exit_code(), 2);
+                error
+            }
+            other => panic!("{words:?}: {other:?}"),
+        };
+        let choices = |words: &[&str]| match error(words) {
+            CliError::PickOneTrain(choices) => *choices,
+            _ => unreachable!(),
+        };
+        let TrainChoices {
+            station,
+            lines,
+            directions,
+            line_settled,
+            several_lines,
+            direction_settled,
+            example,
+            impossible_direction,
+        } = choices(&["union", "sq"]);
+        assert_eq!(impossible_direction, None);
+        assert_eq!(station, "14 St-Union Sq");
+        assert_eq!(lines, ["N", "Q", "R", "W", "L", "4", "5", "6"]);
+        assert_eq!(
+            directions,
+            [
+                (
+                    Direction::North,
+                    "Uptown & Queens · 8 Av · Uptown & The Bronx".to_owned()
+                ),
+                (
+                    Direction::South,
+                    "Downtown & Brooklyn · Brooklyn".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            (line_settled, several_lines, direction_settled),
+            (false, false, false)
+        );
+        assert_eq!(example, "subway follow union sq -l N -d up");
+
+        let choices_l = choices(&["union", "sq", "-l", "L", "-d", "both"]);
+        assert_eq!(
+            choices_l.directions,
+            [
+                (Direction::North, "8 Av".to_owned()),
+                (Direction::South, "Brooklyn".to_owned()),
+            ]
+        );
+        assert!(choices_l.line_settled && !choices_l.direction_settled);
+        assert_eq!(choices_l.example, "subway follow union sq -l L -d up");
+
+        // Several lines given: the first of them that stops there, with the direction
+        // as typed.
+        let several = choices(&["union", "sq", "-l", "G,6,L", "-d", "Up"]);
+        assert!(several.several_lines && !several.line_settled && several.direction_settled);
+        assert_eq!(several.example, "subway follow union sq -l 6 -d Up");
+        let message = error(&["union", "sq", "-l", "L,6", "-d", "down"]).message();
+        assert!(
+            message[0].plain().ends_with(
+                "has several lines; pick one line with -l, as in `subway follow union sq -l L \
+                 -d down`."
+            ),
+            "{:?}",
+            message[0].plain()
+        );
+
+        let message: Vec<String> = error(&["bedford av"])
+            .message()
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(
+            message,
+            [
+                "Bedford Av has trains both ways; pick the train to follow with -d, as in \
+                 `subway follow bedford av -d up`.",
+                "  Lines: L",
+                "  Directions: up (↑ Manhattan), down (↓ Canarsie - Rockaway Parkway)",
+            ]
+        );
+    }
+
+    /// A line that doesn't stop at the station has no platform labels there, so both
+    /// directions are listed by their railroad names; given both, it's a pick, for a
+    /// train rerouted through the station.
+    #[test]
+    fn a_line_that_doesnt_stop_there() {
+        let bedford = complex_for_stop("L08").unwrap();
+        assert_eq!(
+            directions(bedford, Some("G")),
+            [
+                (Direction::North, "Northbound".to_owned()),
+                (Direction::South, "Southbound".to_owned()),
+            ]
+        );
+        assert!(matches!(
+            pick(&["bedford av", "-l", "G", "-d", "down"]),
+            Ok(Pick::AtStation { line, direction: Direction::South, .. }) if line == "G"
+        ));
+    }
+
+    /// At 8 Av, where the L starts, the L leaves one way only, so the example picks
+    /// no direction for it; and with `-d up`, the example takes a line that leaves
+    /// that way.
+    #[test]
+    fn examples_at_a_terminal() {
+        let example = |words: &[&str]| match pick(words) {
+            Err(CliError::PickOneTrain(choices)) => choices.example,
+            other => panic!("{words:?}: {other:?}"),
+        };
+        let first = complex_for_stop("L01").unwrap().routes[0].clone();
+        let plain = example(&["L01"]);
+        assert!(
+            plain.starts_with(&format!("subway follow L01 -l {first}")),
+            "{plain}"
+        );
+        let l = example(&["L01", "-l", "L,C"]);
+        assert_eq!(l, "subway follow L01 -l L");
+        assert!(matches!(
+            pick(&["L01", "-l", "L"]),
+            Ok(Pick::AtStation {
+                direction: Direction::South,
+                ..
+            })
+        ));
+        let up = example(&["L01", "-l", "L,E", "-d", "up"]);
+        assert_eq!(up, "subway follow L01 -l E -d up");
+    }
+
+    /// The message says what the example picks with, and when the direction typed is
+    /// one no train leaves the station in, as down at Coney Island, says so rather than
+    /// drop it quietly.
+    #[test]
+    fn messages_match_their_examples() {
+        let first = |words: &[&str]| match pick(words) {
+            Err(error) => error.message()[0].plain(),
+            other => panic!("{words:?}: {other:?}"),
+        };
+        let l = first(&["L01", "-l", "L,C"]);
+        assert!(
+            l.ends_with("pick one line with -l, as in `subway follow L01 -l L`."),
+            "{l}"
+        );
+        let plain = first(&["L01"]);
+        assert!(
+            plain.contains("pick the train to follow with -l"),
+            "{plain}"
+        );
+        let typed = first(&["coney", "island", "-d", " S "]);
+        assert!(
+            typed.ends_with(" No train leaves there going down."),
+            "{typed}"
+        );
+        let coney = first(&["coney", "island", "-d", "down"]);
+        assert!(
+            coney.ends_with(" No train leaves there going down."),
+            "{coney}"
+        );
+        assert!(!coney.contains("-d down"), "{coney}");
+        let union = first(&["union", "sq", "-d", "down"]);
+        assert!(!union.contains("No train leaves"), "{union}");
+    }
+
+    /// Every example a usage error suggests picks a train, at every station: on a line
+    /// that stops there, leaving in a direction it leaves in there, whatever was
+    /// given.
+    #[test]
+    fn every_example_picks_a_train() {
+        let mut checked = 0;
+        for station in crate::stations::complexes() {
+            let stop_id = station.first_stop_id();
+            let two = station
+                .routes
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",");
+            for extra in [
+                &[][..],
+                &["-d", "up"],
+                &["-d", "down"],
+                &["-l", two.as_str()],
+            ] {
+                let words = [&[stop_id][..], extra].concat();
+                let Err(CliError::PickOneTrain(choices)) = pick(&words) else {
+                    continue;
+                };
+                let example: Vec<&str> = choices
+                    .example
+                    .strip_prefix("subway follow ")
+                    .unwrap()
+                    .split(' ')
+                    .collect();
+                match pick(&example) {
+                    Ok(Pick::AtStation {
+                        station: at,
+                        line,
+                        direction,
+                        ..
+                    }) => {
+                        assert!(
+                            station.routes.iter().any(|r| r == line_route(&line)),
+                            "{example:?}"
+                        );
+                        let leaves = directions(at, Some(&line));
+                        assert!(
+                            leaves
+                                .iter()
+                                .any(|(way, label)| *way == direction && !label.ends_with("bound")),
+                            "{words:?} → {example:?}: {leaves:?}"
+                        );
+                    }
+                    other => panic!("{words:?} → {example:?}: {other:?}"),
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 400, "{checked}");
+    }
+
+    /// The recorded snapshot `n` in `tests/fixtures/follow/`, as the 1 to 7 feed of a
+    /// refresh, with every other feed left out; and its time, from its header.
+    fn recorded(n: usize) -> (FeedSet, Timestamp) {
+        let bytes = match n {
+            1 => include_bytes!("../../tests/fixtures/follow/1/gtfs.pb").to_vec(),
+            2 => include_bytes!("../../tests/fixtures/follow/2/gtfs.pb").to_vec(),
+            _ => include_bytes!("../../tests/fixtures/follow/3/gtfs.pb").to_vec(),
+        };
+        let set = FeedSet::from_responses([(&FEEDS[0], Ok(bytes))]);
+        let time = set.feeds[0].message.header.timestamp.unwrap();
+        (set, Timestamp::from_second(time.cast_signed()).unwrap())
+    }
+
+    /// Every feed failed.
+    fn outage() -> FeedSet {
+        FeedSet::from_responses(
+            FEEDS
+                .iter()
+                .map(|source| (source, Err(FetchError::TimedOut))),
+        )
+    }
+
+    /// The session's view at `now`, as plain text, 80 columns wide.
+    fn drawn(session: &Session, now: Timestamp) -> Vec<String> {
+        session.draw(now, 80).iter().map(Text::plain).collect()
+    }
+
+    /// The recording renamed the 6 `023950_6..S01R` to `023950_6..S` between
+    /// these snapshots: watch mode follows it on, and says the ID it had.
+    #[test]
+    fn follows_a_renamed_trip() {
+        let pick = Pick::ByTrip("023950_6..S01R".to_owned());
+        let (first, at) = recorded(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.source.name, "gtfs");
+        assert_eq!(drawn(&session, at)[1], "trip 023950_6..S01R");
+        let (second, at) = recorded(2);
+        session.refresh(second, at, Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Running);
+        let lines = drawn(&session, at);
+        assert_eq!(lines[1], "trip 023950_6..S (was 023950_6..S01R)");
+        assert_eq!(lines[2], "   now  125 St");
+        let json: serde_json::Value = serde_json::from_slice(&session.json(at).unwrap()).unwrap();
+        assert_eq!(json["trip"]["trip_id"], "023950_6..S");
+        assert_eq!(
+            json["successor_of"],
+            serde_json::json!({"trip_id": "023950_6..S01R", "matched_by": "base_id"})
+        );
+        assert_eq!(json["status"], "running");
+        assert_eq!(json["missing_since"], serde_json::Value::Null);
+    }
+
+    /// The recording lost the 2 `017350_2..N` for two minutes between these
+    /// snapshots: it's missing, with its last known stops, then running again, under
+    /// the same ID.
+    #[test]
+    fn tolerates_a_short_absence() {
+        let pick = Pick::ByTrip("017350_2..N".to_owned());
+        let (first, at) = recorded(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        let stops = drawn(&session, at)[2..].to_vec();
+        let seen = at;
+        let (second, at) = recorded(2);
+        session.refresh(second, at, Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Missing);
+        let lines = drawn(&session, at);
+        assert_eq!(
+            lines[2],
+            "⚠ Not in the MTA's data since 04:28:34; these are its last known stops"
+        );
+        assert_eq!(lines.len(), stops.len() + 3);
+        let json: serde_json::Value = serde_json::from_slice(&session.json(at).unwrap()).unwrap();
+        assert_eq!(json["status"], "missing");
+        assert_eq!(json["missing_since"], crate::time::rfc3339(seen));
+        let (third, at) = recorded(3);
+        session.refresh(third, at, Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Running);
+        assert_eq!(session.followed.trip.trip_id, "017350_2..N");
+        assert!(!drawn(&session, at).iter().any(|line| line.starts_with('⚠')));
+    }
+
+    /// When no feed loads, the trip stays as the last feeds had it, counted from now,
+    /// with the data's age and the retrying; when only its own feed fails, it does
+    /// too, with that feed named. Either way, nothing becomes of it.
+    #[test]
+    fn outages_change_nothing() {
+        let pick = Pick::ByTrip("023950_6..S01R".to_owned());
+        let (first, at) = recorded(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        let later = at + jiff::SignedDuration::from_mins(5);
+        session.refresh(outage(), later, Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Running);
+        let lines = drawn(&session, later);
+        assert_eq!(
+            lines[2..4],
+            [
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+            ]
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&session.json(later).unwrap()).unwrap();
+        assert_eq!(
+            json["warnings"]["failed_feeds"].as_array().unwrap().len(),
+            8
+        );
+
+        let l_only = FeedSet::from_responses([
+            (&FEEDS[0], Err(FetchError::Http(503))),
+            (
+                &FEEDS[6],
+                Ok(include_bytes!("../../tests/fixtures/gtfs-l.pb").to_vec()),
+            ),
+        ]);
+        session.refresh(l_only, later, Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Running);
+        assert_eq!(session.followed.trip.trip_id, "023950_6..S01R");
+        assert!(
+            drawn(&session, later)
+                .contains(&"⚠ Couldn't load 1 2 3 4 5 6 7 S (HTTP 503)".to_owned())
+        );
+    }
+
+    /// Watch mode's first refresh is as a single view's: no feed loading is an error,
+    /// and so is a trip no feed has.
+    #[test]
+    fn start_needs_the_trip() {
+        let pick = Pick::ByTrip("023950_6..S01R".to_owned());
+        let (_, at) = recorded(1);
+        assert!(matches!(
+            Session::start(&pick, outage(), at),
+            Err(CliError::FeedsUnavailable(failures)) if failures.len() == 8
+        ));
+        let (first, at) = recorded(1);
+        let unknown = Pick::ByTrip("999999_6..S".to_owned());
+        assert!(matches!(
+            Session::start(&unknown, first, at),
+            Err(CliError::TripNotFound { failures, .. }) if failures.is_empty()
+        ));
+    }
+
+    /// A feed generated at `time` with a D trip `trip_id` due at its stops from
+    /// `first` seconds after `time` on, encoded as a response.
+    fn d_feed(time: i64, trip_id: Option<&str>, first: i64) -> Vec<u8> {
+        use prost::Message as _;
+
+        use crate::gtfs_rt::{
+            FeedEntity, FeedHeader, FeedMessage, StopTimeEvent, StopTimeUpdate, TripDescriptor,
+            TripUpdate,
+        };
+        let stop = |stop_id: &str, offset: i64| StopTimeUpdate {
+            stop_id: Some(stop_id.to_owned()),
+            arrival: Some(StopTimeEvent {
+                time: Some(time + first + offset),
+            }),
+            departure: None,
+        };
+        FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some(time.unsigned_abs()),
+            },
+            entity: trip_id
+                .map(|trip_id| FeedEntity {
+                    id: "1".to_owned(),
+                    trip_update: Some(TripUpdate {
+                        trip: TripDescriptor {
+                            trip_id: Some(trip_id.to_owned()),
+                            route_id: Some("D".to_owned()),
+                            nyct: None,
+                        },
+                        stop_time_update: vec![stop("A32S", 0), stop("A34S", 1200)],
+                    }),
+                })
+                .into_iter()
+                .collect(),
+        }
+        .encode_to_vec()
+    }
+
+    /// A trip that leaves its feed for another, as a D can for the A C E's, is
+    /// followed there, and then looked for there.
+    #[test]
+    fn follows_a_trip_into_another_feed() {
+        let start = 1_797_672_514;
+        let at = |time| Timestamp::from_second(time).unwrap();
+        let pick = Pick::ByTrip("120000_D..S".to_owned());
+        let first = FeedSet::from_responses([
+            (&FEEDS[1], Ok(d_feed(start, None, 0))),
+            (&FEEDS[2], Ok(d_feed(start, Some("120000_D..S"), 60))),
+        ]);
+        let mut session = Session::start(&pick, first, at(start)).unwrap();
+        assert_eq!(session.source.name, "gtfs-bdfm");
+        let moved = FeedSet::from_responses([
+            (&FEEDS[1], Ok(d_feed(start + 30, Some("120000_D..S"), 30))),
+            (&FEEDS[2], Ok(d_feed(start + 30, None, 0))),
+        ]);
+        session.refresh(moved, at(start + 30), Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Running);
+        assert_eq!(session.source.name, "gtfs-ace");
+        assert_eq!(session.followed.seen_at, at(start + 30));
+        // From then on, it's the A C E feed it's missing from.
+        let gone = FeedSet::from_responses([
+            (&FEEDS[1], Ok(d_feed(start + 60, None, 0))),
+            (&FEEDS[2], Ok(d_feed(start + 60, None, 0))),
+        ]);
+        session.refresh(gone, at(start + 60), Duration::from_secs(30));
+        assert_eq!(session.followed.status, Status::Missing);
+    }
+}

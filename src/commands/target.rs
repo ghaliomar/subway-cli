@@ -111,6 +111,13 @@ impl UserConfig {
         self.settings.clone()
     }
 
+    /// The notes written to stderr about the file so far, without their "Note:", for
+    /// output that repeats them, such as JSON.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
     /// The favorite to show when no station is given (CLI-3): the default from the
     /// `[settings]` table, if it's one of the favorites, and isn't hidden by a command.
     /// Call [`UserConfig::settings`] first, so a `default` that's left out has its
@@ -180,7 +187,7 @@ fn names_default_in(loaded: Result<Config, ConfigError>) -> bool {
 pub enum Uses {
     /// Only the favorites, as `alerts` does.
     Favorites,
-    /// The favorites and the settings, as `show` does.
+    /// The favorites and the settings, as `show` and `follow` do.
     FavoritesAndSettings,
 }
 
@@ -271,9 +278,9 @@ pub enum Walk {
     Used(Option<u32>),
 }
 
-/// What `query` and the `-l` and `-d` options ask for in `show` and `alerts`, and the
-/// walking time if the command uses one (`walk`), looked up among the favorites in the
-/// user's `config` first (CLI-8, CFG-2).
+/// What `query` and the `-l` and `-d` options ask for in `show`, `alerts` and
+/// `follow`, and the walking time if the command uses one (`walk`), looked up among
+/// the favorites in the user's `config` first (CLI-8, CFG-2).
 ///
 /// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
 /// subway lines, a note on `stderr` says so (CFG-2), and so does one if its direction

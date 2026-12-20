@@ -22,8 +22,9 @@ which need no API key, and draws a board in the terminal:
    L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
 ```
 
-It also searches stations (`subway search`), lists alerts in full (`subway alerts`)
-and keeps favorites in a config file (`subway fav`).
+It also follows one train along its trip (`subway follow`), searches stations
+(`subway search`), lists alerts in full (`subway alerts`) and keeps favorites in a
+config file (`subway fav`).
 
 ## Principles
 
@@ -55,15 +56,18 @@ src/
 ├── main.rs           the binary: parse arguments, run a command, exit code
 ├── lib.rs            crate docs and the module list
 ├── cli.rs            clap definitions; makes `show` the default command
-├── commands/         one module per command (show, alerts, search, fav, completions),
-│                     plus where output goes, errors and exit codes, and the test hooks
+├── commands/         one module per command (show, alerts, follow, search, fav,
+│                     completions), plus where output goes, errors and exit
+│                     codes, watch mode, and the test hooks
 ├── stations.rs       the bundled station list: complexes, normalization, search, resolve
 ├── fuzzy.rs          the Indel similarity ratio used by search
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, route and line names, trains that
-│                     may not come, stale data
+├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
+│                     names, trains that may not come, stale data
+├── trips.rs          following one trip from one refresh to the next: renamed,
+│                     missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -78,6 +82,7 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
+    ├── trip.rs       one train's trip, for `subway follow`
     └── alerts.rs     alert lines under the board, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
@@ -136,6 +141,13 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    instead, so the JSON has what the board shows, ⚠ flags and warnings included, and
    prints it on one line. It lists every alert in full, details included, rather
    than the board's first four cut to two lines.
+
+`subway follow` takes the same steps for one train. It picks the train at a station,
+or a favorite of one station found as for a board (`commands::target::find_target`),
+on one line in one direction, among those `arrivals::upcoming` finds, or takes the
+trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
+stops still ahead of it, and `render::TripView` draws it, or `json::Follow` gives it
+as JSON.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
@@ -235,6 +247,49 @@ but was measured only on the three recorded, the 1 to 7, L and A C E; of the oth
 the saved N Q R W fixture lists no trip's first stop with only a departure, so the rule
 doesn't apply to it.
 
+### Following one train
+
+A trip ID, such as `063100_6..S01R`, names one train's trip: its scheduled start, in
+hundredths of a minute after midnight, then its shape. `subway follow --trip` takes
+one as `subway <station> --trips` shows it, and looks in every feed for it, since the
+route in the ID doesn't say reliably which feed has it: the Rockaway Park shuttle's
+trips (`H`) are in the A C E feed, and a train can be in a feed that isn't its
+route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`.
+
+The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
+which no train runs, frozen at its first stop with stale predictions, as above.
+`arrivals::trip_stops` follows the copy
+that has left its first stop, or of two alike, the one predicted later at its last
+stop, which the stale copy never is; picking a train at a station counts such a trip
+once.
+
+With `--watch`, `subway follow` keeps following the trip by its ID, which the 24-hour
+recording found steady enough: a train picked from a board kept its ID until it
+reached the station 92 to 99% of the time, depending on the line. When the ID is
+missing from the trip's feed, it's looked for in the other feeds, as a train can move
+to another route's feed; failing that, `trips::Followed::next` decides what became of
+it from the state before and the new snapshot of its feed, a pure function: a new
+trip with the same base ID (`arrivals::base_trip_id`, up to the direction letter) is
+the same trip renamed, the change the recording saw in 76 of 80 mid-trip changes on
+the 1 to 7; a trip gone when its last stop was due has ended; a new trip on the same
+route, express or not alike, and direction, due at one of its stops within 2 minutes
+of it, continues it; otherwise it's missing for up to 5 minutes, as trips come back
+under the same ID after a median of 2½ minutes, and then lost. "New" means it wasn't
+in the last snapshot that had the followed trip (`trips::Followed::neighbors`): a
+trip beside it then is another train, such as its schedule's copy with the same base
+ID, or an express just ahead of a local, and 92 of the recording's 97 ID changes
+didn't overlap. The one exception is the usual rename: a trip whose ID is the bare
+base takes over from one whose ID had more, even if they overlapped. The MTA's own
+train ID, in its extension of the trip descriptor, isn't a better key: its exact text
+changes along the trip, and its normalized form is shared by a train and its
+schedule's copy, and used again the next day.
+
+The trip's own warnings come from the same facts as the board's `?`: a trip that's a
+likely ghost (`arrivals::likely_ghost`, by the feed's clock), or else one no train is
+assigned to (`arrivals::Trip::assigned`), gets one line saying it may not come. A feed
+that never says whether trains are assigned says nothing either way, rather than
+warning about every trip.
+
 ### How alerts are grouped
 
 Service alerts come from a separate feed, in JSON: the MTA's extensions, which carry
@@ -276,9 +331,9 @@ sequences that retitle the terminal, write to the clipboard or clear the screen.
   text, and cuts it to about ten times the longest real alert (`alerts::MAX_*`).
 - Route IDs from either feed must be 1 to 4 ASCII letters and digits
   (`arrivals::feed_route`); a train with any other route is shown as `?`, and an
-  alert scope that names one is dropped. Trip IDs, which the board doesn't show, must
-  be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or the train has
-  none.
+  alert scope that names one is dropped. Trip IDs, which the board shows only with
+  `--trips`, must be 1 to 64 printable ASCII characters (`arrivals::feed_trip_id`), or
+  the train has none; one is never cut short, since a shortened ID names no trip.
 - As a second line of defense, `render::Span` drops control characters from any text
   it's given. Style codes are added only when a line is rendered, so this costs
   nothing legitimate.
@@ -488,6 +543,10 @@ variables (`commands::source`):
 - `SUBWAY_FIXTURES=<dir>` reads the trip feeds and alerts from saved files instead of
   the network;
 - `SUBWAY_NOW=<unix seconds>` freezes the clock.
+
+Each can give a sequence, several directories or several times, for watch mode's
+refreshes, which `subway follow --watch` is tested with: each read of the trip feeds
+takes the next directory, and the clock the time in the same place.
 
 The feature is never enabled in releases: in a binary built without it the variables
 do nothing, and an optimized build with it fails to compile (`compile_error!` in

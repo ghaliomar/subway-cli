@@ -72,6 +72,47 @@ versions may change the command-line interface.
   under the last board for a favorite of several stations. They're marked rather than
   hidden, since a few real trains a day leave that late and still come. With
   `--json`, each train has a new `likely_ghost` field, `true` for those.
+- `subway union sq --trips` gives each train's trip ID, the MTA's name for its trip,
+  such as `063100_6..S01R`, so you can name exactly that train. Each train then has a
+  row of its own, with its ID after its time, dim and whole; where the IDs don't fit
+  there, as on a narrow terminal, each goes on the line below its row. `next in 52
+  min` names the train's ID too. The JSON has always had them, as `trip_id`.
+- `subway follow` shows one train: its line, where it's going, and every stop still
+  ahead of it, with the minutes until it's due at each. Pick it at a station, a name,
+  a stop ID or a favorite of one station, with its line and direction,
+  `subway follow union sq -l L -d down`, the next one due there,
+  or `--next 2` for the one after it; the station's stop is marked with `›`. `-l` and
+  `-d` can be left out where the station has only one line, or trains leaving one
+  way; otherwise leaving them out is a usage error (exit 2) that lists the station's
+  lines and directions. Or pick it by its trip ID, as `--trips` or the board's JSON
+  gives it: `subway follow --trip 068150_L..S`; one that isn't in the MTA's feeds is
+  an error (exit 1), and one that isn't a trip ID a usage error (exit 2). Where the
+  MTA's data lists a trip twice, the train and its schedule's copy still at its first
+  stop, it follows the train. With `--json`, it prints the trip as JSON, described in
+  the README. A favorite's saved lines and direction apply unless `-l` or `-d` is
+  given, as on its board; a favorite of several stations is a usage error (exit 2)
+  that lists them. `follow` reads the config file, as the board does, with the same
+  notes on stderr and in `warnings.notes`, the `interval` setting applying with
+  `--watch`. `follow` can't be a favorite's name; a favorite called `follow`, written
+  by hand, is hidden by the command, with the usual note.
+- `subway follow --watch` keeps following the train past the station, every 30
+  seconds, `--interval` or the `interval` setting, until its trip ends, then leaves
+  the last view up, with the times its stops were due, and exits 0. A trip the MTA
+  renames mid-trip, as it sometimes does by dropping the end of its ID
+  (`105400_2..N14R` becoming `105400_2..N`), is followed under its new ID at once,
+  and the view says the ID it had; so is a new train on the same line, express or
+  not alike, and direction, due at one of its stops within 2 minutes of it, as when
+  the MTA gives a train a new trip mid-line. A train that was in the data beside it
+  never takes over. Otherwise a trip that leaves the MTA's data when its last stop
+  isn't due is shown as missing, with its last known stops, for up to 5 minutes, in
+  case it comes back or a train takes over, and then watching ends. A train that
+  moves to another line's feed is followed there. With `--json`, one line per
+  refresh, each with new `status`, `missing_since` and `successor_of` fields, and the
+  notes about the settings in `warnings.notes`.
+- `subway follow` warns, in one line, when the train may not come: when it hasn't
+  left its first stop on time, as the board marks with `?`, or else when no train is
+  assigned to its trip yet. The JSON's trip has new `assigned` and `likely_ghost`
+  fields.
 
 ### Changed
 

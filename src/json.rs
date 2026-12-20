@@ -47,6 +47,7 @@ use crate::headsigns;
 use crate::render;
 use crate::stations::{Access, Complex, Match, Platform, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
+use crate::trips;
 
 /// The version of the JSON format, the `schema` field of every object.
 pub const SCHEMA: u32 = 1;
@@ -452,6 +453,154 @@ impl<'a> Arrival<'a> {
             minutes: arrival.minutes(now),
             catchable: board.catchable(arrival),
             likely_ghost: arrival.likely_ghost,
+        }
+    }
+}
+
+/// What `subway follow --json` prints: one train's trip, with the stops still ahead of
+/// it, as the text shows it.
+#[derive(Debug, Serialize)]
+pub struct Follow<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// When the trip is for: what the minutes count from ([`rfc3339`]).
+    updated: String,
+    /// The station the train was picked at, or `None` for a trip given by its ID.
+    station: Option<Station<'a>>,
+    /// The trip.
+    trip: FollowedTrip<'a>,
+    /// What became of it ([`trips::Status`]): `running`, `missing`, `ended` or `lost`.
+    status: &'static str,
+    /// When it was last in the feed ([`rfc3339`]), if it isn't now; `None` while it's
+    /// running.
+    missing_since: Option<String>,
+    /// The trip it continues, if it was found under another ID than before
+    /// ([`trips::Followed::successor_of`]).
+    successor_of: Option<SuccessorOf<'a>>,
+    /// What's wrong, or may be.
+    warnings: FollowWarnings<'a>,
+}
+
+/// The trip a followed trip continues, under the ID it had before.
+#[derive(Debug, Serialize)]
+struct SuccessorOf<'a> {
+    /// The ID it had before.
+    trip_id: &'a str,
+    /// How it was found: `base_id`, for the same trip with the same base ID, or
+    /// `continuity`, for a trip continuing it, at its next stop when it was due there
+    /// ([`trips::Match`]).
+    matched_by: &'static str,
+}
+
+/// The trip `subway follow` shows.
+#[derive(Debug, Serialize)]
+struct FollowedTrip<'a> {
+    /// The feed's ID for it.
+    trip_id: &'a str,
+    /// Its line, as riders name it, or `None` if the feed's route isn't one (the text's
+    /// `?`).
+    line: Option<&'a str>,
+    /// Whether it runs as its line's express.
+    express: bool,
+    /// Its railroad direction, `N` or `S`, or `None` if its stops don't say.
+    direction: Option<&'static str>,
+    /// Where it's going, or `None` if nothing says (the text's `?`).
+    headsign: Option<&'a str>,
+    /// The stops still ahead of it, in order.
+    stops: Vec<FollowedStop>,
+    /// Whether a train is assigned to it ([`arrivals::Trip::assigned`]), or `None` if
+    /// the feed doesn't say for any trip.
+    assigned: Option<bool>,
+    /// Whether it hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
+}
+
+/// One of the stops still ahead of a followed trip.
+#[derive(Debug, Serialize)]
+struct FollowedStop {
+    /// The stop's ID, with its direction letter, such as `635S`, or `None` if it isn't
+    /// a stop the bundled table knows.
+    stop_id: Option<&'static str>,
+    /// The stop's name, or `None` if it isn't a stop the bundled table knows (the
+    /// text's `?`).
+    name: Option<&'static str>,
+    /// When the train is predicted there ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as the text shows
+    /// them.
+    minutes: i64,
+    /// Whether it's at the station the train was picked at, which the text marks.
+    at_station: bool,
+}
+
+/// What's wrong with the data `subway follow` shows, or may be.
+#[derive(Debug, Serialize)]
+struct FollowWarnings<'a> {
+    /// How many whole minutes old the data is, if the text warns about it.
+    stale_minutes: Option<i64>,
+    /// The sources that couldn't be loaded on this refresh.
+    failed_feeds: &'a [FailedFeed],
+    /// The notes written to stderr, such as that a setting is left out, without their
+    /// "Note:".
+    notes: &'a [String],
+}
+
+impl<'a> Follow<'a> {
+    /// The JSON for `view`, with the sources that `failed` to load and the `notes`
+    /// written to stderr.
+    #[must_use]
+    pub fn new(
+        view: &'a render::TripView<'a>,
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let followed = view.followed;
+        let trip = &followed.trip;
+        Follow {
+            schema: SCHEMA,
+            updated: rfc3339(view.now),
+            station: view.station.map(Station::new),
+            trip: FollowedTrip {
+                trip_id: &trip.trip_id,
+                line: Some(trip.route.as_str()).filter(|&line| line != arrivals::UNKNOWN_ROUTE),
+                express: trip.express,
+                direction: trip.direction.map(Direction::letter),
+                headsign: Some(trip.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+                stops: trip
+                    .stops
+                    .iter()
+                    .map(|stop| FollowedStop {
+                        stop_id: stop.stop_id,
+                        name: Some(stop.name).filter(|&name| name != headsigns::UNKNOWN),
+                        time: rfc3339(stop.time),
+                        minutes: view.minutes(stop),
+                        at_station: view.at_station(stop),
+                    })
+                    .collect(),
+                assigned: trip.assigned,
+                likely_ghost: trip.likely_ghost,
+            },
+            status: match followed.status {
+                trips::Status::Running => "running",
+                trips::Status::Missing => "missing",
+                trips::Status::Ended => "ended",
+                trips::Status::Lost => "lost",
+            },
+            missing_since: (followed.status != trips::Status::Running)
+                .then(|| rfc3339(followed.seen_at)),
+            successor_of: followed.successor_of.as_ref().map(|successor| SuccessorOf {
+                trip_id: &successor.trip_id,
+                matched_by: match successor.by {
+                    trips::Match::BaseId => "base_id",
+                    trips::Match::Continuity => "continuity",
+                },
+            }),
+            warnings: FollowWarnings {
+                stale_minutes: view.stale_minutes,
+                failed_feeds: failed,
+                notes,
+            },
         }
     }
 }
@@ -898,6 +1047,7 @@ mod tests {
             alerts,
             hint: "subway alerts bedford av",
             footer: true,
+            trips: false,
         }
     }
 

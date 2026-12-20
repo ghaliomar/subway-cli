@@ -1,0 +1,10 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d up at 80 columns, a likely ghost"
+---
+ 6   Parkchester                                                updated 21:47:32
+trip 129900_6..N03R
+⚠ This train hasn't left its first stop on time, so it may not come
+   now  Brooklyn Bridge-City Hall
+ ›   4  14 St-Union Sq
+     9  Grand Central-42 St

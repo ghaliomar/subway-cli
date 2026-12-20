@@ -75,6 +75,8 @@ struct Scenario {
     alerts: bool,
     /// The `--walk` minutes, if any.
     walk: Option<u32>,
+    /// Whether to give each train's trip ID (`--trips`).
+    trips: bool,
 }
 
 impl Scenario {
@@ -87,6 +89,7 @@ impl Scenario {
             direction: None,
             alerts: false,
             walk: None,
+            trips: false,
         }
     }
 
@@ -111,6 +114,12 @@ impl Scenario {
     /// With `--walk <minutes>`.
     fn walk(mut self, minutes: u32) -> Self {
         self.walk = Some(minutes);
+        self
+    }
+
+    /// With `--trips`.
+    fn trips(mut self) -> Self {
+        self.trips = true;
         self
     }
 
@@ -186,6 +195,7 @@ impl Scenario {
             alerts: self.alerts.then_some(&relevant),
             hint: &hint,
             footer: true,
+            trips: self.trips,
         };
         widths.into_iter().map(|width| board.draw(width)).collect()
     }
@@ -287,6 +297,7 @@ fn draw_warnings(widths: impl IntoIterator<Item = usize>) -> Vec<Vec<Text>> {
         alerts: None,
         hint: "subway alerts union sq",
         footer: true,
+        trips: false,
     };
     widths.into_iter().map(|width| board.draw(width)).collect()
 }
@@ -492,6 +503,7 @@ fn draw_stacked(
             }),
             hint,
             footer: index == last,
+            trips: false,
         })
         .collect();
     widths
@@ -694,4 +706,52 @@ fn no_station_overflows() {
             assert_fits(&draw_list(&list, width), width, &complex.name);
         }
     }
+}
+
+/// `subway union sq --trips`: with color off at 40, 80 and side by side at 120
+/// columns, and in color at 80. Each train has a row of its own, with its trip ID,
+/// dim, after its time, or at 40 columns, where the IDs don't fit there, on the line
+/// below, under the destination. The trains are the same as without `--trips`, and so
+/// are the header and headings. The escape character is shown as `␛`.
+#[test]
+fn trips_snapshots() {
+    let without = Scenario::new("635", "union sq");
+    let with = Scenario::new("635", "union sq").trips();
+    let (arrivals, _) = with.arrivals(&feeds(&[]), snapshot_now());
+    let ids: Vec<&str> = arrivals
+        .iter()
+        .filter_map(|a| a.trip_id.as_deref())
+        .collect();
+    assert_eq!(ids.len(), arrivals.len());
+    for width in [40, 80, 120] {
+        let lines = with.draw(width);
+        let text = plain(&lines);
+        for id in &ids {
+            assert_eq!(text.matches(id).count(), 1, "{width}: {id}");
+        }
+        let headings = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|line| !line.starts_with("  "))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            headings(&text),
+            headings(&plain(&without.draw(width))),
+            "{width}"
+        );
+        assert!(lines.iter().all(|line| line.width() <= width), "{width}");
+        insta::with_settings!({
+            description => format!("subway union sq --trips at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("board_union_sq_trips_{width}"), text);
+        });
+    }
+    insta::with_settings!({
+        description => "subway union sq --trips at 80 columns, TrueColor",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("board_union_sq_trips_80_truecolor", truecolor(&with.draw(80)));
+    });
 }

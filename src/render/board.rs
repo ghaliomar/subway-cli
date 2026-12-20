@@ -45,11 +45,21 @@
 //!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
+//!
+//! # Trip IDs
+//!
+//! With [`Board::trips`] (`--trips`), the board gives each train's trip ID
+//! ([`Arrival::trip_id`]), so a rider can name exactly that train in another command.
+//! Each train then has a row of its own, with its ID after its time, dim and whole:
+//! an ID cut short would name no trip. Where the IDs don't fit beside the times with
+//! the destinations uncut, as on a narrow terminal, each goes on the line below its
+//! row instead, under the destination, as the header's walking time moves below the
+//! time when it doesn't fit beside it. A train the feed gives no usable ID has none.
 
 use std::collections::HashSet;
 
 use super::alerts::{alert_line, yellow};
-use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
+use super::{Span, Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{Arrival, line_names, line_route, route_name};
 use crate::direction::Direction;
@@ -134,6 +144,7 @@ const MAX_ALERTS: usize = 4;
 ///     alerts: None,
 ///     hint: "subway alerts bedford av",
 ///     footer: true,
+///     trips: false,
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -204,6 +215,11 @@ pub struct Board<'a> {
     /// means if any of them marks a train with it. The direction headings are flagged
     /// with ⚠ from [`alerts`](Board::alerts) either way.
     pub footer: bool,
+    /// Whether to give each train's trip ID ([`Arrival::trip_id`]), with `--trips`: each
+    /// train then has a row of its own, with its ID after its time, dim and never cut,
+    /// or under the destination on the line below if the IDs don't fit beside the
+    /// times with the destinations uncut. The JSON always has them.
+    pub trips: bool,
 }
 
 /// The heading of a direction whose platforms have no label for it, but with trains
@@ -235,6 +251,9 @@ struct Columns {
     badge: usize,
     /// The width of the destination column.
     headsign: usize,
+    /// With [`Board::trips`], whether each train's trip ID fits after its time, rather
+    /// than on the line below its row.
+    ids_beside: bool,
 }
 
 impl Board<'_> {
@@ -264,7 +283,7 @@ impl Board<'_> {
         } else {
             width
         };
-        let columns = Columns::new(&sections, column_width);
+        let columns = Columns::new(&sections, column_width, self.trips);
         let mut marked = false;
         let drawn: Vec<Vec<Text>> = sections
             .iter()
@@ -555,10 +574,24 @@ impl Board<'_> {
             return (lines, self.next_is_marked(Some(section.direction)));
         }
         let mut marked = false;
-        for trains in rows(&section.arrivals) {
+        let rows = if self.trips {
+            section.arrivals.iter().map(|&train| vec![train]).collect()
+        } else {
+            rows(&section.arrivals)
+        };
+        for trains in rows {
             let (row, shows) = self.row(&trains, columns, width);
             marked |= shows;
             lines.push(row);
+            if self.trips
+                && !columns.ids_beside
+                && let Some(trip_id) = &trains[0].trip_id
+            {
+                // Under the destination.
+                let mut below = Text::from(" ".repeat(ROW_INDENT + columns.badge + BADGE_GAP));
+                below.push_span(trip_id_span(trip_id));
+                lines.push(below);
+            }
         }
         (lines, marked)
     }
@@ -583,7 +616,9 @@ impl Board<'_> {
     /// min", or with a 90-minute window at 8:00:30, "· next at 9:30 AM".
     ///
     /// A likely ghost ([`Arrival::likely_ghost`]) is marked as in the rows, with `?`
-    /// after its time: "· next in 52 min?". The whole line is dim anyway.
+    /// after its time: "· next in 52 min?". The whole line is dim anyway. With
+    /// [`Board::trips`], the train's trip ID follows: "· next in 52 min · trip
+    /// `066150_L..S`".
     ///
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
@@ -595,12 +630,18 @@ impl Board<'_> {
                 let seconds = until.as_secs() + i64::from(until.subsec_nanos() > 0);
                 let minutes = (seconds + 59) / 60;
                 let mark = if next.likely_ghost { "?" } else { "" };
-                if minutes <= 60 {
+                let mut message = if minutes <= 60 {
                     format!("{none} · next in {minutes} min{mark}")
                 } else {
                     let at = time_of_day(minute_up(next.time));
                     format!("{none} · next at {at}{mark}")
+                };
+                if self.trips
+                    && let Some(trip_id) = &next.trip_id
+                {
+                    message = format!("{message} · trip {trip_id}");
                 }
+                message
             }
         };
         Text::styled(message, Style::new().dimmed())
@@ -676,9 +717,22 @@ impl Board<'_> {
                 Style::new().dimmed(),
             );
         }
+        if self.trips
+            && columns.ids_beside
+            && let Some(trip_id) = &first.trip_id
+        {
+            line.push(" ", Style::new());
+            line.push_span(trip_id_span(trip_id));
+        }
         line.trim_end();
         (line, marked)
     }
+}
+
+/// A train's trip ID as [`Board::trips`] shows it: dim, and atomic, so it's never cut
+/// or split, even on a line too narrow for it.
+fn trip_id_span(trip_id: &str) -> Span {
+    Span::atomic(trip_id, Style::new().dimmed())
 }
 
 /// Several boards laid out for a terminal `width` columns wide, one above the other in
@@ -718,7 +772,12 @@ impl Columns {
     /// `fits` counting whole cells, so it takes two cells to show one time and `…`.
     /// Otherwise it leaves room for one time, without the space after it, or with the
     /// `?` there if any train is a likely ghost ([`Arrival::likely_ghost`]).
-    fn new(sections: &[Section], width: usize) -> Self {
+    ///
+    /// With `trips` ([`Board::trips`]), each train has a row of its own, and its trip
+    /// ID goes after its time if every ID fits there with the destinations as wide as
+    /// without them; otherwise the IDs go below the rows, and the columns are as
+    /// without them.
+    fn new(sections: &[Section], width: usize, trips: bool) -> Self {
         let trains = || sections.iter().flat_map(|s| s.arrivals.iter());
         let badge = trains()
             .map(|a| badge(&a.route, a.express).width())
@@ -728,9 +787,10 @@ impl Columns {
             .map(|a| display_width(a.headsign))
             .max()
             .unwrap_or(0);
-        let more = sections
-            .iter()
-            .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
+        let more = !trips
+            && sections
+                .iter()
+                .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
         // A lone time's trailing space is trimmed, but not a `?` in its place.
         let times = if more {
             2 * TIME_CELL
@@ -739,10 +799,27 @@ impl Columns {
         } else {
             TIME_CELL - 1
         };
+        let natural = longest.min(HEADSIGN_MAX);
+        let widest_id = trains()
+            .filter_map(|a| a.trip_id.as_deref())
+            .map(display_width)
+            .max();
+        if trips && let Some(id) = widest_id {
+            // A time with its `?` or space, then a space before the ID.
+            let beside = ROW_INDENT + badge + BADGE_GAP + natural + 1 + TIME_CELL + 1 + id;
+            if beside <= width {
+                return Columns {
+                    badge,
+                    headsign: natural,
+                    ids_beside: true,
+                };
+            }
+        }
         let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + times);
         Columns {
             badge,
-            headsign: longest.min(HEADSIGN_MAX).min(room),
+            headsign: natural.min(room),
+            ids_beside: false,
         }
     }
 }
@@ -848,6 +925,7 @@ mod tests {
             alerts: None,
             hint: "",
             footer: true,
+            trips: false,
         }
     }
 
@@ -1946,5 +2024,139 @@ mod tests {
             .collect();
         assert_eq!(both_footers.iter().filter(|line| *line == NOTE).count(), 1);
         assert_ne!(both_footers.last().unwrap(), NOTE);
+    }
+
+    /// `train` on the trip `trip_id`.
+    fn on_trip(trip_id: &str, train: Arrival) -> Arrival {
+        Arrival {
+            trip_id: Some(trip_id.to_owned()),
+            ..train
+        }
+    }
+
+    /// With `--trips`, each train has a row of its own, soonest first in its direction,
+    /// with its trip ID after its time, dim and atomic, and the columns as wide as
+    /// without the IDs; a train without one has no ID.
+    #[test]
+    fn trip_ids_beside_the_times() {
+        let arrivals = [
+            on_trip("065600_L..N", l_train(Direction::North, "8 Av", 0)),
+            on_trip("066150_L..S", l_train(Direction::South, "Canarsie", 3)),
+            l_train(Direction::North, "8 Av", 4),
+            on_trip("066800_L..N", ghost(l_train(Direction::North, "8 Av", 9))),
+        ];
+        let with_ids = Board {
+            trips: true,
+            ..board("L08", &arrivals)
+        };
+        let lines = with_ids.draw(80);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av     now  065600_L..N",
+                "   L   8 Av       4",
+                "   L   8 Av       9? 066800_L..N",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "   L   Canarsie   3  066150_L..S",
+                NOTE,
+            ]
+        );
+        let id = lines[2].spans().last().unwrap();
+        assert_eq!(id.text(), "065600_L..N");
+        assert!(id.is_atomic());
+        assert_eq!(id.style(), Style::new().dimmed());
+        // Without --trips, the same trains as usual.
+        assert_eq!(
+            plain(&board("L08", &arrivals), 80)[2],
+            "   L   8 Av     now   4   9?"
+        );
+    }
+
+    /// With `--trips`, where an ID doesn't fit after its time with the destinations
+    /// uncut, every ID goes on the line below its row, under the destination, and the
+    /// rows are laid out as without IDs. An ID wider than the line is never cut: it
+    /// sticks out.
+    #[test]
+    fn trip_ids_below_when_they_dont_fit() {
+        let arrivals = [
+            on_trip(
+                "063250_6..S01X035",
+                train("6", Direction::South, "Brooklyn Bridge-City Hall", 1, "635"),
+            ),
+            train("6", Direction::South, "Brooklyn Bridge-City Hall", 3, "635"),
+            on_trip(
+                "064200_5..S08X050",
+                train("5", Direction::South, "Bowling Green", 12, "635"),
+            ),
+        ];
+        let with_ids = Board {
+            direction: Some(Direction::South),
+            trips: true,
+            ..board("635", &arrivals)
+        };
+        // 2 + 3 + 2 + 24 + 1 + 4 + 1 + 17 = 54 columns.
+        assert_eq!(
+            plain(&with_ids, 54)[2],
+            "   6   Brooklyn Bridge-City Ha…   1  063250_6..S01X035"
+        );
+        assert_eq!(
+            plain(&with_ids, 53)[2..],
+            [
+                "   6   Brooklyn Bridge-City Ha…   1",
+                "       063250_6..S01X035",
+                "   6   Brooklyn Bridge-City Ha…   3",
+                "   5   Bowling Green             12",
+                "       064200_5..S08X050",
+            ]
+        );
+        let narrow = plain(&with_ids, 30);
+        let row = narrow
+            .iter()
+            .position(|line| line.starts_with("   6"))
+            .unwrap();
+        assert_eq!(
+            narrow[row..row + 2],
+            ["   6   Brooklyn Bridge-Ci…   1", "       063250_6..S01X035"]
+        );
+
+        let longest = "1".repeat(64);
+        let hostile = [on_trip(&longest, l_train(Direction::North, "8 Av", 2))];
+        let board = Board {
+            trips: true,
+            ..board("L08", &hostile)
+        };
+        for width in [40, 80] {
+            let lines = plain(&board, width);
+            assert_eq!(lines[3], format!("       {longest}"), "{width}");
+        }
+    }
+
+    /// With `--trips`, the next train after the window is named with its trip ID too.
+    #[test]
+    fn next_train_with_its_trip_id() {
+        let later = [on_trip(
+            "066150_L..S",
+            l_train(Direction::South, "Canarsie", 51),
+        )];
+        let bedford = Board {
+            direction: Some(Direction::South),
+            later: &later,
+            trips: true,
+            ..board("L08", &[])
+        };
+        assert_eq!(
+            plain(&bedford, 80)[2],
+            "  No trains in the next 30 min · next in 52 min · trip 066150_L..S"
+        );
+        let without = Board {
+            trips: false,
+            ..bedford
+        };
+        assert_eq!(
+            plain(&without, 80)[2],
+            "  No trains in the next 30 min · next in 52 min"
+        );
     }
 }

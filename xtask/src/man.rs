@@ -88,8 +88,8 @@ const FILES: &[(&str, &str)] = &[
          there's no default favorite. subway fav add, subway fav rm \
          and subway fav default rewrite the file, keeping everything else in it but \
          comments. If the file can't be read or isn't \
-         valid TOML, showing a station's trains or alerts goes on without favorites or \
-         settings, after a note on stderr; subway fav stops.",
+         valid TOML, showing a station's trains or alerts, or following a train, goes \
+         on without favorites or settings, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
@@ -105,14 +105,19 @@ const EXIT_STATUS: &[(&str, &str)] = &[
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
          read or write the config file, a favorite's name is taken by a command, subway \
          fav rm --station was given a station the favorite doesn't have or its last one, \
-         or the default favorite isn't there or is hidden by a command.",
+         the default favorite isn't there or is hidden by a command, subway follow found \
+         no train to follow at the station, or the trip given with --trip isn't in the \
+         MTA's feeds.",
     ),
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
          station when there's no default favorite, --walk with a favorite of several \
          stations, subway fav rm --station with a station the favorite has more than \
-         once and no -l to pick one, or a station name that matches several stations. \
+         once and no -l to pick one, subway follow at a station without -l or -d where \
+         it has several lines or trains both ways or with a favorite of several \
+         stations, a --trip that isn't a trip ID, or a station name that matches \
+         several stations. \
          subway with no arguments and no default favorite prints the help and exits 2 \
          too.",
     ),
@@ -189,13 +194,20 @@ fn command_section(command: &clap::Command) -> anyhow::Result<String> {
     let mut roff = Roff::new();
     roff.control("SS", [name]);
     // The usage line from --help, which shows option values and repeated arguments
-    // the way the options below do.
+    // the way the options below do. A command with several forms has a line for each,
+    // which --help pads to follow "Usage: ", so each is trimmed and gets a line break
+    // of its own here.
     let usage = command.clone().render_usage().to_string();
     let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
-    match usage.strip_prefix(name) {
-        Some(rest) => roff.text([bold(name), roman(rest)]),
-        None => roff.text([roman(usage)]),
-    };
+    for (index, form) in usage.lines().map(str::trim).enumerate() {
+        if index > 0 {
+            roff.control("br", []);
+        }
+        match form.strip_prefix(name) {
+            Some(rest) => roff.text([bold(name), roman(rest)]),
+            None => roff.text([roman(form)]),
+        };
+    }
     roff.control("PP", []);
     paragraphs(
         &mut roff,

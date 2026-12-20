@@ -50,6 +50,25 @@ pub fn stop_name(stop_id: &str) -> Option<&'static str> {
     STOP_NAMES.get(stop_id).copied()
 }
 
+/// A stop the bundled table knows, by its GTFS stop ID: the ID as the table has it, and
+/// the stop's name. `None` for an ID the table doesn't have.
+///
+/// The ID given may come from a feed, which is untrusted; the one returned is the
+/// table's own, so it can be shown as it is.
+///
+/// ```
+/// use subway::headsigns::known_stop;
+///
+/// assert_eq!(known_stop("635S"), Some(("635S", "14 St-Union Sq")));
+/// assert_eq!(known_stop("635S\u{1b}[2J"), None);
+/// ```
+#[must_use]
+pub fn known_stop(stop_id: &str) -> Option<(&'static str, &'static str)> {
+    STOP_NAMES
+        .get_key_value(stop_id)
+        .map(|(&id, &name)| (id, name))
+}
+
 /// Where a trip is going (ARR-5): the headsign of its shape, otherwise the name of its
 /// last stop, otherwise [`UNKNOWN`].
 ///

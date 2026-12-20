@@ -39,18 +39,26 @@
 //! `?` rather than hide them: the rule also catches a few real trains that left very
 //! late (see its docs for the thresholds and how they were measured).
 //!
+//! # One trip
+//!
+//! [`trip_stops`] gives one trip, by its trip ID, with every stop still ahead of it
+//! and its predicted time there, for following one train along its trip rather than
+//! watching one station. The feeds can list a trip twice, a train's real trip and a
+//! copy of its schedule that no train runs; it takes the copy that has left its first
+//! stop, or else the one predicted later ([`trip_stops`] says why).
+//!
 //! # Stale data
 //!
 //! Each feed says when it was generated. If the MTA stops updating a feed, its
 //! predictions go stale without any error, so the board warns when the oldest feed is
 //! more than two minutes old ([`stale_minutes`], ARR-7).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::direction::Direction;
-use crate::gtfs_rt::{FeedMessage, TripUpdate};
+use crate::gtfs_rt::{FeedMessage, StopTimeUpdate, TripUpdate};
 use crate::{headsigns, stations};
 
 /// Feed route IDs that riders know by another name (ARR-3): the three shuttles are all
@@ -504,6 +512,328 @@ fn first_stop_at<'t>(
         .and_then(|event| event.time)
         .or_else(|| update.departure.and_then(|event| event.time))?;
     Some((platform, direction, Timestamp::from_second(seconds).ok()?))
+}
+
+/// One of the stops still ahead of a trip ([`Trip::stops`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TripStop {
+    /// The stop's ID, with its direction letter, such as `635S`, as the bundled stop
+    /// table has it ([`headsigns::known_stop`]); `None` if the feed's stop ID isn't in
+    /// the table, which then isn't kept, since feeds are untrusted.
+    pub stop_id: Option<&'static str>,
+    /// The stop's name, from the bundled stop table, or [`headsigns::UNKNOWN`] for a
+    /// stop it doesn't have.
+    pub name: &'static str,
+    /// When the train is predicted there: its arrival, or without one, its departure.
+    pub time: Timestamp,
+}
+
+impl TripStop {
+    /// The stop's platform, its stop ID without the direction letter: `635`, not
+    /// `635S`, as a station's platforms are named
+    /// ([`Complex::stop_ids`](crate::stations::Complex::stop_ids)). `None` if the stop
+    /// isn't in the bundled table.
+    #[must_use]
+    pub fn platform(&self) -> Option<&'static str> {
+        let stop_id = self.stop_id?;
+        let mut chars = stop_id.chars();
+        chars.next_back()?;
+        Some(chars.as_str())
+    }
+}
+
+/// One trip, with the stops still ahead of it: what [`trip_stops`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trip {
+    /// The feed's ID for the trip, such as `063100_6..S01R`, 1 to [`MAX_TRIP_ID_LEN`]
+    /// printable ASCII characters ([`feed_trip_id`]).
+    pub trip_id: String,
+    /// The route, as riders name it ([`route_name`]), or [`UNKNOWN_ROUTE`] if the feed's
+    /// route ID isn't a route name ([`feed_route`]).
+    pub route: String,
+    /// Whether the train runs as its route's express.
+    pub express: bool,
+    /// The railroad direction it's going in, from its stops' IDs, if they say.
+    pub direction: Option<Direction>,
+    /// Where it's going ([`headsigns::headsign`]).
+    pub headsign: &'static str,
+    /// The stops still ahead of it, in the order it reaches them, each with its
+    /// predicted time, as the feed lists them. A stop the feed gives no time for is
+    /// left out.
+    pub stops: Vec<TripStop>,
+    /// Whether the trip hasn't left its first stop: the feed lists that stop with a
+    /// departure and no arrival, as it does a trip's origin until the train leaves.
+    /// Its first stop is then where the train is, however long ago it was due to
+    /// leave.
+    pub at_first_stop: bool,
+    /// Whether a train is assigned to the trip, as the MTA's extension says
+    /// ([`is_assigned`](crate::gtfs_rt::TripDescriptor::is_assigned)): `Some(false)`
+    /// if it says not, or doesn't say for this trip while it does for others in the
+    /// feed, which the 1 to 7 and A C E feeds do once a train is assigned; `None` if
+    /// it says nothing for any trip in the feed, so nothing can be told.
+    pub assigned: Option<bool>,
+    /// Whether the trip hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`]).
+    pub likely_ghost: bool,
+}
+
+/// The trip `trip_id` in `feeds` at `now`, with the stops still ahead of it and their
+/// predicted times, and the position among `feeds` of the feed it's in. `None` if no
+/// feed has a trip of that ID, or if `trip_id` isn't a trip ID a feed may give
+/// ([`feed_trip_id`]). Whether it's a [likely ghost](likely_ghost) counts by the feed's
+/// clock ([`feed_clock`]).
+///
+/// The first feed that has the trip counts. If it lists the trip more than once, which
+/// the 1 to 7 feed does when a train runs a trip that its schedule also lists as a
+/// trip no train is assigned to, the copy that has left its first stop counts over one
+/// still at it, which is the schedule's, frozen there, and between copies alike, the
+/// one predicted to reach its last stop later, since the schedule's predictions are
+/// stale. Copies alike in both count in the feed's order.
+///
+/// The stops are as the feed lists them, the stops still ahead of the train. Their
+/// times aren't checked against the clock: a trip's first stop is often due a few
+/// seconds ago, as the train pulls in.
+#[must_use]
+pub fn trip_stops<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedMessage>,
+    trip_id: &str,
+    now: Timestamp,
+) -> Option<(usize, Trip)> {
+    let trip_id = feed_trip_id(trip_id)?;
+    feeds.into_iter().enumerate().find_map(|(index, feed)| {
+        let copies = feed
+            .entity
+            .iter()
+            .filter_map(|entity| entity.trip_update.as_ref())
+            .filter(|trip| trip.trip.trip_id.as_deref() == Some(trip_id));
+        let copy = preferred_copy(copies)?;
+        Some((index, trip_of(copy, trip_id, &FeedFacts::of(feed, now))))
+    })
+}
+
+/// What a feed says about all its trips that [`Trip`] needs from it.
+struct FeedFacts {
+    /// The time the feed is for ([`feed_clock`]).
+    clock: Timestamp,
+    /// Whether it says, for any trip, whether a train is assigned to it.
+    reports_assignments: bool,
+}
+
+impl FeedFacts {
+    /// The facts of `feed` at `now`.
+    fn of(feed: &FeedMessage, now: Timestamp) -> Self {
+        FeedFacts {
+            clock: feed_clock(feed, now),
+            reports_assignments: feed
+                .entity
+                .iter()
+                .filter_map(|entity| entity.trip_update.as_ref())
+                .any(|trip| trip.trip.is_assigned().is_some()),
+        }
+    }
+}
+
+/// Every trip in `feed` at `now` whose trip ID is one a feed may give
+/// ([`feed_trip_id`]), each once, in the feed's order, as [`trip_stops`] would give it:
+/// of a trip listed more than once, the copy it takes. For finding a trip again under
+/// another ID ([`Followed::next`](crate::trips::Followed::next)).
+#[must_use]
+pub fn feed_trips(feed: &FeedMessage, now: Timestamp) -> Vec<Trip> {
+    let facts = FeedFacts::of(feed, now);
+    let mut order: Vec<&str> = Vec::new();
+    let mut copies: HashMap<&str, Vec<&TripUpdate>> = HashMap::new();
+    for trip in feed
+        .entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+    {
+        let Some(trip_id) = trip.trip.trip_id.as_deref().and_then(feed_trip_id) else {
+            continue;
+        };
+        copies
+            .entry(trip_id)
+            .or_insert_with(|| {
+                order.push(trip_id);
+                Vec::new()
+            })
+            .push(trip);
+    }
+    order
+        .into_iter()
+        .filter_map(|trip_id| {
+            let copy = preferred_copy(copies.get(trip_id)?.iter().copied())?;
+            Some(trip_of(copy, trip_id, &facts))
+        })
+        .collect()
+}
+
+/// Of the trips in `feed` at `now` whose trip ID has the base `base`
+/// ([`base_trip_id`]), but that `skip` doesn't leave out, the one [`trip_stops`]'s
+/// rule takes, as if they
+/// were copies of one trip: one that has left its first stop over one still at it,
+/// then the one due at its last stop later, then the first. `None` if there's none.
+#[must_use]
+pub fn trip_with_base(
+    feed: &FeedMessage,
+    base: &str,
+    now: Timestamp,
+    skip: impl Fn(&str) -> bool,
+) -> Option<Trip> {
+    let matching = feed
+        .entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .filter(|trip| {
+            trip.trip
+                .trip_id
+                .as_deref()
+                .and_then(feed_trip_id)
+                .is_some_and(|trip_id| base_trip_id(trip_id) == Some(base) && !skip(trip_id))
+        });
+    let copy = preferred_copy(matching)?;
+    Some(trip_of(
+        copy,
+        copy.trip.trip_id.as_deref()?,
+        &FeedFacts::of(feed, now),
+    ))
+}
+
+/// The trip IDs in `feed` that a feed may give ([`feed_trip_id`]).
+#[must_use]
+pub fn trip_ids(feed: &FeedMessage) -> HashSet<String> {
+    feed.entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref()?.trip.trip_id.as_deref())
+        .filter_map(feed_trip_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A trip ID's base: everything up to and including the direction letter after its
+/// route, such as `105400_2..N` for `105400_2..N14R`. `None` if it has none: no `_`,
+/// or no `N` or `S` after the route and its dots.
+///
+/// The MTA changes a trip's ID mid-trip, now and then, by dropping what follows the
+/// direction letter, the trip's stopping pattern: in a 24-hour recording, 76 of the 80
+/// changes on the 1 to 7. The base stays, and names the same trip.
+///
+/// ```
+/// use subway::arrivals::base_trip_id;
+///
+/// assert_eq!(base_trip_id("105400_2..N14R"), Some("105400_2..N"));
+/// assert_eq!(base_trip_id("105400_2..N"), Some("105400_2..N"));
+/// assert_eq!(base_trip_id("068400_GS.S01R"), Some("068400_GS.S"));
+/// assert_eq!(base_trip_id("105400_2..X"), None);
+/// assert_eq!(base_trip_id("105400"), None);
+/// ```
+#[must_use]
+pub fn base_trip_id(trip_id: &str) -> Option<&str> {
+    let start = trip_id.find('_')? + 1;
+    let shape = &trip_id[start..];
+    let dots = shape.find('.')?;
+    let after = shape[dots..].trim_start_matches('.');
+    let letter = shape.len() - after.len();
+    match after.bytes().next()? {
+        b'N' | b'S' => Some(&trip_id[..=start + letter]),
+        _ => None,
+    }
+}
+
+/// Of the `copies` of one trip in a feed, the one [`trip_stops`] takes: one that has
+/// left its first stop over one still at it, then the one predicted to reach its last
+/// stop later, then the first. `None` if there are none.
+///
+/// Each copy is ranked once, so a feed of many copies, each with many stops, takes
+/// time in proportion to its size: feeds are untrusted.
+fn preferred_copy<'t>(copies: impl Iterator<Item = &'t TripUpdate>) -> Option<&'t TripUpdate> {
+    let mut best: Option<((bool, Option<i64>), &TripUpdate)> = None;
+    for copy in copies {
+        let rank = copy_rank(copy);
+        if best.as_ref().is_none_or(|(best, _)| rank > *best) {
+            best = Some((rank, copy));
+        }
+    }
+    best.map(|(_, copy)| copy)
+}
+
+/// How [`preferred_copy`] ranks a copy of a trip, higher first: whether it has left
+/// its first stop, then its predicted time at its last stop, if it has one.
+fn copy_rank(trip: &TripUpdate) -> (bool, Option<i64>) {
+    #[cfg(test)]
+    RANKED.with(|ranked| ranked.set(ranked.get() + 1));
+    let last_time = trip.stop_time_update.iter().rev().find_map(stop_time);
+    (!at_first_stop(trip), last_time)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`copy_rank`] has ranked a copy on this thread, for the test
+    /// that each copy is ranked once.
+    static RANKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `trip` hasn't left its first stop: the feed lists that stop with a
+/// departure time and no arrival time, as it lists a trip's origin until the train
+/// leaves ([`likely_ghost`]).
+fn at_first_stop(trip: &TripUpdate) -> bool {
+    trip.stop_time_update.first().is_some_and(|first| {
+        first.arrival.and_then(|event| event.time).is_none()
+            && first.departure.and_then(|event| event.time).is_some()
+    })
+}
+
+/// A stop time update's predicted time, in Unix seconds: its arrival, or else its
+/// departure.
+fn stop_time(update: &StopTimeUpdate) -> Option<i64> {
+    update
+        .arrival
+        .and_then(|event| event.time)
+        .or_else(|| update.departure.and_then(|event| event.time))
+}
+
+/// `trip`, whose trip ID is `trip_id`, as a [`Trip`], with what its feed's `facts`
+/// tell.
+fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
+    let (route, express) =
+        feed_route(trip.trip.route_id.as_deref().unwrap_or("")).unwrap_or((UNKNOWN_ROUTE, false));
+    let last_stop = trip
+        .stop_time_update
+        .last()
+        .and_then(|u| u.stop_id.as_deref());
+    let direction = trip.stop_time_update.iter().find_map(|update| {
+        match update.stop_id.as_deref()?.chars().next_back()? {
+            'N' => Some(Direction::North),
+            'S' => Some(Direction::South),
+            _ => None,
+        }
+    });
+    let stops = trip
+        .stop_time_update
+        .iter()
+        .filter_map(|update| {
+            let time = Timestamp::from_second(stop_time(update)?).ok()?;
+            let known = update.stop_id.as_deref().and_then(headsigns::known_stop);
+            Some(TripStop {
+                stop_id: known.map(|(id, _)| id),
+                name: known.map_or(headsigns::UNKNOWN, |(_, name)| name),
+                time,
+            })
+        })
+        .collect();
+    Trip {
+        trip_id: trip_id.to_owned(),
+        route: route.to_owned(),
+        express,
+        direction,
+        headsign: headsigns::headsign(trip_id, last_stop),
+        stops,
+        at_first_stop: at_first_stop(trip),
+        assigned: match trip.trip.is_assigned() {
+            None if !facts.reports_assignments => None,
+            assigned => Some(assigned == Some(true)),
+        },
+        likely_ghost: likely_ghost(trip, facts.clock),
+    }
 }
 
 /// How old a feed can get before the board warns that times may be off (ARR-7).
@@ -1103,6 +1433,300 @@ mod tests {
         let after = first_after([&trips], &["635"], at(0), WINDOW, &Filter::default());
         assert_eq!(after.len(), 1);
         assert!(after[0].likely_ghost);
+    }
+
+    /// Each copy of a trip is ranked once, however many there are, so a hostile feed
+    /// of many copies, one with many stops without times, takes time in proportion to
+    /// its size, not to the copies times the stops.
+    #[test]
+    fn copies_are_ranked_once() {
+        let mut timeless = stop("635S", 0);
+        timeless.arrival = None;
+        let mut long = trip("1_6..S", "6", vec![timeless; 10_000]);
+        long.stop_time_update.insert(0, stop("631S", 60));
+        let copies: Vec<TripUpdate> = std::iter::once(long)
+            .chain(std::iter::repeat_n(
+                trip("1_6..S", "6", vec![stop("631S", 30)]),
+                1_000,
+            ))
+            .collect();
+        let trips = feed(copies);
+        RANKED.with(|ranked| ranked.set(0));
+        let (_, found) = trip_stops([&trips], "1_6..S", at(0)).unwrap();
+        assert_eq!(found.stops[0].time, at(60));
+        assert_eq!(RANKED.with(std::cell::Cell::get), 1_001);
+    }
+
+    /// A trip by its ID: its route, direction, headsign and every stop the feed lists,
+    /// with the stop's name from the bundled table and its time; the first feed that
+    /// has it counts. A trip no feed has, or an ID a feed may not give, is `None`.
+    #[test]
+    fn one_trip() {
+        let first = feed(vec![trip(
+            "063100_6..S01R",
+            "6",
+            vec![stop("631S", 60), stop("635S", 300), stop("640S", 900)],
+        )]);
+        let second = feed(vec![
+            trip(
+                "066150_L..S",
+                "L",
+                vec![stop("L03S", 120), stop("L08S", 600)],
+            ),
+            trip("063100_6..S01R", "6", vec![stop("640S", 30)]),
+        ]);
+        let (index, found) = trip_stops([&first, &second], "063100_6..S01R", at(0)).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(
+            found,
+            Trip {
+                trip_id: "063100_6..S01R".to_owned(),
+                route: "6".to_owned(),
+                express: false,
+                direction: Some(Direction::South),
+                headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
+                at_first_stop: false,
+                assigned: None,
+                likely_ghost: false,
+                stops: vec![
+                    TripStop {
+                        stop_id: Some("631S"),
+                        name: "Grand Central-42 St",
+                        time: at(60),
+                    },
+                    TripStop {
+                        stop_id: Some("635S"),
+                        name: "14 St-Union Sq",
+                        time: at(300),
+                    },
+                    TripStop {
+                        stop_id: Some("640S"),
+                        name: "Brooklyn Bridge-City Hall",
+                        time: at(900),
+                    },
+                ],
+            }
+        );
+        assert_eq!(found.stops[1].platform(), Some("635"));
+        let (index, l) = trip_stops([&first, &second], "066150_L..S", at(0)).unwrap();
+        assert_eq!(
+            (index, l.route.as_str(), l.headsign),
+            (1, "L", "Bedford Av")
+        );
+        assert_eq!(trip_stops([&first, &second], "063100_6..N01R", at(0)), None);
+        assert_eq!(
+            trip_stops([&first], "063100_6..S01", at(0)),
+            None,
+            "a whole ID only"
+        );
+
+        // A trip whose ID a feed may not give isn't found, even if a feed has it.
+        let hostile = "063100_6..S01R\u{1b}[2J";
+        let bad = feed(vec![trip(hostile, "6", vec![stop("635S", 300)])]);
+        assert_eq!(trip_stops([&bad], hostile, at(0)), None);
+    }
+
+    /// A trip's stops keep only what the bundled table vouches for: a stop ID it
+    /// doesn't have, such as one with an escape sequence, is no stop ID, named `?`.
+    /// A stop without a time is left out, and a route that isn't one is `?`.
+    #[test]
+    fn trip_stops_from_untrusted_feeds() {
+        let mut timeless = stop("633S", 0);
+        timeless.arrival = None;
+        let mut unknown = trip(
+            "1_6..S",
+            "6\u{1b}[2J",
+            vec![
+                stop("632S", 60),
+                timeless,
+                stop("634S\u{1b}]0;x\u{7}", 180),
+                stop("XYZS", 240),
+            ],
+        );
+        unknown.stop_time_update.push(origin("635S", 300));
+        let trips = feed(vec![unknown]);
+        let (_, found) = trip_stops([&trips], "1_6..S", at(0)).unwrap();
+        assert_eq!(found.route, UNKNOWN_ROUTE);
+        let stops: Vec<(Option<&str>, &str)> =
+            found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
+        assert_eq!(
+            stops,
+            [
+                (Some("632S"), "33 St"),
+                (None, "?"),
+                (None, "?"),
+                (Some("635S"), "14 St-Union Sq"),
+            ]
+        );
+        assert_eq!(found.stops[1].platform(), None);
+        assert_eq!(
+            found.stops[3].time,
+            at(300),
+            "a departure counts without an arrival"
+        );
+    }
+
+    /// A trip says whether a train is assigned to it, as the MTA's extension does, or
+    /// not when the extension says so for another trip in the feed, and nothing when
+    /// it says nothing for any; and whether it's a likely ghost, by the feed's clock.
+    #[test]
+    fn trip_assignment_and_ghosts() {
+        let found = |trips: Vec<TripUpdate>, trip_id: &str| {
+            let (_, trip) = trip_stops([&feed(trips)], trip_id, at(0)).unwrap();
+            (trip.assigned, trip.likely_ghost)
+        };
+        let assigned = waiting(60, Some(true));
+        let mut unknown = trip("b_6..N", "6", vec![stop("635N", 60), stop("631N", 300)]);
+        assert_eq!(
+            found(vec![assigned.clone(), unknown.clone()], "1_6..N"),
+            (Some(true), false)
+        );
+        assert_eq!(
+            found(vec![assigned, unknown.clone()], "b_6..N"),
+            (Some(false), false)
+        );
+        assert_eq!(found(vec![unknown.clone()], "b_6..N"), (None, false));
+        unknown.trip.nyct = Some(
+            NyctTripDescriptor {
+                is_assigned: Some(false),
+            }
+            .encode_to_vec(),
+        );
+        assert_eq!(found(vec![unknown.clone()], "b_6..N"), (Some(false), false));
+        // A feed that only ever says `false`, as the L's does for trips without a
+        // train yet, still says it: a trip without the extension there isn't assigned.
+        let mut silent = trip("c_6..N", "6", vec![stop("635N", 90), stop("631N", 300)]);
+        silent.trip.nyct = None;
+        assert_eq!(found(vec![unknown, silent], "c_6..N"), (Some(false), false));
+        assert_eq!(found(vec![waiting(420, None)], "1_6..N"), (None, true));
+        assert_eq!(
+            found(vec![waiting(660, Some(true))], "1_6..N"),
+            (Some(true), true)
+        );
+        let mut stale = feed(vec![waiting(420, None)]);
+        stale.header.timestamp = Some((NOW - 300).unsigned_abs());
+        let (_, trip) = trip_stops([&stale], "1_6..N", at(0)).unwrap();
+        assert!(!trip.likely_ghost, "2 minutes late by the feed's clock");
+    }
+
+    /// The feeds can list a trip twice: the copy that has left its first stop counts
+    /// over one still at it, then the one due at its last stop later, then the first.
+    #[test]
+    fn copies_of_a_trip() {
+        // A schedule's copy, frozen at its first stop with stale times, and the
+        // train's, near the end of the line.
+        let ghost = trip(
+            "124450_6..N",
+            "6",
+            vec![
+                origin("640N", -3780),
+                stop("635N", -3300),
+                stop("601N", -750),
+            ],
+        );
+        let running = trip(
+            "124450_6..N",
+            "6",
+            vec![stop("602N", 78), stop("601N", 228)],
+        );
+        let names = |trips: Vec<TripUpdate>| -> Vec<&str> {
+            let (_, found) = trip_stops([&feed(trips)], "124450_6..N", at(0)).unwrap();
+            found.stops.iter().map(|stop| stop.name).collect()
+        };
+        let train = ["Buhre Av", "Pelham Bay Park"];
+        assert_eq!(names(vec![ghost.clone(), running.clone()]), train);
+        assert_eq!(names(vec![running.clone(), ghost.clone()]), train);
+        // Even a copy at its first stop predicted later doesn't count over one that
+        // has left it.
+        let late_ghost = trip(
+            "124450_6..N",
+            "6",
+            vec![origin("640N", 60), stop("601N", 3000)],
+        );
+        assert_eq!(names(vec![late_ghost.clone(), running.clone()]), train);
+        // Between copies alike, the one due at its last stop later.
+        let behind = trip(
+            "124450_6..N",
+            "6",
+            vec![stop("603N", 60), stop("601N", 400)],
+        );
+        assert_eq!(
+            names(vec![behind.clone(), running.clone()]),
+            ["Middletown Rd", "Pelham Bay Park"]
+        );
+        assert_eq!(
+            names(vec![running.clone(), behind]),
+            ["Middletown Rd", "Pelham Bay Park"]
+        );
+        let still = trip("124450_6..N", "6", vec![origin("601N", 600)]);
+        assert_eq!(
+            names(vec![still, late_ghost]),
+            ["Brooklyn Bridge-City Hall", "Pelham Bay Park"]
+        );
+        // And between copies alike in both, the first.
+        let twin = trip(
+            "124450_6..N",
+            "6",
+            vec![stop("603N", 78), stop("601N", 228)],
+        );
+        assert_eq!(names(vec![running.clone(), twin.clone()]), train);
+        assert_eq!(
+            names(vec![twin, running]),
+            ["Middletown Rd", "Pelham Bay Park"]
+        );
+    }
+
+    /// Every trip in a feed, each once, in the feed's order, as `trip_stops` gives it:
+    /// a trip listed twice is the copy it takes, and a trip whose ID a feed may not
+    /// give is left out.
+    #[test]
+    fn every_trip_once() {
+        let ghost = trip(
+            "124450_6..N",
+            "6",
+            vec![origin("640N", -3780), stop("601N", -750)],
+        );
+        let running = trip(
+            "124450_6..N",
+            "6",
+            vec![stop("602N", 78), stop("601N", 228)],
+        );
+        let trips = feed(vec![
+            ghost,
+            trip("066150_L..S", "L", vec![stop("L03S", 120)]),
+            trip("6\u{1b}[2J", "6", vec![stop("635S", 300)]),
+            running,
+        ]);
+        let found = feed_trips(&trips, at(0));
+        let ids: Vec<&str> = found.iter().map(|trip| trip.trip_id.as_str()).collect();
+        assert_eq!(ids, ["124450_6..N", "066150_L..S"]);
+        assert_eq!(
+            Some(&found[0]),
+            trip_stops([&trips], "124450_6..N", at(0))
+                .map(|(_, t)| t)
+                .as_ref()
+        );
+        assert_eq!(found[0].stops[0].name, "Buhre Av");
+    }
+
+    /// A base ID is everything up to the direction letter after the route, however
+    /// many dots come before it; without one, there's none.
+    #[test]
+    fn base_trip_ids() {
+        for (trip_id, base) in [
+            ("105400_2..N14R", Some("105400_2..N")),
+            ("063250_6..S01X035", Some("063250_6..S")),
+            ("125650_L..N", Some("125650_L..N")),
+            ("068400_GS.S01R", Some("068400_GS.S")),
+            ("113800_H..N21R", Some("113800_H..N")),
+            ("105400_2..", None),
+            ("105400_2N", None),
+            ("_2..S", Some("_2..S")),
+            ("105400_2..s01", None),
+            ("", None),
+        ] {
+            assert_eq!(base_trip_id(trip_id), base, "{trip_id:?}");
+        }
     }
 
     /// ARR-7: the oldest feed's age decides, and only more than two minutes is stale.

@@ -1,0 +1,16 @@
+---
+source: tests/follow.rs
+description: subway follow union sq -l 6 -d down at 80 columns
+---
+ 6   Brooklyn Bridge-City Hall                                  updated 21:47:32
+trip 130000_6..S01R
+   now  Grand Central-42 St
+     2  33 St
+     4  28 St
+     6  23 St-Baruch College
+ ›  10  14 St-Union Sq
+    12  Astor Pl
+    14  Bleecker St
+    16  Spring St
+    18  Canal St
+    20  Brooklyn Bridge-City Hall

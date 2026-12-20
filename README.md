@@ -85,6 +85,8 @@ subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av --json         # the board as JSON for scripts (with --watch, one line per refresh)
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
+subway union sq --trips          # each train's trip ID
+subway follow union sq -l L -d down  # follow the next downtown L along its trip
 subway search bedford            # find stations, their stop IDs and accessibility
 subway search bedford --json     # the same, as JSON for scripts
 subway search 86 st --accessible # only the stations with step-free access
@@ -196,6 +198,24 @@ under the trains (under the last board, for a favorite of several stations):
 ? train hasn't left its first stop on time, so it may not come
 ```
 
+**Trip IDs:** `--trips` gives each train's trip ID, the MTA's name for its trip, such
+as `063100_6..S01R`. Each train then has a row of its own, soonest first, with its ID
+after its time, dim:
+
+```
+$ subway bedford av -d down --window 10 --trips
+Bedford Av                                                      updated 11:23:55
+↓ Canarsie - Rockaway Parkway
+   L   Canarsie-Rockaway Pkwy   1  067700_L..S
+   L   Canarsie-Rockaway Pkwy   6  068150_L..S
+```
+
+IDs are always shown whole: where they don't fit beside the times with the
+destinations uncut, as on a narrow terminal, each goes on the line below its row,
+under the destination. When no train is due in the window, `next in 52 min` is
+followed by the next train's ID. The [JSON](#json-output) always has them, as
+`trip_id`.
+
 The next train after the window can be marked too: `next in 52 min?`. Marked trains
 aren't hidden, since a few real trains a day leave that late and still come. Nor are all
 such trips marked: one can't be told from a real train until it's late, so near its first
@@ -261,6 +281,96 @@ says so on stderr, in yellow, and in its [JSON](#subway-search---json), and noth
 turns the note off. Check the MTA's
 [elevator and escalator status](https://www.mta.info/elevator-escalator-status)
 before you travel.
+
+## Following a train
+
+`subway follow` shows one train: its line, where it's going, and every stop still
+ahead of it, with the minutes until it's due at each, `now` within the minute, as on
+the board. Stops it was due at before now, as a train held at its first stop has with
+stale times, are one row, as `now`: its first stop, if it hasn't left it, or else the
+last of them. The station picked at keeps its row among them, saying when the train
+was due there (`due 9:45 PM`) if it hasn't left its first stop. The JSON lists them
+all:
+
+```
+$ subway follow union sq -l L -d up
+ L   8 Av                                                       updated 11:23:55
+trip 065150_L..N
+   now  3 Av
+ ›   2  14 St-Union Sq
+     4  6 Av
+     6  8 Av
+```
+
+There are two ways to pick the train:
+
+- **At a station**, a name, a stop ID or a [favorite](#favorites) of one station,
+  with its line (`-l`) and direction (`-d`): the next train due there on that line
+  going that way, or with `--next 2` the one after it, up to `--next 10`, among those due in the
+  next three hours. The station's stop is marked with `›`, in bold. `-l` and `-d` can
+  be left out where the station settles them: `subway follow bedford av -d up` needs
+  no `-l`, since only the L stops there, and at a terminal, where trains leave one
+  way, no `-d`. Otherwise, leaving them out is an error (exit 2) that lists the
+  station's lines and directions, with a command that would pick a train there.
+  `-d both` doesn't pick a direction. A line that doesn't stop at the station can
+  still be given, with a direction, for a train rerouted through it.
+
+  `subway follow home` follows the next train on the line and in the direction the
+  favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
+  walking time doesn't count. A favorite's name wins over a station's, as for a
+  board. A favorite of several stations is an error (exit 2) that lists them, with
+  a command that follows a train at the first. `subway follow` alone doesn't follow
+  the default favorite: it prints its help.
+- **By its trip ID**, with `--trip`, exactly as [`--trips`](#reading-the-board) shows
+  it on a board, or as the board's [JSON](#json-output) gives it in `trip_id`:
+  `subway follow --trip 068150_L..S`. Nothing is marked, as no station is named. A
+  trip ID that isn't 1 to 64 printable ASCII characters is a usage error (exit 2); one
+  that isn't in the MTA's feeds is an error (exit 1) that says so, as when the trip
+  has ended or hasn't started yet. Every feed is searched, so any train on any board
+  can be followed.
+
+**A train that may not come** gets a warning in yellow under its trip ID: `This train
+hasn't left its first stop on time, so it may not come`, for one the board would mark
+with [`?`](#reading-the-board), or else `No train is assigned to this trip yet, so it
+may not come`, when the MTA's data says no train has been given the trip yet, as for a
+trip that hasn't started. Either can still come: it's a warning, not a verdict.
+
+The MTA's data sometimes lists a trip twice: the train running it, and a copy of its
+schedule that no train runs, still at its first stop. `subway follow` follows the
+train: the copy that has left its first stop, or else the one predicted later. A trip
+listed twice counts once for `--next`.
+
+**Watching it:** with `--watch` (or `-w`), `subway follow` keeps following the train
+past the station, refreshing every 30 seconds, or every `--interval` seconds, or as
+often as the `interval` [setting](#settings) says, until its trip ends; then it leaves
+the last view on the screen, with the times its stops were due, and exits 0. Ctrl-C
+stops it sooner, as for a [board](#watch-mode). A train keeps its trip ID nearly all
+the way, but now and then the MTA's data drops it for a moment, or renames it:
+
+- If the trip is renamed in the usual way, keeping its start time, line and
+  direction, as `105400_2..N14R` becoming `105400_2..N`, it's followed under its new
+  ID at once, and the view says the ID it had: `trip 105400_2..N (was
+  105400_2..N14R)`.
+- If it leaves the data when its last stop is due, it has ended.
+- If a new train on the same line, express or not alike, going the same way, is due
+  at one of its stops within 2 minutes of when it was, that train is taken to
+  continue it, as when the MTA gives a train a new trip mid-line.
+- Otherwise it's missing, and for up to 5 minutes its last known stops stay up, with
+  a warning saying since when, in case it comes back or a train takes over; after
+  that, it's gone, and watching ends, with its last known stops.
+
+A train that was in the data at the same time as the one followed is another train,
+so it doesn't take over: the schedule's copy of a trip, or an express just ahead of a
+local. The one exception is the usual rename, which can overlap for a moment: a trip
+whose ID is just the base, such as `124450_6..N`, takes over from `124450_6..N01R`. A
+train that moves to another line's feed, as rerouted trains can, is followed there.
+Times count by the MTA's data, not the clock, so data that stops updating doesn't
+make a trip look missing longer. If the feeds can't be reached for a while, the view
+keeps counting down from the last data that loaded, and says so. With `--json`, it
+prints a line of JSON for each refresh.
+
+`follow` is a command, so a favorite called `follow` is hidden by it, and the
+[note](#favorites) about such favorites names it.
 
 ## Service alerts
 
@@ -412,8 +522,8 @@ subway fav rm work
 subway fav rm commute --station nassau av  # remove one station from a favorite
 ```
 
-A favorite's name can't be one of `subway`'s commands (`show`, `alerts`, `search`,
-`fav`, `completions`, `help`), since the command would run instead. A favorite with
+A favorite's name can't be one of `subway`'s commands (`show`, `alerts`, `follow`,
+`search`, `fav`, `completions`, `help`), since the command would run instead. A favorite with
 such a name, written by hand or saved before a release added the command, is hidden
 by it: showing a station's trains or alerts, and `subway fav list`, say so in a note
 until it's renamed. `subway fav list` shows where the config file is:
@@ -532,11 +642,11 @@ rm` and `subway fav default` find no favorite of that name. The rest of the file
 `[settings]` included, still applies.
 
 If the file isn't valid TOML, or can't be read, `subway` says where the problem is.
-Showing a station's trains or alerts then carries on without favorites or
-[settings](#settings), while `subway fav` stops, so it never overwrites a file it
-couldn't read. Since the file may name a [default favorite](#the-default-favorite),
-`subway` alone says what's wrong with it too, and exits 2, rather than print the
-help.
+Showing a station's trains or alerts, or following a train, then carries on without
+favorites or [settings](#settings), while `subway fav` stops, so it never overwrites
+a file it couldn't read. Since the file may name a [default
+favorite](#the-default-favorite), `subway` alone says what's wrong with it too, and
+exits 2, rather than print the help.
 
 ### The default favorite
 
@@ -566,7 +676,7 @@ station on the board: `subway alerts` without a station is still the whole syste
 ## Settings
 
 The config file can also change the defaults of some of `subway <station>`'s options,
-in a `[settings]` table:
+in a `[settings]` table; `interval` applies to `subway follow --watch` too:
 
 ```toml
 [settings]
@@ -584,10 +694,11 @@ anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
 Settings are read as leniently as favorites. A key that isn't a setting, a value of
 the wrong type (`window = "20"`, `default = 3`) or one out of range (`window = 200`)
 gets a note on stderr naming it, every time you run `subway <station>` (once, with
-`--watch`), and the built-in default applies until it's fixed; the other settings
-still apply. A `default` that isn't a name in quotes means there's no default
-favorite: `subway` alone then gives the note, and says there's no default, rather
-than print the help. With `--json`, the notes are in the JSON's `warnings.notes` too.
+`--watch`) or `subway follow --watch`, and the built-in default applies until it's
+fixed; the other settings still apply. A `default` that isn't a name in quotes means
+there's no default favorite: `subway` alone then gives the note, and says there's no
+default, rather than print the help. With `--json`, the notes are in the JSON's
+`warnings.notes` too.
 
 `subway fav add`, `subway fav rm` and `subway fav default` keep the `[settings]` table
 when they rewrite the file, as they keep everything else, but not comments: the ones
@@ -616,10 +727,14 @@ fit the terminal's height, the frame is cut at the bottom, as a long board is.
 With `--json`, watch mode prints a line of JSON for each refresh instead; see
 [JSON output](#json-output).
 
+`subway follow --watch` [follows a train](#following-a-train) the same way, and ends
+by itself when the train's trip does.
+
 ## JSON output
 
-`--json` makes `subway show` (`subway <station>`), `subway alerts`, `subway search` and
-`subway fav list` print JSON instead of a board, a list or a table, for scripts,
+`--json` makes `subway show` (`subway <station>`), `subway alerts`, `subway follow`,
+`subway search` and `subway fav list` print JSON instead of a board, a trip, a list or
+a table, for scripts,
 status bars and launchers, which can't rely on text whose layout changes with the
 terminal's width:
 
@@ -708,7 +823,7 @@ A train, in `arrivals` or `next`:
 | `express` | Whether it runs as its line's express (◆ on the board), such as the 6 express |
 | `headsign` | Where it's going, such as `"8 Av"`, or `null` if neither the MTA's schedule nor the train's last stop says (`?` on the board) |
 | `stop_id` | The platform and direction it arrives at, such as `"L08N"` |
-| `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
+| `trip_id` | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`, as `--trips` shows it. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
 | `time` | When it's predicted to arrive |
 | `minutes` | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
 | `catchable` | Whether you can walk to it in time: `true` when `minutes` is at least the walking time given with `--walk` or saved with the favorite, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down, while the board's `next in 52 min` rounds up. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |
@@ -762,6 +877,38 @@ $ subway alerts -l 2 -d up --upcoming --json
 
 `lines` and `direction` are `null` for the alerts coming up across the whole system,
 as for the disruptions.
+
+### `subway follow --json`
+
+```
+$ subway follow union sq -l L -d up --json
+{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"at_station":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"at_station":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"at_station":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"at_station":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `updated` | The time the trip is for, which the minutes count from |
+| `station` | The [station](#stations) the train was picked at, or `null` for a trip given with `--trip` |
+| `trip.trip_id` | The MTA's ID for the trip, as `--trip` takes it |
+| `trip.line` | The line, as riders name it, or `null` if the MTA's data names a route that isn't one (`?` in the text) |
+| `trip.express` | Whether it runs as its line's express |
+| `trip.direction` | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
+| `trip.headsign` | Where it's going, or `null` if nothing says (`?` in the text) |
+| `trip.stops` | The stops still ahead of it, in the order it reaches them, as the MTA's data lists them |
+| `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"`, or `null` for a stop that `subway`'s station data doesn't have, whose ID isn't trusted |
+| `trip.stops[].name` | The stop's name, or `null` for a stop `subway`'s station data doesn't have (`?` in the text) |
+| `trip.stops[].time` | When the train is predicted there |
+| `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`, as in the text: `0` is `now` |
+| `trip.stops[].at_station` | `true` for a stop at the station the train was picked at, which the text marks with `›`; otherwise `false` |
+| `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when the data doesn't say for any trip in the trip's feed. |
+| `trip.likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, as for a board's [`likely_ghost`](#subway-show---json); otherwise `false` |
+| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone when its last stop was due; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
+| `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
+| `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
+| `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the text warns about it; otherwise `null` |
+| `warnings.failed_feeds` | The trip feeds that couldn't be loaded, as for [`subway show --json`](#subway-show---json); empty when all loaded |
+| `warnings.notes` | The notes written to stderr, without `Note:`, as for [`subway show --json`](#subway-show---json): about the config file, its settings, a favorite hidden by a command, or the favorite followed |
 
 ### `subway search --json`
 
@@ -855,8 +1002,8 @@ From a clone of this repository, you can build it with
 | Code | Meaning |
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
-| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, or the default favorite isn't there or is hidden by a command |
-| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
+| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, a favorite's name is taken by a command, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds |
+| 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, `--walk` with a favorite of several stations, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution
 

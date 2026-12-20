@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
-use crate::arrivals::{EXPRESS_ROUTES, is_line, line_names};
+use crate::arrivals::{EXPRESS_ROUTES, feed_trip_id, is_line, line_names};
 use crate::config::Settings;
 use crate::direction::{self, Direction};
 use crate::stations::routes;
@@ -46,6 +46,7 @@ Examples:
   subway union sq                 Trains at 14 St-Union Sq
   subway bedford av -l L -d up    Only L trains, towards Manhattan
   subway alerts -l 4,5,6          Service alerts for the 4, 5 and 6
+  subway follow bedford av -d up  Follow the next L towards Manhattan
   subway search 86 st             Find a station, its stop ID and accessibility
   subway fav add home bedford av  Save a favorite, then run `subway home`"
 )]
@@ -80,7 +81,8 @@ Examples:
   subway bedford av --walk 6      Dim the trains due in under 6 minutes
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
-  subway union sq --json          The board as JSON, for scripts")]
+  subway union sq --json          The board as JSON, for scripts
+  subway union sq --trips         Each train's trip ID")]
     Show(ShowArgs),
 
     /// Show service alerts in full for a station, lines, or everywhere
@@ -112,6 +114,35 @@ Examples:
   subway alerts home --upcoming   The same for a favorite's lines and direction
   subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
+
+    /// Follow one train along its trip
+    ///
+    /// Shows one train's line, where it's going and the stops still ahead of it, with
+    /// the minutes until it's due at each.
+    ///
+    /// Pick the train at a station, a name, a stop ID or a favorite of one station,
+    /// with -l and -d for its line and direction, which can be left out where the
+    /// station has only one, or the favorite saves them, unless -l or -d gives others:
+    /// the next one due there, or with --next, a later one. The station is marked on
+    /// its stop.
+    ///
+    /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
+    /// or the `trip_id` of the board's JSON.
+    #[command(
+        arg_required_else_help = true,
+        override_usage = "subway follow <STATION>... [-l <LINE>] [-d <DIRECTION>] [OPTIONS]\n       \
+                          subway follow --trip <TRIP_ID> [OPTIONS]",
+        after_help = "\
+Examples:
+  subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
+  subway follow bedford av -d up --next 2  The one after the next ↑ L at Bedford Av
+  subway follow home                       The next train on the line and direction
+                                           the favorite home saves
+  subway follow --trip 068150_L..S         The train on that trip
+  subway follow --trip 068150_L..S -w      Following it to the end of its trip
+  subway follow --trip 068150_L..S --json  The same, as JSON"
+    )]
+    Follow(FollowArgs),
 
     /// Find stations, their stop IDs and accessibility
     ///
@@ -299,6 +330,14 @@ pub struct ShowArgs {
     #[arg(long = "no-alerts", overrides_with = "alerts")]
     pub no_alerts: bool,
 
+    /// Show each train's trip ID, the MTA's name for its trip
+    ///
+    /// Each train gets a row of its own, with its trip ID after its time, or on the line
+    /// below where it doesn't fit, as on a narrow terminal. IDs are shown whole, as the
+    /// MTA gives them, such as `063100_6..S01R`. The JSON always has them, as `trip_id`.
+    #[arg(long = "trips")]
+    pub trips: bool,
+
     /// Print the board as JSON, for scripts
     ///
     /// One object on one line, without colors or fitting to the terminal. With --watch,
@@ -422,6 +461,111 @@ impl AlertsArgs {
     }
 }
 
+/// The arguments of `follow`: a station, with the train's line and direction, or a
+/// trip ID.
+#[derive(Debug, Clone, Args)]
+pub struct FollowArgs {
+    /// Station name, stop ID, or favorite of one station, to pick the train at
+    #[arg(
+        value_name = "STATION",
+        required_unless_present = "trip",
+        conflicts_with = "trip"
+    )]
+    pub station: Vec<String>,
+
+    /// The train's line, such as L, or 6X for the 6 express
+    ///
+    /// Needed where more than one line stops at the station. Lines are named as for
+    /// `subway <station> -l`.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINE",
+        value_parser = check_lines,
+        conflicts_with = "trip"
+    )]
+    pub lines: Vec<String>,
+
+    /// The train's direction: N/up or S/down
+    ///
+    /// Needed where trains leave the station both ways. Takes the words
+    /// `subway <station> -d` takes; both picks no direction.
+    #[arg(
+        short = 'd',
+        long = "direction",
+        value_name = "DIRECTION",
+        value_parser = parse_direction,
+        conflicts_with = "trip"
+    )]
+    pub direction: Option<DirectionArg>,
+
+    /// Which train to follow, counting from the next one due (1 to 10; default 1)
+    ///
+    /// --next 2 is the one after the next, among the trains on that line and in that
+    /// direction due at the station in the next three hours.
+    #[arg(
+        long = "next",
+        value_name = "N",
+        default_value_t = 1,
+        hide_default_value = true,
+        value_parser = parse_next,
+        conflicts_with = "trip"
+    )]
+    pub next: u32,
+
+    /// Follow the train on this trip, without naming a station
+    ///
+    /// The MTA's ID for the trip, exactly as `subway <station> --trips` shows it, or
+    /// as the `trip_id` of the board's JSON.
+    #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
+    pub trip: Option<String>,
+
+    /// Keep following the train until its trip ends, or Ctrl-C
+    ///
+    /// Follows it past the station until the trip ends, then leaves the last view on
+    /// the screen. It refreshes every --interval seconds, or else as often as the
+    /// config file's `interval` setting says, or else every 30. A trip the MTA renames,
+    /// as it sometimes does, is followed under its new ID, as is a new train found to
+    /// continue it, or the trip in another line's feed. One that goes missing keeps its
+    /// last known stops up for up to 5 minutes, in case it comes back or a train takes
+    /// over, then watching ends.
+    #[arg(short = 'w', long = "watch")]
+    pub watch: bool,
+
+    /// Seconds between refreshes with --watch (10 or more; default 30)
+    ///
+    /// The config file can set another default, as `interval = 15` in its `[settings]`
+    /// table, as for a board's --watch.
+    #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
+    pub interval: Option<u64>,
+
+    /// Print the trip as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. With
+    /// --watch, one line per refresh (JSON Lines). The README describes its fields.
+    /// Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
+}
+
+impl FollowArgs {
+    /// The station words joined with single spaces (CLI-4), or `None` for a trip ID.
+    #[must_use]
+    pub fn query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// How many seconds apart to refresh with `--watch` (CLI-11): `--interval` if
+    /// given, or else the config file's `settings`, or else [`DEFAULT_INTERVAL`], as
+    /// for a board.
+    #[must_use]
+    pub fn interval_seconds(&self, settings: &Settings) -> u64 {
+        self.interval
+            .or(settings.interval)
+            .unwrap_or(DEFAULT_INTERVAL)
+    }
+}
+
 /// The arguments of `search`.
 #[derive(Debug, Clone, Args)]
 pub struct SearchArgs {
@@ -469,7 +613,7 @@ pub enum FavCommand {
     /// time; if it has the station with the same lines, that entry is replaced.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
-    /// alerts, search, fav, completions or help.
+    /// alerts, follow, search, fav, completions or help.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
@@ -784,6 +928,40 @@ fn parse_window(value: &str) -> Result<u32, String> {
     }
 }
 
+/// The latest train `subway follow --next` can pick, counting from the next one.
+pub const MAX_NEXT: u32 = 10;
+
+/// Parses a `--next` value: a whole number from 1 to [`MAX_NEXT`].
+fn parse_next(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(next) if (1..=MAX_NEXT).contains(&next) => Ok(next),
+        _ => Err(format!("use a whole number from 1 to {MAX_NEXT}")),
+    }
+}
+
+/// Parses a `--trip` value: a trip ID as a feed may give one
+/// ([`feed_trip_id`]), 1 to 64 printable ASCII characters. Anything else names no
+/// trip, so it's a usage error rather than a trip that isn't found.
+///
+/// ```
+/// use subway::cli::parse_trip_id;
+///
+/// assert_eq!(parse_trip_id("066150_L..S").unwrap(), "066150_L..S");
+/// assert!(parse_trip_id("066150 L..S").is_err());
+/// assert!(parse_trip_id("").is_err());
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error.
+pub fn parse_trip_id(value: &str) -> Result<String, String> {
+    feed_trip_id(value).map(str::to_owned).ok_or_else(|| {
+        "use a trip ID as `subway <station> --trips` shows it: 1 to 64 printable ASCII \
+         characters, without spaces"
+            .to_owned()
+    })
+}
+
 /// Parses a `--walk` value: a whole number of minutes from 0 to [`MAX_WALK`].
 ///
 /// ```
@@ -953,7 +1131,15 @@ mod tests {
         );
         assert_eq!(routed(&["home"]), ["subway", "show", "home"]);
         assert_eq!(routed(&["Search", "x"]), ["subway", "show", "Search", "x"]);
-        for first in ["show", "alerts", "search", "fav", "completions", "help"] {
+        for first in [
+            "show",
+            "alerts",
+            "follow",
+            "search",
+            "fav",
+            "completions",
+            "help",
+        ] {
             assert_eq!(routed(&[first, "x"]), ["subway", first, "x"]);
         }
         for flag in TOP_LEVEL_FLAGS {
@@ -1076,8 +1262,10 @@ mod tests {
         assert_eq!(args.window_minutes(&none), 30);
         assert!(args.show_alerts(&none));
         assert!(!args.json);
+        assert!(!args.trips);
         assert_eq!(args.walk, None);
         assert!(show(&["x", "--json", "-w"]).json);
+        assert!(show(&["--trips", "x"]).trips);
         assert!(show(&["--json", "x"]).json);
 
         let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);
@@ -1176,6 +1364,27 @@ mod tests {
         assert_eq!(args.window_minutes(&all), 10);
         assert_eq!(args.interval_seconds(&all), 15);
         assert!(!args.show_alerts(&all));
+    }
+
+    /// CLI-11: `follow --watch` refreshes as `--interval` says, or else the config
+    /// file's `interval` setting, or else every 30 seconds, as a board does.
+    #[test]
+    fn follow_interval() {
+        let follow =
+            |args: &[&str]| match parse_args(&[&["follow"], args].concat()).unwrap().command {
+                Command::Follow(follow) => follow,
+                other => panic!("not follow: {other:?}"),
+            };
+        let settings = |interval| Settings {
+            interval,
+            ..Settings::default()
+        };
+        let args = follow(&["--trip", "x_6..S", "-w"]);
+        assert_eq!(args.interval_seconds(&settings(None)), 30);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 15);
+        let args = follow(&["--trip", "x_6..S", "-w", "--interval", "20"]);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 20);
+        assert!(parse_args(&["follow", "--trip", "x", "--interval", "9"]).is_err());
     }
 
     /// CLI-11: `--help` says that each default can come from the config file.

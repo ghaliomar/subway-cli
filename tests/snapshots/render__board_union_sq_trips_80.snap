@@ -1,0 +1,57 @@
+---
+source: tests/render.rs
+description: subway union sq --trips at 80 columns
+---
+14 St-Union Sq                                                  updated 11:23:55
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   4   Woodlawn                 now  066000_4..N06R
+   6   Pelham Bay Park          now  067750_6..N01R
+   N   Astoria-Ditmars Blvd     now  062900_N..N34R
+   L   8 Av                       2  065150_L..N
+   Q   96 St                      3  063450_Q..N16R
+   R   Forest Hills-71 Av         4  064150_R..N
+   Q   96 St                      6  064250_Q..N16R
+   L   8 Av                       6  065600_L..N
+   4   Woodlawn                   7  066800_4..N06R
+   6   Pelham Bay Park            9  068550_6..N01R
+   L   8 Av                      10  066200_L..N
+   R   Forest Hills-71 Av        10  065350_R..N
+   N   Astoria-Ditmars Blvd      11  064100_N..N34R
+   Q   96 St                     15  065050_Q..N16R
+   4   Woodlawn                  15  067600_4..N06R
+   6   Pelham Bay Park           17  069350_6..N01R
+   5   Eastchester-Dyre Av       18  069350_5..N75R
+   L   8 Av                      18  066800_L..N
+   N   Astoria-Ditmars Blvd      19  065300_N..N34R
+   L   8 Av                      23  067400_L..N
+   Q   96 St                     23  065850_Q..N16R
+   6   Pelham Bay Park           25  070150_6..N01R
+   4   Woodlawn                  25  068400_4..N06R
+   R   Forest Hills-71 Av        29  066966_R..N
+   Q   96 St                     29  066650_Q..N16R
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now  068150_L..S
+   4   Crown Hts-Utica Av       now  063950_4..S06R
+   6   Brooklyn Bridge-City Ha…   1  063250_6..S01X035
+   Q   Coney Island-Stillwell …   3  067200_Q..S16R
+   L   Canarsie-Rockaway Pkwy     4  068600_L..S
+   N   Coney Island-Stillwell …   6  066000_N..S36R
+   R   Bay Ridge-95 St            7  064200_R..S71R
+   L   Canarsie-Rockaway Pkwy     9  069050_L..S
+   6   Brooklyn Bridge-City Ha…  10  064050_6..S01X035
+   Q   Coney Island-Stillwell …  11  068100_Q..S16R
+   5   Bowling Green             12  064200_5..S08X050
+   L   Canarsie-Rockaway Pkwy    13  069500_L..S
+   N   Coney Island-Stillwell …  15  067200_N..S36R
+   L   Canarsie-Rockaway Pkwy    18  069950_L..S
+   6   Brooklyn Bridge-City Ha…  18  064850_6..S01X035
+   4   Crown Hts-Utica Av        18  065550_4..S06R
+   R   Bay Ridge-95 St           20  066000_R..S71R
+   Q   Coney Island-Stillwell …  21  068900_Q..S16R
+   L   Canarsie-Rockaway Pkwy    22  070400_L..S
+   6   Brooklyn Bridge-City Ha…  24  065650_6..S01X035
+   L   Canarsie-Rockaway Pkwy    27  070850_L..S
+   N   Coney Island-Stillwell …  28  068400_N..S36R
+   4   Crown Hts-Utica Av        28  066350_4..S06R
+   Q   Coney Island-Stillwell …  29  069700_Q..S16R

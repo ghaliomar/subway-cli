@@ -182,7 +182,12 @@ fn subway(
 fn cli_output_has_no_control_characters() {
     let fixtures = hostile_fixtures();
     let config = tempfile::tempdir().unwrap();
-    for args in [&["alerts"][..], &["alerts", "union", "sq"], &["union sq"]] {
+    for args in [
+        &["alerts"][..],
+        &["alerts", "union", "sq"],
+        &["union sq"],
+        &["union sq", "--trips"],
+    ] {
         for columns in [40, 80, 160] {
             let what = format!("subway {} at {columns} columns", args.join(" "));
             let output = subway(fixtures.path(), config.path(), args, columns);
@@ -298,10 +303,11 @@ fn alert_list_json_has_no_control_characters() {
     }
 }
 
-/// ARR-3: a trip ID is kept only if it's 1 to 64 printable ASCII characters. One a
-/// character longer is `null`, as is a huge one, which would otherwise make the line
-/// of JSON huge, and one with a control character or bidi control in it, which a
+/// ARR-3, BRD-4: a trip ID is kept only if it's 1 to 64 printable ASCII characters.
+/// One a character longer is `null`, as is a huge one, which would otherwise make the
+/// line of JSON huge, and one with a control character or bidi control in it, which a
 /// script decoding the JSON could print to a terminal. The trains are still listed.
+/// `--trips` shows the one kept, whole, and no other.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn json_leaves_out_untrusted_trip_ids() {
@@ -372,13 +378,25 @@ fn json_leaves_out_untrusted_trip_ids() {
     assert_eq!(
         found,
         [
-            &serde_json::Value::from(longest),
+            &serde_json::Value::from(longest.clone()),
             &null,
             &null,
             &null,
             &null
         ]
     );
+
+    let output = subway(
+        fixtures.path(),
+        config.path(),
+        &["635", "--trips", "--no-alerts"],
+        80,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_clean(&output.stdout, false, "subway 635 --trips");
+    let board = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(board.matches("063100_6..S01R").count(), 1, "{board}");
+    assert!(board.contains(&format!("       {longest}\n")), "{board}");
 }
 
 /// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
@@ -443,6 +461,7 @@ fn colored_output_has_no_control_characters() {
         alerts: Some(&on_board),
         hint: "subway alerts union sq",
         footer: true,
+        trips: false,
     };
 
     let station_routes: Vec<&str> = station.routes.iter().map(String::as_str).collect();

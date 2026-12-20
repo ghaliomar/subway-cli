@@ -168,6 +168,8 @@ fn help() {
         &["fav", "list", "--help"],
         &["fav", "default", "--help"],
         &["completions", "--help"],
+        &["follow", "--help"],
+        &["help", "follow"],
         &["help", "fav", "add"],
     ] {
         subway(args).success().stdout(contains("Usage:")).stderr("");
@@ -323,6 +325,46 @@ fn direction_and_line_filters() {
     .success()
     .stdout(expected)
     .stderr("");
+}
+
+/// CLI-11, BRD-4: `--trips` gives each train's trip ID on the board, on a row of its
+/// own, and they're the IDs the JSON gives as `trip_id`, for the same trains in the
+/// same order; the JSON is the same with `--trips` as without.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn trip_ids_on_the_board_and_in_the_json() {
+    let sandbox = Sandbox::new();
+    let args = ["union sq", "-d", "down", "--no-alerts"];
+    let board = text(
+        &sandbox
+            .run(&[&args[..], &["--trips"]].concat())
+            .success()
+            .stderr("")
+            .get_output()
+            .stdout,
+    );
+    let shown: Vec<&str> = board
+        .lines()
+        .filter(|line| line.starts_with("   "))
+        .map(|row| row.rsplit(' ').next().unwrap())
+        .collect();
+    let json_ids = |extra: &[&str]| -> Vec<String> {
+        let run = sandbox
+            .run(&[&args[..], &["--json"], extra].concat())
+            .success();
+        let json: serde_json::Value =
+            serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+        json["directions"][0]["arrivals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arrival| arrival["trip_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let ids = json_ids(&[]);
+    assert_eq!(shown, ids, "{board}");
+    assert!(ids.contains(&"063250_6..S01X035".to_owned()), "{ids:?}");
+    assert_eq!(json_ids(&["--trips"]), ids);
 }
 
 /// CLI-11, BRD-5: the window bounds the trains shown, and a section without any says
@@ -1003,7 +1045,15 @@ fn fav_add_with_direction() {
 #[test]
 fn fav_add_reserved_name() {
     let sandbox = Sandbox::new();
-    for name in ["search", "Show", "alerts", "fav", "help", "completions"] {
+    for name in [
+        "search",
+        "Show",
+        "alerts",
+        "fav",
+        "help",
+        "completions",
+        "Follow",
+    ] {
         sandbox
             .run(&["fav", "add", name, "union sq"])
             .code(1)
@@ -1900,6 +1950,41 @@ fn favorite_hidden_by_a_command() {
         .success()
         .stdout(contains("Bedford Av"))
         .stderr(ACCESSIBILITY_NOTE);
+}
+
+/// CFG-4: `subway follow` hides a favorite called `follow`, written by hand or saved
+/// before the command was added: reading favorites notes it as for any command,
+/// `subway follow` included, which runs the command.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_hidden_by_follow() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[favorites.Follow]\nstation = \"L08\"\n");
+    let note = format!(
+        "Note: the favorite \"Follow\" is hidden by the command \"subway follow\"; rename it \
+         in {}.\n",
+        sandbox.config_path().display()
+    );
+    for args in [
+        &["union sq"][..],
+        &["alerts", "union", "sq"],
+        &["fav", "list"],
+        &["follow", "bedford av", "-d", "down"],
+    ] {
+        sandbox.run(args).success().stderr(note.clone());
+    }
+    sandbox
+        .run(&["follow"])
+        .code(2)
+        .stdout(contains("Usage: subway follow"));
+    sandbox
+        .run(&["follow", "bedford av", "-d", "down"])
+        .success()
+        .stdout(contains("trip 067700_L..S\n"));
+    sandbox
+        .run(&["fav", "default", "follow"])
+        .code(1)
+        .stderr(contains("is hidden by the command `subway follow`"));
 }
 
 /// CLI-8, CLI-16 to CLI-18: saving, using, listing and removing a favorite; its
