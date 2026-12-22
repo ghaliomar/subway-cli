@@ -509,6 +509,61 @@ pub fn resolve(query: &str) -> Resolution {
     }
 }
 
+/// The stations `query` names in full: those with a stop name that's `query`, once
+/// both are [normalized](normalize), as `search` compares them, or a part of one
+/// between `-` or `/` of two words or more. So `union sq` and `union square` name
+/// 14 St-Union Sq, and so do `14 st union sq` and `14 st`, which names the stations
+/// called 14 St too; `86th street` names all six 86 Sts. A query that only resembles
+/// a name, as `work` resembles York St, a word of one, as `union` or `times`, a
+/// one-word part, as `bedford` of Bedford-Nostrand Avs, or a stop ID names none.
+///
+/// `subway fav add` uses it to say that a favorite's name takes the place of a
+/// station's, so a name only loosely like a station's gets no note.
+///
+/// ```
+/// use subway::stations::named_exactly;
+///
+/// let names = |query| -> Vec<String> {
+///     named_exactly(query).iter().map(|c| c.name.clone()).collect()
+/// };
+/// assert_eq!(names("union sq"), ["14 St-Union Sq"]);
+/// assert_eq!(names("86th street").len(), 6);
+/// assert!(names("union").is_empty());
+/// assert!(names("work").is_empty());
+/// assert!(names("L08").is_empty());
+/// ```
+#[must_use]
+pub fn named_exactly(query: &str) -> Vec<&'static Complex> {
+    if complex_for_stop(query.trim()).is_some() {
+        return Vec::new();
+    }
+    let query = normalize(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    complexes()
+        .iter()
+        .filter(|complex| {
+            complex
+                .platforms
+                .iter()
+                .any(|platform| full_names(&platform.name).any(|name| name == query))
+        })
+        .collect()
+}
+
+/// The names a stop name gives its station in full, [normalized](normalize): the
+/// whole name, and each part of it between `-` or `/` of two words or more, as `14 st`
+/// and `union sq` of 14 St-Union Sq. A one-word part, as `Bedford` of
+/// Bedford-Nostrand Avs, is a piece of a name rather than one.
+fn full_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    let parts = name
+        .split(['-', '/'])
+        .map(normalize)
+        .filter(|part| part.contains(' '));
+    std::iter::once(normalize(name)).chain(parts)
+}
+
 /// The mean of [`word_score`] over the query's words.
 fn mean_word_score(words: &[&str], candidates: &BTreeSet<String>) -> f64 {
     #[expect(
@@ -1328,6 +1383,87 @@ mod tests {
             ("smith 9", "F22"),
         ] {
             assert!(only(query).has_stop(stop_id), "{query:?}");
+        }
+    }
+
+    /// STN-4, STN-8: a query names stations in full when, normalized, it's one of
+    /// their stop names, or a part of one between `-` or `/` of two words or more; a
+    /// word of a name, a one-word part, a typo, a beginning of a word, a context word
+    /// such as a route, a bare number or a stop ID doesn't.
+    #[test]
+    fn names_in_full() {
+        let stop_ids = |query| -> Vec<&str> {
+            named_exactly(query)
+                .iter()
+                .map(|complex| complex.first_stop_id())
+                .collect()
+        };
+        for query in [
+            "union sq",
+            "Union Square",
+            "14 st union sq",
+            "14th Street-Union Square",
+            "  union   sq ",
+        ] {
+            assert_eq!(stop_ids(query), ["R20"], "{query:?}");
+        }
+        assert_eq!(stop_ids("bedford av"), ["L08"]);
+        assert_eq!(stop_ids("york st"), ["F18"]);
+        assert_eq!(stop_ids("86 st").len(), 6);
+        assert_eq!(stop_ids("86th street").len(), 6);
+        let fourteenth = stop_ids("14 st");
+        assert!(
+            fourteenth.len() > 1 && fourteenth.contains(&"R20"),
+            "{fourteenth:?}"
+        );
+        for query in ["times sq", "grand central", "court sq", "103 st", "w 4 st"] {
+            assert!(!stop_ids(query).is_empty(), "{query:?}");
+        }
+        // Three called 103 St, and 103 St-Corona Plaza.
+        assert_eq!(stop_ids("103 st").len(), 4);
+        for query in [
+            "union",
+            "court",
+            "st",
+            "av",
+            "86",
+            "6",
+            "times",
+            "queens",
+            "w 4",
+            "bedford",
+            "work",
+            "unoin sq",
+            "uni",
+            "lex",
+            "86 st lex",
+            "home",
+            "",
+            "  ",
+        ] {
+            assert_eq!(stop_ids(query), Vec::<&str>::new(), "{query:?}");
+        }
+    }
+
+    /// STN-8: a stop ID names no station in full, as it always means its own station:
+    /// `103` is 238 St's, `l08` Bedford Av's, though a station is called 103 St. No
+    /// stop ID is a station's name in full, without the check either.
+    #[test]
+    fn stop_ids_name_nothing_in_full() {
+        for query in ["103", "l08", " 635 ", "R20"] {
+            assert!(named_exactly(query).is_empty(), "{query:?}");
+        }
+        for complex in complexes() {
+            for stop_id in complex.stop_ids() {
+                let query = normalize(stop_id);
+                assert!(
+                    !complexes().iter().any(|other| other
+                        .platforms
+                        .iter()
+                        .any(|platform| full_names(&platform.name).any(|name| name == query))),
+                    "{stop_id}"
+                );
+            }
         }
     }
 

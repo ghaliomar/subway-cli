@@ -63,7 +63,8 @@ pub enum Command {
     ///
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
-    /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
+    /// them. The station can be a name, a stop ID from `subway search`, or a favorite,
+    /// whose name comes before a station's; a stop ID always means its station.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
     /// --walk is given. A favorite of several stations shows a board for each, one
     /// above the other, with their alerts under the last; -l and -d apply to all of
@@ -181,8 +182,9 @@ Examples:
     /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. It can show
     /// several stations too, each with its own lines, direction and walking time:
     /// add one with `subway fav add <name> <station> --append`. One
-    /// favorite can be the default, which `subway` alone shows. Favorites are kept in
-    /// a config file; `subway fav list` shows where.
+    /// favorite can be the default, which `subway` alone shows. A favorite's name
+    /// comes before a station's, but a stop ID always means its station. Favorites are
+    /// kept in a config file; `subway fav list` shows where.
     #[command(
         subcommand,
         subcommand_required = true,
@@ -415,8 +417,9 @@ impl ShowArgs {
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
     /// "+ N more" line: `subway alerts` with `station`, the station as typed or the
-    /// default favorite's name, then `-l` with the lines given, if any, joined by
-    /// commas, then `-d` with the direction as typed, if given.
+    /// default favorite's name, as a command line should give it (a favorite's name
+    /// with a space quoted for the shell, say), then `-l` with the lines given, if any,
+    /// joined by commas, then `-d` with the direction as typed, if given.
     ///
     /// ```
     /// use clap::Parser as _;
@@ -641,7 +644,12 @@ pub enum FavCommand {
     /// time; if it has the station with the same lines, that entry is replaced.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
-    /// alerts, follow, search, fav, completions or help.
+    /// alerts, follow, search, fav, completions or help. Nor can they be a stop ID, such
+    /// as L08, which always means its station, start with -, or have characters that
+    /// don't show as themselves: control characters, line breaks, bidi controls,
+    /// invisible characters such as a zero-width space, or spaces other than the plain
+    /// one. A station's name is fine, after a note: `subway <name>` then shows the
+    /// favorite, and the station is still there by its stop ID.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up

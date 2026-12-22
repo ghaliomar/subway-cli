@@ -121,8 +121,10 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
    asks only then), and otherwise the help; `show` without a station shows the
    default (`commands::target::UserConfig::default_favorite`).
 2. **What to show.** `commands::target` reads the config file, then looks the words
-   up as a favorite's name, then as a station with `stations::resolve`. Several
-   equally good matches are an error that lists them, rather than a guess.
+   up as a favorite's name, then as a station with `stations::resolve`; but a stop ID
+   always means its station, before any favorite
+   (`commands::target::station_by_stop_id`). Several equally good matches are an
+   error that lists them, rather than a guess.
 3. **Fetching.** `commands::source` fetches the eight trip feeds (`feeds`) and the
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
@@ -496,7 +498,10 @@ command. `subway fav add` refuses those names (`config::RESERVED_NAMES`, which a
 keeps equal to the commands), but a file edited by hand, or written before a command
 was added, can still have one, so reading favorites notes each such favorite
 (`commands::target::hidden_favorite_notes`), with the command names taken from the
-`clap` definitions, so a new command is covered as soon as it's added.
+`clap` definitions, so a new command is covered as soon as it's added. The same goes
+for a favorite named like a stop ID: a typed stop ID always means its station, since
+it's the one name for a station that can't be mistaken for another, and suggested
+commands name stations by it, so such a favorite is hidden too, and noted.
 
 Writing always gives the same text for the same favorites (`config::config_to_toml`):
 a two-line header comment, tables sorted by key, fields in a fixed order, and strings

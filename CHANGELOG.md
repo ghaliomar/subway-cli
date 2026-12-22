@@ -137,6 +137,51 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
+  command's name, such as `subway fav add search …`. That's a usage error, as are the
+  other names it refuses. The messages are the same, and nothing is saved, as before.
+- `subway fav add` refuses a name that starts with `-`, such as `-w`, with a usage
+  error (exit 2), and saves nothing: `subway -w` reads it as an option, and so would
+  the commands `subway` suggests with the name in them. It took `subway fav add --
+  -w …` to save one.
+- `subway fav add "union sq" 635 -l 6` still saves a favorite named like a station,
+  but now after a note on stderr: `subway union sq` will now show the favorite, and
+  the station is still there by its stop ID, as in `subway R20`, or for a name of
+  several stations, such as `86 st`, by the stop IDs `subway search 86 st` lists.
+  Favorites are looked up before station names, so the station was hidden without a
+  word. Only a new favorite whose name is a station's in full, or a part of one such
+  as `union sq` of 14 St-Union Sq, read as `subway search` reads it, so `union
+  square` counts too, gets the note: one that only resembles a station's, as `work`
+  resembles York St, or is a word of one, as `union`, doesn't, and nor does saving a
+  favorite again or adding a station to it.
+- `subway fav add` refuses a name that's a stop ID, such as `l08` or `635`, in any
+  case, with a usage error (exit 2) saying that a stop ID always means its station,
+  and saves nothing, as it refuses a command's name. Such a favorite could never be
+  shown by its name, since a typed stop ID now means its station.
+- A stop ID typed on the command line always means its station, before any favorite,
+  on the board, in `subway alerts` and in `subway follow`, in any case: `subway L08`
+  is Bedford Av even with a favorite called `l08`. Favorites still come before
+  station names. Stop IDs are the one way to name a station that can't be mistaken
+  for another, and the commands `subway` suggests rely on them, as `subway follow
+  commute`'s `subway follow L08 -d up`, which such a favorite used to take over. A
+  favorite named like a stop ID, written by hand, is hidden by it: wherever favorites
+  are read, a note on stderr, and in the JSON's notes, names it, the stop ID and its
+  station, and says to rename it, as for a favorite hidden by a command. Such a
+  favorite can't be the default either: `subway` alone says so (exit 1), as does
+  `subway fav default` with its name.
+- `subway fav add` refuses a name with a character that doesn't show as itself: a
+  control character, a line break, a bidi control, an invisible character, such as
+  the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
+  it isn't part of an emoji, as after a letter, or a space other than the plain one,
+  such as the no-break space.
+  `home` and `home` with a zero-width space showed as two identical rows in `subway
+  fav list`, and `subway fav rm` couldn't say which it removed. It's a usage error
+  (exit 2) that names each such character by its code point, as in `U+200B`, rather
+  than print it, and nothing is saved. The zero-width joiner and non-joiner are still
+  accepted, as emoji such as a family and Persian words need them, and so are emoji
+  with their variation selector, such as ❤️, keycaps such as 1️⃣, and the flags of
+  England, Scotland and Wales. A favorite with such a name in the config file, written
+  by hand, still works.
 - A favorite's `direction` that `subway` can't read, such as `"northbound"`, a typo,
   an empty string or a number, still shows both directions, but now with a note on
   stderr, and in the JSON's notes, wherever the favorite is used without `-d`
@@ -174,6 +219,20 @@ versions may change the command-line interface.
 
 ### Fixed
 
+- A command that `subway` suggests with a favorite's name in it now quotes the name
+  for the shell when it isn't a plain word, so it can be pasted as it is: `subway fav
+  rm 'my home'`, `subway alerts 'my home'` under the board, `subway follow 'a;b' -l L
+  -d up`, and the others in errors and notes about a favorite. A name with a space,
+  a `;` or a `$`, which `subway fav add` accepts, made a suggestion that failed or
+  ran something else when pasted. A station's words are quoted each where they need
+  it, as in `subway alerts w 4 st '&' wash sq`. The quotes read the same in POSIX
+  shells and in fish, which reads a backslash in single quotes as an escape: so a
+  quote or a backslash goes in double quotes, as in `'bob'"'"'s'`. `--bell`'s
+  suggestion, which quoted a name the POSIX way only, now does the same. Under the
+  board, the `subway alerts` command is no longer split over two lines on a narrow
+  terminal, where pasting both would split a name or run half a command: when it
+  doesn't fit beside the count, it moves to a line of its own, and only one too long
+  for a whole line still wraps.
 - On a narrow terminal, `subway search` leaves out the Borough column when the table
   can't fit with every header and word whole, rather than splitting words such as
   `accessible` and `Manhattan` in the middle, as it did at 40 columns since the

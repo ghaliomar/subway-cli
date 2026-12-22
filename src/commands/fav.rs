@@ -9,13 +9,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::output::{note, note_message};
+use super::output::{note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
     PathShown, Used, favorite_notes, favorites_not_a_table_note, hidden_favorite_notes,
-    resolve_station, stationless_note,
+    resolve_station, station_by_stop_id, stationless_note,
 };
 use super::{CliError, Output};
+use crate::alerts::is_line_break;
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{
     FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
@@ -23,7 +24,7 @@ use crate::cli::{
 use crate::config::{self, Change, Config, ConfigError, Favorite, Put, Stop};
 use crate::direction::Direction;
 use crate::json;
-use crate::render::{Style, Text};
+use crate::render::{Style, Text, is_unsafe};
 use crate::stations::{self, Complex, Resolution};
 
 /// Runs a `fav` subcommand.
@@ -48,9 +49,9 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// favorites can be read, gets a note on stderr first, saying how they should look
 /// (`favorites_not_a_table_note`); then it says there are none to list, rather than
 /// none yet, since there may well be some, and `subway fav add` can't save one there.
-/// A favorite hidden by a command gets a note on stderr (CFG-4), and so does one
-/// naming lines that don't exist (CFG-2), one whose `direction` can't be read, one
-/// whose `walk` isn't valid, and a default that isn't one of the favorites
+/// A favorite hidden by a command or a stop ID gets a note on stderr (CFG-4), and so
+/// does one naming lines that don't exist (CFG-2), one whose `direction` can't be
+/// read, one whose `walk` isn't valid, and a default that isn't one of the favorites
 /// (`default_gone_note`). Other problems in `[settings]` don't, as only `show` uses
 /// the settings.
 ///
@@ -248,10 +249,10 @@ fn default_gone_note(config: &Config) -> Option<Text> {
 /// # Errors
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, after a note if the
-/// favorites can't be read because `favorites` isn't a table, [`CliError::HiddenFavorite`]
-/// if a command hides it (CFG-4), [`CliError::Config`] if the config file can't be
-/// locked, read or written, or its `settings` isn't a table to save the default in,
-/// and [`CliError::Output`].
+/// favorites can't be read because `favorites` isn't a table,
+/// [`CliError::HiddenFavorite`] if a command or a stop ID hides it (CFG-4),
+/// [`CliError::Config`] if the config file can't be locked, read or written, or its
+/// `settings` isn't a table to save the default in, and [`CliError::Output`].
 pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliError> {
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
@@ -265,7 +266,16 @@ pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliErro
             return Err(no_favorite(name, &config, &path, output));
         }
         if subcommand_names().contains(&key) {
-            return Err(CliError::HiddenFavorite { name: key });
+            return Err(CliError::HiddenFavorite {
+                name: key,
+                station: None,
+            });
+        }
+        if let Some(station) = station_by_stop_id(&key) {
+            return Err(CliError::HiddenFavorite {
+                name: key,
+                station: Some(station.name.clone()),
+            });
         }
         if config.settings().default.as_ref() == Some(&key) {
             message
@@ -466,7 +476,11 @@ fn remove_station(
             .unwrap_or_default()
             .join(",");
         return Err(CliError::SeveralEntries {
-            example: format!("subway fav rm {key} --station {query} -l {pick}"),
+            example: format!(
+                "subway fav rm {} --station {} -l {pick}",
+                shell_word(&key),
+                shell_words(query)
+            ),
             lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
             name: key,
             station: station.name.clone(),
@@ -549,34 +563,37 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 /// is. A name that fits several stations, one of which is the favorite's, is that
 /// one. Without a favorite of that name, it's saved as without `--append`.
 ///
+/// A new name that also names a station in full, as `union sq` does
+/// ([`stations::named_exactly`]), is saved after a note saying the favorite now takes
+/// the station's place (`station_name_note`): some riders want just that, their own
+/// Union Sq with their lines. One that only resembles a station's, as `work` does York
+/// St, or is a word of a name, as `union`, gets none, and so does a favorite saved
+/// again or given another station, whose name took the station's place already.
+///
 /// The name is trimmed of surrounding whitespace and lowercased. It can't be empty,
-/// since `subway ''` would then show it, or a [reserved name](config::RESERVED_NAMES).
-/// The station is resolved as a station only, never as another favorite. Lines that
-/// don't normally stop there are saved anyway, after a note on stderr, since trains
-/// are sometimes rerouted. The favorite keeps the station's first stop ID, which
-/// names it exactly, and its name, for people reading the config file. The config
-/// file is [locked](config::lock) from reading it until it's written back, so changes
-/// made at the same time aren't lost.
+/// since `subway ''` would then show it, have a character that doesn't show as itself
+/// (`hidden_characters`), be a [reserved name](config::RESERVED_NAMES), be a stop ID,
+/// in any case, since a stop ID always means its station ([`station_by_stop_id`]), or
+/// start with `-`, which `subway` would read as an option. The station is resolved as
+/// a station only, never as another favorite. Lines that don't normally stop there
+/// are saved anyway, after a note on stderr, since trains are sometimes rerouted. The
+/// favorite keeps the station's first stop ID, which names it exactly, and its name,
+/// for people reading the config file. The config file is [locked](config::lock) from
+/// reading it until it's written back, so changes made at the same time aren't lost.
 ///
 /// # Errors
 ///
-/// [`CliError::EmptyName`], [`CliError::ReservedName`], [`resolve_station`]'s errors,
+/// [`CliError::EmptyName`], [`CliError::HiddenCharacters`], [`CliError::ReservedName`],
+/// [`CliError::StopIdName`], [`CliError::OptionName`], [`resolve_station`]'s errors,
 /// [`CliError::Config`] if the config file can't be locked, read or written, and
 /// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
-    let name = args.name.trim();
-    if name.is_empty() {
-        return Err(CliError::EmptyName);
-    }
-    let key = name.to_lowercase();
-    if config::is_reserved(&key) {
-        return Err(CliError::ReservedName {
-            name: name.to_owned(),
-        });
-    }
+    let key = check_name(&args.name)?;
     let path = config::config_path()?;
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
+    // The note about a station's name is for a name new to the favorites.
+    let is_new = !config.favorites().contains_key(&key);
     let favorite = config.favorites().get(&key).filter(|_| args.append);
     let station = resolve_among(&args.query(), favorite)?;
     let lines = args.filters.lines();
@@ -613,6 +630,11 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     };
     config::save_config(&path, &config).map_err(|error| error.for_change(change))?;
     drop(lock);
+
+    let named = stations::named_exactly(&key);
+    if is_new && !named.is_empty() {
+        output.stderr.wrapped(&station_name_note(&key, &named))?;
+    }
 
     let mut what = vec![station.name.clone()];
     if !lines.is_empty() {
@@ -660,6 +682,115 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     // Not wrapped, so the path can be copied whole.
     output.stdout.line(&saved)?;
     Ok(())
+}
+
+/// The name `fav add` saves a favorite under, for `name` as typed: trimmed of the
+/// whitespace around it and lowercased.
+///
+/// # Errors
+///
+/// [`CliError::EmptyName`] if nothing's left, [`CliError::HiddenCharacters`] if it has
+/// characters that don't show as themselves ([`hidden_characters`]),
+/// [`CliError::ReservedName`] for a command's name, [`CliError::StopIdName`] for a
+/// stop ID ([`station_by_stop_id`]), and [`CliError::OptionName`] for one that starts
+/// with `-`, all checked before the config file is touched.
+fn check_name(name: &str) -> Result<String, CliError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CliError::EmptyName);
+    }
+    let found = hidden_characters(name);
+    if !found.is_empty() {
+        return Err(CliError::HiddenCharacters { found });
+    }
+    let key = name.to_lowercase();
+    if config::is_reserved(&key) {
+        return Err(CliError::ReservedName {
+            name: name.to_owned(),
+        });
+    }
+    if let Some(station) = station_by_stop_id(name) {
+        return Err(CliError::StopIdName {
+            stop_id: name.to_uppercase(),
+            station: station.name.clone(),
+        });
+    }
+    if name.starts_with('-') {
+        return Err(CliError::OptionName {
+            name: name.to_owned(),
+        });
+    }
+    Ok(key)
+}
+
+/// The characters in a favorite's `name` that don't show as themselves, each once, in
+/// the order they first come ([`is_hidden`]). With one, two names that look the same
+/// could differ, as `home` and `home` with a zero-width space, which `subway fav list`
+/// and `subway fav rm` couldn't tell apart, or a name could look like another, written
+/// right to left. A favorite written by hand with such a name still works.
+fn hidden_characters(name: &str) -> Vec<char> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut found = Vec::new();
+    for (index, &c) in chars.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|before| chars[before]);
+        let next = chars.get(index + 1).copied();
+        if is_hidden(c, previous, next) && !found.contains(&c) {
+            found.push(c);
+        }
+    }
+    found
+}
+
+/// Whether `c`, between `previous` and `next` in a favorite's name, doesn't show as
+/// itself:
+///
+/// - what the terminal output takes out of text ([`is_unsafe`]): control characters,
+///   bidi controls and invisible characters such as the zero-width space, but not the
+///   zero-width non-joiner and joiner, which join emoji and shape Persian and Indic
+///   words, so names that need them can be saved;
+/// - line breaks ([`is_line_break`]), as a name is one line;
+/// - spaces other than the plain space, such as the no-break space, which look like
+///   it: `my home` with one would look like `my home`;
+/// - characters that show nothing or nearly nothing in a name of letters: the
+///   combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164,
+///   U+FFA0), which make a name that shows blank, the Mongolian free variation
+///   selectors (U+180B to U+180D), the variation selectors but the last (U+FE00 to
+///   U+FE0E) and the soft hyphen (U+00AD);
+/// - the emoji variation selector (U+FE0F) where it can't be part of an emoji: at the
+///   start of the name, or after a letter or digit of any script, a combining accent,
+///   a space, ASCII punctuation or another U+FE0F, as in `café` or `home.` with one,
+///   unless the keycap mark (U+20E3) follows, as in 1️⃣ or #️⃣. After a symbol, as in
+///   ❤️ or ‼️, it's part of the emoji, and so it is after the six symbols that Unicode
+///   counts as letters, such as Ⓜ️. Punctuation beyond ASCII isn't checked, as some of
+///   it, such as ‼ and 〽, takes the selector to show as an emoji;
+/// - the tag characters (U+E0020 to U+E007F) but after the black flag (U+1F3F4) or
+///   another tag character, where they spell the flags of England, Scotland and
+///   Wales.
+fn is_hidden(c: char, previous: Option<char>, next: Option<char>) -> bool {
+    let after_text = previous.is_none_or(|p| {
+        let letter_like_emoji = matches!(p, 'ℹ' | 'Ⓜ' | '🅰' | '🅱' | '🅾' | '🅿');
+        (p.is_alphanumeric() && !letter_like_emoji)
+            || p.is_whitespace()
+            || p.is_ascii_punctuation()
+            || matches!(p, '\u{300}'..='\u{36f}' | '\u{fe0f}')
+    });
+    let in_flag = previous.is_some_and(|p| matches!(p, '\u{1f3f4}' | '\u{e0020}'..='\u{e007f}'));
+    is_unsafe(c)
+        || is_line_break(c)
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{34f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{180b}'..='\u{180d}'
+                | '\u{fe00}'..='\u{fe0e}'
+                | '\u{ad}'
+        )
+        || (c == '\u{fe0f}' && after_text && next != Some('\u{20e3}'))
+        || (matches!(c, '\u{e0020}'..='\u{e007f}') && !in_flag)
 }
 
 /// Whether the favorite's station `saved` is `station`: if it's saved as one of the
@@ -730,6 +861,47 @@ fn line_label(line: &str) -> String {
     }
 }
 
+/// The [note] that the favorite `name` also names `stations` in full
+/// ([`stations::named_exactly`]), so `subway <name>` now shows the favorite rather than
+/// them, and how to get to them still: by stop ID, as in `subway R20`, or for several,
+/// by the stop IDs `subway search` lists. The commands are bold, with the name quoted
+/// for the shell where it isn't a plain word ([`shell_word`]).
+///
+/// ```text
+/// Note: union sq also names a station, 14 St-Union Sq, so subway 'union sq' will now
+/// show this favorite; the station is still there by its stop ID, as in subway R20.
+/// ```
+fn station_name_note(name: &str, stations: &[&Complex]) -> Text {
+    let (plain, bold) = (Style::new(), Style::new().bold());
+    let shown = format!("subway {}", shell_word(name));
+    let mut text = if let [station] = stations {
+        let mut text = note(&format!(
+            "{name} also names a station, {}, so ",
+            station.name
+        ));
+        text.push(shown, bold)
+            .push(
+                " will now show this favorite; the station is still there by its stop ID, as \
+                 in ",
+                plain,
+            )
+            .push(format!("subway {}", station.first_stop_id()), bold);
+        text
+    } else {
+        let mut text = note(&format!("{name} also names several stations, so "));
+        text.push(shown, bold)
+            .push(
+                " will now show this favorite; they're still there by their stop IDs, which ",
+                plain,
+            )
+            .push(format!("subway search {}", shell_word(name)), bold)
+            .push(" lists", plain);
+        text
+    };
+    text.push(".", plain);
+    text
+}
+
 /// The [note] that `lines` don't normally stop at `station` (CLI-16).
 fn elsewhere_note(lines: &[String], station: &Complex) -> Text {
     note(&format!(
@@ -781,6 +953,140 @@ mod tests {
     /// Lines as `-l` gives them.
     fn lines(routes: &[&str]) -> Vec<String> {
         routes.iter().map(|&route| route.to_owned()).collect()
+    }
+
+    /// CLI-16: a name's control characters, line breaks, bidi controls, invisible
+    /// characters, spaces other than the plain one and look-alikes that show nothing
+    /// are found, each once, in order; letters of any script, accents, emoji, the
+    /// joiners in emoji and Persian words, and plain spaces aren't.
+    #[test]
+    fn hidden_characters_in_names() {
+        use crate::alerts::{is_bidi_control, is_invisible};
+
+        assert_eq!(hidden_characters("home\u{200b}"), ['\u{200b}']);
+        assert_eq!(
+            hidden_characters("\u{202e}a\u{1b}b\u{202e}\u{2028}\u{feff}"),
+            ['\u{202e}', '\u{1b}', '\u{2028}', '\u{feff}']
+        );
+        assert_eq!(hidden_characters("a\tb\nc"), ['\t', '\n']);
+        for name in [
+            "home",
+            "my home",
+            "a;b",
+            "café",
+            "東京",
+            "القطار",
+            "e\u{301}",
+            "🚇",
+            "family 👨\u{200d}👩\u{200d}👧",
+            "می\u{200c}خوام",
+            "❤\u{fe0f}",
+            "i ❤\u{fe0f} ny",
+            // The flag of Scotland: a black flag, then tag characters.
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ] {
+            assert_eq!(hidden_characters(name), [], "{name}");
+        }
+        for c in ('\0'..='\u{10ffff}').filter(|&c| {
+            c.is_control()
+                || is_bidi_control(c)
+                || (is_invisible(c) && !matches!(c, '\u{200c}' | '\u{200d}'))
+        }) {
+            assert_eq!(hidden_characters(&format!("a{c}b")), [c], "{c:?}");
+        }
+        // Spaces that look like the plain one.
+        for c in [
+            '\u{a0}', '\u{1680}', '\u{2000}', '\u{2007}', '\u{200a}', '\u{202f}', '\u{205f}',
+            '\u{3000}',
+        ] {
+            assert_eq!(hidden_characters(&format!("my{c}home")), [c], "{c:?}");
+        }
+        // Look-alikes that show nothing in a name of letters.
+        for c in [
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{180b}',
+            '\u{180d}',
+            '\u{fe00}',
+            '\u{fe0e}',
+            '\u{ad}',
+            '\u{fe0f}',
+            '\u{e0020}',
+            '\u{e0067}',
+            '\u{e007f}',
+        ] {
+            assert_eq!(hidden_characters(&format!("home{c}")), [c], "{c:?}");
+            assert_eq!(hidden_characters(&format!("{c}home")), [c], "{c:?}");
+        }
+        assert_eq!(hidden_characters("my \u{fe0f}home"), ['\u{fe0f}']);
+        assert_eq!(hidden_characters("\u{3164}"), ['\u{3164}']);
+        // The emoji selector after a letter of any script, punctuation or another
+        // selector, and tag characters away from a black flag, show nothing either.
+        for name in [
+            "café\u{fe0f}",
+            "cafe\u{301}\u{fe0f}",
+            "home.\u{fe0f}",
+            "дом\u{fe0f}",
+            "東京\u{fe0f}",
+            "❤\u{fe0f}\u{fe0f}",
+        ] {
+            assert_eq!(hidden_characters(name), ['\u{fe0f}'], "{name}");
+        }
+        for name in ["café\u{e0067}", "❤\u{e0067}", "🏳\u{e0067}\u{e007f}"] {
+            assert_eq!(hidden_characters(name), ['\u{e0067}'], "{name}");
+        }
+        // Keycaps, emoji and the flag of Wales keep theirs.
+        for name in [
+            "1\u{fe0f}\u{20e3}",
+            "#\u{fe0f}\u{20e3}",
+            "home 1\u{fe0f}\u{20e3}",
+            "‼\u{fe0f}",
+            "home Ⓜ\u{fe0f}",
+            "ℹ\u{fe0f}",
+            "🅰\u{fe0f}🅱\u{fe0f}🅾\u{fe0f}🅿\u{fe0f}",
+            "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+        ] {
+            assert_eq!(hidden_characters(name), [], "{name}");
+        }
+    }
+
+    /// CLI-16: the note about a name that also names stations says the favorite now
+    /// takes their place, and how to reach them: by stop ID for one, by the stop IDs
+    /// `subway search` lists for several. The commands are bold, the name quoted for
+    /// the shell where it isn't a plain word.
+    #[test]
+    fn station_name_notes() {
+        let union_sq = complex_for_stop("635").unwrap();
+        let note = station_name_note("union sq", &[union_sq]);
+        assert_eq!(
+            note.plain(),
+            "Note: union sq also names a station, 14 St-Union Sq, so subway 'union sq' will \
+             now show this favorite; the station is still there by its stop ID, as in subway \
+             R20."
+        );
+        let bold: Vec<&str> = note
+            .spans()
+            .iter()
+            .filter(|span| span.style().get_effects().contains(anstyle::Effects::BOLD))
+            .map(crate::render::Span::text)
+            .collect();
+        assert_eq!(bold, ["subway 'union sq'", "subway R20"]);
+        let several = stations::named_exactly("86 st");
+        assert_eq!(
+            station_name_note("86 st", &several).plain(),
+            "Note: 86 st also names several stations, so subway '86 st' will now show this \
+             favorite; they're still there by their stop IDs, which subway search '86 st' \
+             lists."
+        );
+        let york = complex_for_stop("F18").unwrap();
+        assert_eq!(
+            station_name_note("york", &[york]).plain(),
+            "Note: york also names a station, York St, so subway york will now show this \
+             favorite; the station is still there by its stop ID, as in subway F18."
+        );
     }
 
     /// CLI-16, OUT-2: the note about lines that don't stop at the station starts with

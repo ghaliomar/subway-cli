@@ -1,9 +1,12 @@
 //! Finding what a command is about: a favorite, or a station (CLI-8).
 //!
 //! `subway home` and `subway union sq` are typed the same way, so the words are first
-//! looked up as a favorite's name, then as a station. A station name can fit several
-//! stations (there are six 86 Sts); then the user is asked to choose, rather than
-//! shown the wrong one (CLI-10).
+//! looked up as a favorite's name, then as a station. A stop ID comes first of all: it
+//! always means its station ([`station_by_stop_id`]), even if a favorite has that
+//! name, since it's the one way of naming a station that can't be mistaken for
+//! another, which suggested commands rely on. A station name can fit several stations
+//! (there are six 86 Sts); then the user is asked to choose, rather than shown the
+//! wrong one (CLI-10).
 //!
 //! The favorites come from the config file, which `show` also reads its settings from
 //! ([`read_config`]). A config file that can't be read doesn't stop `show` or
@@ -25,7 +28,7 @@ use crate::direction::Direction;
 use crate::render::{Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
-use super::output::{note, note_message};
+use super::output::{note, note_message, shell_word};
 use super::{CliError, Sink};
 
 /// What `show` and `alerts` work from: the station typed, or a favorite's stations,
@@ -112,10 +115,11 @@ impl UserConfig {
     }
 
     /// Whether `query`, in any case, is the name of one of the favorites, which
-    /// [`find_target`] would take it for.
+    /// [`find_target`] would take it for: not if it's a stop ID, which always means
+    /// its station.
     #[must_use]
     pub fn is_favorite(&self, query: &str) -> bool {
-        self.favorites.contains_key(&query.to_lowercase())
+        station_by_stop_id(query).is_none() && self.favorites.contains_key(&query.to_lowercase())
     }
 
     /// The notes written to stderr about the file so far, without their "Note:", for
@@ -126,7 +130,8 @@ impl UserConfig {
     }
 
     /// The favorite to show when no station is given (CLI-3): the default from the
-    /// `[settings]` table, if it's one of the favorites, and isn't hidden by a command.
+    /// `[settings]` table, if it's one of the favorites, and isn't hidden by a command
+    /// or a stop ID, since it's shown as if its name had been typed.
     /// Call [`UserConfig::settings`] first, so a `default` that's left out has its
     /// note before the error.
     ///
@@ -136,7 +141,7 @@ impl UserConfig {
     /// [`CliError::DefaultGone`] if no favorite has its name, which may be because
     /// the favorites can't be read, as [`read_config`] has already written a note
     /// about; and
-    /// [`CliError::DefaultHidden`] if a command hides the favorite, which
+    /// [`CliError::DefaultHidden`] if a command or a stop ID hides the favorite, which
     /// [`read_config`] has already written a note about.
     pub fn default_favorite(&self) -> Result<String, CliError> {
         let Some(name) = &self.settings.default else {
@@ -152,7 +157,16 @@ impl UserConfig {
             });
         }
         if subcommand_names().contains(name) {
-            return Err(CliError::DefaultHidden { name: name.clone() });
+            return Err(CliError::DefaultHidden {
+                name: name.clone(),
+                station: None,
+            });
+        }
+        if let Some(station) = station_by_stop_id(name) {
+            return Err(CliError::DefaultHidden {
+                name: name.clone(),
+                station: Some(station.name.clone()),
+            });
         }
         Ok(name.clone())
     }
@@ -207,8 +221,8 @@ pub enum Uses {
 /// `subway fav` stops instead, since it would overwrite a file it couldn't read.
 /// Otherwise, a `favorites` that isn't a table gets a note, since none of the
 /// favorites can be read (`favorites_not_a_table_note`), and each favorite hidden
-/// by a command gets one (`hidden_favorite_notes`). This runs once, even in watch
-/// mode, so the notes come once.
+/// by a command or a stop ID gets one (`hidden_favorite_notes`). This runs once, even
+/// in watch mode, so the notes come once.
 pub fn read_config(uses: Uses, stderr: &mut Sink) -> UserConfig {
     let loaded = config::config_path()
         .and_then(|path| config::load_config(&path).map(|config| (config, path)));
@@ -287,7 +301,8 @@ pub enum Walk {
 
 /// What `query` and the `-l` and `-d` options ask for in `show`, `alerts` and
 /// `follow`, and the walking time if the command uses one (`walk`), looked up among
-/// the favorites in the user's `config` first (CLI-8, CFG-2).
+/// the favorites in the user's `config` first, unless it's a stop ID, which always
+/// means its station (CLI-8, CFG-2).
 ///
 /// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
 /// subway lines, a note on `stderr` says so (CFG-2), and so does one if its direction
@@ -321,9 +336,13 @@ pub fn find_target(
         ..
     } = config;
     let key = query.to_lowercase();
+    // A stop ID always means its station: no favorite of that name, or entry meant as
+    // one, has a say.
+    let by_stop_id = station_by_stop_id(query).is_some();
     // An entry someone meant as a favorite, but that has no station to show, isn't
     // one: say why before looking for a station of that name.
-    if !favorites.contains_key(&key)
+    if !by_stop_id
+        && !favorites.contains_key(&key)
         && let Some(written) = stationless.get(&key)
     {
         let warning = stationless_note(written, PathShown::Elsewhere);
@@ -333,7 +352,7 @@ pub fn find_target(
         notes.push(note_message(&warning));
     }
     let mut result = resolve_target(query, filters, walk, &favorites);
-    if let Some(favorite) = favorites.get(&key)
+    if let Some(favorite) = favorites.get(&key).filter(|_| !by_stop_id)
         && result.is_ok()
     {
         // The favorite's lines apply only without -l, and so do the warnings about
@@ -636,7 +655,8 @@ enum Fix<'a> {
 /// Ends a [note] about a favorite with how to fix it, in the config file whose path is
 /// where `path` says: " Fix the favorite in the config file (subway fav list shows
 /// where), or save it again with subway fav add.", or as `fix` says, with the commands
-/// in bold.
+/// in bold, and the favorite's name in them quoted for the shell where it isn't a plain
+/// word ([`shell_word`]).
 fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
     let (plain, bold) = (Style::new(), Style::new().bold());
     text.push(" Fix the favorite in the config file", plain);
@@ -661,7 +681,10 @@ fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
         }
         Fix::Station(name) => {
             text.push(", or save the station again with ", plain)
-                .push(format!("subway fav add {name} <station> --append"), bold)
+                .push(
+                    format!("subway fav add {} <station> --append", shell_word(name)),
+                    bold,
+                )
                 .push(".", plain);
         }
         Fix::File => {
@@ -670,10 +693,10 @@ fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
     }
 }
 
-/// The [note]s that favorites in `config` are hidden by commands (CFG-4), one for each
-/// favorite whose name is a command's, in the order of their names, naming it as the
-/// file spells it (`Help` for `help`), and saying to rename it in the config file at
-/// `path`.
+/// The [note]s that favorites in `config` are hidden by commands (CFG-4) or stop IDs,
+/// one for each favorite whose name is a command's or a stop ID, in the order of their
+/// names, naming it as the file spells it (`Help` for `help`), and saying to rename it
+/// in the config file at `path`.
 ///
 /// Commands always win: `subway search` runs the command, whatever favorite has that
 /// name. `subway fav add` refuses such names ([`config::is_reserved`]), but a
@@ -681,8 +704,15 @@ fn push_fix_favorite(text: &mut Text, path: PathShown, fix: Fix) {
 /// still in the file. The command names come from the command-line definitions
 /// ([`subcommand_names`]), so a new command is covered as soon as it exists.
 ///
+/// So do stop IDs, which always mean their station ([`station_by_stop_id`]): a
+/// favorite named `L08`, written by hand or saved before `subway fav add` refused
+/// such names, can't be shown by its name, since `subway L08` shows Bedford Av.
+///
 /// ```text
 /// Note: the favorite "search" is hidden by the command "subway search"; rename it in
+/// /home/me/.config/subway/config.toml.
+/// Note: the favorite "L08" is hidden by the stop ID L08, which always means its
+/// station, Bedford Av, so the favorite can't be shown by that name; rename it in
 /// /home/me/.config/subway/config.toml.
 /// ```
 pub(crate) fn hidden_favorite_notes(config: &Config, path: &Path) -> Vec<Text> {
@@ -690,14 +720,24 @@ pub(crate) fn hidden_favorite_notes(config: &Config, path: &Path) -> Vec<Text> {
     config
         .favorites()
         .keys()
-        .filter(|name| commands.contains(name))
-        .map(|name| {
-            note(&format!(
-                "the favorite \"{}\" is hidden by the command \"subway {name}\"; rename it \
-                 in {}.",
-                config.key(name),
-                path.display()
-            ))
+        .filter_map(|name| {
+            let key = config.key(name);
+            let path = path.display();
+            if commands.contains(name) {
+                Some(note(&format!(
+                    "the favorite \"{key}\" is hidden by the command \"subway {name}\"; \
+                     rename it in {path}."
+                )))
+            } else {
+                let station = station_by_stop_id(name)?;
+                Some(note(&format!(
+                    "the favorite \"{key}\" is hidden by the stop ID {}, which always means \
+                     its station, {}, so the favorite can't be shown by that name; rename it \
+                     in {path}.",
+                    name.trim().to_uppercase(),
+                    station.name
+                )))
+            }
         })
         .collect()
 }
@@ -785,6 +825,17 @@ fn skipping(error: &ConfigError, uses: Uses) -> Text {
     note(&format!("{error}. Skipping {what}."))
 }
 
+/// The station whose stop ID `query` is, ignoring case and spaces around it, if it's
+/// one, as [`stations::resolve`] takes it: a typed stop ID always means its station,
+/// before any favorite of that name is looked up (CLI-8). Stop IDs are the one way of
+/// naming a station that can't be mistaken for another, so suggested commands name
+/// stations by them, as `subway follow L08 -d up`, which a favorite called `l08`
+/// would otherwise take over.
+#[must_use]
+pub fn station_by_stop_id(query: &str) -> Option<&'static Complex> {
+    stations::complex_for_stop(query.trim())
+}
+
 /// The station `query` names, by stop ID or by name (STN-8).
 ///
 /// # Errors
@@ -810,8 +861,9 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
 /// What `query` and the `-l` and `-d` options ask for (CLI-8), with the walking time
 /// `walk` gives, if the command uses one.
 ///
-/// If `query`, lowercased, is the name of one of `favorites`, it's that favorite's
-/// stations. Each one's saved lines that are subway lines
+/// If `query` is a stop ID, it's that station ([`station_by_stop_id`]), whatever
+/// favorite has its name. Otherwise, if `query`, lowercased, is the name of one of
+/// `favorites`, it's that favorite's stations. Each one's saved lines that are subway lines
 /// ([`config::Stop::known_lines`]) apply unless `-l` gave some, and its saved
 /// direction unless `-d` gave one; `-d both` overrides a saved direction. So does its
 /// walking time, for a command that uses one, unless `--walk` gave one; `--walk 0`
@@ -833,7 +885,10 @@ pub fn resolve_target(
     let lines = filters.lines();
     let direction = filters.direction.as_ref().map(|given| given.direction);
     let key = query.to_lowercase();
-    let Some(favorite) = favorites.get(&key) else {
+    let favorite = favorites
+        .get(&key)
+        .filter(|_| station_by_stop_id(query).is_none());
+    let Some(favorite) = favorite else {
         let stop = Stop {
             station: resolve_station(query)?,
             lines,
@@ -1252,6 +1307,98 @@ mod tests {
         assert_eq!(hidden_favorite_notes(&others, &path), []);
     }
 
+    /// CFG-4: each favorite named like a stop ID, in any case and with spaces around it,
+    /// gets a note naming it as written, the stop ID and its station, in the order of
+    /// their names; a name that only starts like one doesn't.
+    #[test]
+    fn favorites_hidden_by_stop_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[favorites.L08]\nstation = \"635\"\n\n[favorites.\" 635 \"]\nstation = \"L08\"\n\n\
+             [favorites.l08x]\nstation = \"L08\"\n\n[favorites.home]\nstation = \"L08\"\n",
+        )
+        .unwrap();
+        let config = config::load_config(&path).unwrap();
+        let notes: Vec<String> = hidden_favorite_notes(&config, &path)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        let note = |key: &str, stop_id: &str, station: &str| {
+            format!(
+                "Note: the favorite \"{key}\" is hidden by the stop ID {stop_id}, which always \
+                 means its station, {station}, so the favorite can't be shown by that name; \
+                 rename it in {}.",
+                path.display()
+            )
+        };
+        assert_eq!(
+            notes,
+            [
+                note(" 635 ", "635", "14 St-Union Sq"),
+                note("L08", "L08", "Bedford Av")
+            ]
+        );
+    }
+
+    /// CLI-8: a typed stop ID, in any case and with spaces around it, is its station,
+    /// with the options as given, even where a favorite has that name; a station's
+    /// name is still a favorite's, if one has it. A favorite's notes, and the note about
+    /// an entry without a station, aren't written for a stop ID.
+    #[test]
+    fn stop_ids_before_favorites() {
+        let at_union_sq = |lines: &[&str]| {
+            Favorite::from(Stop {
+                station: "635".to_owned(),
+                lines: lines.iter().map(|&line| line.to_owned()).collect(),
+                ..Stop::default()
+            })
+        };
+        let mut favorites = favorites();
+        favorites.insert("l08".to_owned(), at_union_sq(&["6", "ZZ"]));
+        favorites.insert("bedford av".to_owned(), at_union_sq(&["6"]));
+        for query in ["L08", "l08", " l08 "] {
+            let target = resolve_target(query, &none(), Walk::Used(None), &favorites).unwrap();
+            assert_eq!(target.stops.len(), 1);
+            assert_eq!(target.stops[0].station.name, "Bedford Av", "{query:?}");
+            assert_eq!(target.stops[0].lines, Vec::<String>::new());
+        }
+        let target = resolve_target("bedford av", &none(), Walk::Unused, &favorites).unwrap();
+        assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
+
+        let config = UserConfig {
+            favorites: favorites.clone(),
+            ..UserConfig::default()
+        };
+        assert!(!config.is_favorite("L08"));
+        assert!(!config.is_favorite(" l08"));
+        assert!(config.is_favorite("Bedford Av"));
+
+        // No note about the favorite's line that doesn't exist, nor about an entry of
+        // the name without a station.
+        for (favorites, stationless) in [
+            (favorites, BTreeMap::new()),
+            (
+                Favorites::new(),
+                BTreeMap::from([("l08".to_owned(), "L08".to_owned())]),
+            ),
+        ] {
+            let config = UserConfig {
+                favorites,
+                stationless,
+                ..UserConfig::default()
+            };
+            let mut stderr = Vec::new();
+            let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
+            let target = find_target("L08", &none(), Walk::Unused, config, &mut sink).unwrap();
+            drop(sink);
+            assert_eq!(target.stops[0].station.name, "Bedford Av");
+            assert_eq!(target.notes, Vec::<String>::new());
+            assert_eq!(String::from_utf8(stderr).unwrap(), "");
+        }
+    }
+
     /// CFG-4: reading the config file writes the notes about hidden favorites, each on
     /// a line of its own, and keeps them for the target.
     #[test]
@@ -1372,7 +1519,8 @@ mod tests {
     }
 
     /// CLI-3, CFG-4: without a station, `show` shows the default favorite, if it's one
-    /// of the favorites and a command doesn't hide it; otherwise it says why it can't,
+    /// of the favorites and a command or a stop ID doesn't hide it; otherwise it says
+    /// why it can't,
     /// and whether the config file was skipped.
     #[test]
     fn default_favorite() {
@@ -1386,6 +1534,8 @@ mod tests {
         };
         let mut with_search = favorites();
         with_search.insert("search".to_owned(), Favorite::from(Stop::default()));
+        let mut with_l08 = favorites();
+        with_l08.insert("l08".to_owned(), Favorite::from(Stop::default()));
         assert_eq!(
             config(Some("work"), favorites())
                 .default_favorite()
@@ -1447,6 +1597,14 @@ mod tests {
                 config(Some("search"), with_search),
                 CliError::DefaultHidden {
                     name: "search".to_owned(),
+                    station: None,
+                },
+            ),
+            (
+                config(Some("l08"), with_l08),
+                CliError::DefaultHidden {
+                    name: "l08".to_owned(),
+                    station: Some("Bedford Av".to_owned()),
                 },
             ),
         ] {

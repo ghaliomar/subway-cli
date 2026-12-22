@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 
-use super::output::note;
+use super::output::{note, shell_word, shell_words};
 use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, source};
@@ -130,10 +130,17 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
             }
         }
     }
+    // A favorite's name in the hint is quoted for the shell as one word where it
+    // isn't a plain word; a station's words each.
+    let typed_query = if favorite {
+        shell_word(&query)
+    } else {
+        shell_words(&query)
+    };
     let request = Request {
         target: &target,
         window_minutes: args.window_minutes(&settings),
-        hint: &args.alerts_hint(&query),
+        hint: &args.alerts_hint(&typed_query),
         trips: args.trips,
     };
     if args.json {
@@ -231,22 +238,6 @@ fn save_with_direction(name: &str, stop: &Stop) -> String {
         command.push_str(&walk.to_string());
     }
     command
-}
-
-/// `word` as a shell would take it as one argument: as it is if it's made only of
-/// letters, digits and `-_.,+@%/:=`, which no shell treats specially, and otherwise in
-/// single quotes, each single quote in it written `'\''`, so a name with a space, a
-/// `;` or a `$` is copied as the one word it is.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.,+@%/:=".contains(c));
-    if plain {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
 }
 
 /// Which directions a board for `stop` without a direction shows headings for, as
@@ -1082,15 +1073,7 @@ mod tests {
     /// The command that saves a favorite with a direction quotes its name for the shell
     /// where it isn't a plain word, so it can be pasted as it is.
     #[test]
-    fn shell_words() {
-        assert_eq!(shell_word("home"), "home");
-        assert_eq!(shell_word("work-2"), "work-2");
-        assert_eq!(shell_word("my home"), "'my home'");
-        assert_eq!(shell_word("a;b"), "'a;b'");
-        assert_eq!(shell_word("$home"), "'$home'");
-        assert_eq!(shell_word("bob's"), "'bob'\\''s'");
-        assert_eq!(shell_word("café"), "'café'");
-        assert_eq!(shell_word(""), "''");
+    fn save_with_direction_quotes_the_name() {
         let stop = Stop {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),

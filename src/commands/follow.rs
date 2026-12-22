@@ -8,9 +8,9 @@
 //!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
 //!   leaving them out is a usage error that lists the station's lines and directions
 //!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
-//!   of one station, whose name wins over a station's, as for a board
-//!   ([`find_target`]), and whose saved lines and direction apply unless `-l` or `-d`
-//!   gives others; a favorite of several stations is a usage error
+//!   of one station, whose name wins over a station's but not over a stop ID, as for
+//!   a board ([`find_target`]), and whose saved lines and direction apply unless `-l`
+//!   or `-d` gives others; a favorite of several stations is a usage error
 //!   ([`CliError::FavoriteOfSeveralStations`]). `subway follow` alone doesn't stand
 //!   for the default favorite, as `subway` alone does: it prints the help.
 //! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
@@ -31,6 +31,7 @@ use std::collections::HashSet;
 use std::io::{self, Write as _};
 use std::time::Duration;
 
+use super::output::{shell_word, shell_words};
 use super::target::{Stop, UserConfig, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, Sink, TrainChoices, source};
@@ -146,9 +147,9 @@ impl Pick {
     /// How `args` pick the train: by `--trip`, or at the station or one-station
     /// favorite their words name, with the favorite's lines and direction unless `-l`
     /// or `-d` gives others, as for a board, then with what the station settles. A
-    /// favorite's name wins over a station's, as for a board; its walking time doesn't
-    /// count. Gives the notes written to stderr about the user's `config` and the
-    /// favorite, for the JSON.
+    /// favorite's name wins over a station's but not over a stop ID, as for a board;
+    /// its walking time doesn't count. Gives the notes written to stderr about the
+    /// user's `config` and the favorite, for the JSON.
     ///
     /// # Errors
     ///
@@ -169,6 +170,13 @@ impl Pick {
             lines: args.lines.clone(),
             direction: args.direction.clone(),
         };
+        // A favorite's name in the example command is quoted for the shell as one
+        // word where it isn't a plain word; a station's words each.
+        let typed_query = if config.is_favorite(&query) {
+            shell_word(&query)
+        } else {
+            shell_words(&query)
+        };
         let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
         let [stop] = target.stops.as_slice() else {
             return Err(several_stations(&query, &target.stops));
@@ -179,7 +187,7 @@ impl Pick {
             None => stop.direction.map(|way| word(way).to_owned()),
         };
         let pick = pick_at(
-            &query,
+            &typed_query,
             stop.station,
             &stop.lines,
             stop.direction,
@@ -254,9 +262,10 @@ impl Pick {
     }
 }
 
-/// The train at `station`, typed as `query`, on the line of those `given` (with `-l`,
-/// or saved with a favorite), or the station's only one, going `direction` (`typed`
-/// so), or the station's only way: the `next`th due there.
+/// The train at `station`, typed as `query`, as a command line would give it, on the
+/// line of those `given` (with `-l`, or saved with a favorite), or the station's only
+/// one, going `direction` (`typed` so), or the station's only way: the `next`th due
+/// there.
 ///
 /// # Errors
 ///
