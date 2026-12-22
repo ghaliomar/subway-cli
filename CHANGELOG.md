@@ -137,6 +137,9 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
+  command's name, such as `subway fav add search …`. That's a usage error, as are the
+  other names it refuses. The messages are the same, and nothing is saved, as before.
 - `subway fav add` refuses a name that starts with `-`, such as `-w`, with a usage
   error (exit 2), and saves nothing: `subway -w` reads it as an option, and so would
   the commands `subway` suggests with the name in them. It took `subway fav add --

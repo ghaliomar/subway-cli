@@ -4,8 +4,8 @@
 //! | Code | Meaning |
 //! |---|---|
 //! | 0 | success |
-//! | 1 | not found, network failure, config error, reserved name, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, a favorite's name with a character that doesn't show as itself, that's a stop ID or that starts with `-`, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 1 | not found, network failure, config error, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name that's empty, a command's name or a stop ID, that starts with `-` or that has a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -359,6 +359,8 @@ impl CliError {
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
+            | CliError::EmptyName
+            | CliError::ReservedName { .. }
             | CliError::HiddenCharacters { .. }
             | CliError::StopIdName { .. }
             | CliError::OptionName { .. }
@@ -366,8 +368,6 @@ impl CliError {
             | CliError::BellBothWays { .. } => EXIT_USAGE,
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
-            | CliError::EmptyName
-            | CliError::ReservedName { .. }
             | CliError::NoFavorite { .. }
             | CliError::NotInFavorite { .. }
             | CliError::OnlyStation { .. }

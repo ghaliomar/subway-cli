@@ -1123,7 +1123,7 @@ fn fav_add_reserved_name() {
     ] {
         sandbox
             .run(&["fav", "add", name, "union sq"])
-            .code(1)
+            .code(2)
             .stdout("")
             .stderr(format!("{name} is a subway command; pick another name.\n"));
     }
@@ -1138,7 +1138,7 @@ fn fav_add_empty_name() {
     for name in ["", " ", "\t \n"] {
         sandbox
             .run(&["fav", "add", name, "635"])
-            .code(1)
+            .code(2)
             .stdout("")
             .stderr("A favorite needs a name, such as home.\n");
     }
@@ -1381,7 +1381,7 @@ fn fav_names_are_trimmed() {
     let sandbox = Sandbox::new();
     sandbox
         .run(&["fav", "add", " show ", "635"])
-        .code(1)
+        .code(2)
         .stderr("show is a subway command; pick another name.\n");
     sandbox
         .run(&["fav", "add", "  Home\t", "bedford av"])
