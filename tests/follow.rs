@@ -518,8 +518,9 @@ fn next_trains() {
     assert_eq!(fourth.stdout, "");
     assert_eq!(
         fourth.stderr,
-        "Only 3 6 trains going ↓ Downtown & Brooklyn due at 14 St-Union Sq in the next 3\n\
-         hours, so there's no train 4 to follow.\n"
+        "The MTA's data lists only 3 trains on the 6 going ↓ Downtown & Brooklyn due at\n\
+         14 St-Union Sq in the next 3 hours, so there's no train 4 to follow. The MTA may\n\
+         list one later.\n"
     );
     let none = run(
         dir.path(),
@@ -530,8 +531,33 @@ fn next_trains() {
     assert_eq!(none.code, 1);
     assert_eq!(
         none.stderr,
-        "No G train going ↑ Northbound is due at Bedford Av in the next 3 hours. The G\n\
-         doesn't normally stop there.\n"
+        "The MTA's data lists no G train going ↑ Northbound due at Bedford Av in the next\n\
+         3 hours. The G doesn't normally stop there.\n"
+    );
+}
+
+/// Without a train to pick, the message says what the MTA's data lists, not that no train
+/// is due: it can list one later that's due in the same hours, and the feed that has it
+/// may be one that didn't load, which the message names.
+#[test]
+fn no_train_is_what_the_data_lists() {
+    let dir = synthetic_fixtures();
+    let args = ["follow", "145 st", "-l", "B", "-d", "up"];
+    let none = run(dir.path(), NOW, &args, 80);
+    assert_eq!((none.code, none.stdout.as_str()), (1, ""));
+    assert_eq!(
+        none.stderr,
+        "The MTA's data lists no B train going ↑ Uptown & The Bronx due at 145 St in the\n\
+         next 3 hours. The MTA may list one later.\n"
+    );
+    std::fs::write(dir.path().join("gtfs-bdfm.pb"), "not a feed").unwrap();
+    let partly = run(dir.path(), NOW, &args, 80);
+    assert_eq!((partly.code, partly.stdout.as_str()), (1, ""));
+    assert_eq!(
+        partly.stderr,
+        "The MTA's data lists no B train going ↑ Uptown & The Bronx due at 145 St in the\n\
+         next 3 hours. Some of it couldn't be loaded, so a train may be missing: B D F M\n\
+         (bad data).\n"
     );
 }
 
@@ -588,7 +614,10 @@ fn a_train_that_has_left_isnt_the_next() {
 
     let (picked, none) = next_trips(&feed([&left()[..], &later].concat()));
     assert_eq!(picked, ["130400_6..S01R", "130800_6..S01R"]);
-    assert!(none.starts_with("Only 2 6 trains going"), "{none}");
+    assert!(
+        none.starts_with("The MTA's data lists only 2 trains on the 6 going"),
+        "{none}"
+    );
 
     let (picked, _) = next_trips(&feed([&left()[..], &later, &standing].concat()));
     assert_eq!(
@@ -598,7 +627,10 @@ fn a_train_that_has_left_isnt_the_next() {
 
     let (picked, none) = next_trips(&feed(left()));
     assert_eq!(picked, [""; 0]);
-    assert!(none.starts_with("No 6 train going"), "{none}");
+    assert!(
+        none.starts_with("The MTA's data lists no 6 train going"),
+        "{none}"
+    );
 }
 
 /// The recorded snapshot in `fixtures/ghosts/` has an uptown C, `126350_C..N04X006`, due

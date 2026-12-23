@@ -375,6 +375,10 @@ There are two ways to pick the train:
   and directions, with a command that would pick a train there. `-d both` doesn't pick a
   direction.
 
+  If there's no such train, the error (exit 1) says that the MTA's data lists none, not
+  that none is due: the data can list a trip later that's due in the same three hours.
+  It also names any feed that couldn't be loaded, as the train may be in it.
+
   The line also helps to tell which station you mean: `subway follow bergen st -l F`
   is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
   Atlantic Av-Barclays Ctr, not the L's Atlantic Av. If the line stops at several

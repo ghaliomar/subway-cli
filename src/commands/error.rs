@@ -122,6 +122,69 @@ impl TrainChoices {
     }
 }
 
+/// The trains due at a station on a line, in a direction, for
+/// [`CliError::NoTrainToFollow`]: fewer than there'd need to be to follow one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoTrain {
+    /// The station's name.
+    pub station: String,
+    /// The line, as riders name it.
+    pub line: String,
+    /// The direction, as the station's platform signs say it, with its arrow:
+    /// "↓ Canarsie - Rockaway Parkway".
+    pub direction: String,
+    /// How many trains there are.
+    pub found: usize,
+    /// Which train was asked for, counting from 1 (`--next`).
+    pub next: u32,
+    /// Whether the line normally stops at the station: if not, that's why.
+    pub line_stops: bool,
+    /// The trip feeds that couldn't be loaded, each as what it is and why, such as
+    /// `L (timed out)`: the train may be in one of them.
+    pub failures: Vec<String>,
+}
+
+impl NoTrain {
+    /// The message: what the MTA's data lists, not what's due, since it can list a trip
+    /// later that's due in the same hours, and a feed that didn't load may have one.
+    fn message(&self) -> Text {
+        let NoTrain {
+            station,
+            line,
+            direction,
+            found,
+            next,
+            ..
+        } = self;
+        let due = format!("going {direction} due at {station} in the next 3 hours");
+        let mut message = Text::from(if *found == 0 {
+            format!("The MTA's data lists no {line} train {due}.")
+        } else {
+            let trains = if *found == 1 { "train" } else { "trains" };
+            format!(
+                "The MTA's data lists only {found} {trains} on the {line} {due}, so there's no \
+                 train {next} to follow."
+            )
+        });
+        let plain = Style::new();
+        if !self.line_stops {
+            message.push(format!(" The {line} doesn't normally stop there."), plain);
+        } else if self.failures.is_empty() {
+            message.push(" The MTA may list one later.", plain);
+        }
+        if !self.failures.is_empty() {
+            message.push(
+                format!(
+                    " Some of it couldn't be loaded, so a train may be missing: {}.",
+                    listed(&self.failures)
+                ),
+                plain,
+            );
+        }
+        message
+    }
+}
+
 /// Why a command failed.
 #[derive(Debug)]
 pub enum CliError {
@@ -315,21 +378,7 @@ pub enum CliError {
     PickOneTrain(Box<TrainChoices>),
     /// `subway follow <station>` found no train, or fewer than `--next` asks for, on
     /// the line and in the direction asked for, in the next few hours.
-    NoTrainToFollow {
-        /// The station's name.
-        station: String,
-        /// The line, as riders name it.
-        line: String,
-        /// The direction, as the station's platform signs say it, with its arrow:
-        /// "↓ Canarsie - Rockaway Parkway".
-        direction: String,
-        /// How many trains there are.
-        found: usize,
-        /// Which train was asked for, counting from 1 (`--next`).
-        next: u32,
-        /// Whether the line normally stops at the station: if not, that's why.
-        line_stops: bool,
-    },
+    NoTrainToFollow(Box<NoTrain>),
     /// The train `subway follow <station>` picked has no trip ID in the feed, or one
     /// that isn't trusted ([`feed_trip_id`](crate::arrivals::feed_trip_id)), so it
     /// can't be told from other trains.
@@ -391,7 +440,7 @@ impl CliError {
             | CliError::HiddenFavorite { .. }
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. }
-            | CliError::NoTrainToFollow { .. }
+            | CliError::NoTrainToFollow(_)
             | CliError::NoTripId
             | CliError::TripNotFound { .. }
             | CliError::Config(_)
@@ -467,7 +516,7 @@ impl CliError {
             | CliError::DefaultHidden { .. } => vec![self.default_message()],
             CliError::PickOneTrain(choices) => choices.message(),
             CliError::FavoriteOfSeveralStations { .. }
-            | CliError::NoTrainToFollow { .. }
+            | CliError::NoTrainToFollow(_)
             | CliError::NoTripId
             | CliError::TripNotFound { .. } => self.follow_message(),
             CliError::Config(error) => vec![Text::from(error.to_string())],
@@ -779,31 +828,7 @@ impl CliError {
                 ]),
                 Text::from(format!("  Stations: {}", listed(stations))),
             ],
-            CliError::NoTrainToFollow {
-                station,
-                line: route,
-                direction,
-                found,
-                next,
-                line_stops,
-            } => {
-                let horizon = "in the next 3 hours";
-                let message = if *found == 0 {
-                    format!("No {route} train going {direction} is due at {station} {horizon}.")
-                } else {
-                    let trains = if *found == 1 { "train" } else { "trains" };
-                    format!(
-                        "Only {found} {route} {trains} going {direction} due at {station} \
-                         {horizon}, so there's no train {next} to follow."
-                    )
-                };
-                let reason = if *line_stops {
-                    String::new()
-                } else {
-                    format!(" The {route} doesn't normally stop there.")
-                };
-                vec![Text::from(message + &reason)]
-            }
+            CliError::NoTrainToFollow(none) => vec![none.message()],
             CliError::NoTripId => vec![Text::from(
                 "That train has no trip ID in the MTA's data that subway can use, so it \
                  can't be followed. Try another with --next.",

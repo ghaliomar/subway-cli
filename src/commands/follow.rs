@@ -47,7 +47,7 @@ use super::target::{
     station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
-use super::{CliError, Output, Sink, TrainChoices, source};
+use super::{CliError, NoTrain, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
 use crate::arrivals::{
     Filter, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_trips, is_line, line_route,
@@ -295,14 +295,15 @@ impl Pick {
                 Direction::North => '↑',
                 Direction::South => '↓',
             };
-            return Err(CliError::NoTrainToFollow {
+            return Err(CliError::NoTrainToFollow(Box::new(NoTrain {
                 station: station.name.clone(),
                 line: line.clone(),
                 direction: format!("{arrow} {label}"),
                 found: trains.len(),
                 next,
                 line_stops: station.has_route(line_route(line)),
-            });
+                failures: failures(&feeds.failures),
+            })));
         };
         train.trip_id.clone().ok_or(CliError::NoTripId)
     }
@@ -1045,12 +1046,13 @@ mod tests {
         };
         assert_eq!(
             no_train(&["bedford av", "-l", "G", "-d", "up"]),
-            "No G train going ↑ Northbound is due at Bedford Av in the next 3 hours. The G \
-             doesn't normally stop there."
+            "The MTA's data lists no G train going ↑ Northbound due at Bedford Av in the next \
+             3 hours. The G doesn't normally stop there."
         );
         assert_eq!(
             no_train(&["bedford av", "-l", "L", "-d", "up"]),
-            "No L train going ↑ Manhattan is due at Bedford Av in the next 3 hours."
+            "The MTA's data lists no L train going ↑ Manhattan due at Bedford Av in the next \
+             3 hours. The MTA may list one later."
         );
     }
 
@@ -1526,7 +1528,7 @@ mod tests {
         assert_eq!(at_stop("629").unwrap(), "023950_6..N");
         assert!(matches!(
             at_stop("634"),
-            Err(CliError::NoTrainToFollow { found: 0, .. })
+            Err(CliError::NoTrainToFollow(none)) if none.found == 0
         ));
     }
 

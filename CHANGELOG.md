@@ -95,22 +95,23 @@ versions may change the command-line interface.
 - Pick the train for `subway follow` at a station, a name, a stop ID or a favorite of
   one station, with its line and direction: the next one due there that hasn't already
   left, or `--next 2` for the one after it. The line also tells which station a name
-  means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow atlantic
-  av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line stops at
-  none of the stations a name could mean, the error says so, but a train rerouted there
-  can still be followed. `-l` and `-d` can be left out where the station has only one
-  line, or trains leaving one way; otherwise leaving them out is a usage error (exit 2)
-  that lists the station's lines and directions. Or pick it by its trip ID, as `--trips` or
-  the board's JSON gives it: `subway follow --trip 068150_L..S`; one that isn't in the
-  MTA's feeds is an error (exit 1), and one that isn't a trip ID a usage error (exit
-  2). Where the MTA's data lists a trip twice, the train and its schedule's copy still
-  at its first stop, it follows the train. A favorite's saved lines and direction
-  apply unless `-l` or `-d` is given, as on its board; a favorite of several stations
-  is a usage error (exit 2) that lists them. `follow` reads the config file, as the
-  board does, with the same notes on stderr and in `warnings.notes`; the `alerts`
-  setting applies, and with `--watch`, `interval`. `follow` can't be a favorite's
-  name; a favorite called `follow`, written by hand, is hidden by the command, with
-  the usual note.
+  means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
+  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line
+  stops at none of the stations a name could mean, the error says so, but a train
+  rerouted there can still be followed. `-l` and `-d` can be left out where the station
+  has only one line, or trains leaving one way; otherwise leaving them out is a usage
+  error (exit 2) that lists the station's lines and directions. Without a train to pick,
+  it's an error (exit 1) that says the MTA's data lists none, as it may list one later.
+  Or pick it by its trip ID, as `--trips` or the board's JSON gives it: `subway follow
+  --trip 068150_L..S`; one that isn't in the MTA's feeds is an error (exit 1), and one
+  that isn't a trip ID a usage error (exit 2). Where the MTA's data lists a trip twice,
+  the train and its schedule's copy still at its first stop, it follows the train. A
+  favorite's saved lines and direction apply unless `-l` or `-d` is given, as on its
+  board; a favorite of several stations is a usage error (exit 2) that lists them.
+  `follow` reads the config file, as the board does, with the same notes on stderr and
+  in `warnings.notes`; the `alerts` setting applies, and with `--watch`, `interval`.
+  `follow` can't be a favorite's name; a favorite called `follow`, written by hand, is
+  hidden by the command, with the usual note.
 - `subway follow` lists the service alerts for the train's line and direction under
   it, as a board does, with `--alerts` and `--no-alerts`: those along the line, those
   at the stops ahead, and service changes at stops the train skips, which the MTA's
