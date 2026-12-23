@@ -3,13 +3,13 @@ source: tests/follow.rs
 description: "subway follow --trip 130300_4..N06R at 80 columns, at its terminal"
 ---
  4   Woodlawn                                                   updated 21:47:32
-Was due to leave at 9:43 PM from Crown Hts-Utica Av · last stop in 62 min
+Was due to leave at 9:43 PM · last stop in 67+ min
 
   4   Crown Hts-Utica Av                          waiting to leave
   │
-  ●   Franklin Av-Medgar Evers College
-  ●   Atlantic Av-Barclays Ctr            3 min
-  ●   Nevins St                           5
-  ●   Borough Hall                        7
+  ●   Franklin Av-Medgar Evers College    3+ min
+  ●   Atlantic Av-Barclays Ctr            8+
+  ●   Nevins St                          10+
+  ●   Borough Hall                       12+
   ┊   22 stops not shown
-  ●   Woodlawn                           62       last stop
+  ●   Woodlawn                           67+      last stop

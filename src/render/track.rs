@@ -103,6 +103,9 @@ pub(super) struct Stop {
     /// a stop the train has left, or if there's nothing to say, as when its time there has
     /// passed while it's still stops away.
     pub(super) minutes: Option<String>,
+    /// Whether the minutes are the least they can be, as the train is late, which a `+` after
+    /// them says.
+    pub(super) at_least: bool,
 }
 
 /// A train on its track.
@@ -158,7 +161,7 @@ struct Columns {
     whole: bool,
     /// Where the minutes start.
     minutes: usize,
-    /// How wide they are, without `?` and the unit.
+    /// How wide they are, without `?` or `+` and the unit.
     time: usize,
     /// Where the words after them start.
     tags: usize,
@@ -316,14 +319,15 @@ impl Track {
         let longest = widest(&mut self.stops.iter().map(|stop| display_width(stop.name)));
         let minutes = self.stops.iter().filter_map(|stop| stop.minutes.as_deref());
         let time = widest(&mut minutes.map(display_width)).max(TIME_WIDTH);
-        let mark = usize::from(self.doubtful);
+        let mark = usize::from(self.doubtful || self.stops.iter().any(|stop| stop.at_least));
         let your_stop = if self.picked.is_some() {
             GAP + display_width(YOUR_STOP)
         } else {
             0
         };
         let unit = display_width(UNIT);
-        // With room to spare, the words don't move for a `?`: its column is always there.
+        // With room to spare, the words don't move for a `?` or `+`: its column is always
+        // there.
         let (gap, after) = if names + longest + GAP + time + 1 + unit + your_stop <= width {
             (GAP, time + 1 + unit)
         } else {
@@ -481,10 +485,12 @@ impl Track {
         row.append(name);
         if let Some(minutes) = minutes {
             row.pad_to(columns.minutes);
-            let (mark, style) = if self.doubtful {
-                ("?", dim)
-            } else {
-                ("", if picked { bold } else { Style::new() })
+            let style = if picked { bold } else { Style::new() };
+            // There's room for one mark, and that the train may not come matters more.
+            let (mark, style) = match (self.doubtful, stop.at_least) {
+                (true, _) => ("?", dim),
+                (false, true) => ("+", style),
+                (false, false) => ("", style),
             };
             let unit = if unit { UNIT } else { "" };
             row.push(
