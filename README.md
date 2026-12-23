@@ -713,9 +713,11 @@ as `90` or `"6"`, is ignored, with a warning whenever the favorite's board is sh
 without `--walk` and in `subway fav list`. A `direction` other than N/up/uptown or
 S/down/downtown (or `both`), such as `"northbound"`, `""` or `1`, is ignored, so the
 favorite shows both directions, with a warning whenever the favorite is used without
-`-d` and in `subway fav list`; for a favorite of several stations, the warning says
-which station. In each case, `subway fav add` and `subway fav rm` keep what you wrote
-when they rewrite the file.
+`-d` and in `subway fav list`. For a favorite of several stations, each of these
+warnings says which station it's about, and where one can, gives the command that saves
+that station again with everything else it has, such as `subway fav add commute L08 -l L
+--walk 6 --append`. In each case, `subway fav add` and `subway fav rm` keep what you
+wrote when they rewrite the file.
 
 A favorite can also list several stations, such as the two you choose between on the
 way to work, in an array of tables named `stations`, each with the same keys as above,

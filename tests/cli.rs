@@ -1645,7 +1645,7 @@ fn favorite_names_are_quoted_in_suggested_commands() {
         stderr.contains(
             "At L08, favorite \"a;b\" names ZZ, which isn't a subway line; it's left \
              out. Fix the favorite in the config file (subway fav list shows where), or save \
-             the station again with subway fav add 'a;b' <station> --append."
+             the station again with subway fav add 'a;b' L08 -l L --append."
         ),
         "{stderr}"
     );
@@ -3465,7 +3465,10 @@ fn direction_note(name: &str, value: &str, at: Option<&str>, path: &str) -> Stri
         Some(station) => (
             format!("At {station}, favorite \"{name}\""),
             " there",
-            format!("save the station again with subway fav add {name} <station> --append."),
+            format!(
+                "save the station again with subway fav add {name} L08 --append (with -d up or \
+                 -d down for one direction)."
+            ),
         ),
         None => (
             format!("Favorite \"{name}\""),
@@ -3584,6 +3587,137 @@ fn several_stations_with_unreadable_direction() {
         let run = sandbox.run(args).success().get_output().clone();
         assert_eq!(json_notes(&run), serde_json::json!([note]), "{args:?}");
     }
+}
+
+/// The commands in `notes` that save a favorite's station again, as they'd be copied,
+/// each as its arguments. None has anything a shell would read otherwise.
+#[cfg(feature = "test-hooks")]
+fn saving_again(notes: &serde_json::Value) -> Vec<Vec<String>> {
+    let notes = notes.as_array().unwrap().iter();
+    notes
+        .filter_map(|note| {
+            let (_, command) = note
+                .as_str()
+                .unwrap()
+                .split_once("save the station again with subway ")?;
+            let (command, _) = command.split_once(" --append").unwrap();
+            assert!(!command.contains(['<', '>', '\'', '"']), "{command}");
+            let mut args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            args.push("--append".to_owned());
+            Some(args)
+        })
+        .collect()
+}
+
+/// CFG-2, CLI-16: the command a note gives for one of a favorite's several stations
+/// fixes it as it is: it replaces that station's entry, lines and all, rather than add
+/// another, and keeps the rest of what its board shows, so the note is gone. So for a
+/// `direction` that can't be read, a `walk` that isn't valid and lines that don't
+/// exist.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn commands_in_notes_save_stations_again() {
+    let other = "\n[[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\", \"G\"]\n\n\
+                 [[favorites.commute.stations]]\nstation = \"G28\"\ndirection = \"S\"\n";
+    for (entry, command, saved) in [
+        (
+            "station = \"L08\"\nlines = [\"L\"]\ndirection = \"nroth\"\nwalk = 6\n",
+            "fav add commute L08 -l L --walk 6 --append",
+            serde_json::json!([["L"], null, 6]),
+        ),
+        (
+            "station = \"bedford av\"\nlines = [\"L\"]\ndirection = \"up\"\nwalk = 90\n",
+            "fav add commute L08 -l L -d up --append",
+            serde_json::json!([["L"], "N", null]),
+        ),
+        (
+            "station = \"L08\"\nlines = [\"ZZ\", \"L\"]\ndirection = \"S\"\nwalk = 6\n",
+            "fav add commute L08 -l L -d down --walk 6 --append",
+            serde_json::json!([["L"], "S", 6]),
+        ),
+        (
+            "station = \"L08\"\nlines = [\"ZZ\"]\n",
+            "fav add commute L08 --append",
+            serde_json::json!([[], null, null]),
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("[[favorites.commute.stations]]\n{entry}{other}"));
+        let listed = || {
+            let run = sandbox.run(&["fav", "list", "--json"]).success();
+            serde_json::from_str::<serde_json::Value>(&json_line(&run.get_output().stdout)).unwrap()
+        };
+        let before = listed();
+        let commands = saving_again(&before["warnings"]["notes"]);
+        assert_eq!(commands.len(), 1, "{before}");
+        assert_eq!(commands[0].join(" "), command);
+        // The board's note says the same.
+        let board = sandbox.run(&["commute", "--no-alerts", "--json"]).success();
+        assert_eq!(saving_again(&json_notes(board.get_output())), commands);
+        let board = sandbox.run(&["commute", "--no-alerts"]).success();
+        assert!(
+            text(&board.get_output().stderr).contains(&format!("subway {command}")),
+            "{}",
+            text(&board.get_output().stderr)
+        );
+
+        let args: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+        sandbox
+            .run(&args)
+            .success()
+            .stdout(contains("Replaced Bedford Av"))
+            .stdout(contains(" (station 1 of 3)"));
+        let after = listed();
+        assert_eq!(after["warnings"]["notes"], serde_json::json!([]));
+        let stations =
+            |json: &serde_json::Value| json["favorites"][0]["stations"].as_array().unwrap().clone();
+        let (before, after) = (stations(&before), stations(&after));
+        assert_eq!(after[1..], before[1..]);
+        let first = &after[0];
+        assert_eq!(
+            serde_json::json!([first["lines"], first["direction"], first["station"]["walk"]]),
+            saved
+        );
+        sandbox
+            .run(&["commute", "--no-alerts"])
+            .success()
+            .stderr("");
+    }
+}
+
+/// CFG-2, CLI-16: a favorite whose list has one station, beside an entry without one,
+/// which is left out, isn't saved again whole, as that would drop the entry, kept as
+/// written in case it's a slip: its notes say to save the station again, which keeps it,
+/// or to fix the file.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn commands_in_notes_keep_entries_left_out() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n\
+         direction = \"nroth\"\n\n[[favorites.commute.stations]]\nstaton = \"G28\"\n",
+    );
+    let listed = sandbox.run(&["fav", "list", "--json"]).success();
+    let notes = json_notes(listed.get_output());
+    assert!(
+        notes[0].as_str().unwrap().ends_with(
+            " it's left out. Fix the favorite in the config file (its path is in the JSON's \
+             config_file)."
+        ),
+        "{notes}"
+    );
+    let commands = saving_again(&notes);
+    let args: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+    assert_eq!(args.join(" "), "fav add commute L08 -l L --append");
+    sandbox
+        .run(&args)
+        .success()
+        .stdout(contains("Replaced Bedford Av"));
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(config.contains("staton = \"G28\""), "{config}");
+    let listed = sandbox.run(&["fav", "list", "--json"]).success();
+    let left = json_notes(listed.get_output());
+    assert_eq!(left, serde_json::json!([notes[0]]));
 }
 
 /// CFG-2, CFG-5: `subway fav list` notes each favorite's `direction` that can't be

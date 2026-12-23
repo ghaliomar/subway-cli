@@ -72,8 +72,12 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
     let hidden = hidden_favorite_notes(&config, &path);
     let gone = default_gone_note(&config);
     let default = config.settings().default.clone();
-    let shown = |path| config_notes(&config, path);
-    let (in_json, above) = (shown(PathShown::InJson), shown(PathShown::Above));
+    let path_shown = if args.json {
+        PathShown::InJson
+    } else {
+        PathShown::Above
+    };
+    let warnings = config_notes(&config, path_shown);
     let favorites = config.into_favorites();
     if args.json {
         let mut notes = Vec::new();
@@ -82,7 +86,7 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
             output.stderr.line(note)?;
             notes.push(note_message(note));
         }
-        for warning in &in_json {
+        for warning in &warnings {
             output.stderr.wrapped(warning)?;
             notes.push(note_message(warning));
         }
@@ -142,7 +146,7 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         // Not wrapped, so the path can be copied whole.
         output.stderr.line(note)?;
     }
-    for warning in &above {
+    for warning in &warnings {
         output.stderr.wrapped(warning)?;
     }
     if let Some(gone) = &gone {
@@ -619,7 +623,10 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
         walk,
     };
     let put = if args.append {
-        config.put_station(key.clone(), stop, |saved| updates(saved, station, &lines))
+        let board = SavedBoard::new(station, lines.clone());
+        config.put_station(key.clone(), stop, |saved| {
+            SavedBoard::saved(saved).as_ref() == Some(&board)
+        })
     } else {
         config.add_favorite(key.clone(), Favorite::from(stop));
         Put::New
@@ -793,28 +800,62 @@ fn is_hidden(c: char, previous: Option<char>, next: Option<char>) -> bool {
         || (matches!(c, '\u{e0020}'..='\u{e007f}') && !in_flag)
 }
 
-/// Whether the favorite's station `saved` is `station`: if it's saved as one of the
-/// station's stop IDs, or as a name that resolves to it, as a favorite edited by hand
-/// may be.
-fn is_station(saved: &Stop, station: &Complex) -> bool {
-    let known = stations::complex_for_stop(&saved.station).or_else(|| {
-        match stations::resolve(&saved.station) {
-            Resolution::Found(found) => Some(found),
-            Resolution::NotFound | Resolution::Ambiguous(_) => None,
-        }
-    });
-    known.is_some_and(|known| known.first_stop_id() == station.first_stop_id())
+/// The station the favorite's station `saved` is: the one it's saved as a stop ID of, or
+/// as a name that resolves to it, as in a favorite edited by hand. `None` if its name
+/// fits no station, or several. Looking a name up compares it with every station's.
+fn saved_station(saved: &Stop) -> Option<&'static Complex> {
+    #[cfg(test)]
+    LOOKED_UP.with(|count| count.set(count.get() + 1));
+    stations::complex_for_stop(&saved.station).or_else(|| match stations::resolve(&saved.station) {
+        Resolution::Found(found) => Some(found),
+        Resolution::NotFound | Resolution::Ambiguous(_) => None,
+    })
 }
 
-/// Whether `station`, with `lines`, saved with `fav add --append`, updates the
-/// favorite's station `saved` rather than being added beside it: if it's the same
-/// station ([`is_station`]) with the same lines, in any order, or neither has any.
-/// The lines compared are those its board shows ([`Stop::known_lines`]), so lines in
-/// a hand-edited file that don't exist, which `-l` can't name, don't count. The same
-/// station with other lines is a board of its own, as at a station where lines stop
-/// on different platforms.
-fn updates(saved: &Stop, station: &Complex, lines: &[String]) -> bool {
-    is_station(saved, station) && same_lines(&saved.known_lines(), lines)
+#[cfg(test)]
+thread_local! {
+    /// How many stations of favorites [`saved_station`] has looked up on this thread, for
+    /// the tests that a favorite of many doesn't look them up needlessly.
+    pub(super) static LOOKED_UP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the favorite's station `saved` is `station` ([`saved_station`]).
+fn is_station(saved: &Stop, station: &Complex) -> bool {
+    saved_station(saved).is_some_and(|known| known.first_stop_id() == station.first_stop_id())
+}
+
+/// Which board a favorite's entry is, for `fav add --append`: its station, with its
+/// lines, in any order. It updates the entry with the same board as the station it saves,
+/// or adds the station if there's none: the same station with other lines is a board of
+/// its own, as at a station where lines stop on different platforms.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SavedBoard {
+    /// The station's first stop ID.
+    stop_id: &'static str,
+    /// The lines the board shows, or none for all of them.
+    lines: BTreeSet<String>,
+}
+
+impl SavedBoard {
+    /// The board of `station` with `lines`.
+    fn new(station: &'static Complex, lines: Vec<String>) -> Self {
+        SavedBoard {
+            stop_id: station.first_stop_id(),
+            lines: lines.into_iter().collect(),
+        }
+    }
+
+    /// The board of the favorite's entry `saved`, if its station is one
+    /// ([`saved_station`]), with the lines it shows ([`Stop::known_lines`]): those in a
+    /// hand-edited file that don't exist, which `-l` can't name, don't count.
+    pub(super) fn saved(saved: &Stop) -> Option<Self> {
+        saved_station(saved).map(|station| SavedBoard::new(station, saved.known_lines()))
+    }
+
+    /// The station's first stop ID.
+    pub(super) fn stop_id(&self) -> &'static str {
+        self.stop_id
+    }
 }
 
 /// Whether two lists of lines are the same lines, in any order: both empty included.

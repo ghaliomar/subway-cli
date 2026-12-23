@@ -230,7 +230,8 @@ versions may change the command-line interface.
   stderr, and in the JSON's notes, wherever the favorite is used without `-d`
   (`subway home`, `subway alerts home`, the default favorite) and in `subway fav
   list`, naming the value and saying how to fix it; for a favorite of several
-  stations, it says which station. It used to be ignored without a word. The value
+  stations, it says which station, with the command that saves that station again, its
+  lines and walking time included. It used to be ignored without a word. The value
   is still kept as written when the file is rewritten.
 - A favorite edited by hand with both a usable `station` and a `stations` that
   `subway` can't use, such as a `[favorites.home.stations]` table rather than an
