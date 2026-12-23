@@ -319,6 +319,15 @@ a route, a stop, a direction, or a combination.
   affected direction's heading gets a yellow ⚠, so a rider sees at a glance that their
   train is affected.
 
+`subway follow` groups them for its train instead (`alerts::relevant_to_train`): the
+stops ahead of it stand in for the station's, and a service change under way at a stop
+the train skips is *here* too. The trip feeds leave skipped stops out of a train's
+list, so an alert such as "Coney Island-bound F skips 4 Av-9 St" names only stops the
+train doesn't make, and by the station's rule it would only be counted. If the stops it
+names are behind the train, it is: a stop the train has left is known if watch mode saw
+it left or a train behind confirms it, and one it skipped, or made earlier, is told by
+the order of the stop IDs along the line (`F18`, `F20`, `F21`, …).
+
 The board shows up to four alerts from *here* and *line*, two lines each, and says how
 many more there are; `subway alerts` shows everything in full. Its `--json` builds
 `json::AlertList` from the same groups, so the JSON lists the same alerts in the same

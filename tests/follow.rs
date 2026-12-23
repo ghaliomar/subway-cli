@@ -33,7 +33,7 @@
 
 #![cfg(feature = "test-hooks")]
 
-use std::io::Read;
+use std::io::{BufRead as _, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -207,9 +207,11 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
     vec![("gtfs.pb", gtfs), ("gtfs-l.pb", l)]
 }
 
-/// A directory with the feeds built here, as `SUBWAY_FIXTURES` reads it.
+/// A directory with the feeds built here, as `SUBWAY_FIXTURES` reads it, and no
+/// alerts in effect.
 fn synthetic_fixtures() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("alerts.json"), r#"{"entity": []}"#).unwrap();
     for (name, feed) in synthetic_feeds() {
         std::fs::write(dir.path().join(name), feed.encode_to_vec()).unwrap();
     }
@@ -489,6 +491,160 @@ fn json_at_a_station() {
     assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
 }
 
+/// The alerts in `json`, each as its group and the first five words of its header.
+fn alert_groups(json: &serde_json::Value) -> Vec<(&str, String)> {
+    let short = |header: &str| header.split(' ').take(5).collect::<Vec<_>>().join(" ");
+    json["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alert| {
+            (
+                alert["group"].as_str().unwrap(),
+                short(alert["header"].as_str().unwrap()),
+            )
+        })
+        .collect()
+}
+
+/// The JSON has the alerts for the train's line and direction, as the board's does:
+/// here, in the main fixtures, downtown 6s, while the 6 skips the local stops of
+/// upper Manhattan, which the trains leave out of their stops. A train still above
+/// them has the alerts that say so among its own, `here`, though it stops at only some
+/// of the stops they name, or none; one already past them has them `elsewhere`, with
+/// the other alerts for the line. None are for uptown trains or another line.
+#[test]
+fn alerts_for_the_train() {
+    let json = |station: &str| {
+        let args = ["follow", station, "-l", "6", "-d", "down", "--json"];
+        parse(&follow(&fixtures(""), FIXTURES_NOW, &args, 80))
+    };
+    let (local, express, slow) = (
+        "In Manhattan, downtown [4] local",
+        "In Manhattan, downtown [4][5][6] skip",
+        "[6] runs every 8 minutes",
+    );
+    let before = json("125 st lex");
+    assert_eq!(
+        alert_groups(&before),
+        [
+            ("here", local.to_owned()),
+            ("here", express.to_owned()),
+            ("line", slow.to_owned()),
+        ]
+    );
+    let after = json("union sq");
+    assert_eq!(
+        alert_groups(&after),
+        [
+            ("line", slow.to_owned()),
+            ("elsewhere", local.to_owned()),
+            ("elsewhere", express.to_owned()),
+        ]
+    );
+    // Each as the board's JSON has it.
+    let board = parse(&follow(
+        &fixtures(""),
+        FIXTURES_NOW,
+        &["125 st lex", "-l", "6", "-d", "down", "--json"],
+        80,
+    ));
+    let on_board = board["alerts"].as_array().unwrap();
+    for alert in before["alerts"].as_array().unwrap() {
+        let mut alert = alert.clone();
+        let header = alert["header"].clone();
+        let same = on_board.iter().find(|a| a["header"] == header).unwrap();
+        alert["group"] = same["group"].clone();
+        assert_eq!(&alert, same);
+    }
+}
+
+/// `--no-alerts`, or `alerts = false` in the config file, leaves the alerts out, and
+/// doesn't fetch them; `--alerts` brings them back. As on a board, the last given wins.
+#[test]
+fn choosing_alerts() {
+    let dir = synthetic_fixtures();
+    std::fs::remove_file(dir.path().join("alerts.json")).unwrap();
+    let setting = Some("[settings]\nalerts = false\n");
+    // Whether alerts are fetched, which fails without the file.
+    for (config, flags, fetched) in [
+        (None, &[][..], true),
+        (None, &["--no-alerts"], false),
+        (None, &["--no-alerts", "--alerts"], true),
+        (None, &["--alerts", "--no-alerts"], false),
+        (setting, &[], false),
+        (setting, &["--alerts"], true),
+    ] {
+        let run = |more: &[&str]| {
+            let args = [&["follow", "--trip", "130600_6..S01R"], flags, more].concat();
+            let run = run_configured(&[dir.path()], &[NOW], &args, 80, config);
+            assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{args:?}");
+            run.stdout
+        };
+        let json = parse(&run(&["--json"]));
+        assert_eq!(json["alerts"], serde_json::Value::Null);
+        let warning = "⚠ Couldn't load service alerts (no connection)\n";
+        assert_eq!(run(&[]).contains(warning), fetched, "{config:?} {flags:?}");
+        let failed = serde_json::json!([
+            {"feed": "alerts", "lines": [], "reason": "no connection"}
+        ]);
+        let none = serde_json::json!([]);
+        assert_eq!(
+            json["warnings"]["failed_feeds"],
+            if fetched { failed } else { none },
+            "{config:?} {flags:?}"
+        );
+    }
+}
+
+/// ALR-8: in watch mode, the alerts are kept from one refresh to the next, as a
+/// board's are: here, the file they're read from is gone by the second, which still
+/// has them.
+#[test]
+fn watch_keeps_the_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = |from: &str, name: &str| {
+        std::fs::copy(fixtures(from), dir.path().join(name)).unwrap();
+    };
+    copy("follow/2/gtfs.pb", "gtfs.pb");
+    let alert = r#"{"entity": [{"id": "1", "alert": {
+        "informed_entity": [{"route_id": "6"}],
+        "header_text": {"translation": [{"text": "[6] trains are delayed", "language": "en"}]},
+        "transit_realtime.mercury_alert": {"alert_type": "Delays"}
+    }}]}"#;
+    std::fs::write(dir.path().join("alerts.json"), alert).unwrap();
+    let end = RECORDED[1] + 1800;
+    let after = after_the_end(end);
+    let config = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
+        .args(["follow", "--trip", "023950_6..S", "-w", "--interval", "10"])
+        .arg("--json")
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("APPDATA", config.path())
+        .env(
+            "SUBWAY_FIXTURES",
+            std::env::join_paths([dir.path(), after.path()]).unwrap(),
+        )
+        .env("SUBWAY_NOW", format!("{},{end}", RECORDED[1]))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    for status in ["running", "ended"] {
+        let json = parse(&(lines.next().unwrap().unwrap() + "\n"));
+        assert_eq!(json["status"], status);
+        assert_eq!(
+            alert_groups(&json),
+            [("line", "[6] trains are delayed".to_owned())]
+        );
+        assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
+        // Gone after the first line.
+        let _ = std::fs::remove_file(dir.path().join("alerts.json"));
+    }
+    assert!(lines.next().is_none());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
 /// Without one line and one direction to pick the train on, it's a usage error
 /// (exit 2) that lists the station's lines and directions, before anything is fetched;
 /// so is a trip ID a feed couldn't give, or `--trip` with a station.
@@ -653,7 +809,7 @@ fn recorded_trip_listed_twice() {
     let text = follow(
         &fixtures("ghosts"),
         NOW,
-        &["follow", "--trip", "124450_6..N"],
+        &["follow", "--trip", "124450_6..N", "--no-alerts"],
         80,
     );
     assert_eq!(
@@ -700,7 +856,7 @@ fn hostile_feed_text() {
             stop("636S", minute(8)),
         ],
     )]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = synthetic_fixtures();
     std::fs::write(dir.path().join("gtfs.pb"), hostile.encode_to_vec()).unwrap();
     let text = follow(dir.path(), NOW, &["follow", "--trip", "130000_6..S01R"], 80);
     assert!(
@@ -740,7 +896,8 @@ fn hostile_feed_text() {
 #[test]
 fn recorded_ghost_is_at_its_first_stop() {
     let ghosts = fixtures("ghosts");
-    let text = follow(&ghosts, NOW, &["follow", "--trip", "130000_6..N03R"], 80);
+    let args = ["follow", "--trip", "130000_6..N03R", "--no-alerts"];
+    let text = follow(&ghosts, NOW, &args, 80);
     let rows: Vec<&str> = text.lines().filter(|line| line.starts_with("  ")).collect();
     assert_eq!(
         rows[..2],
@@ -758,7 +915,7 @@ fn recorded_ghost_is_at_its_first_stop() {
     let picked = follow(
         &ghosts,
         NOW,
-        &["follow", "union sq", "-l", "6", "-d", "up"],
+        &["follow", "union sq", "-l", "6", "-d", "up", "--no-alerts"],
         80,
     );
     assert!(
@@ -799,6 +956,7 @@ fn watch_follows_a_train_to_the_end() {
             "-w",
             "--interval",
             "10",
+            "--no-alerts",
             "--json",
         ],
         80,
@@ -852,6 +1010,7 @@ fn watch_ends_with_the_trip() {
                 "--watch",
                 "--interval",
                 "10",
+                "--no-alerts",
             ],
             width,
         );
@@ -1039,7 +1198,8 @@ fn trains_that_may_not_run() {
 fn recorded_trains_that_may_not_run() {
     let ghosts = fixtures("ghosts");
     let warning = |trip_id: &str| {
-        let text = follow(&ghosts, NOW, &["follow", "--trip", trip_id], 80);
+        let args = ["follow", "--trip", trip_id, "--no-alerts"];
+        let text = follow(&ghosts, NOW, &args, 80);
         text.lines()
             .nth(2)
             .filter(|line| line.starts_with('⚠'))

@@ -502,6 +502,10 @@ impl AlertsArgs {
 /// The arguments of `follow`: a station, with the train's line and direction, or a
 /// trip ID.
 #[derive(Debug, Clone, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
 pub struct FollowArgs {
     /// Station name, stop ID, or favorite of one station, to pick the train at
     #[arg(
@@ -577,6 +581,21 @@ pub struct FollowArgs {
     #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
     pub interval: Option<u64>,
 
+    /// Show service alerts under the train (the default, unless the config file says
+    /// `alerts = false`)
+    ///
+    /// Overrides --no-alerts, and `alerts = false` in the config file's
+    /// `[settings]` table.
+    #[arg(long = "alerts", overrides_with = "no_alerts")]
+    pub alerts: bool,
+
+    /// Don't show service alerts under the train
+    ///
+    /// The config file can make this the default, as `alerts = false` in its
+    /// `[settings]` table, as for a board.
+    #[arg(long = "no-alerts", overrides_with = "alerts")]
+    pub no_alerts: bool,
+
     /// Print the trip as JSON, for scripts
     ///
     /// One object on one line, without colors or fitting to the terminal. With
@@ -601,6 +620,13 @@ impl FollowArgs {
         self.interval
             .or(settings.interval)
             .unwrap_or(DEFAULT_INTERVAL)
+    }
+
+    /// Whether to show alerts under the train (CLI-11): as `--alerts` or `--no-alerts`
+    /// says, or else as the config file's `settings` say, or else yes, as for a board.
+    #[must_use]
+    pub fn show_alerts(&self, settings: &Settings) -> bool {
+        show_alerts(self.alerts, self.no_alerts, settings)
     }
 }
 
@@ -1469,6 +1495,28 @@ mod tests {
         let args = follow(&["--trip", "x_6..S", "-w", "--interval", "20"]);
         assert_eq!(args.interval_seconds(&settings(Some(15))), 20);
         assert!(parse_args(&["follow", "--trip", "x", "--interval", "9"]).is_err());
+    }
+
+    /// CLI-11: `follow` shows alerts as a board does: as the last of `--alerts` and
+    /// `--no-alerts` says, or else the config file, or else yes.
+    #[test]
+    fn follow_alerts() {
+        let shown = |flags: &[&str], alerts| {
+            let args = [&["follow", "--trip", "x_6..S"], flags].concat();
+            let Command::Follow(follow) = parse_args(&args).unwrap().command else {
+                panic!("not follow");
+            };
+            follow.show_alerts(&Settings {
+                alerts,
+                ..Settings::default()
+            })
+        };
+        assert!(shown(&[], None));
+        assert!(!shown(&[], Some(false)));
+        assert!(!shown(&["--no-alerts"], Some(true)));
+        assert!(shown(&["--alerts"], Some(false)));
+        assert!(shown(&["--no-alerts", "--alerts"], None));
+        assert!(!shown(&["--alerts", "--no-alerts"], None));
     }
 
     /// CLI-11: `--help` says that each default can come from the config file.

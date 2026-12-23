@@ -358,20 +358,7 @@ impl<'a> Board<'a> {
             boards.last().expect("a board"),
         );
         let now = first.now;
-        let alerts = last.alerts.map(|relevant| {
-            [
-                (Group::Here, &relevant.here),
-                (Group::Line, &relevant.line),
-                (Group::Elsewhere, &relevant.elsewhere),
-            ]
-            .into_iter()
-            .flat_map(|(group, alerts)| {
-                alerts
-                    .iter()
-                    .map(move |alert| Alert::new(alert, Some(group), now))
-            })
-            .collect()
-        });
+        let alerts = last.alerts.map(|relevant| grouped(relevant, now));
         let BoardStation {
             station,
             walk,
@@ -480,6 +467,11 @@ pub struct Follow<'a> {
     /// The trip it continues, if it was found under another ID than before
     /// ([`trips::Followed::successor_of`]).
     successor_of: Option<SuccessorOf<'a>>,
+    /// The service alerts for the train's line and direction, at the stops ahead of it
+    /// or that it skips, then along the line, then elsewhere on it, urgent ones first in
+    /// each; `None` with `--no-alerts`, or if they couldn't be loaded, which
+    /// [`FollowWarnings::failed_feeds`] then says.
+    alerts: Option<Vec<Alert<'a>>>,
     /// What's wrong, or may be.
     warnings: FollowWarnings<'a>,
 }
@@ -599,6 +591,7 @@ impl<'a> Follow<'a> {
                     trips::Match::Continuity => "continuity",
                 },
             }),
+            alerts: view.alerts.map(|relevant| grouped(relevant, view.now)),
             warnings: FollowWarnings {
                 stale_minutes: view.stale_minutes,
                 failed_feeds: failed,
@@ -665,12 +658,30 @@ impl<'a> Alert<'a> {
     }
 }
 
-/// How an alert relates to the station or lines it's listed for (ALR-5), as
-/// [`relevant`](alerts::relevant) groups them.
+/// The JSON for the alerts in `relevant` at `now`, all of them, group by group: at the
+/// station, or the train's stops, then along whole lines, then elsewhere.
+fn grouped<'a>(relevant: &alerts::Relevant<'a>, now: Timestamp) -> Vec<Alert<'a>> {
+    [
+        (Group::Here, &relevant.here),
+        (Group::Line, &relevant.line),
+        (Group::Elsewhere, &relevant.elsewhere),
+    ]
+    .into_iter()
+    .flat_map(|(group, alerts)| {
+        alerts
+            .iter()
+            .map(move |alert| Alert::new(alert, Some(group), now))
+    })
+    .collect()
+}
+
+/// How an alert relates to the station, lines or train it's listed for (ALR-5), as
+/// [`relevant`](alerts::relevant) or [`relevant_to_train`](alerts::relevant_to_train)
+/// groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
-    /// It names the station: `here`.
+    /// It names the station, or for a train, a stop ahead of it or one it skips: `here`.
     Here,
     /// It covers a whole line: `line`.
     Line,

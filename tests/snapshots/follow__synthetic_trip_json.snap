@@ -3,6 +3,7 @@ source: tests/follow.rs
 description: "subway follow --trip 130600_6..S01R --json, indented"
 ---
 {
+  "alerts": [],
   "missing_since": null,
   "schema": 1,
   "station": null,

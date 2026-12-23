@@ -3,6 +3,7 @@ source: tests/follow.rs
 description: "subway follow usq --json, indented"
 ---
 {
+  "alerts": [],
   "missing_since": null,
   "schema": 1,
   "station": {

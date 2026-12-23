@@ -619,7 +619,15 @@ fn follow_ends_with_the_trip() {
         temporary: vec![after],
     };
     let watching = Watching::start_on(
-        &["follow", "--trip", "023950_6..S", "-w", "--interval", "10"],
+        &[
+            "follow",
+            "--trip",
+            "023950_6..S",
+            "-w",
+            "--interval",
+            "10",
+            "--no-alerts",
+        ],
         None,
         COLUMNS,
         ROWS,

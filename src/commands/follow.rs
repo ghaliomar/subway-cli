@@ -24,6 +24,10 @@
 //! still ahead of it, drawn by [`TripView`]. A trip the feeds list twice is taken
 //! once, the copy that's running.
 //!
+//! The service alerts that concern it ([`relevant_to_train`]) come under it, as under a
+//! board: fetched beside the feeds and kept between refreshes the same way
+//! ([`source::feeds_and_alerts`]), and left out by the same options and setting.
+//!
 //! With `--json`, the trip is printed as [JSON](json::Follow) instead: one object on
 //! one line, from the same data.
 
@@ -35,7 +39,11 @@ use super::output::{shell_word, shell_words};
 use super::target::{Stop, UserConfig, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, Sink, TrainChoices, source};
-use crate::arrivals::{Filter, NEXT_HORIZON, line_route, stale_minutes, trip_stops, upcoming};
+use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
+use crate::arrivals::{
+    Filter, NEXT_HORIZON, PassedStop, Trip, TripStop, is_line, line_route, stale_minutes,
+    trip_stops, upcoming,
+};
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
@@ -63,12 +71,15 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
     let (pick, notes) = Pick::new(args, config, &mut output.stderr)?;
-    let mut session = None;
+    let mut sources = Sources {
+        alerts: args.show_alerts(&settings).then(AlertCache::new),
+        session: None,
+    };
     if args.watch {
         let interval = Duration::from_secs(args.interval_seconds(&settings));
         if args.json {
             return watch_json(interval, &mut output.stdout, || {
-                let (current, now) = refresh(&mut session, &pick, interval, &notes)?;
+                let (current, now) = sources.refresh(&pick, interval, &notes)?;
                 Ok(Frame {
                     content: current.json(now)?,
                     last: current.followed.is_over(),
@@ -77,7 +88,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
             });
         }
         return watch(interval, &mut output.stdout, |width| {
-            let (current, now) = refresh(&mut session, &pick, interval, &notes)?;
+            let (current, now) = sources.refresh(&pick, interval, &notes)?;
             Ok(Frame {
                 content: current.draw(now, width),
                 last: current.followed.is_over(),
@@ -85,7 +96,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
             })
         });
     }
-    let (session, now) = refresh(&mut session, &pick, Duration::ZERO, &notes)?;
+    let (session, now) = sources.refresh(&pick, Duration::ZERO, &notes)?;
     if args.json {
         output.stdout.write_all(&session.json(now)?)?;
         return Ok(());
@@ -96,33 +107,45 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Fetches the trip feeds and follows the train into them: picks it, the first time,
-/// into a new `session`, with the `notes` written to stderr, or follows it on from the
-/// last refresh, retrying every `interval` if no feed loads. Gives the session and the
-/// time it's as of.
-///
-/// # Errors
-///
-/// [`Session::start`]'s, the first time.
-fn refresh<'a>(
-    session: &'a mut Option<Session>,
-    pick: &Pick,
-    interval: Duration,
-    notes: &[String],
-) -> Result<(&'a Session, Timestamp), CliError> {
-    let fetched = source::trip_feeds();
-    let now = source::now();
-    let session = match session {
-        Some(session) => {
-            session.refresh(fetched, now, interval);
-            session
-        }
-        None => session.insert(Session {
-            notes: notes.to_vec(),
-            ..Session::start(pick, fetched, now)?
-        }),
-    };
-    Ok((session, now))
+/// What the train is shown from, kept from one refresh to the next in watch mode.
+struct Sources {
+    /// The service alerts, fetched only when due for a refresh, with the last good copy
+    /// kept if a fetch fails, as for a board (ALR-8); `None` if they aren't shown.
+    alerts: Option<AlertCache>,
+    /// The train, once it's picked.
+    session: Option<Session>,
+}
+
+impl Sources {
+    /// Fetches the trip feeds, and the alerts beside them if they're shown, and follows
+    /// the train into them: picks it, the first time, with the `notes` written to
+    /// stderr, or follows it on from the last refresh, retrying every `interval` if no
+    /// feed loads. Gives the train and the time it's as of.
+    ///
+    /// # Errors
+    ///
+    /// [`Session::start`]'s, the first time.
+    fn refresh(
+        &mut self,
+        pick: &Pick,
+        interval: Duration,
+        notes: &[String],
+    ) -> Result<(&Session, Timestamp), CliError> {
+        let (fetched, alerts) = source::feeds_and_alerts(self.alerts.as_mut());
+        let now = source::now();
+        let session = match &mut self.session {
+            Some(session) => {
+                session.refresh(fetched, now, interval);
+                session
+            }
+            none => none.insert(Session {
+                notes: notes.to_vec(),
+                ..Session::start(pick, fetched, now)?
+            }),
+        };
+        session.alerts = alerts;
+        Ok((session, now))
+    }
 }
 
 /// How the train to follow is picked.
@@ -504,13 +527,17 @@ struct Session {
     /// In watch mode, when no feed loaded on the latest refresh, so the trip is as the
     /// last feeds that did have it: the seconds until the next try.
     retrying_every: Option<u64>,
+    /// The service alerts as of the latest refresh, for every line, or why there are
+    /// none; `None` if they aren't shown.
+    alerts: Option<Result<Vec<Alert>, FetchError>>,
     /// The notes written to stderr, such as about the config file's settings, for the
     /// JSON.
     notes: Vec<String>,
 }
 
 impl Session {
-    /// Picks the train as `pick` says in the feeds just `fetched`, at `now`.
+    /// Picks the train as `pick` says in the feeds just `fetched`, at `now`, without
+    /// alerts or notes.
     ///
     /// # Errors
     ///
@@ -535,6 +562,7 @@ impl Session {
             feed: feed.message,
             failed: fetched.failures,
             retrying_every: None,
+            alerts: None,
             notes: Vec::new(),
         })
     }
@@ -580,57 +608,89 @@ impl Session {
     }
 
     /// What couldn't be loaded on the latest refresh, as the view warns about it: the
-    /// feed the train is in, if that's one of them. The others say nothing about this
-    /// train, so they're left to the JSON, which names every feed that failed. None when
-    /// no feed could be reached, which the view warns about instead.
+    /// feed the train is in, if that's one of them, and the alerts, if there are none to
+    /// show. The other feeds say nothing about this train, so they're left to the JSON,
+    /// which names every one that failed. When no feed could be reached, the view warns
+    /// about that instead of the train's.
     fn warnings(&self) -> Vec<String> {
-        if self.retrying_every.is_some() {
-            return Vec::new();
-        }
         let own: Vec<_> = self
             .failed
             .iter()
-            .filter(|(source, _)| *source == self.source)
+            .filter(|(source, _)| self.retrying_every.is_none() && *source == self.source)
             .cloned()
             .collect();
-        failures(&own)
+        let mut warnings = failures(&own);
+        if let Some(Err(error)) = &self.alerts {
+            warnings.push(format!("service alerts ({error})"));
+        }
+        warnings
     }
 
-    /// The view of the train at `now`, with `failures` to warn about.
-    fn view<'a>(&'a self, now: Timestamp, failures: &'a [String]) -> TripView<'a> {
-        TripView {
+    /// Gives `show` the view of the train at `now`, with the alerts that concern it, if
+    /// they're shown and loaded.
+    fn view<T>(&self, now: Timestamp, show: impl FnOnce(&TripView) -> T) -> T {
+        let relevant = match &self.alerts {
+            Some(Ok(alerts)) => Some(train_alerts(&self.followed, alerts, now)),
+            Some(Err(_)) | None => None,
+        };
+        show(&TripView {
             followed: &self.followed,
             now,
             station: self.station,
             stale_minutes: stale_minutes([&self.feed], now),
             retrying_every: self.retrying_every,
-            failures,
-            alerts: None,
-            hint: "",
+            failures: &self.warnings(),
+            alerts: relevant.as_ref(),
+            hint: &alerts_command(&self.followed.trip),
             all_stops: false,
-        }
+        })
     }
 
     /// The train at `now`, laid out `width` columns wide.
     fn draw(&self, now: Timestamp, width: usize) -> Vec<Text> {
-        self.view(now, &self.warnings()).draw(width)
+        self.view(now, |view| view.draw(width))
     }
 
-    /// The train at `now` as a line of JSON, with every feed that failed on the latest
-    /// refresh.
+    /// The train at `now` as a line of JSON, with everything that failed to load on the
+    /// latest refresh.
     fn json(&self, now: Timestamp) -> io::Result<Vec<u8>> {
-        let failed: Vec<FailedFeed> = self
+        let mut failed: Vec<FailedFeed> = self
             .failed
             .iter()
             .map(|(source, error)| FailedFeed::trip_feed(source, error))
             .collect();
-        let warnings = self.warnings();
-        json::line(&json::Follow::new(
-            &self.view(now, &warnings),
-            &failed,
-            &self.notes,
-        ))
+        if let Some(Err(error)) = &self.alerts {
+            failed.push(FailedFeed::alerts(error));
+        }
+        self.view(now, |view| {
+            json::line(&json::Follow::new(view, &failed, &self.notes))
+        })
     }
+}
+
+/// Those of `alerts` that concern the train `followed` at `now`
+/// ([`relevant_to_train`]): on its route, in its direction, at the stops ahead of it or
+/// those it skips.
+fn train_alerts<'a>(followed: &Followed, alerts: &'a [Alert], now: Timestamp) -> Relevant<'a> {
+    let trip = &followed.trip;
+    let ahead: Vec<&str> = trip.stops.iter().map(TripStop::platform).collect();
+    let passed: Vec<&str> = followed.passed.iter().map(PassedStop::platform).collect();
+    relevant_to_train(alerts, now, &trip.route, trip.direction, &ahead, &passed)
+}
+
+/// The command that lists every alert for `trip`'s line and direction, for the count of
+/// those not shown ([`TripView::hint`]): `subway alerts -l F -d down`. Empty if the
+/// feed's route isn't a line `-l` takes, as no command lists them then.
+fn alerts_command(trip: &Trip) -> String {
+    if !is_line(&trip.route) {
+        return String::new();
+    }
+    let mut command = format!("subway alerts -l {}", trip.route);
+    if let Some(direction) = trip.direction {
+        command.push_str(" -d ");
+        command.push_str(word(direction));
+    }
+    command
 }
 
 /// Each of the feeds that `failed`, as what it carries and why, as
@@ -1117,6 +1177,106 @@ mod tests {
             warned(&session, at + jiff::SignedDuration::from_secs(165)),
             ["⚠ Data is 2 min old; times may be off"]
         );
+    }
+
+    /// The view has the alerts that concern the train, those at the stops ahead or that
+    /// it skips apart from the others on its line, and the command that lists them all,
+    /// for its line and direction. Without alerts to show, it has none.
+    #[test]
+    fn alerts_for_the_view() {
+        use crate::alerts::Scope;
+
+        let pick = Pick::ByTrip("023950_6..S01R".to_owned());
+        let (first, at) = recorded(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        session.view(at, |view| {
+            assert_eq!(view.alerts, None);
+            assert_eq!(view.hint, "subway alerts -l 6 -d down");
+        });
+        let alert = |kind: &str, stop_id: &str| Alert {
+            id: String::new(),
+            kind: kind.to_owned(),
+            header: format!("{kind} at {stop_id}"),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: vec![Scope {
+                route: Some("6".to_owned()),
+                stop_id: Some(stop_id.to_owned()),
+                direction: Some(Direction::South),
+            }],
+        };
+        // The train is at 125 St, 621, bound for Brooklyn Bridge, 640. Say it left
+        // Brook Av, 618, and skipped 3 Av-138 St, 619.
+        session.followed.passed = vec![PassedStop {
+            stop_id: "618S",
+            name: "Brook Av",
+            left_at: None,
+        }];
+        session.alerts = Some(Ok(vec![
+            alert("Station Notice", "635"),
+            alert("Stops Skipped", "619"),
+            alert("Stops Skipped", "618"),
+            alert("Station Notice", "601"),
+        ]));
+        session.view(at, |view| {
+            let relevant = view.alerts.unwrap();
+            let headers = |alerts: &[&Alert]| -> Vec<String> {
+                alerts.iter().map(|alert| alert.header.clone()).collect()
+            };
+            assert_eq!(
+                headers(&relevant.here),
+                ["Stops Skipped at 619", "Station Notice at 635"]
+            );
+            assert_eq!(
+                headers(&relevant.elsewhere),
+                ["Stops Skipped at 618", "Station Notice at 601"]
+            );
+            assert_eq!(view.failures, [""; 0]);
+        });
+        // Alerts that didn't load are warned about even while no feed can be reached,
+        // as on a board, and named in the JSON after the feeds.
+        session.alerts = Some(Err(FetchError::Http(503)));
+        session.refresh(outage(), at, Duration::from_secs(30));
+        assert_eq!(
+            warned(&session, at),
+            [
+                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+                "⚠ Couldn't load service alerts (HTTP 503)",
+            ]
+        );
+        let json: serde_json::Value = serde_json::from_slice(&session.json(at).unwrap()).unwrap();
+        assert_eq!(json["alerts"], serde_json::Value::Null);
+        let failed = json["warnings"]["failed_feeds"].as_array().unwrap();
+        assert_eq!((failed.len(), &failed[8]["feed"]), (9, &"alerts".into()));
+    }
+
+    /// The command that lists the alerts for a train is one `subway` takes: by its
+    /// route, which an express shares, and its direction if it has one; none for a
+    /// route that isn't a line.
+    #[test]
+    fn alerts_commands() {
+        let (first, at) = recorded(1);
+        let (_, six) = trip_stops(first.messages(), "023950_6..S01R", at).unwrap();
+        let command = |route: &str, express, direction| {
+            alerts_command(&Trip {
+                route: route.to_owned(),
+                express,
+                direction,
+                ..six.clone()
+            })
+        };
+        let (north, south) = (Some(Direction::North), Some(Direction::South));
+        assert_eq!(command("F", true, south), "subway alerts -l F -d down");
+        assert_eq!(command("SIR", false, north), "subway alerts -l SIR -d up");
+        assert_eq!(command("S", false, None), "subway alerts -l S");
+        assert_eq!(command("?", false, south), "");
+        assert_eq!(command("9", false, south), "");
+        for command in [command("F", true, south), command("SIR", false, north)] {
+            let cli = Cli::try_parse_from(command.split(' ')).unwrap();
+            assert!(matches!(cli.command, Command::Alerts(_)));
+        }
     }
 
     /// Watch mode's first refresh is as a single view's: no feed loading is an error,

@@ -384,6 +384,16 @@ make a trip look missing longer. If the feeds can't be reached for a while, the 
 keeps counting down from the last data that loaded, and says so. With `--json`, it
 prints a line of JSON for each refresh.
 
+**Service alerts** for the train's line and direction come under it, as
+[under a board](#service-alerts): first four, then `+ N more`, with the command that
+lists them all, such as `subway alerts -l F -d down`. They're those along the whole
+line and those at the stops ahead of the train, and also service changes under way at
+stops it passes by. The MTA's realtime data leaves the stops a train skips out of its
+list without a word, so when the F runs express, the alert is what says so:
+`Coney Island-bound F skips 4 Av-9 St, …`. An alert about stops behind the train is
+only counted. `--no-alerts`, or `alerts = false` in the [settings](#settings), leaves
+them out.
+
 **Warnings about the data** are only about the feed the train is in: that it couldn't
 be loaded, or is old. Every feed is fetched, to find the train, but one that carries
 other lines says nothing about this one. The JSON names every feed that failed.
@@ -726,7 +736,8 @@ system.
 ## Settings
 
 The config file can also change the defaults of some of `subway <station>`'s options,
-in a `[settings]` table; `interval` applies to `subway follow --watch` too:
+in a `[settings]` table; `alerts` applies to `subway follow` too, and `interval` to
+`subway follow --watch`:
 
 ```toml
 [settings]
@@ -743,9 +754,8 @@ anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
 
 Settings are read as leniently as favorites. A key that isn't a setting, a value of
 the wrong type (`window = "20"`, `default = 3`) or one out of range (`window = 200`)
-gets a note on stderr naming it, every time you run `subway <station>` (once, with
-`--watch`) or `subway follow --watch`, and the built-in default applies until it's
-fixed; the other settings still apply. A `default` that isn't a name in quotes means
+gets a note on stderr naming it, every time you run `subway <station>` or `subway
+follow` (once, with `--watch`), and the built-in default applies until it's fixed; the other settings still apply. A `default` that isn't a name in quotes means
 there's no default favorite: `subway` alone then gives the note, and says there's no
 default, rather than print the help. With `--json`, the notes are in the JSON's
 `warnings.notes` too.
@@ -888,7 +898,7 @@ object with these fields:
 |---|---|
 | `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
 | `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
-| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines. `null` in the lists that aren't grouped: the disruptions across the system that `subway alerts` lists without a station or lines, and the alerts coming up (`--upcoming`). |
+| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines; for a followed train, see [`subway follow --json`](#subway-follow---json). `null` in the lists that aren't grouped: the disruptions across the system that `subway alerts` lists without a station or lines, and the alerts coming up (`--upcoming`). |
 | `routes` | The lines it names, such as `["E", "F", "R"]` |
 | `header` | Its one-line summary, with lines written as `[6]` |
 | `starts` | When it starts, if it hasn't started yet but starts soon, as the text's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the text still says `from …`. In the alerts coming up (`--upcoming`), when it next starts, never `null`. |
@@ -1011,8 +1021,9 @@ $ subway follow union sq -l L -d up --json
 | `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone when its last stop was due; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
+| `alerts` | The service alerts for the train's line and direction, each an [alert](#alerts) as in the board's JSON, all of them rather than the text's first four. `group` is `"here"` for one at a stop ahead of the train, or for a service change under way at a stop it passes by; `"line"` for one along the whole line; `"elsewhere"` for any other, such as one about stops behind it. `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`). |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is in the feed the train is in, when that's over two minutes and the text warns about it; otherwise `null` |
-| `warnings.failed_feeds` | Every feed that couldn't be loaded, as for [`subway show --json`](#subway-show---json), not just the one the train is in, as in the text; empty when all loaded |
+| `warnings.failed_feeds` | Every feed that couldn't be loaded, the alerts' included, as for [`subway show --json`](#subway-show---json), not just the one the train is in, as in the text; empty when all loaded |
 | `warnings.notes` | The notes written to stderr, without `Note:`, as for [`subway show --json`](#subway-show---json): about the config file, its settings, a favorite hidden by a command or a stop ID, or the favorite followed |
 
 ### `subway search --json`
