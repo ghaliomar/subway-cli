@@ -4,6 +4,7 @@ description: subway follow union sq -l 6 -d down --next 3 at 80 columns
 ---
  6   Brooklyn Bridge-City Hall                                  updated 21:47:32
 18 min to 14 St-Union Sq · next due at 86 St
+
   6   position unknown
   ●   86 St                        1
   │

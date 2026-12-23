@@ -1678,17 +1678,18 @@ mod tests {
         let (first, at) = recorded(1);
         let mut session = Session::start(&pick, first, at).unwrap();
         let before = drawn(&session, at);
-        assert_eq!(before[2], "  2   on its way");
+        assert_eq!(before[2..4], ["", "  2   on its way"]);
         let seen = at;
         let (second, at) = recorded(2);
         session.refresh(second, at, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Missing);
         let lines = drawn(&session, at);
         assert_eq!(
-            lines[1..5],
+            lines[1..6],
             [
                 "⚠ Lost track of this train just now · last seen on its way to Simpson St",
                 "It isn't in the MTA's data, but may come back.",
+                "",
                 "  2   last seen here",
                 "  ●   Simpson St",
             ]
@@ -1702,7 +1703,7 @@ mod tests {
         assert_eq!(session.followed.status, Status::Running);
         assert_eq!(session.followed.trip.trip_id, "017350_2..N");
         let back = drawn(&session, at);
-        assert_eq!(back[2], "  2   on its way");
+        assert_eq!(back[2..4], ["", "  2   on its way"]);
         assert_eq!(names(&back), names(&before));
         assert!(!back.iter().any(|line| line.starts_with('⚠')));
     }

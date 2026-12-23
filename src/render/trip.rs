@@ -156,11 +156,8 @@ impl TripView<'_> {
         let alerts = self.alerts.map_or_else(Vec::new, |alerts| {
             alerts_block(alerts, self.now, self.hint, width)
         });
-        let track = self.track();
-        if !track.starts_with_train() {
-            lines.push(Text::new());
-        }
-        lines.extend(track.draw(width));
+        lines.push(Text::new());
+        lines.extend(self.track().draw(width));
         for block in [
             self.data_warnings()
                 .iter()
@@ -823,6 +820,7 @@ impl TripView<'_> {
             line: line_style(&trip.route),
             stops,
             next,
+            started_earlier: self.followed.started_earlier,
             place,
             seen: if self.no_train() {
                 Seen::Never
@@ -993,8 +991,8 @@ mod tests {
     }
 
     /// The 6 at, or on its way to, the stop `next` of [`uptown`], seen since it was on its
-    /// way to the stop `since`: it left a stop every minute and a half, and it's due at
-    /// `next` in 80 s and at the others 90 s apart.
+    /// way to the stop `since`, or waiting there if that's the first: it left a stop every
+    /// minute and a half, and it's due at `next` in 80 s and at the others 90 s apart.
     fn six(next: usize, position: Option<Position>, since: usize) -> Followed {
         let stops = uptown();
         let after = |seconds: i64| now() + SignedDuration::from_secs(seconds);
@@ -1033,6 +1031,9 @@ mod tests {
             })
             .rev()
             .collect();
+        if !followed.passed.is_empty() {
+            followed.started_earlier = since > 0;
+        }
         followed
     }
 
@@ -1321,8 +1322,11 @@ Left 14 St-Union Sq 15 min ago, at 8:10 PM · at 103 St
             let at = place_of(first.trim_start_matches("  ○   "));
             for position in [ON_THE_WAY, AT] {
                 let top = |since| top("33 St", position, station, since);
-                assert_eq!(top(at)[0], first);
-                assert_eq!(top(at - 1)[0], format!("  ○   {}", uptown()[at - 1].1));
+                // It was found on its way to that one, so near the rider's stop, there's the
+                // track it came by.
+                let above = usize::from(station == Some("631"));
+                assert_eq!(top(at)[..=above], ["  │", first][1 - above..]);
+                assert_eq!(top(at - 1)[above], format!("  ○   {}", uptown()[at - 1].1));
                 assert_eq!(top(at - 2)[..2], ["  ┊   2 stops not shown", first]);
                 assert_eq!(
                     top(0)[..2],
@@ -1454,7 +1458,7 @@ At 59 St · last stop Parkchester in 31 min
     /// the rider's stop's too. So for a trip no train is assigned to.
     #[test]
     fn trains_that_may_not_come() {
-        let mut followed = six(0, AT, 0);
+        let mut followed = six(0, Some(Position::NotStarted), 0);
         followed.trip.at_first_stop = true;
         let screen = |leaves: &str, waiting: &str, warning: &str| {
             format!(
@@ -1886,10 +1890,10 @@ left Bleecker St, next Astor Pl
             track_rows(&view, 40)
         };
         assert_eq!(
-            any(&followed)[0],
+            any(&followed)[1],
             "  6   Brooklyn Bridge-Ci…  train is here"
         );
-        followed.trip.at_first_stop = true;
+        followed = six(0, Some(Position::NotStarted), 0);
         assert_eq!(
             any(&followed)[0],
             "  6   Brooklyn Bridge…  waiting to leave"
@@ -3303,7 +3307,8 @@ left Bleecker St, next Astor Pl
     }
 
     impl Drawn {
-        /// Reads `view` as drawn, `width` columns wide, checking that there's one train.
+        /// Reads `view` as drawn, `width` columns wide, checking that there's one train, and
+        /// that there's one blank line right above the track.
         fn of(view: &TripView, width: usize) -> Self {
             let mut drawn = Drawn {
                 stops: Vec::new(),
@@ -3313,6 +3318,8 @@ left Bleecker St, next Astor Pl
             let mut trains = 0;
             let names = uptown();
             let (start, rows) = track_at(view, width);
+            assert_eq!(plain(view, width)[start - 1], "");
+            assert_ne!(rows[0], "");
             for (row, text) in (start..).zip(&rows) {
                 let text: Vec<char> = text.chars().collect();
                 if text.len() < 6 {
@@ -3367,9 +3374,12 @@ left Bleecker St, next Astor Pl
         for width in [40, 50, 56, 60, 80] {
             for since in [0, 3] {
                 for picked in (since..count).map(Some).chain([None]) {
-                    holds_still(width, since, picked, false);
-                    if width == 80 {
-                        holds_still(width, since, picked, true);
+                    // It starts at the first stop, or is found on its way there.
+                    for waits in [true, false] {
+                        holds_still(width, since, waits, picked, false);
+                        if width == 80 {
+                            holds_still(width, since, waits, picked, true);
+                        }
                     }
                 }
             }
@@ -3377,17 +3387,33 @@ left Bleecker St, next Astor Pl
     }
 
     /// Checks one trip for [`rows_hold_still`]: first seen on its way to the stop `since`
-    /// of [`uptown`], followed from the stop `picked`.
-    fn holds_still(width: usize, since: usize, picked: Option<usize>, all_stops: bool) {
+    /// of [`uptown`], or where it starts, waiting to leave it; followed from the stop
+    /// `picked`.
+    fn holds_still(
+        width: usize,
+        since: usize,
+        waits: bool,
+        picked: Option<usize>,
+        all_stops: bool,
+    ) {
         let stops = uptown();
         let mut near: Option<Drawn> = None;
         let mut far: Option<usize> = None;
         let mut past: Option<usize> = None;
         let mut before: Option<Drawn> = None;
+        let mut first = None;
         for next in since..stops.len() {
-            for position in [ON_THE_WAY, AT] {
-                let context = format!("{width} {since} {picked:?} {all_stops} {next} {position:?}");
-                let followed = six(next, position, since);
+            let starts = [Some(Position::NotStarted)];
+            let positions: &[_] = if waits && next == since {
+                &starts
+            } else {
+                &[ON_THE_WAY, AT]
+            };
+            for &position in positions {
+                let context =
+                    format!("{width} {since} {waits} {picked:?} {all_stops} {next} {position:?}");
+                let mut followed = six(next, position, since);
+                followed.started_earlier = !waits;
                 let mut view = view(&followed);
                 view.all_stops = all_stops;
                 view.station = picked
@@ -3409,11 +3435,15 @@ left Bleecker St, next Astor Pl
                 if position == AT && picked.is_none_or(|picked| next + 4 != picked) {
                     assert_eq!(before.as_ref().unwrap().stops, drawn.stops, "{context}");
                 }
+                if all_stops {
+                    let first = first.get_or_insert_with(|| drawn.stops.clone());
+                    assert_eq!(*first, drawn.stops, "{context}");
+                }
                 if let Some(picked) = picked {
                     let row = drawn.row(stops[picked].1).unwrap();
                     if next > picked + 3 {
                         assert_eq!(*past.get_or_insert(row), row, "{context}");
-                    } else if next + 4 > picked || (next + 4 == picked && position == AT) {
+                    } else if next + 4 > picked || (next + 4 == picked && position != ON_THE_WAY) {
                         let near = near.get_or_insert_with(|| Drawn::of(&view, width));
                         let first = picked.saturating_sub(4).max(since);
                         let last = (picked + 3).min(stops.len() - 1);
@@ -3487,6 +3517,68 @@ left Bleecker St, next Astor Pl
         }
     }
 
+    /// What's above the first stop known, where it's the first shown: a blank line, always, and
+    /// under it, for a train found on its way there, first the train and then the track it
+    /// came by, so that the stop keeps its line. That stays once the train has left, near the
+    /// rider's stop and with every stop shown. A trip that starts at that stop has no track
+    /// before it.
+    #[test]
+    fn above_the_first_stop() {
+        let top = |next, position, earlier, station: Option<&str>, all_stops| {
+            let mut followed = six(next, position, 0);
+            followed.started_earlier = earlier;
+            let view = TripView {
+                station: station.and_then(complex_for_stop),
+                all_stops,
+                ..view(&followed)
+            };
+            let lines = plain(&view, 80);
+            assert_ne!(lines[1], "");
+            let top = lines[2..5].iter().map(|line| {
+                let words = line.split("   ").filter(|part| !part.trim().is_empty());
+                words.take(2).map(str::trim).collect::<Vec<_>>().join(" ")
+            });
+            top.collect::<Vec<_>>().join("/")
+        };
+        // 86 St is far from the first stop, and Bleecker St near.
+        for station in [Some("626"), Some("637"), None] {
+            for all_stops in [false, true] {
+                let top =
+                    |next, position, earlier| top(next, position, earlier, station, all_stops);
+                assert_eq!(
+                    top(0, Some(Position::NotStarted), false),
+                    "/6 Brooklyn Bridge-City Hall/│"
+                );
+                assert_eq!(
+                    top(1, ON_THE_WAY, false),
+                    "/○ Brooklyn Bridge-City Hall/6 on its way"
+                );
+                assert_eq!(
+                    top(0, ON_THE_WAY, true),
+                    "/6 on its way/● Brooklyn Bridge-City Hall"
+                );
+                assert_eq!(top(0, AT, true), "/│/6 Brooklyn Bridge-City Hall");
+                let left = if station == Some("637") || all_stops {
+                    "/│/○ Brooklyn Bridge-City Hall"
+                } else {
+                    "/○ Brooklyn Bridge-City Hall/6 on its way"
+                };
+                assert_eq!(top(1, ON_THE_WAY, true), left);
+            }
+        }
+        // The train's own row isn't against the warning above it.
+        let mut followed = six(3, None, 3);
+        unassigned(&mut followed);
+        assert_eq!(
+            plain(&view(&followed), 80)[2..5],
+            [
+                format!("⚠ {UNASSIGNED_WARNING}").as_str(),
+                "",
+                "  6   no train yet"
+            ]
+        );
+    }
+
     /// A train found with a few stops behind it, as one picked near the rider's stop
     /// usually is: the first of them is at the top, and the rows hold still from there as it
     /// moves on.
@@ -3504,6 +3596,7 @@ left Bleecker St, next Astor Pl
             for stop in &mut followed.passed[..2] {
                 stop.left_at = None;
             }
+            followed.started_earlier = false;
             let view = view(&followed);
             assert_eq!(track_rows(&view, 80)[0], "  ○   Spring St");
             rows.push(Drawn::of(&view, 80).stops);
@@ -3525,6 +3618,7 @@ left Bleecker St, next Astor Pl
         assert_eq!(
             track_rows(&station(complex_for_stop("608")), 80),
             [
+                "  │",
                 "  ○   Elder Av",
                 "  6   on its way",
                 "  ●   Morrison Av-Soundview    1",
@@ -3547,6 +3641,7 @@ left Bleecker St, next Astor Pl
         assert_eq!(
             track_rows(&view(&two), 80),
             [
+                "  │",
                 "  6   St Lawrence Av            train is here",
                 "  │",
                 "  ●   Parkchester       2 min   last stop",

@@ -28,7 +28,8 @@
 //! so that they hold still: a rider glances back at a view in watch mode, and should find
 //! the train further down the same track, not a new one. So a piece of track, a fold and
 //! the train between two stops take one row each, and one takes another's place, and from
-//! a few stops before the rider's to a few past it, the rows are fixed ([`Track::near`]).
+//! a few stops before the rider's to a few past it, the rows are fixed ([`Track::near`]),
+//! with what's [above](Track::above) them.
 
 use std::ops::RangeInclusive;
 
@@ -123,6 +124,9 @@ pub(super) struct Track {
     /// How many it has left, and so the place in [`stops`](Track::stops) of the first
     /// ahead.
     pub(super) next: usize,
+    /// Whether its trip started before the first of [`stops`](Track::stops), at a stop that
+    /// isn't known.
+    pub(super) started_earlier: bool,
     /// Where it is, relative to that stop.
     pub(super) place: Place,
     /// What's known of it.
@@ -184,13 +188,6 @@ impl Track {
             .collect()
     }
 
-    /// Whether the first row is the train on its way to the first stop shown. Once it's
-    /// there that row is gone, so the view has it in the place of the blank line above
-    /// the track, or the stops would move up.
-    pub(super) fn starts_with_train(&self) -> bool {
-        self.rows().first() == Some(&Row::Train)
-    }
-
     /// The minutes shown for the stop at `index`: none if the train has left it or is
     /// there.
     fn minutes(&self, index: usize) -> Option<&str> {
@@ -223,6 +220,22 @@ impl Track {
         (near.contains(&self.next) && !farther).then_some(near)
     }
 
+    /// The row above the first stop known, where it's the first shown and the train isn't on
+    /// its way there: a piece of track, if the trip [started earlier](Track::started_earlier).
+    ///
+    /// A train found on its way to a stop, with none it has left known, takes the first row.
+    /// Once it's there, it's on the stop's own, and the track it came by takes its place, so
+    /// that the stops stay where they are. A train that starts at the first stop has no row
+    /// above it.
+    ///
+    /// Once the train has left that stop, the row stays where the others do: near the rider's,
+    /// and with every stop shown. Elsewhere, the train takes a row under the stop then, and
+    /// without the one above, those further down don't move.
+    fn above(&self) -> Option<Row> {
+        let stays = self.next == 0 || self.all_stops || self.near().is_some();
+        (self.started_earlier && stays).then_some(Row::Rail(0))
+    }
+
     /// Which rows there are.
     ///
     /// While the train is [near](Track::near) the rider's stop, every stop from [`NEAR`]
@@ -239,7 +252,8 @@ impl Track {
     ///
     /// A fold always stands for two stops or more: one alone is shown in its place. The
     /// first row can be one, for the stops left before the first shown. While the rows are
-    /// fixed, how many those are is too.
+    /// fixed, how many those are is too. With none, there can be one [above](Track::above) the
+    /// first stop.
     fn rows(&self) -> Vec<Row> {
         let count = self.stops.len();
         let next = self.next;
@@ -306,6 +320,9 @@ impl Track {
         if next >= count {
             // It has no stops ahead, so it's past the last one.
             rows.push(Row::Train);
+        }
+        if rows.first() == Some(&Row::Stop(0)) {
+            rows.splice(..0, self.above());
         }
         rows
     }
