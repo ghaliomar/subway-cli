@@ -47,7 +47,7 @@ use jiff::SignedDuration;
 use super::alerts::{alerts_block, yellow};
 use super::badge::line_style;
 use super::board::together;
-use super::track::{Place, Seen, Stop, Track};
+use super::track::{NO_TRAIN_YET, Place, Seen, Stop, Track};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{PassedStop, Position, Trip, TripStop};
@@ -398,6 +398,11 @@ impl TripView<'_> {
                     None => (format!("{left} {}", stop.name), position),
                 }
             }
+            // Only the schedule can have dropped it: there's no train that could skip it.
+            (None, Some(station)) if self.no_train() => (
+                format!("Was due at {}", station.name),
+                then(Some(NO_TRAIN_YET.to_owned())),
+            ),
             (None, Some(station)) => (
                 format!("No longer due at {}", station.name),
                 then(self.position(true)),
@@ -426,6 +431,10 @@ impl TripView<'_> {
             (None, true) => ("Maybe due now".to_owned(), there),
         };
         let position = match index {
+            // Without a train, nothing is on its way there, late or not.
+            _ if self.no_train() && self.is_due(stop) && (!next || self.is_late(stop)) => {
+                Some(NO_TRAIN_YET.to_owned())
+            }
             // A train that's due there and on its way there needs no more said, and nor
             // does one that's late, where there's no room for it: the track has the rest.
             _ if next && self.is_due(stop) && short => None,
@@ -460,6 +469,7 @@ impl TripView<'_> {
                 Some(_) => String::new(),
                 None if shown && !self.is_late(stop) => format!(", {maybe}due now"),
                 None if short && shown => ", late".to_owned(),
+                None if short && index == 0 && !only => String::new(),
                 None => format!(", was due at {}", at(stop.time)),
             }
         };
@@ -567,6 +577,10 @@ impl TripView<'_> {
             (Place::Stopped | Place::Over, _) => format!("at {next}"),
             (Place::OnTheWay, Some(left)) => format!("left {}, next {next}", left.name),
             (Place::OnTheWay, None) => format!("next {next}"),
+            // A schedule can go on past its stops without a train.
+            (Place::Unknown, _) if self.no_train() && self.is_late(first) => {
+                NO_TRAIN_YET.to_owned()
+            }
             (Place::Unknown, _) if self.no_train() => format!("next scheduled at {next}"),
             (Place::Unknown, _) => format!("next due at {next}"),
         })
@@ -590,6 +604,9 @@ impl TripView<'_> {
                     .left_at
                     .map_or_else(String::new, |time| format!(" at {}", at(time)));
                 Some(format!("it left {}{time}", name(stop.name)))
+            }
+            (None, Some(station)) if self.no_train() => {
+                Some(format!("it was due at {}", station.name))
             }
             (None, Some(station)) => Some(format!("it was no longer due at {}", station.name)),
             (None, None) => self.last_seen(short),
@@ -675,8 +692,8 @@ impl TripView<'_> {
     ///
     /// - It can be due only at the stop it reaches next: farther on, a time that has
     ///   passed is wrong, as the train isn't there yet. So for a train waiting to leave its
-    ///   first, it can't be due anywhere. Nor is it under a minute from a stop beyond such
-    ///   a one.
+    ///   first, it can't be due anywhere, and without a train, it's soon due nowhere. Nor is
+    ///   it under a minute from a stop beyond such a one.
     /// - They can't go down from a stop to a later one, though the feed's sometimes do, and
     ///   it doesn't say which are wrong. The rider's stop always keeps its [time](Self::time),
     ///   as a later one in its place, right or not, could make a rider miss the train.
@@ -691,13 +708,16 @@ impl TripView<'_> {
             _ => 0,
         };
         let mut wrong = false;
-        let mut times: Vec<Option<i64>> = (0..self.trip().stops.len())
-            .map(|index| {
+        let mut times: Vec<Option<i64>> = (0..)
+            .zip(&self.trip().stops)
+            .map(|(index, stop)| {
                 let time = self.time(index)?;
                 let minutes = self.minutes_to(time);
                 let known = if index == 0 && there {
                     false
-                } else if time <= self.now && index != coming {
+                } else if time <= self.now
+                    && (index != coming || (self.no_train() && self.is_late(stop)))
+                {
                     wrong = true;
                     false
                 } else {
@@ -835,7 +855,8 @@ impl TripView<'_> {
     /// What to say of the rider's stop on the track, beside that it's theirs: that the
     /// train has `left` it, and when, if that's known; when a missing train was expected
     /// there, unless it was there already; or when a train was due there that's still stops
-    /// away, or whose trip is over with nobody having seen it leave.
+    /// away, or none is assigned to the trip, or its trip is over with nobody having seen it
+    /// leave.
     fn note(&self) -> Option<String> {
         match self.picked()? {
             Picked::Left(_, stop) => Some(match stop.left_at {
@@ -855,8 +876,9 @@ impl TripView<'_> {
             Picked::Ahead(index, stop)
                 if self.over_before().is_some()
                     || (self.running()
-                        && index > self.coming()
-                        && self.time(index) <= Some(self.now)) =>
+                        && !(index == 0 && self.place().at_stop())
+                        && self.number(index).is_none()
+                        && self.times().get(index) == Some(&None)) =>
             {
                 Some(format!("was due {}", time_of_day(stop.time)))
             }
@@ -2490,6 +2512,89 @@ left Bleecker St, next Astor Pl
         ]);
     }
 
+    /// The first line for a trip with no train whose times have passed. Its schedule goes on
+    /// without one, so the view doesn't say that anything is on its way, or left, or that the
+    /// trip no longer stops at the rider's: it was due then, and there's no train.
+    #[test]
+    fn headline_without_a_train() {
+        headlines(&[
+            (
+                FIRST,
+                None,
+                UNION,
+                &[waiting, unassigned, due],
+                "Was due at 14 St-Union Sq at 8:25 PM · no train yet",
+            ),
+            (
+                "Astor Pl",
+                None,
+                UNION,
+                &[unassigned, due],
+                "Was due at 14 St-Union Sq at 8:25 PM · no train yet",
+            ),
+            (
+                "Astor Pl",
+                None,
+                UNION,
+                &[unassigned, late_59],
+                "Maybe <1 min to 14 St-Union Sq · next scheduled at Astor Pl",
+            ),
+            (
+                "Astor Pl",
+                None,
+                UNION,
+                &[unassigned, late_60],
+                "Maybe <1 min to 14 St-Union Sq · no train yet",
+            ),
+            (
+                "14 St-Union Sq",
+                None,
+                UNION,
+                &[unassigned, late_59],
+                "Maybe due now at 14 St-Union Sq",
+            ),
+            (
+                "14 St-Union Sq",
+                None,
+                UNION,
+                &[unassigned, late_60],
+                "Was due at 14 St-Union Sq at 8:24 PM · no train yet",
+            ),
+            // Its schedule has dropped the stop.
+            (
+                "28 St",
+                None,
+                UNION,
+                &[unassigned, forget],
+                "Was due at 14 St-Union Sq · no train yet",
+            ),
+            (
+                "28 St",
+                None,
+                UNION,
+                &[unassigned, forget, missing],
+                "⚠ Lost track of this trip just now · it was due at 14 St-Union Sq",
+            ),
+            (
+                "59 St",
+                None,
+                None,
+                &[unassigned, late_60],
+                "Next stop 59 St, was due at 8:24 PM · last stop Parkchester, maybe in 29 min",
+            ),
+        ]);
+        let mut followed = six_near("68 St-Hunter College", None);
+        unassigned(&mut followed);
+        late_60(&mut followed);
+        assert_eq!(
+            above(&followed, None, 40)[..2],
+            [
+                "Next stop 68 St-Hunter College",
+                "last stop, maybe in 27 min"
+            ]
+        );
+    }
+
     /// The first line once the train has left the rider's stop, when it doesn't stop there
     /// any more, as far as is known, and without a station.
     #[test]
@@ -2840,8 +2945,8 @@ left Bleecker St, next Astor Pl
     }
 
     /// Without a train, times stay the feed's, as it may never leave: only the next stop can
-    /// be due, and the trip isn't seconds from a stop beyond one it's late for, though the
-    /// rider's stop keeps what the feed says.
+    /// be due, for a minute, and the trip isn't seconds from a stop beyond one it's late for,
+    /// though the rider's stop keeps what the feed says.
     #[test]
     fn times_passed_without_a_train() {
         let shown = |ahead| {
@@ -2855,6 +2960,26 @@ left Bleecker St, next Astor Pl
             shown([-50, 10, 20, 59, 60, 70, 90]),
             "due,<1,<1 min,<1,1,1,1"
         );
+        assert_eq!(
+            shown([-59, 60, 120, 180, 240, 300, 360]),
+            "due,1,2 min,3,4,5,6"
+        );
+        assert_eq!(
+            shown([-60, 60, 120, 180, 240, 300, 360]),
+            ",1,2 min,3,4,5,6"
+        );
+        // At the rider's stop, when that was, instead.
+        let mut followed = six_near("14 St-Union Sq", None);
+        unassigned(&mut followed);
+        for (change, expected) in [
+            (late_59 as Change, "            due?      your stop"),
+            (late_60, "                      your stop · was due 8:24 PM"),
+        ] {
+            change(&mut followed);
+            let rows = track_rows(&view(&followed), 80);
+            let row = rows.iter().find(|row| row.contains(YOUR)).unwrap();
+            assert_eq!(*row, format!("  ◉   14 St-Union Sq {expected}"));
+        }
     }
 
     /// Once a train is overdue for what it does next, the times after that count from now,

@@ -56,6 +56,9 @@ const UNIT: &str = " min";
 /// a broken feed gives, take what they need.
 const TIME_WIDTH: usize = 3;
 
+/// What the badge's row says of a trip with no train.
+pub(super) const NO_TRAIN_YET: &str = "no train yet";
+
 /// What the rider's stop is called, beside it.
 const YOUR_STOP: &str = "your stop";
 
@@ -393,7 +396,7 @@ impl Track {
     fn state(&self) -> &'static str {
         match self.place {
             Place::Over => "",
-            _ if self.seen == Seen::Never => "no train yet",
+            _ if self.seen == Seen::Never => NO_TRAIN_YET,
             Place::Unknown => "position unknown",
             _ if self.seen == Seen::Before => "last seen here",
             Place::Waiting => "waiting to leave",

@@ -1327,8 +1327,7 @@ fn recorded_ghost_is_at_its_first_stop() {
     );
     assert!(picked.contains(train), "{picked}");
     assert!(
-        picked
-            .contains("\nWas due at 14 St-Union Sq at 9:47 PM · was due to leave its first stop\n"),
+        picked.contains("\nWas due at 14 St-Union Sq at 9:47 PM · no train yet\n"),
         "{picked}"
     );
     assert!(
