@@ -89,7 +89,7 @@ pub(super) struct Stop {
     pub(super) name: &'static str,
     /// The minutes until the train is due there, as shown: `4`, `<1` or `due`. `None` for
     /// a stop the train has left, or if there's nothing to say, as when its time there has
-    /// passed before it has even left its first stop.
+    /// passed while it's still stops away.
     pub(super) minutes: Option<String>,
 }
 

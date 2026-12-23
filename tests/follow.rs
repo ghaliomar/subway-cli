@@ -1234,7 +1234,7 @@ fn hostile_feed_text() {
 /// was due to leave, with its times at Astor Pl and Union Sq passed: the train is drawn
 /// waiting at Brooklyn Bridge, where it is, not at the last stop it was due at. Nor is it
 /// due at any stop it was due at by now, so those have no minutes. Picked at Union Sq,
-/// that stop has none, and the headline says when it was due there, rather
+/// that stop has none, and its row and the headline say when it was due there, rather
 /// than that it's there.
 #[test]
 fn recorded_ghost_is_at_its_first_stop() {
@@ -1264,7 +1264,8 @@ fn recorded_ghost_is_at_its_first_stop() {
         "{picked}"
     );
     assert!(
-        picked.contains("\n  ◉   14 St-Union Sq                       your stop\n"),
+        picked
+            .contains("\n  ◉   14 St-Union Sq                       your stop · was due 9:47 PM\n"),
         "{picked}"
     );
 }

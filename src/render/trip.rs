@@ -22,8 +22,10 @@
 //!
 //! The view says the train is at a stop, or between two, only when the feed reports it
 //! ([`Trip::position`]): predicted times run ahead of a train that's held. So a train due
-//! at a stop by its times, but not reported there, is `due`, never "now", and one with no
-//! position reported is next due somewhere, with nothing said of where it is.
+//! at its next stop by its times, but not reported there, is `due`, never "now", and one
+//! with no position reported is next due somewhere, with nothing said of where it is.
+//! Times that can't be true, as when it's due at stops farther on too, aren't shown
+//! ([`TripView::times`]).
 //!
 //! The first words are what a rider should act on, so they don't promise a train that may
 //! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. Once
@@ -33,6 +35,8 @@
 //!
 //! The warnings about the data come under the track, with the alerts, so that one that
 //! comes and goes doesn't move it.
+
+use std::iter;
 
 use super::alerts::{alerts_block, yellow};
 use super::badge::line_style;
@@ -342,16 +346,15 @@ impl TripView<'_> {
                 let (first, to) = match (minutes, self.doubtful()) {
                     (Some(minutes), false) => (minutes, to),
                     (Some(minutes), true) => (format!("Maybe {minutes}"), to),
-                    // It hasn't left its first stop, so it can't be due farther on now.
-                    (None, _) if self.place() == Place::Waiting => {
+                    // It has another stop to make or to leave first, so it can't be there.
+                    (None, _) if index > 0 => {
                         let at = at(stop.time);
                         (format!("Was due at {} at {at}", stop.name), String::new())
                     }
                     (None, false) => ("Due now".to_owned(), there),
                     (None, true) => ("Maybe due now".to_owned(), there),
                 };
-                // A train that's due there and on its way there needs no more said; one
-                // that's still stops away does.
+                // A train that's due there and on its way there needs no more said.
                 let position = match index {
                     0 if self.is_due(stop) => None,
                     0 => Some(self.next_is_yours(short)),
@@ -398,22 +401,24 @@ impl TripView<'_> {
                 " of this train in the MTA's data".to_owned(),
             );
         };
-        let due = |stop: &TripStop| {
+        let only = stops.len() == 1;
+        let times = self.times();
+        let due = |stop: &TripStop, time: Option<&Option<i64>>| {
             let maybe = if self.doubtful() { "maybe " } else { "" };
-            match self.countdown(stop) {
-                Some(minutes) if maybe.is_empty() => format!(" in {minutes}"),
-                Some(minutes) => format!(", {maybe}in {minutes}"),
-                None if self.place() == Place::Waiting => format!(", was due at {}", at(stop.time)),
-                None => format!(", {maybe}due now"),
+            match (self.countdown(stop), time.copied().flatten()) {
+                (Some(minutes), Some(_)) if maybe.is_empty() => format!(" in {minutes}"),
+                (Some(minutes), Some(_)) => format!(", {maybe}in {minutes}"),
+                (Some(_), None) => String::new(),
+                (None, Some(_)) => format!(", {maybe}due now"),
+                (None, None) => format!(", was due at {}", at(stop.time)),
             }
         };
-        let only = stops.len() == 1;
         let name = if short {
             String::new()
         } else {
             format!(" {}", last.name)
         };
-        let end = format!(" · last stop{name}{}", due(last));
+        let end = format!(" · last stop{name}{}", due(last, times.last()));
         if self.place().at_stop() {
             let (first, from) = self.at_next(next);
             let end = if only {
@@ -424,11 +429,14 @@ impl TripView<'_> {
             (first, from + &end)
         } else if only {
             (
-                format!("Last stop {}{}", last.name, due(last)),
+                format!("Last stop {}{}", last.name, due(last, times.last())),
                 String::new(),
             )
         } else {
-            (format!("Next stop {}{}", next.name, due(next)), end)
+            (
+                format!("Next stop {}{}", next.name, due(next, times.first())),
+                end,
+            )
         }
     }
 
@@ -547,6 +555,64 @@ impl TripView<'_> {
         }
     }
 
+    /// The minutes until the train is due at each of [`Trip::stops`], 0 once it's due;
+    /// `None` where there's nothing to say, or what the feed says can't be true.
+    ///
+    /// - It can be due only at the stop it's on its way to: farther on, a time that has
+    ///   passed is wrong, as the train isn't there yet. So for a train at a stop, or
+    ///   waiting to leave its first, it can't be due anywhere. Nor is it under a minute from
+    ///   a stop beyond such a one.
+    /// - They can't go down from a stop to a later one, though the feed's sometimes do, and
+    ///   it doesn't say which are wrong. The rider's stop always keeps the feed's, as they're
+    ///   what a board there shows, and a later time in their place, right or not, could make
+    ///   a rider miss the train. Without a rider's stop, or if it has none, the next one
+    ///   does, as what comes first is the surest. Going from there both ways, a stop has
+    ///   none if they'd go the wrong way from the last that has.
+    fn times(&self) -> Vec<Option<i64>> {
+        let stops = self.trip().stops.iter().enumerate();
+        let there = self.place().at_stop();
+        let picked = match self.picked() {
+            Some(Picked::Ahead(index, _)) => index,
+            _ => 0,
+        };
+        let mut wrong = false;
+        let mut times: Vec<Option<i64>> = stops
+            .map(|(index, stop)| {
+                let minutes = self.minutes(stop);
+                let known = if index == 0 {
+                    !there
+                } else if self.is_due(stop) {
+                    wrong = true;
+                    false
+                } else {
+                    !wrong || minutes > 0 || index == picked
+                };
+                known.then_some(minutes)
+            })
+            .collect();
+        let known = |&index: &usize| times.get(index).copied().flatten().is_some();
+        let Some(from) = iter::once(picked).chain(0..times.len()).find(known) else {
+            return times;
+        };
+        let mut last = times[from];
+        for time in &mut times[from..] {
+            if *time < last {
+                *time = None;
+            } else {
+                last = *time;
+            }
+        }
+        let mut last = times[from];
+        for time in times[..from].iter_mut().rev() {
+            if *time > last {
+                *time = None;
+            } else if time.is_some() {
+                last = *time;
+            }
+        }
+        times
+    }
+
     /// Whether the train's time at `stop` has come.
     fn is_due(&self, stop: &TripStop) -> bool {
         stop.time <= self.now
@@ -576,16 +642,12 @@ impl TripView<'_> {
             name: stop.name,
             minutes: None,
         });
-        let ahead = trip.stops.iter().map(|stop| Stop {
+        let times = self.times();
+        let ahead = trip.stops.iter().zip(times).map(|(stop, time)| Stop {
             name: stop.name,
-            minutes: self
-                .running()
-                .then(|| self.number(stop))
-                .and_then(|number| {
-                    // It hasn't left its first stop, so it can't be due farther on now.
-                    let due = (self.place() != Place::Waiting).then(|| "due".to_owned());
-                    number.or(due)
-                }),
+            minutes: time
+                .filter(|_| self.running())
+                .map(|_| self.number(stop).unwrap_or_else(|| "due".to_owned())),
         });
         let stops: Vec<Stop> = left.chain(ahead).collect();
         let (next, place) = match stops.len().checked_sub(1) {
@@ -611,8 +673,8 @@ impl TripView<'_> {
     }
 
     /// What to say of the rider's stop on the track, beside that it's theirs: that the
-    /// train has `left` it, and when, if that's known; or when a missing train was
-    /// expected there, unless it was there already.
+    /// train has `left` it, and when, if that's known; when a missing train was expected
+    /// there, unless it was there already; or when a train that's still stops away was due.
     fn note(&self, left: bool) -> Option<String> {
         match self.picked()? {
             Picked::Left(
@@ -632,6 +694,9 @@ impl TripView<'_> {
                     self.expected(stop),
                     time_of_day(stop.time)
                 ))
+            }
+            Picked::Ahead(1.., stop) if self.running() && self.is_due(stop) => {
+                Some(format!("was due {}", time_of_day(stop.time)))
             }
             _ => None,
         }
@@ -1116,23 +1181,26 @@ At 59 St · last stop Parkchester in 31 min
         }
     }
 
-    /// A train still waiting to leave isn't due anywhere, though its time at a stop has
-    /// passed: that stop has no minutes, rather than `due`. On its way, it would be.
+    /// A train still waiting to leave isn't due anywhere, though its times have passed: the
+    /// stops have no minutes, rather than `due`. On its way, only the next would be.
     #[test]
     fn no_stop_is_due_before_the_train_leaves() {
-        let astor = |position| {
+        let rows = |position| {
             let mut followed = six(0, Some(position), 0);
-            for stop in &mut followed.trip.stops[..=place_of("Astor Pl")] {
-                stop.time = now() - SignedDuration::from_secs(1);
-            }
+            due(&mut followed);
             let rows = track_rows(&view(&followed), 80);
-            rows.into_iter().find(|row| row.contains("Canal St"))
+            rows.into_iter().filter(|row| !row.contains('│')).take(3)
         };
-        assert_eq!(astor(Position::NotStarted).unwrap(), "  ●   Canal St");
-        assert_eq!(
-            astor(Position::OnTheWay).unwrap(),
-            "  ●   Canal St                   due"
-        );
+        assert!(rows(Position::NotStarted).eq([
+            "  6   Brooklyn Bridge-City Hall            waiting to leave",
+            "  ●   Canal St",
+            "  ┊   3 stops not shown",
+        ]));
+        assert!(rows(Position::OnTheWay).eq([
+            "  6   on its way",
+            "  ●   Brooklyn Bridge-City Hall  due",
+            "  ●   Canal St",
+        ]));
     }
 
     /// A likely ghost waits at its first stop, and nothing on the screen promises it: the
@@ -1628,6 +1696,13 @@ left Bleecker St, next Astor Pl
         }
     }
 
+    /// Every stop is due a minute before the one it comes after, the last in a minute.
+    fn backwards(followed: &mut Followed) {
+        for (minutes, stop) in (1..).zip(followed.trip.stops.iter_mut().rev()) {
+            stop.time = now() + SignedDuration::from_mins(minutes);
+        }
+    }
+
     /// Every stop is due in a second.
     fn soon(followed: &mut Followed) {
         for stop in &mut followed.trip.stops {
@@ -1692,8 +1767,7 @@ left Bleecker St, next Astor Pl
     const UNION: Option<&str> = Some("635");
 
     /// The first line on the way to the rider's stop, by what the feed says of the train,
-    /// and there: "now" only if it's reported there, and otherwise that it's due, with
-    /// where it is if that's stops away.
+    /// and there: "now" only if it's reported there, and "due now" only if it's next there.
     #[test]
     fn headline_before_the_stop() {
         let union = "14 St-Union Sq";
@@ -1768,7 +1842,14 @@ left Bleecker St, next Astor Pl
                 AT,
                 UNION,
                 &[due],
-                "Due now at 14 St-Union Sq · at Spring St",
+                "Was due at 14 St-Union Sq at 8:25 PM · at Spring St",
+            ),
+            (
+                "Astor Pl",
+                None,
+                UNION,
+                &[due],
+                "Was due at 14 St-Union Sq at 8:25 PM · next due at Astor Pl",
             ),
         ]);
         // The first part is bold, and the rest isn't dim: where the train is matters too.
@@ -1950,7 +2031,7 @@ left Bleecker St, next Astor Pl
                 ON_THE_WAY,
                 None,
                 &[due],
-                "Next stop 59 St, due now · last stop Parkchester, due now",
+                "Next stop 59 St, due now · last stop Parkchester, was due at 8:25 PM",
             ),
             (
                 "Parkchester",
@@ -1985,7 +2066,14 @@ left Bleecker St, next Astor Pl
                 None,
                 None,
                 &[unassigned, due],
-                "Next stop 59 St, maybe due now · last stop Parkchester, maybe due now",
+                "Next stop 59 St, maybe due now · last stop Parkchester, was due at 8:25 PM",
+            ),
+            (
+                "59 St",
+                None,
+                None,
+                &[backwards],
+                "Next stop 59 St in 21 min · last stop Parkchester",
             ),
         ]);
     }
@@ -2086,9 +2174,10 @@ left Bleecker St, next Astor Pl
         }
     }
 
-    /// A stop is `due` once its time has come, `<1` under a minute and otherwise whole
-    /// minutes, rounded down; never `now`, which says the train is there. A train held
-    /// with stale times stays where it's reported.
+    /// The next stop is `due` once its time has come, `<1` under a minute and otherwise whole
+    /// minutes, rounded down; never `now`, which says the train is there. Nothing is said of
+    /// a later one whose time has passed, but at the rider's, when that was. A train held
+    /// with stale times stays where it's reported, and is due nowhere.
     #[test]
     fn minutes_on_the_track() {
         let mut followed = six_near("Bleecker St", AT);
@@ -2119,11 +2208,11 @@ left Bleecker St, next Astor Pl
             .map(row),
             [
                 "  6   Bleecker St                          train is here",
-                "  ●   Astor Pl                   due",
-                "  ◉   14 St-Union Sq             due       your stop",
-                "  ●   23 St-Baruch College        <1 min",
-                "  ●   28 St                       <1",
-                "  ●   33 St                        1",
+                "  ●   Astor Pl",
+                "  ◉   14 St-Union Sq                       your stop · was due 8:25 PM",
+                "  ●   23 St-Baruch College",
+                "  ●   28 St",
+                "  ●   33 St                        1 min",
                 "  ●   Grand Central-42 St          1",
             ]
         );
@@ -2136,8 +2225,103 @@ left Bleecker St, next Astor Pl
         followed.trip.stops[1].time = now() + SignedDuration::from_mins(123_456);
         let rows = track_rows(&view(&followed), 80);
         assert!(rows.contains(&"  ●   Astor Pl                   123456 min".to_owned()));
-        assert!(
-            rows.contains(&"  ◉   14 St-Union Sq                due       your stop".to_owned())
+        assert!(rows.contains(
+            &"  ◉   14 St-Union Sq                          your stop · was due 8:25 PM".to_owned()
+        ));
+        for (stop, seconds) in followed.trip.stops.iter_mut().zip([0, 59, 60]) {
+            stop.time = now() + SignedDuration::from_secs(seconds);
+        }
+        assert_eq!(
+            track_rows(&view(&followed), 80)[6],
+            "  ●   Astor Pl                    <1"
+        );
+    }
+
+    /// The minutes of the first stops ahead of a train whose times go down along its trip,
+    /// `ahead` seconds from now each: those that can't be true with the rider's stop's, or
+    /// without one with the next's, aren't shown.
+    #[test]
+    fn minutes_never_go_down_along_the_track() {
+        let shown = |position, station: Option<&str>, ahead: [i64; 7]| {
+            let mut followed = six_near("Bleecker St", position);
+            followed.trip.stops.truncate(7);
+            for (stop, seconds) in followed.trip.stops.iter_mut().zip(ahead) {
+                stop.time = now() + SignedDuration::from_secs(seconds);
+            }
+            let view = TripView {
+                station: station.and_then(complex_for_stop),
+                all_stops: true,
+                ..view(&followed)
+            };
+            let rows = track_rows(&view, 80);
+            let rows = rows.iter().skip_while(|row| !row.contains("Bleecker St"));
+            // Every other row is a piece of track.
+            rows.step_by(2)
+                .map(|row| {
+                    let minutes: String = row.chars().skip(33).take(8).collect();
+                    minutes.trim().to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mins = |minutes: [i64; 7]| minutes.map(|minutes| minutes * 60);
+        // The rider's stop is the third.
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, mins([1, 9, 5, 6, 3, 4, 8])),
+            ["1", "", "5 min", "6", "", "", "8"]
+        );
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, mins([7, 2, 5, 5, 5, 4, 5])),
+            ["", "2", "5 min", "5", "5", "", "5"]
+        );
+        // Less than a minute the wrong way doesn't show, so it doesn't matter.
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, [60, 119, 100, 90, 60, 59, 120]),
+            ["1", "1", "1 min", "1", "1", "", "2"]
+        );
+        // With no minutes at the rider's stop, or none picked, the next stop's count.
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, mins([4, 3, -5, 4, 3, 5, 6])),
+            ["4 min", "", "", "4", "", "5", "6"]
+        );
+        assert_eq!(
+            shown(ON_THE_WAY, None, mins([4, 3, 5, 4, 6, 7, 8])),
+            ["4 min", "", "5", "", "6", "7", "8"]
+        );
+        // The time of a stop the train is at says nothing of those after it.
+        assert_eq!(
+            shown(AT, UNION, mins([9, 1, 2, 3, 4, 5, 6])),
+            ["", "1", "2 min", "3", "4", "5", "6"]
+        );
+        assert_eq!(
+            shown(AT, None, mins([9, 1, 2, 3, 4, 5, 6])),
+            ["", "1 min", "2", "3", "4", "5", "6"]
+        );
+        // Only the stop it's on its way to can be due.
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, mins([-2, -1, -1, 0, 1, 2, 3])),
+            ["due", "", "", "", "1 min", "2", "3"]
+        );
+        // Nor is it seconds from a stop beyond one it's late for, though the rider's stop
+        // keeps what the feed says.
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, [-60, -30, -10, 10, 59, 60, 90]),
+            ["due", "", "", "", "", "1 min", "1"]
+        );
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, [-60, -30, 10, 20, 59, 60, 90]),
+            ["due", "", "<1 min", "", "", "1", "1"]
+        );
+        assert_eq!(
+            shown(ON_THE_WAY, UNION, [-60, 10, 20, 59, 60, 70, 90]),
+            ["due", "<1", "<1 min", "<1", "1", "1", "1"]
+        );
+        assert_eq!(
+            shown(None, UNION, mins([0, 0, 3, 4, 5, 6, 7])),
+            ["due", "", "3 min", "4", "5", "6", "7"]
+        );
+        assert_eq!(
+            shown(AT, UNION, mins([-2, -1, 3, 4, 5, 6, 7])),
+            ["", "", "3 min", "4", "5", "6", "7"]
         );
     }
 
