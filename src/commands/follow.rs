@@ -296,7 +296,7 @@ impl Pick {
                 Direction::South => '↓',
             };
             return Err(CliError::NoTrainToFollow(Box::new(NoTrain {
-                station: station.name.clone(),
+                station: stop_name(station, std::slice::from_ref(line)).to_owned(),
                 line: line.clone(),
                 direction: format!("{arrow} {label}"),
                 found: trains.len(),
@@ -369,7 +369,7 @@ fn pick_at(
             next,
         }),
         (line, settled) => Err(CliError::PickOneTrain(Box::new(TrainChoices {
-            station: station.name.clone(),
+            station: stop_name(station, given).to_owned(),
             lines: station.routes.clone(),
             line_settled: line.is_some(),
             several_lines: given.len() > 1,
@@ -389,6 +389,29 @@ fn pick_at(
             },
             directions,
         }))),
+    }
+}
+
+/// What `station` is called where `lines` stop: the name of their platforms there, or the
+/// whole station's if those have several names, or none of `lines` stops there. A station
+/// can join platforms of different names, and a rider who asks for the 6 at Brooklyn
+/// Bridge wouldn't know the J's Chambers St.
+fn stop_name<'a>(station: &'a Complex, lines: &[String]) -> &'a str {
+    let mut names = station
+        .platforms
+        .iter()
+        .filter(|platform| {
+            lines.iter().any(|line| {
+                platform
+                    .routes
+                    .iter()
+                    .any(|route| route == line_route(line))
+            })
+        })
+        .map(|platform| platform.name.as_str());
+    match names.next() {
+        Some(first) if names.all(|name| name == first) => first,
+        _ => &station.name,
     }
 }
 
@@ -963,6 +986,16 @@ mod tests {
         }
     }
 
+    /// The message for the train that `words` pick, in feeds without any.
+    fn no_train(words: &[&str]) -> String {
+        let feeds = FeedSet::from_responses([]);
+        let now = Timestamp::from_second(0).unwrap();
+        match pick(words).unwrap().trip_id(&feeds, now) {
+            Err(error) => error.message()[0].plain(),
+            Ok(trip_id) => panic!("{words:?}: {trip_id}"),
+        }
+    }
+
     /// The line given tells which station of a name is meant, even where the name is all
     /// of another's and only a part of its own; so do several lines, together. A station
     /// the line stops at stays as the words alone have it, and a stop ID always means its
@@ -1036,14 +1069,6 @@ mod tests {
             "The G and 7 don't normally stop at Bedford Av; for a train rerouted there, pick \
              one line with -l, as in `subway follow bedford av -l G -d up`."
         );
-        let no_train = |words: &[&str]| {
-            let feeds = FeedSet::from_responses([]);
-            let now = Timestamp::from_second(0).unwrap();
-            match pick(words).unwrap().trip_id(&feeds, now) {
-                Err(error) => error.message()[0].plain(),
-                Ok(trip_id) => panic!("{words:?}: {trip_id}"),
-            }
-        };
         assert_eq!(
             no_train(&["bedford av", "-l", "G", "-d", "up"]),
             "The MTA's data lists no G train going ↑ Northbound due at Bedford Av in the next \
@@ -1053,6 +1078,40 @@ mod tests {
             no_train(&["bedford av", "-l", "L", "-d", "up"]),
             "The MTA's data lists no L train going ↑ Manhattan due at Bedford Av in the next \
              3 hours. The MTA may list one later."
+        );
+    }
+
+    /// The messages name the stop as the lines' own platform does, where the station joins
+    /// platforms of several names: the 6's is Brooklyn Bridge-City Hall, not the J's
+    /// Chambers St. Lines at both, or no line, have the whole station's name.
+    #[test]
+    fn stops_have_their_lines_names() {
+        let name = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
+            stop_name(complex_for_stop("640").unwrap(), &lines)
+        };
+        assert_eq!(name(&["6"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name(&["6X", "4"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name(&["J"]), "Chambers St");
+        assert_eq!(name(&["J", "6"]), "Chambers St");
+        assert_eq!(name(&["G"]), "Chambers St");
+        assert_eq!(name(&[]), "Chambers St");
+        // Court Sq, but the E's platform, the first listed, is Court Sq-23 St.
+        let court_sq = complex_for_stop("719").unwrap();
+        let [e, g] = ["E", "G"].map(str::to_owned);
+        assert_eq!(
+            stop_name(court_sq, std::slice::from_ref(&e)),
+            "Court Sq-23 St"
+        );
+        assert_eq!(stop_name(court_sq, &[e, g]), "Court Sq");
+        assert!(
+            first_line(&["brooklyn bridge", "-l", "6"])
+                .starts_with("Brooklyn Bridge-City Hall has trains both ways;")
+        );
+        assert_eq!(
+            no_train(&["brooklyn bridge", "-l", "6", "-d", "up"]),
+            "The MTA's data lists no 6 train going ↑ Uptown & The Bronx due at Brooklyn \
+             Bridge-City Hall in the next 3 hours. The MTA may list one later."
         );
     }
 

@@ -39,7 +39,7 @@ pub const EXIT_USAGE: u8 = 2;
 /// lines that stop there and the directions trains leave in, and what was settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrainChoices {
-    /// The station's name.
+    /// The station's name, as the platforms of the lines given have it.
     pub station: String,
     /// The lines that stop at the station, as riders name them.
     pub lines: Vec<String>,
@@ -126,7 +126,7 @@ impl TrainChoices {
 /// [`CliError::NoTrainToFollow`]: fewer than there'd need to be to follow one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoTrain {
-    /// The station's name.
+    /// The station's name, as the line's platform has it.
     pub station: String,
     /// The line, as riders name it.
     pub line: String,
