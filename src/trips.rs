@@ -1511,9 +1511,9 @@ mod tests {
     }
 
     /// A real Staten Island Railway train to Tottenville is due there three minutes after
-    /// it was at Arthur Kill, as the feed last had it, though the feed says 42 minutes at
-    /// every refresh; and its trip has ended once it's gone from there. Found with only that
-    /// stop to go, it's due three minutes after it was found.
+    /// it was last seen at Arthur Kill, though the feed says 42 minutes at every refresh; and
+    /// its trip has ended once it's gone from there. Found with only that stop to go, it's
+    /// due three minutes after it was found.
     #[test]
     fn real_trip_on_staten_island() {
         let id = "006600_SI.S03R";
@@ -1539,7 +1539,8 @@ mod tests {
         }
         let start = follow(&snapshots[0]);
         assert_eq!(stop_ids(&start), ["S11S", "S09S"]);
-        let due = start.trip.stops[0].time + minutes(3);
+        // It was due at Arthur Kill a little before, and is still there.
+        let due = snapshots[0].1 + minutes(3);
         assert_eq!(last(&start), due);
         let mut followed = start;
         for (feed, now) in &snapshots[1..3] {
@@ -1560,6 +1561,36 @@ mod tests {
         let (_, trip) = trip_stops([&feed], "030600_SI.S03R", now).unwrap();
         assert_eq!(trip.stops.len(), 1);
         assert_eq!(trip.stops[0].time, now + minutes(1));
+    }
+
+    /// So it is for the last express of the morning to St George, which the feed says is 36
+    /// minutes away, the length of its run: 13 minutes from New Dorp, though no such trip
+    /// is left to start.
+    #[test]
+    fn real_express_on_staten_island() {
+        let id = "048000_SI.N28R";
+        let snapshots = [
+            &include_bytes!("../tests/fixtures/follow/staten-island/6/gtfs-si.pb")[..],
+            include_bytes!("../tests/fixtures/follow/staten-island/7/gtfs-si.pb"),
+        ]
+        .map(recorded);
+        let minutes = SignedDuration::from_mins;
+        for (feed, now) in &snapshots {
+            let listed = feed.entity.iter().filter_map(|e| e.trip_update.as_ref());
+            let mut listed = listed.filter(|trip| trip.trip.trip_id() == id);
+            let updates = &listed.next().unwrap().stop_time_update;
+            let given = updates.last().unwrap().arrival.unwrap().time.unwrap();
+            assert_eq!(given - now.as_second(), 36 * 60);
+        }
+        let [(feed, now), (next_feed, next_now)] = &snapshots;
+        let (_, trip) = trip_stops([feed], id, *now).unwrap();
+        let start = Followed::found(trip, feed, *now);
+        assert_eq!(stop_ids(&start), ["S22N", "S31N"]);
+        let due = start.trip.stops[0].time.max(*now) + minutes(13);
+        assert_eq!(start.trip.stops[1].time, due);
+        let next = start.next(next_feed, *next_now);
+        assert_eq!(stop_ids(&next), ["S31N"]);
+        assert_eq!(next.trip.stops[0].time, due);
     }
 
     /// Only the Staten Island Railway's times at a last stop are kept, and only if its feed

@@ -61,13 +61,14 @@
 //! position for such a trip, and the Staten Island Railway says that every trip has a
 //! train, but for those about an hour away.
 //!
-//! Nor is every predicted time a prediction. At night, once a trip of the Staten Island
-//! Railway has left its first stop, its feed gives it a time at its last stop that's 42
-//! minutes from the feed's own, and later with each refresh, until the trip leaves the
-//! feed ([`has_last_time`]). So that time is worked out instead, from the stop before
-//! and the trips that haven't started, whose times are right ([`Trip::stops`]). By day,
-//! from before 6 AM, the feed has real times there, which stand. Boards leave out a train
-//! at its last stop, so they never show it.
+//! Nor is every predicted time a prediction. Once a trip of the Staten Island Railway has
+//! left its first stop, its feed often gives it a time at its last stop that's the length
+//! of its whole run from the feed's own time, 42 minutes for a local, and later with each
+//! refresh, until the trip leaves the feed ([`has_last_time`]). In a recording, it did for
+//! every trip at night, and in the morning for nearly all to St George. So that time is
+//! worked out instead, from the stop before and the trips that haven't started, whose
+//! times are right ([`Trip::stops`]). Real times there stand. Boards leave out a train at
+//! its last stop, so they never show it.
 //!
 //! # Stale data
 //!
@@ -738,7 +739,8 @@ impl FeedFacts {
         vehicle: Option<&VehiclePosition>,
     ) -> Option<Timestamp> {
         let (before, last) = match ahead {
-            [.., before, last] => ((before.stop_id, before.time), last),
+            // It hasn't left the stop before, however long ago it was due there.
+            [.., before, last] => ((before.stop_id, before.time.max(self.clock)), last),
             // It has left the stop before, where the feed still has it, by now.
             [last] => {
                 let (stop_id, _) = headsigns::known_stop(vehicle?.stop_id.as_deref()?)?;
@@ -754,13 +756,13 @@ impl FeedFacts {
 /// How long the trips of the Staten Island Railway in `feed` that haven't started, by its
 /// `vehicles`, take to get to their last stop from the one before, by the IDs of the two:
 /// the shortest, if they differ, as one that's late to start can have a later time only
-/// there.
-/// Empty for the other feeds, whose trips have the right times.
+/// there. [`EXPRESS_LAST_LEG`] is always among them; the other feeds, whose trips have the
+/// right times, add none.
 fn last_legs(
     feed: &FeedMessage,
     vehicles: &HashMap<String, VehiclePosition>,
 ) -> HashMap<(&'static str, &'static str), SignedDuration> {
-    let mut legs = HashMap::new();
+    let mut legs = HashMap::from([EXPRESS_LAST_LEG]);
     for trip in feed
         .entity
         .iter()
@@ -781,39 +783,59 @@ fn last_legs(
     legs
 }
 
-/// How long from the feed's own time the Staten Island Railway's feed puts a train at its
-/// last stop when it doesn't know ([`gives_last_time`]).
-const LAST_TIME_UNKNOWN: SignedDuration = SignedDuration::from_mins(42);
+/// The way from New Dorp to St George on the rush hour's express, by its schedule. Its last
+/// trips of the morning run when none is left to start, so the feed can't tell
+/// ([`last_legs`]).
+const EXPRESS_LAST_LEG: ((&str, &str), SignedDuration) =
+    (("S22N", "S31N"), SignedDuration::from_mins(13));
 
-/// Whether the feed, of time `clock`, says when `trip` is due at its last stop. The Staten
-/// Island Railway's doesn't for a trip on its way at night: it gives
-/// [`LAST_TIME_UNKNOWN`] from its own time, at every refresh. It's off by a little if
-/// `clock` isn't quite the feed's own ([`feed_clock`]), and a real time that happens to be
-/// as far is of a train that has just left, whose last time worked out is about the same.
-fn gives_last_time(trip: &TripUpdate, clock: Timestamp) -> bool {
-    let last = trip.stop_time_update.last().and_then(|update| {
-        let arrival = update.arrival.and_then(|event| event.time);
-        let seconds = arrival.or_else(|| update.departure.and_then(|event| event.time))?;
-        Timestamp::from_second(seconds).ok()
-    });
-    !is_staten_island_railway(trip)
-        || last.is_none_or(|time| {
-            let off = time.duration_since(clock) - LAST_TIME_UNKNOWN;
-            off.abs() > SignedDuration::from_secs(30)
-        })
+/// How much later than the time worked out for a last stop ([`FeedFacts::last_time`]) a
+/// Staten Island Railway train can be due there for the feed to know ([`gives_last_time`]).
+const LAST_LEG_SLACK: SignedDuration = SignedDuration::from_mins(1);
+
+/// How far off a Staten Island Railway train's last stop can be, once it's the only one left,
+/// for the feed to know ([`gives_last_time`]). The longest way there without a stop, that of
+/// a train express to St George, takes 13 minutes, and the shortest run takes 25.
+const LAST_LEG_LONGEST: SignedDuration = SignedDuration::from_mins(18);
+
+/// Whether the feed whose facts are `facts` says when `trip`, whose train's position is
+/// `vehicle`, is due at the last of the stops `ahead` of it. The Staten Island Railway's
+/// often doesn't for a trip on its way: it gives a whole run of the trip from its own time,
+/// at every refresh, which is told by how long it leaves for the way from the stop before.
+/// Just after the start, when that's about right, so is the time. `true` if the way isn't
+/// known.
+fn gives_last_time(
+    trip: &TripUpdate,
+    ahead: &[TripStop],
+    vehicle: Option<&VehiclePosition>,
+    facts: &FeedFacts,
+) -> bool {
+    let Some(last) = ahead.last().filter(|_| is_staten_island_railway(trip)) else {
+        return true;
+    };
+    if ahead.len() == 1 {
+        return last.time.duration_since(facts.clock) <= LAST_LEG_LONGEST;
+    }
+    facts
+        .last_time(ahead, vehicle)
+        .is_none_or(|time| last.time.duration_since(time) <= LAST_LEG_SLACK)
 }
 
 /// Whether `feed` says at `now` when the trip `trip_id` is due at its last stop. The Staten
-/// Island Railway's doesn't for a trip on its way at night ([One trip](self#one-trip)).
+/// Island Railway's often doesn't for a trip on its way ([One trip](self#one-trip)).
 /// `true` if it doesn't have the trip.
 #[must_use]
 pub fn has_last_time(feed: &FeedMessage, trip_id: &str, now: Timestamp) -> bool {
-    let clock = feed_clock(feed, now);
-    feed.entity
-        .iter()
-        .filter_map(|entity| entity.trip_update.as_ref())
-        .filter(|trip| trip.trip.trip_id() == trip_id)
-        .all(|trip| gives_last_time(trip, clock))
+    let Some(trip) = listed_copy(feed, trip_id).filter(|trip| is_staten_island_railway(trip))
+    else {
+        return true;
+    };
+    let facts = FeedFacts::of(feed, now);
+    let vehicle = facts.vehicles.get(trip_id);
+    let assigned = assigned(trip, facts.reports_assignments);
+    let place = place(trip, vehicle, assigned);
+    place.position == Some(Position::NotStarted)
+        || gives_last_time(trip, &place.ahead, vehicle, &facts)
 }
 
 /// Whether `trip` is on the Staten Island Railway.
@@ -1051,7 +1073,7 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
     let mut place = place(trip, vehicle, assigned);
     if route == STATEN_ISLAND_RAILWAY
         && place.position != Some(Position::NotStarted)
-        && !gives_last_time(trip, facts.clock)
+        && !gives_last_time(trip, &place.ahead, vehicle, facts)
         && let Some(time) = facts.last_time(&place.ahead, vehicle)
         && let Some(last) = place.ahead.last_mut()
     {
@@ -2310,10 +2332,13 @@ mod tests {
     }
 
     /// The last stop of a Staten Island Railway train that has left its first stop, which
-    /// its feed puts 42 minutes away, is as long after the one before as in the trips that
-    /// haven't started, the shortest if they differ; if it's the only one left, that long
-    /// from the feed's time. The feed's time stands if it's any other, if no trip tells, if
-    /// the train is there, for a trip that hasn't started, and on every other line.
+    /// its feed puts a whole run away, is as long after the one before as in the trips that
+    /// haven't started, the shortest if they differ, or from now if the train should have
+    /// left that one; if it's the only one left, that long from the feed's time. The feed's
+    /// time stands if it's no more than a minute later than that, or 18 minutes from now
+    /// with that stop alone left, if no trip tells, if the train is there, for a trip that
+    /// hasn't started, and on every other line. The express to St George needs no other
+    /// trip to tell.
     #[test]
     fn last_stop_of_the_staten_island_railway() {
         use VehicleStopStatus::StoppedAt;
@@ -2353,14 +2378,25 @@ mod tests {
         // Just gone from its first stop, it has no place in its run yet.
         assert_eq!(last(two, "SI", "S13S", None, others), 240);
 
-        // By day, the feed's times are real.
-        let real = |time| [("S11S", 60), ("S09S", time)];
-        assert_eq!(last(&real(300), "SI", "S13S", Some(18), others), 300);
-        assert_eq!(last(&real(300)[1..], "SI", "S11S", Some(19), others), 300);
-        assert_eq!(last(&real(2489), "SI", "S13S", Some(18), others), 2489);
-        assert_eq!(last(&real(2551), "SI", "S13S", Some(18), others), 2551);
-        assert_eq!(last(&real(2490), "SI", "S13S", Some(18), others), 240);
-        assert_eq!(last(&real(2550), "SI", "S13S", Some(18), others), 240);
+        // Held at the stop before.
+        let held = &[("S11S", -600), ("S09S", 2520)];
+        assert_eq!(last(held, "SI", "S11S", Some(19), others), 180);
+
+        // Other runs are shorter, and real times stand.
+        let given = |time| [("S11S", 60), ("S09S", time)];
+        assert_eq!(last(&given(1500), "SI", "S13S", Some(18), others), 240);
+        assert_eq!(last(&given(301), "SI", "S13S", Some(18), others), 240);
+        assert_eq!(last(&given(300), "SI", "S13S", Some(18), others), 300);
+        assert_eq!(last(&given(90), "SI", "S13S", Some(18), others), 90);
+        let alone = |time| last(&[("S09S", time)], "SI", "S11S", Some(19), others);
+        assert_eq!(alone(1500), 180);
+        assert_eq!(alone(1081), 180);
+        assert_eq!(alone(1080), 1080);
+        assert_eq!(alone(60), 60);
+
+        let express = &[("S22N", 60), ("S31N", 2160)];
+        assert_eq!(last(express, "SI", "S21N", Some(11), &[]), 840);
+        assert_eq!(last(&express[1..], "SI", "S22N", Some(12), &[]), 780);
 
         assert_eq!(last(two, "SI", "S13S", Some(18), &[]), 2520);
         assert_eq!(

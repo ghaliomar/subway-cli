@@ -325,13 +325,15 @@ more were wrong 0.2% of the time on the 1 to 7, 0.1% on the L and 0.7% on the A 
 that aren't confirmed are left out, as showing no stop is better than showing a wrong
 one.
 
-At night, the Staten Island Railway's feed gives every running trip's last stop as exactly
-42 minutes after its own clock, sliding, until the trip leaves the feed a few minutes
-after its next-to-last stop (`arrivals::gives_last_time`). Trips that haven't started have
-it right, so the time those take from the stop before stands in for it. Without that, a
-trip would never seem near its end, and each would be lost instead of ended. By day the
-feed's times there are real, and stand. Boards don't need it: they leave out trains that
-end at the station.
+The Staten Island Railway's feed often gives a running trip's last stop as a whole run
+after its own clock, sliding, until the trip leaves the feed a few minutes after its
+next-to-last stop: 42 minutes for a local, and 25, 31 or 36 for the rush hour's patterns.
+In the recording, it did for every trip at night, and in the morning for nearly all to St
+George. Trips that haven't started have it right, so the time those take from the stop
+before stands in for it, whenever the feed's leaves over a minute more for that leg
+(`arrivals::gives_last_time`). Without that, a trip would never seem near its end, and
+would be lost instead of ended. Real times stand. Boards don't need it: they leave out
+trains that end at the station.
 
 `render/trip.rs` writes the view's words: the headline, which says when the train is at
 the rider's stop and where it is now, and the warnings. It also decides which predicted

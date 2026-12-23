@@ -90,8 +90,8 @@ versions may change the command-line interface.
   between that the MTA gives, rather than run down while the train stands still. Once
   it's a minute late, they're `3+ min`, at least three, and the summary says why: `late
   leaving 8 Av`, or `late reaching Astor Pl`. A Staten Island Railway train's time at
-  its last stop, which at night the MTA's data always has 42 minutes away, is worked out
-  from the stop before. The stops it has left are dim. The MTA's data lists only those
+  its last stop, which the MTA's data often has a whole run away, however close it is, is
+  worked out from the stop before. The stops it has left are dim. The MTA's data lists only those
   ahead, so `subway` sees them go from one refresh to the next, and when it first finds
   a train, works them out from the trains behind it on the same line, leaving out any
   they don't confirm: there may be few, or none, at first. Stops far from the train and

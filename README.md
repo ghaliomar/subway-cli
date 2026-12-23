@@ -342,9 +342,9 @@ $ subway follow 1 av -l L -d down
   what it's late for. A trip without a train isn't counted that way, as it may never
   leave: once its time at your stop has passed, that says `was due 2:10 AM`.
 
-  At night, the MTA's data puts every running Staten Island Railway train 42 minutes
-  from its last stop, however close it is, so its time there is worked out from the stop
-  before and what other trips take from there.
+  The MTA's data often puts a Staten Island Railway train a whole run from its last stop,
+  such as 42 minutes, however close it is. Its time there is then worked out from the
+  stop before and what other trips take from there.
 - **`○` is a stop the train has left.** The MTA's data lists only the stops ahead, so
   `subway` sees them go from one refresh to the next. When it first finds a train, it
   works them out from the trains behind it on the same line, and leaves out any they
@@ -1115,7 +1115,7 @@ $ subway follow union sq -l L -d up --json
 | `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
 | `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
 | `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
-| `trip.stops[].time` | When the train is predicted there, as the MTA's data has it, but for the last stop of a Staten Island Railway train that the data puts 42 minutes away however close it is, as at night: that's worked out from the stop before |
+| `trip.stops[].time` | When the train is predicted there, as the MTA's data has it, but for the last stop of a Staten Island Railway train that the data puts a whole run away, such as 42 minutes, however close it is: that's worked out from the stop before |
 | `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`. They're from the MTA's times as they are: `0` for every stop whose time has passed, and sometimes fewer than at a stop before it. For a train that's late for the first thing it does next, the text counts the stops after that from now instead, so it can have more (`3+`), and it leaves out minutes that can't be right |
 | `trip.stops[].picked` | `true` for a stop at the station the train was picked at, the text's `your stop`; otherwise `false`. The train being there is `position`'s to say. |
 | `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when nothing in the trip's feed says which trips have one. |
