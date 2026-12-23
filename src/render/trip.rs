@@ -55,6 +55,13 @@ const UNASSIGNED_WARNING: &str = "No train is assigned to this trip yet, so it m
 /// What the view says under the headline of a train missing from the feed.
 const MISSING_NOTE: &str = "It isn't in the MTA's data, but may come back.";
 
+/// What a warning starts with.
+const WARNING: &str = "⚠ ";
+
+/// The narrowest terminal the view is made for, in columns: on a narrower one, it does what
+/// it can.
+const NARROWEST: usize = 40;
+
 /// What `subway follow` shows: one trip, and what the rider asked for.
 /// [`draw`](TripView::draw) lays it out for a terminal width.
 ///
@@ -125,25 +132,10 @@ impl TripView<'_> {
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
         let mut lines = self.header(width);
-        let headline = |short| self.headline(short);
-        let (mut first, mut rest) = headline(false);
-        // One that wraps moves the track, and where the train was is on it.
-        if display_width(&first) + display_width(&rest) > width {
-            (first, rest) = headline(true);
-        }
-        let dim = Style::new().dimmed();
-        if matches!(self.followed.status, Status::Missing | Status::Lost) {
-            let mut headline = together(&first, yellow().bold());
-            headline.append(together(&rest, yellow()));
-            let mark = Text::styled("⚠ ", yellow().bold());
-            lines.extend(wrap_hanging(&mark, &headline, width, None));
-        } else {
-            let mut headline = together(&first, Style::new().bold());
-            headline.append(together(&rest, dim));
-            lines.extend(wrap(&headline, width, None));
-        }
+        lines.extend(self.first_lines(width));
         if self.followed.status == Status::Missing {
-            lines.extend(wrap(&Text::styled(MISSING_NOTE, dim), width, None));
+            let note = Text::styled(MISSING_NOTE, Style::new().dimmed());
+            lines.extend(wrap(&note, width, None));
         } else if let Some(doubt) = self.doubt() {
             lines.extend(warn(doubt, width));
         }
@@ -221,6 +213,84 @@ impl TripView<'_> {
         })
     }
 
+    /// The [headline](TripView::headline), laid out.
+    ///
+    /// It has one line where it always fits on one, and otherwise two, whatever it says,
+    /// so that the track under it doesn't move as a train gets to the next stop and the
+    /// headline gets shorter or longer. On two lines, the second is where the train is, or
+    /// blank if there's nothing to say of that. In the few cases that don't fit, with a
+    /// long name in 40 columns, it breaks where it must, and the end of the second line is
+    /// cut: that's the name of the train's next stop, which is on the track.
+    fn first_lines(&self, width: usize) -> Vec<Text> {
+        let (mark, bold, plain) = match self.followed.status {
+            Status::Missing | Status::Lost => (WARNING, yellow().bold(), yellow()),
+            Status::Running | Status::Ended => ("", Style::new().bold(), Style::new().dimmed()),
+        };
+        let mark = Text::styled(mark, bold);
+        let room = width.saturating_sub(mark.width());
+        let one_line = self.longest_headline() <= room;
+        let mut wrapped = Vec::new();
+        for short in [false, true] {
+            let (first, rest) = self.headline(short);
+            let (rest, place) = match rest.split_once(" · ") {
+                Some((rest, place)) if !one_line => (rest, place),
+                _ => (rest.as_str(), ""),
+            };
+            let mut line = together(&first, bold);
+            line.append(together(rest, plain));
+            let place = together(place, plain);
+            if line.width() <= room && place.width() <= room {
+                wrapped = wrap_hanging(&mark, &line, width, None);
+                if !place.is_empty() {
+                    let indent = Text::from(" ".repeat(mark.width()));
+                    wrapped.extend(wrap_hanging(&indent, &place, width, None));
+                }
+                break;
+            }
+            if short {
+                if !place.is_empty() {
+                    line.push(" · ", plain);
+                    line.append(place);
+                }
+                let cut = self.running() && !one_line && width >= NARROWEST;
+                wrapped = wrap_hanging(&mark, &line, width, cut.then_some(2));
+            }
+        }
+        if !one_line && wrapped.len() < 2 {
+            wrapped.push(Text::new());
+        }
+        wrapped
+    }
+
+    /// How wide the longest [headline](TripView::headline) this train is likely to get is, in
+    /// short: that it has left the rider's stop, and that its next is the one with the
+    /// longest name; or without a station, when it's due at that one and at its last. It
+    /// counts all the trip's stops, so it's the same from one refresh to the next.
+    fn longest_headline(&self) -> usize {
+        let left = self.followed.passed.iter().map(|stop| stop.name);
+        let names = left.chain(self.trip().stops.iter().map(|stop| stop.name));
+        let station = self.station.map(|station| station.name.as_str());
+        let picked = self.picked().map(|picked| match picked {
+            Picked::Ahead(_, stop) => stop.name,
+            Picked::Left(_, stop) => stop.name,
+        });
+        let other = names.filter(|&name| Some(name) != picked);
+        let longest = other.map(display_width).max().unwrap_or(0);
+        let maybe = if self.doubtful() { "Maybe " } else { "" };
+        let around = match picked.or(station) {
+            Some(station) => {
+                let due = if self.place() == Place::Unknown {
+                    "due at "
+                } else {
+                    ""
+                };
+                format!("{maybe}left {station} 10 min ago · next {due}")
+            }
+            None => format!("Next stop , {maybe}in 10 min · last stop, {maybe}in 100 min"),
+        };
+        display_width(&around) + longest
+    }
+
     /// The first line under the header, as the part that matters most, to be in bold, and
     /// the rest: how long until the train is at the station it was picked at, or that
     /// it's there or has left, and where it is now; without a station, its next stop and
@@ -234,14 +304,18 @@ impl TripView<'_> {
                     "Lost track of this train {}",
                     self.ago(self.followed.seen_at)
                 ),
-                then(self.last_known()),
+                then(self.last_known(short)),
             ),
             Status::Lost => (
                 "Don't count on this train".to_owned(),
-                format!(
-                    " · the MTA stopped reporting it at {}",
-                    at(self.followed.seen_at)
-                ),
+                if short {
+                    format!(" · not reported since {}", at(self.followed.seen_at))
+                } else {
+                    format!(
+                        " · the MTA stopped reporting it at {}",
+                        at(self.followed.seen_at)
+                    )
+                },
             ),
             // The feed drops a trip about when it's due at its last stop, so that's all
             // that's known, not that it got there.
@@ -249,7 +323,9 @@ impl TripView<'_> {
                 "This train's trip is over".to_owned(),
                 then(self.trip().stops.last().map(|last| {
                     let at = at(last.time);
-                    format!("it was due at {}, its last stop, at {at}", last.name)
+                    // The track says that it's the last stop.
+                    let its = if short { "" } else { ", its last stop," };
+                    format!("it was due at {}{its} at {at}", last.name)
                 })),
             ),
         }
@@ -304,14 +380,15 @@ impl TripView<'_> {
                 format!("No longer due at {}", station.name),
                 then(self.position(true)),
             ),
-            (None, None) => self.trip_headline(),
+            (None, None) => self.trip_headline(short),
         }
     }
 
     /// The [headline](TripView::headline) without a station: about the next stop, then the
     /// last. Each says which stop it is before its time, as "1 min to 68 St" is what the
-    /// rider's own stop would get.
-    fn trip_headline(&self) -> (String, String) {
+    /// rider's own stop would get. In `short`, the last stop isn't named: the header says
+    /// where the train is going.
+    fn trip_headline(&self, short: bool) -> (String, String) {
         let stops = &self.trip().stops;
         let (Some(next), Some(last)) = (stops.first(), stops.last()) else {
             return (
@@ -322,16 +399,19 @@ impl TripView<'_> {
         let due = |stop: &TripStop| {
             let maybe = if self.doubtful() { "maybe " } else { "" };
             match self.countdown(stop) {
-                Some(minutes) if maybe.is_empty() => format!("{} in {minutes}", stop.name),
-                Some(minutes) => format!("{}, {maybe}in {minutes}", stop.name),
-                None if self.place() == Place::Waiting => {
-                    format!("{}, was due at {}", stop.name, at(stop.time))
-                }
-                None => format!("{}, {maybe}due now", stop.name),
+                Some(minutes) if maybe.is_empty() => format!(" in {minutes}"),
+                Some(minutes) => format!(", {maybe}in {minutes}"),
+                None if self.place() == Place::Waiting => format!(", was due at {}", at(stop.time)),
+                None => format!(", {maybe}due now"),
             }
         };
         let only = stops.len() == 1;
-        let end = format!(" · last stop {}", due(last));
+        let name = if short {
+            String::new()
+        } else {
+            format!(" {}", last.name)
+        };
+        let end = format!(" · last stop{name}{}", due(last));
         if self.place().at_stop() {
             let (first, from) = self.at_next(next);
             let end = if only {
@@ -341,9 +421,12 @@ impl TripView<'_> {
             };
             (first, from + &end)
         } else if only {
-            (format!("Last stop {}", due(last)), String::new())
+            (
+                format!("Last stop {}{}", last.name, due(last)),
+                String::new(),
+            )
         } else {
-            (format!("Next stop {}", due(next)), end)
+            (format!("Next stop {}{}", next.name, due(next)), end)
         }
     }
 
@@ -386,32 +469,33 @@ impl TripView<'_> {
 
     /// What was known of a train missing from the feed that matters most to the rider:
     /// when it was expected at their stop, or that it was there or had left; without one,
-    /// where it was.
-    fn last_known(&self) -> Option<String> {
+    /// where it was. In `short`, with less of either.
+    fn last_known(&self, short: bool) -> Option<String> {
+        let name = |stop| if short { "your stop" } else { stop };
         match (self.picked(), self.station) {
-            (Some(Picked::Ahead(0, _)), _) if self.place().at_stop() => self.last_seen(),
+            (Some(Picked::Ahead(0, _)), _) if self.place().at_stop() => self.last_seen(short),
             (Some(Picked::Ahead(_, stop)), _) => Some(format!(
                 "{} at {} at {}",
                 self.expected(stop),
-                stop.name,
+                name(stop.name),
                 at(stop.time)
             )),
             (Some(Picked::Left(_, stop)), _) => {
                 let time = stop
                     .left_at
                     .map_or_else(String::new, |time| format!(" at {}", at(time)));
-                Some(format!("it left {}{time}", stop.name))
+                Some(format!("it left {}{time}", name(stop.name)))
             }
             (None, Some(station)) => Some(format!("it was no longer due at {}", station.name)),
-            (None, None) => self.last_seen(),
+            (None, None) => self.last_seen(short),
         }
     }
 
     /// Where a train missing from the feed was, as it last reported: `last seen at Canal
-    /// St`. `None` if it had no stops ahead.
-    fn last_seen(&self) -> Option<String> {
+    /// St`. `None` if it had no stops ahead. In `short`, without the stop it had left.
+    fn last_seen(&self, short: bool) -> Option<String> {
         let next = self.trip().stops.first()?.name;
-        let left = self.followed.passed.last();
+        let left = self.followed.passed.last().filter(|_| !short);
         Some(match (self.place(), left) {
             (Place::Waiting, _) => format!("last seen waiting to leave {next}"),
             (Place::Stopped | Place::Over, _) => format!("last seen at {next}"),
@@ -606,7 +690,7 @@ impl TripView<'_> {
 
 /// `text` as a warning, in yellow after a `⚠`, wrapped under itself to `width` columns.
 fn warn(text: &str, width: usize) -> Vec<Text> {
-    let mark = Text::styled("⚠ ", yellow());
+    let mark = Text::styled(WARNING, yellow());
     wrap_hanging(&mark, &Text::styled(text, yellow()), width, None)
 }
 
@@ -1106,7 +1190,7 @@ It isn't in the MTA's data, but may come back.
             40,
             "
  6   Parkchester        updated 20:25:15
-⚠ Lost track of this train 1 min ago ·
+⚠ Lost track of this train 1 min ago
   expected at 14 St-Union Sq at 8:28 PM
 It isn't in the MTA's data, but may come
 back.
@@ -1273,7 +1357,8 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
             40,
             "
  6   Parkchester        updated 20:25:15
-2 min to 14 St-Union Sq · next Astor Pl
+2 min to 14 St-Union Sq
+left Bleecker St, next Astor Pl
 
   ○   Canal St
   │
@@ -2108,15 +2193,16 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
     }
 
     impl Drawn {
-        /// Reads `view` as drawn, 80 columns wide, checking that there's one train.
-        fn of(view: &TripView) -> Self {
+        /// Reads `view` as drawn, `width` columns wide, checking that there's one train.
+        fn of(view: &TripView, width: usize) -> Self {
             let mut drawn = Drawn {
                 stops: Vec::new(),
                 train: 0,
                 folds: Vec::new(),
             };
             let mut trains = 0;
-            let (start, rows) = track_at(view, 80);
+            let names = uptown();
+            let (start, rows) = track_at(view, width);
             for (row, text) in (start..).zip(&rows) {
                 let text: Vec<char> = text.chars().collect();
                 if text.len() < 6 {
@@ -2131,7 +2217,12 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                 if text[2] == '┊' {
                     let hidden = words.strip_suffix(" stops not shown").unwrap();
                     drawn.folds.push(hidden.parse().unwrap());
-                } else if let Some((_, name)) = uptown().iter().find(|stop| stop.1 == words) {
+                } else if let Some((_, name)) =
+                    names.iter().find(|stop| match words.strip_suffix('…') {
+                        Some(cut) => stop.1.starts_with(cut),
+                        None => stop.1 == words,
+                    })
+                {
                     drawn.stops.push((name, row));
                 }
             }
@@ -2156,84 +2247,88 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
     /// move down one line each time the train leaves for the next, as it takes one itself,
     /// so not as it arrives. Farther away, and once past, the rows change as it leaves a
     /// stop but not as it arrives, and the rider's stays where it is.
+    /// The headline takes as many lines throughout, so all this is true of a narrow terminal
+    /// too, where it takes two.
     #[test]
     fn rows_hold_still() {
-        let stops = uptown();
-        for since in [0, 3] {
-            for picked in (since..stops.len()).map(Some).chain([None]) {
-                for all_stops in [false, true] {
-                    let mut near: Option<Drawn> = None;
-                    let mut far: Option<usize> = None;
-                    let mut before: Option<Drawn> = None;
-                    for next in since..stops.len() {
-                        for position in [ON_THE_WAY, AT] {
-                            let context =
-                                format!("{since} {picked:?} {all_stops} {next} {position:?}");
-                            let followed = six(next, position, since);
-                            let mut view = view(&followed);
-                            view.all_stops = all_stops;
-                            view.station = picked.and_then(|picked| {
-                                complex_for_stop(stops[picked].0.trim_end_matches('N'))
-                            });
-                            let drawn = Drawn::of(&view);
-
-                            // The train is at the stop, or on the row before it.
-                            let row = drawn.row(stops[next].1).unwrap();
-                            let on_the_way = usize::from(position == ON_THE_WAY);
-                            assert_eq!(drawn.train + on_the_way, row, "{context}");
-                            // Every stop from the first shown is shown or counted, and none
-                            // is folded alone.
-                            let first = place_of(drawn.stops[0].0);
-                            let folded: usize = drawn.folds.iter().sum();
-                            assert_eq!(
-                                first + drawn.stops.len() + folded,
-                                stops.len(),
-                                "{context}"
-                            );
-                            assert!(drawn.folds.iter().all(|&hidden| hidden > 1), "{context}");
-                            assert!(!all_stops || (first == since && folded == 0), "{context}");
-                            assert_eq!(drawn.stops.last().unwrap().0, stops.last().unwrap().1);
-
-                            // As it arrives, nothing moves.
-                            if position == AT && picked.is_none_or(|picked| next + 4 != picked) {
-                                assert_eq!(
-                                    before.as_ref().unwrap().stops,
-                                    drawn.stops,
-                                    "{context}"
-                                );
-                            }
-
-                            if let Some(picked) = picked {
-                                let row = drawn.row(stops[picked].1).unwrap();
-                                if next > picked + 3 {
-                                    // Under the header, the headline and a blank line.
-                                    assert!(all_stops || row == 3, "{context}");
-                                } else if next + 4 > picked
-                                    || (next + 4 == picked && position == AT)
-                                {
-                                    let near = near.get_or_insert_with(|| Drawn::of(&view));
-                                    let first = picked.saturating_sub(4).max(since);
-                                    let last = (picked + 3).min(stops.len() - 1);
-                                    for (stop, (_, name)) in
-                                        stops.iter().enumerate().take(last + 1).skip(first)
-                                    {
-                                        // How many stops the train has left for, from the
-                                        // rider's to this one.
-                                        let moved = stop.min(next).saturating_sub(picked);
-                                        assert_eq!(
-                                            drawn.row(name).unwrap(),
-                                            near.row(name).unwrap() + moved,
-                                            "{context} {name}"
-                                        );
-                                    }
-                                } else if !all_stops && next > since {
-                                    assert_eq!(*far.get_or_insert(row), row, "{context}");
-                                }
-                            }
-                            before = Some(drawn);
-                        }
+        let count = uptown().len();
+        for width in [40, 50, 60, 80] {
+            for since in [0, 3] {
+                for picked in (since..count).map(Some).chain([None]) {
+                    holds_still(width, since, picked, false);
+                    if width == 80 {
+                        holds_still(width, since, picked, true);
                     }
                 }
+            }
+        }
+    }
+
+    /// Checks one trip for [`rows_hold_still`]: first seen on its way to the stop `since`
+    /// of [`uptown`], followed from the stop `picked`.
+    fn holds_still(width: usize, since: usize, picked: Option<usize>, all_stops: bool) {
+        let stops = uptown();
+        let mut near: Option<Drawn> = None;
+        let mut far: Option<usize> = None;
+        let mut before: Option<Drawn> = None;
+        for next in since..stops.len() {
+            for position in [ON_THE_WAY, AT] {
+                let context = format!("{width} {since} {picked:?} {all_stops} {next} {position:?}");
+                let followed = six(next, position, since);
+                let mut view = view(&followed);
+                view.all_stops = all_stops;
+                view.station = picked
+                    .and_then(|picked| complex_for_stop(stops[picked].0.trim_end_matches('N')));
+                let drawn = Drawn::of(&view, width);
+
+                // The train is at the stop, or on the row before it.
+                let row = drawn.row(stops[next].1).unwrap();
+                let on_the_way = usize::from(position == ON_THE_WAY);
+                assert_eq!(drawn.train + on_the_way, row, "{context}");
+                // Every stop from the first shown is shown or counted, and none is folded
+                // alone.
+                let first = place_of(drawn.stops[0].0);
+                let folded: usize = drawn.folds.iter().sum();
+                assert_eq!(first + drawn.stops.len() + folded, stops.len(), "{context}");
+                assert!(drawn.folds.iter().all(|&hidden| hidden > 1), "{context}");
+                assert!(!all_stops || (first == since && folded == 0), "{context}");
+                assert_eq!(drawn.stops.last().unwrap().0, stops.last().unwrap().1);
+
+                // As it arrives, nothing moves.
+                if position == AT && picked.is_none_or(|picked| next + 4 != picked) {
+                    assert_eq!(before.as_ref().unwrap().stops, drawn.stops, "{context}");
+                }
+                // The first stop is always on the same line, that after the train's if the
+                // train comes first.
+                let top = before
+                    .as_ref()
+                    .map_or(drawn.stops[0].1, |before| before.stops[0].1);
+                assert_eq!(drawn.stops[0].1, top, "{context}");
+
+                if let Some(picked) = picked {
+                    let row = drawn.row(stops[picked].1).unwrap();
+                    if next > picked + 3 {
+                        assert!(all_stops || row == top, "{context}");
+                    } else if next + 4 > picked || (next + 4 == picked && position == AT) {
+                        let near = near.get_or_insert_with(|| Drawn::of(&view, width));
+                        let first = picked.saturating_sub(4).max(since);
+                        let last = (picked + 3).min(stops.len() - 1);
+                        for (stop, (_, name)) in stops.iter().enumerate().take(last + 1).skip(first)
+                        {
+                            // How many stops the train has left for, from the rider's to
+                            // this one.
+                            let moved = stop.min(next).saturating_sub(picked);
+                            assert_eq!(
+                                drawn.row(name).unwrap(),
+                                near.row(name).unwrap() + moved,
+                                "{context} {name}"
+                            );
+                        }
+                    } else if !all_stops && next > since {
+                        assert_eq!(*far.get_or_insert(row), row, "{context}");
+                    }
+                }
+                before = Some(drawn);
             }
         }
     }
@@ -2257,7 +2352,7 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
             }
             let view = view(&followed);
             assert_eq!(track_rows(&view, 80)[0], "  ○   Spring St");
-            rows.push(Drawn::of(&view).stops);
+            rows.push(Drawn::of(&view, 80).stops);
         }
         assert_eq!(rows[0].len(), 8, "{:?}", rows[0]);
         for later in &rows[1..] {
@@ -2405,6 +2500,130 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                         .to_owned()
                 ]
             )
+        );
+    }
+
+    /// The lines between the header and the track.
+    fn above(followed: &Followed, station: Option<&str>, width: usize) -> Vec<String> {
+        let view = TripView {
+            station: station.and_then(complex_for_stop),
+            ..view(followed)
+        };
+        let (start, _) = track_at(&view, width);
+        plain(&view, width)[1..start].to_vec()
+    }
+
+    /// The headline takes one line where it always fits on one, and otherwise two: the train's
+    /// place on the second, in full if it fits; blank, if there's nothing to say of it; and
+    /// if a name is too long for that, cut at the end. A number, its unit and `ago` stay on
+    /// one line, and so does a time of day.
+    #[test]
+    fn headline_lines() {
+        let (near, there) = (six_near("Astor Pl", ON_THE_WAY), six_near("Astor Pl", AT));
+        assert_eq!(
+            above(&near, UNION, 66),
+            [
+                "2 min to 14 St-Union Sq · left Bleecker St, next Astor Pl",
+                ""
+            ]
+        );
+        assert_eq!(
+            above(&six_near("Astor Pl", None), UNION, 66),
+            ["2 min to 14 St-Union Sq", "next due at Astor Pl", ""]
+        );
+        assert_eq!(
+            above(&near, UNION, 60),
+            [
+                "2 min to 14 St-Union Sq",
+                "left Bleecker St, next Astor Pl",
+                ""
+            ]
+        );
+        assert_eq!(above(&there, Some("636"), 40), ["At Astor Pl now", "", ""]);
+        let mut left = six_near("23 St-Baruch College", ON_THE_WAY);
+        assert_eq!(
+            above(&left, UNION, 40),
+            [
+                "Left 14 St-Union Sq just now, at 8:25 PM",
+                "next 23 St-Baruch College",
+                ""
+            ]
+        );
+        assert_eq!(
+            above(&near, None, 50),
+            [
+                "Next stop Astor Pl in 1 min",
+                "last stop Parkchester in 41 min",
+                ""
+            ]
+        );
+        // Names as long as a line, which only the next stop's gives way to.
+        left.passed.last_mut().unwrap().name = "Jamaica Center-Parsons/Archer";
+        left.trip.stops[0].name = "Sutphin Blvd-Archer Av-JFK Airport";
+        assert_eq!(
+            above(&left, UNION, 40),
+            [
+                "Left Jamaica Center-Parsons/Archer just",
+                "now · next Sutphin Blvd-Archer Av-JFK…",
+                ""
+            ]
+        );
+    }
+
+    /// The same without a station, once the trip is over, and once it's gone from the feed:
+    /// each says less if that makes it fit.
+    #[test]
+    fn headline_lines_in_short() {
+        let near = six_near("Astor Pl", ON_THE_WAY);
+        let mut long = near.clone();
+        long.trip.stops.last_mut().unwrap().name = "Jamaica Center-Parsons/Archer";
+        assert_eq!(
+            above(&long, None, 40),
+            ["Next stop Astor Pl in 1 min", "last stop in 41 min", ""]
+        );
+        long.status = Status::Ended;
+        assert_eq!(
+            above(&long, None, 40)[..3],
+            [
+                "This train's trip is over · it was due",
+                "at Jamaica Center-Parsons/Archer at",
+                "9:07 PM"
+            ]
+        );
+        let mut missing = near;
+        missing.status = Status::Missing;
+        assert_eq!(
+            above(&missing, UNION, 33)[..4],
+            [
+                "⚠ Lost track of this train just",
+                "  now · expected at your stop at",
+                "  8:28 PM",
+                "It isn't in the MTA's data, but"
+            ]
+        );
+        assert_eq!(
+            above(&missing, None, 40)[..2],
+            [
+                "⚠ Lost track of this train just now",
+                "  last seen on its way to Astor Pl"
+            ]
+        );
+        let mut lost = missing.clone();
+        lost.status = Status::Lost;
+        assert_eq!(
+            above(&lost, UNION, 40)[..2],
+            [
+                "⚠ Don't count on this train",
+                "  not reported since 8:25 PM"
+            ]
+        );
+        // Where it's too long for a line that nothing else needs two of, the track says
+        // which stop it is.
+        missing.seen_at = now() - SignedDuration::from_mins(4);
+        missing.trip.stops[1].time = now() + SignedDuration::from_hours(2);
+        assert_eq!(
+            above(&missing, UNION, 76)[0],
+            "⚠ Lost track of this train 4 min ago · expected at your stop at 10:25 PM"
         );
     }
 

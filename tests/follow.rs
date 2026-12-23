@@ -446,11 +446,13 @@ fn follow_at_a_station() {
         }
         let train = text.lines().find(|line| line.contains("train is here"));
         assert!(train.unwrap().starts_with("  6   Grand Central"), "{text}");
-        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            words.contains("10 min to 14 St-Union Sq · at Grand Central-42 St"),
-            "{text}"
-        );
+        // The headline has the train's place too, on a line of its own where it's narrow.
+        let headline = if width == 80 {
+            "\n10 min to 14 St-Union Sq · at Grand Central-42 St\n"
+        } else {
+            "\n10 min to 14 St-Union Sq\nat Grand Central-42 St\n"
+        };
+        assert!(text.contains(headline), "{text}");
         insta::with_settings!({
             description => format!("subway follow union sq -l 6 -d down at {width} columns"),
             omit_expression => true,

@@ -3,8 +3,8 @@ source: tests/follow.rs
 description: "subway follow --trip 130000_6..N03R at 80 columns, the recorded ghost"
 ---
  6   Parkchester                                                updated 21:47:32
-Was due to leave at 9:40 PM from Brooklyn Bridge-City Hall · last stop
-Parkchester, maybe in 44 min
+Was due to leave at 9:40 PM from Brooklyn Bridge-City Hall
+last stop Parkchester, maybe in 44 min
 ⚠ It should have left by now, so it may not come
 
   6   Brooklyn Bridge-City Hall            waiting to leave
