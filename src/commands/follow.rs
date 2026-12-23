@@ -48,7 +48,7 @@ use super::target::{
 };
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
-use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
+use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
     Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_route, feed_trips, is_line,
     line_matches, line_route, stale_minutes, trip_stops, upcoming,
@@ -302,7 +302,7 @@ impl Pick {
                 Direction::South => '↓',
             };
             return Err(CliError::NoTrainToFollow(Box::new(NoTrain {
-                station: stop_name(station, std::slice::from_ref(line)).to_owned(),
+                station: station.name_for(&[line_route(line)]).to_owned(),
                 line: line.clone(),
                 direction: format!("{arrow} {label}"),
                 found: trains.len(),
@@ -409,7 +409,7 @@ fn line_end(
             Some((stop.name.to_owned(), command))
         });
     Some(LineEnd {
-        station: stop_name(station, &[line.to_owned()]).to_owned(),
+        station: station.name_for(&[line_route(line)]).to_owned(),
         line: line.to_owned(),
         direction,
         others_go_on: has_sign,
@@ -482,7 +482,7 @@ fn pick_at(
                 directions
             };
             Err(CliError::PickOneTrain(Box::new(TrainChoices {
-                station: stop_name(station, given).to_owned(),
+                station: station.name_for(&line_routes(given)).to_owned(),
                 lines: station.routes.clone(),
                 line_settled: line.is_some(),
                 several_lines: given.len() > 1,
@@ -499,29 +499,6 @@ fn pick_at(
                 directions,
             })))
         }
-    }
-}
-
-/// What `station` is called where `lines` stop: the name of their platforms there, or the
-/// whole station's if those have several names, or none of `lines` stops there. A station
-/// can join platforms of different names, and a rider who asks for the 6 at Brooklyn
-/// Bridge wouldn't know the J's Chambers St.
-fn stop_name<'a>(station: &'a Complex, lines: &[String]) -> &'a str {
-    let mut names = station
-        .platforms
-        .iter()
-        .filter(|platform| {
-            lines.iter().any(|line| {
-                platform
-                    .routes
-                    .iter()
-                    .any(|route| route == line_route(line))
-            })
-        })
-        .map(|platform| platform.name.as_str());
-    match names.next() {
-        Some(first) if names.all(|name| name == first) => first,
-        _ => &station.name,
     }
 }
 
@@ -1191,32 +1168,20 @@ mod tests {
         );
     }
 
-    /// The messages name the stop as the lines' own platform does, where the station joins
-    /// platforms of several names: the 6's is Brooklyn Bridge-City Hall, not the J's
-    /// Chambers St. Lines at both, or no line, have the whole station's name.
+    /// The messages name the stop as the lines' own platform does ([`Complex::name_for`]),
+    /// where the station joins platforms of several names.
     #[test]
     fn stops_have_their_lines_names() {
-        let name = |lines: &[&str]| {
-            let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
-            stop_name(complex_for_stop("640").unwrap(), &lines)
-        };
-        assert_eq!(name(&["6"]), "Brooklyn Bridge-City Hall");
-        assert_eq!(name(&["6X", "4"]), "Brooklyn Bridge-City Hall");
-        assert_eq!(name(&["J"]), "Chambers St");
-        assert_eq!(name(&["J", "6"]), "Chambers St");
-        assert_eq!(name(&["G"]), "Chambers St");
-        assert_eq!(name(&[]), "Chambers St");
-        // Court Sq, but the E's platform, the first listed, is Court Sq-23 St.
-        let court_sq = complex_for_stop("719").unwrap();
-        let [e, g] = ["E", "G"].map(str::to_owned);
-        assert_eq!(
-            stop_name(court_sq, std::slice::from_ref(&e)),
-            "Court Sq-23 St"
-        );
-        assert_eq!(stop_name(court_sq, &[e, g]), "Court Sq");
         assert!(
             first_line(&["brooklyn bridge", "-l", "6"])
                 .starts_with("Brooklyn Bridge-City Hall has trains both ways;")
+        );
+        assert!(
+            first_line(&["brooklyn bridge", "-l", "6X", "-l", "4"])
+                .starts_with("Brooklyn Bridge-City Hall has ")
+        );
+        assert!(
+            first_line(&["brooklyn bridge", "-l", "J", "-l", "6"]).starts_with("Chambers St has ")
         );
         assert_eq!(
             no_train(&["brooklyn bridge", "-l", "6", "-d", "up"]),

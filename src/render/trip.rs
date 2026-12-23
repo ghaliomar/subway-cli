@@ -233,6 +233,12 @@ impl TripView<'_> {
         })
     }
 
+    /// The name of the rider's stop when the trip no longer lists it: what `station` is called
+    /// where the train's route stops ([`Complex::name_for`]).
+    fn name_of<'a>(&self, station: &'a Complex) -> &'a str {
+        station.name_for(&[&self.trip().route])
+    }
+
     /// The [headline](TripView::headline), laid out.
     ///
     /// It has one line where it always fits on one, and otherwise two, whatever it says,
@@ -291,7 +297,7 @@ impl TripView<'_> {
     fn longest_headline(&self) -> usize {
         let left = self.followed.passed.iter().map(|stop| stop.name);
         let names = left.chain(self.trip().stops.iter().map(|stop| stop.name));
-        let station = self.station.map(|station| station.name.as_str());
+        let station = self.station.map(|station| self.name_of(station));
         let picked = self.picked().map(|picked| match picked {
             Picked::Ahead(_, stop) => stop.name,
             Picked::Left(_, stop) => stop.name,
@@ -397,11 +403,11 @@ impl TripView<'_> {
             }
             // Only the schedule can have dropped it: there's no train that could skip it.
             (None, Some(station)) if self.no_train() => (
-                format!("Was due at {}", station.name),
+                format!("Was due at {}", self.name_of(station)),
                 then(Some(NO_TRAIN_YET.to_owned())),
             ),
             (None, Some(station)) => (
-                format!("No longer due at {}", station.name),
+                format!("No longer due at {}", self.name_of(station)),
                 then(self.position(true)),
             ),
             (None, None) => self.trip_headline(short),
@@ -603,9 +609,11 @@ impl TripView<'_> {
                 Some(format!("it left {}{time}", name(stop.name)))
             }
             (None, Some(station)) if self.no_train() => {
-                Some(format!("it was due at {}", station.name))
+                Some(format!("it was due at {}", self.name_of(station)))
             }
-            (None, Some(station)) => Some(format!("it was no longer due at {}", station.name)),
+            (None, Some(station)) => {
+                Some(format!("it was no longer due at {}", self.name_of(station)))
+            }
             (None, None) => self.last_seen(short),
         }
     }
@@ -2671,6 +2679,55 @@ left Bleecker St, next Astor Pl
                 "last stop, maybe in 27 min"
             ]
         );
+    }
+
+    /// The rider's stop has the name of the train's own platform also when the trip doesn't
+    /// list it any more, and the station's if that has several names there, or none. In 640's
+    /// station, the 6 stops at Brooklyn Bridge-City Hall, and the J at Chambers St.
+    #[test]
+    fn stop_that_is_gone_is_named_as_the_lines_own() {
+        let line = |route: &str, station: &str, changes: &[Change]| {
+            let mut followed = six_near("28 St", None);
+            route.clone_into(&mut followed.trip.route);
+            for change in changes {
+                change(&mut followed);
+            }
+            let view = TripView {
+                station: complex_for_stop(station),
+                ..view(&followed)
+            };
+            headline(&view)
+        };
+        for (route, name) in [
+            ("6", "Brooklyn Bridge-City Hall"),
+            ("J", "Chambers St"),
+            ("G", "Chambers St"),
+        ] {
+            let cases: [(&[Change], String); 4] = [
+                (
+                    &[forget],
+                    format!("No longer due at {name} · next due at 28 St"),
+                ),
+                (
+                    &[forget, unassigned],
+                    format!("Was due at {name} · no train yet"),
+                ),
+                (
+                    &[forget, missing],
+                    format!("⚠ Lost track of this train just now · it was no longer due at {name}"),
+                ),
+                (
+                    &[forget, unassigned, missing],
+                    format!("⚠ Lost track of this trip just now · it was due at {name}"),
+                ),
+            ];
+            for (changes, expected) in cases {
+                assert_eq!(line(route, "640", changes), expected);
+            }
+        }
+        // The E's platform there is called Court Sq-23 St.
+        assert!(line("E", "719", &[forget]).starts_with("No longer due at Court Sq-23 St · "));
+        assert!(line("G", "719", &[forget]).starts_with("No longer due at Court Sq · "));
     }
 
     /// The first line once the train has left the rider's stop, when it doesn't stop there

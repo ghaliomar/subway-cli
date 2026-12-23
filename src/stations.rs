@@ -242,6 +242,24 @@ impl Complex {
         self.routes.iter().any(|r| r == route)
     }
 
+    /// What the complex is called where `routes`, as riders name them, normally stop: the
+    /// name of their platforms there, or the whole complex's if those have several names, or
+    /// none of `routes` stops there. A complex can join platforms of different names, and a
+    /// rider who asks for the 6 at Brooklyn Bridge wouldn't know the J's Chambers St.
+    #[must_use]
+    pub fn name_for(&self, routes: &[&str]) -> &str {
+        let theirs = |platform: &&Platform| {
+            let mut stopping = platform.routes.iter();
+            stopping.any(|route| routes.contains(&route.as_str()))
+        };
+        let platforms = self.platforms.iter().filter(theirs);
+        let mut names = platforms.map(|platform| platform.name.as_str());
+        match names.next() {
+            Some(first) if names.all(|name| name == first) => first,
+            _ => &self.name,
+        }
+    }
+
     /// A one-line description that tells same-named stations apart (STN-3): the name,
     /// routes, lines and borough.
     ///
@@ -1101,6 +1119,24 @@ mod tests {
         let names: Vec<&str> = c.platforms.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Lexington Av/59 St", "59 St"]);
         assert_eq!(c.name, "Lexington Av/59 St");
+    }
+
+    /// A station is called what the platforms of the routes asked for are: the 6's stop there is
+    /// Brooklyn Bridge-City Hall, not the J's Chambers St. Routes whose platforms have several
+    /// names, or that don't stop there, or none have the whole station's name.
+    #[test]
+    fn named_for_routes() {
+        let name = |stop: &str, routes: &[&str]| complex_for_stop(stop).unwrap().name_for(routes);
+        assert_eq!(name("640", &["6"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name("640", &["6", "4"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name("640", &["J"]), "Chambers St");
+        for routes in [&["6", "J"][..], &["J", "6"], &["G"], &[]] {
+            assert_eq!(name("640", routes), "Chambers St", "{routes:?}");
+        }
+        // The E's platform, the first listed, isn't called what the station is.
+        assert_eq!(name("719", &["E"]), "Court Sq-23 St");
+        assert_eq!(name("719", &["E", "G"]), "Court Sq");
+        assert_eq!(name("719", &["G"]), "Court Sq");
     }
 
     /// STN-2: borough codes become names; unknown codes are kept as they are.
