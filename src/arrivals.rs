@@ -548,7 +548,7 @@ fn first_stop_at<'t>(
 /// middle, for every train to Manhattan. The last one listed is then 6 Av, where trains go
 /// on. In the recordings, the few other stops listed without a time, for a refresh or two,
 /// weren't the end of a line.
-fn last_stop(trip: &TripUpdate) -> Option<usize> {
+pub(crate) fn last_stop(trip: &TripUpdate) -> Option<usize> {
     let updates = &trip.stop_time_update;
     let listed_last = updates.last()?.stop_id.as_deref();
     let line_end = updates.iter().rposition(|update| {

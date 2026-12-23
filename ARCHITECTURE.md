@@ -301,9 +301,7 @@ station on that line, going that way, ends there, the line ends there and there'
 catch (`commands::follow::line_end`). The trips tell it, since the platform signs can't
 always: the 6 ends at Brooklyn Bridge, where the 4 goes on under the same signs, and
 lines end short at night. Without a trip listed there, the signs do, by having no word
-for that way; in the recordings, no train left a station a way it had none for. A trip
-with a stop that has no time doesn't count: at night, the L lists 8 Av, its last stop,
-first and without one, which makes 6 Av look like the end.
+for that way; in the recordings, no train left a station a way it had none for.
 
 Where the train is comes from its vehicle position in the feed, not from its predicted
 times, which run ahead of a train that's held. `arrivals::place` reads it against the

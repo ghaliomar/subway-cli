@@ -51,12 +51,12 @@ use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices,
 use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
     Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route, feed_trips,
-    is_line, line_matches, line_route, stale_minutes, trip_stops, upcoming,
+    is_line, last_stop, line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
-use crate::gtfs_rt::{FeedMessage, StopTimeUpdate};
+use crate::gtfs_rt::FeedMessage;
 use crate::json::{self, FailedFeed};
 use crate::render::{Text, TripView};
 use crate::stations::Complex;
@@ -383,21 +383,16 @@ fn line_end(
                 .is_some_and(|(route, express)| line_matches(line, route, express))
         })
     {
-        let stops = &trip.stop_time_update;
-        let Some(index) = stops.iter().position(|stop| {
+        let Some(index) = trip.stop_time_update.iter().position(|stop| {
             directed_stop(stop.stop_id.as_deref().unwrap_or(""))
                 .is_some_and(|(platform, way)| way == direction && platforms.contains(&platform))
         }) else {
             continue;
         };
-        // At night, the L lists its last stop, 8 Av, first, without a time, so 6 Av
-        // looks like the last. Such a trip doesn't say where it ends.
-        if is_timed(&stops[index]) {
-            if index + 1 < stops.len() {
-                return None;
-            }
-            ends |= stops.iter().all(is_timed);
+        if last_stop(trip) != Some(index) {
+            return None;
         }
+        ends = true;
         calling.extend(trip.trip.trip_id.as_deref());
     }
     let has_sign = leaves(station, line).contains(&direction);
@@ -427,14 +422,6 @@ fn line_end(
         others_go_on: has_sign,
         earlier,
     })
-}
-
-/// Whether a trip's list has a time for `stop`.
-fn is_timed(stop: &StopTimeUpdate) -> bool {
-    [stop.arrival, stop.departure]
-        .into_iter()
-        .flatten()
-        .any(|event| event.time.is_some())
 }
 
 /// The platform and direction of a stop ID as a feed gives it: `635N` is platform 635,
@@ -892,7 +879,9 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use crate::feeds::FEEDS;
-    use crate::gtfs_rt::{FeedEntity, FeedHeader, StopTimeEvent, TripDescriptor, TripUpdate};
+    use crate::gtfs_rt::{
+        FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+    };
     use crate::stations::complex_for_stop;
     use crate::trips::Status;
 
@@ -1521,8 +1510,8 @@ mod tests {
     }
 
     /// At night, the L lists its last stop, 8 Av, first and without a time, as recorded:
-    /// that's still where it ends, by the signs, and a train can be followed there from a
-    /// stop that a board lists it at; and 6 Av, the last stop with a time, isn't its end.
+    /// that's still where it ends, and a train can be followed there from a stop that a board
+    /// lists it at, 6 Av too, the last stop with a time.
     #[test]
     fn the_l_lists_its_last_stop_first() {
         let now = Timestamp::from_second(1_798_006_678).unwrap();
