@@ -531,8 +531,8 @@ fn next_trains() {
     assert_eq!(none.code, 1);
     assert_eq!(
         none.stderr,
-        "The MTA's data lists no G train going ↑ Northbound due at Bedford Av in the next\n\
-         3 hours. The G doesn't normally stop there.\n"
+        "The G doesn't normally stop at Bedford Av; the L does. The MTA's data lists no G\n\
+         train going ↑ Northbound due at Bedford Av in the next 3 hours.\n"
     );
 }
 

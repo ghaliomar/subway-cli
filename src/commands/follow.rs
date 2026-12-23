@@ -47,7 +47,7 @@ use super::target::{
     station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
-use super::{CliError, LineEnd, NoTrain, Output, Sink, TrainChoices, source};
+use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
 use crate::arrivals::{
     Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_route, feed_trips, is_line,
@@ -307,7 +307,11 @@ impl Pick {
                 direction: format!("{arrow} {label}"),
                 found: trains.len(),
                 next,
-                line_stops: station.has_route(line_route(line)),
+                stopping: if station.has_route(line_route(line)) {
+                    Vec::new()
+                } else {
+                    station.routes.clone()
+                },
                 failures: failures(&feeds.failures),
             })));
         };
@@ -465,27 +469,36 @@ fn pick_at(
             direction,
             next,
         }),
-        (line, settled) => Err(CliError::PickOneTrain(Box::new(TrainChoices {
-            station: stop_name(station, given).to_owned(),
-            lines: station.routes.clone(),
-            line_settled: line.is_some(),
-            several_lines: given.len() > 1,
-            direction_settled: settled.is_some(),
-            example: example(query, station, given, direction, typed),
-            impossible_direction: direction
-                .filter(|way| {
-                    !candidate_lines(station, given)
-                        .iter()
-                        .any(|line| leaves(station, line).contains(way))
-                })
-                .map(|way| word(way).to_owned()),
-            not_stopping: if any_stops_at(given, station) {
-                Vec::new()
+        (line, settled) => {
+            let none_stops = !given.is_empty() && !any_stops_at(given, station);
+            let not_stopping = none_stops.then(|| NotStopping {
+                lines: given.to_vec(),
+                example: example(query, station, &[], direction, typed),
+            });
+            // Lines without a sign there leave the way the others do.
+            let directions = if none_stops {
+                self::directions(station, None)
             } else {
-                given.to_vec()
-            },
-            directions,
-        }))),
+                directions
+            };
+            Err(CliError::PickOneTrain(Box::new(TrainChoices {
+                station: stop_name(station, given).to_owned(),
+                lines: station.routes.clone(),
+                line_settled: line.is_some(),
+                several_lines: given.len() > 1,
+                direction_settled: settled.is_some(),
+                example: example(query, station, given, direction, typed),
+                impossible_direction: direction
+                    .filter(|way| {
+                        !candidate_lines(station, given)
+                            .iter()
+                            .any(|line| leaves(station, line).contains(way))
+                    })
+                    .map(|way| word(way).to_owned()),
+                not_stopping,
+                directions,
+            })))
+        }
     }
 }
 
@@ -982,7 +995,7 @@ mod tests {
             not_stopping,
         } = choices(&["union", "sq"]);
         assert_eq!(impossible_direction, None);
-        assert_eq!(not_stopping, Vec::<String>::new());
+        assert_eq!(not_stopping, None);
         assert_eq!(station, "14 St-Union Sq");
         assert_eq!(lines, ["N", "Q", "R", "W", "L", "4", "5", "6"]);
         assert_eq!(
@@ -1156,18 +1169,20 @@ mod tests {
         // name.
         assert_eq!(
             first_line(&["court st", "-l", "G"]),
-            "The G doesn't normally stop at Borough Hall; for a train rerouted there, pick \
-             the train to follow with -d, as in `subway follow court st -l G -d up`."
+            "The G doesn't normally stop at Borough Hall; the R 2 3 4 5 do, as in `subway \
+             follow court st -l R -d up`. If the G stops there now, at night or rerouted, \
+             pick the train to follow with -d, as in `subway follow court st -l G -d up`."
         );
         assert_eq!(
             first_line(&["bedford av", "-l", "G,7", "-d", "up"]),
-            "The G and 7 don't normally stop at Bedford Av; for a train rerouted there, pick \
-             one line with -l, as in `subway follow bedford av -l G -d up`."
+            "The G and 7 don't normally stop at Bedford Av; the L does, as in `subway follow \
+             bedford av -d up`. If the G or 7 stops there now, at night or rerouted, pick one line \
+             with -l, as in `subway follow bedford av -l G -d up`."
         );
         assert_eq!(
             no_train(&["bedford av", "-l", "G", "-d", "up"]),
-            "The MTA's data lists no G train going ↑ Northbound due at Bedford Av in the next \
-             3 hours. The G doesn't normally stop there."
+            "The G doesn't normally stop at Bedford Av; the L does. The MTA's data lists no G \
+             train going ↑ Northbound due at Bedford Av in the next 3 hours."
         );
         assert_eq!(
             no_train(&["bedford av", "-l", "L", "-d", "up"]),
@@ -1208,6 +1223,58 @@ mod tests {
             "The MTA's data lists no 6 train going ↑ Uptown & The Bronx due at Brooklyn \
              Bridge-City Hall in the next 3 hours. The MTA may list one later."
         );
+    }
+
+    /// A line that doesn't stop at a station is said not to before a direction is asked
+    /// for, with the lines that do, and the directions their trains leave in. The example
+    /// on one of those picks a train on it at the same station, at every station, by its
+    /// name or stop ID.
+    #[test]
+    fn a_line_that_doesnt_stop_there_comes_first() {
+        let message: Vec<String> = match pick(&["bedford av", "-l", "F"]) {
+            Err(error) => error.message().iter().map(Text::plain).collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            message,
+            [
+                "The F doesn't normally stop at Bedford Av; the L does, as in `subway follow \
+                 bedford av -d up`. If the F stops there now, at night or rerouted, pick the \
+                 train to follow with -d, as in `subway follow bedford av -l F -d up`.",
+                "  Lines: L",
+                "  Directions: up (↑ Manhattan), down (↓ Canarsie - Rockaway Parkway)",
+            ]
+        );
+        let mut checked = 0;
+        for station in crate::stations::complexes() {
+            let line = ["SIR", "G"]
+                .into_iter()
+                .find(|&line| !station.has_route(line))
+                .unwrap();
+            for query in [station.first_stop_id(), &station.name.to_lowercase()] {
+                let mut words: Vec<&str> = query.split(' ').collect();
+                words.extend(["-l", line]);
+                // A name can mean other stations too, or one the line stops at.
+                let Err(CliError::PickOneTrain(choices)) = pick(&words) else {
+                    continue;
+                };
+                let Some(NotStopping { example, .. }) = choices.not_stopping else {
+                    continue;
+                };
+                let example: Vec<&str> = example.split(' ').skip(2).collect();
+                match pick(&example) {
+                    Ok(Pick::AtStation {
+                        station: at, line, ..
+                    }) => {
+                        assert_eq!(at.name, choices.station, "{words:?} → {example:?}");
+                        assert!(at.has_route(&line), "{words:?} → {example:?}");
+                    }
+                    other => panic!("{words:?} → {example:?}: {other:?}"),
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 700, "{checked}");
     }
 
     /// At 8 Av, where the L starts, the L leaves one way only, so the example picks

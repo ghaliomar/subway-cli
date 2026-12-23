@@ -62,13 +62,25 @@ pub struct TrainChoices {
     /// leaves the station that way, so the example leaves it out.
     pub impossible_direction: Option<String>,
     /// The lines given with `-l`, or a favorite's, if none of them normally stops at the
-    /// station; empty if one does, or none was given.
-    pub not_stopping: Vec<String>,
+    /// station; `None` if one does, or none was given.
+    pub not_stopping: Option<NotStopping>,
+}
+
+/// Lines given that don't normally stop at the station, for [`TrainChoices`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotStopping {
+    /// The lines.
+    pub lines: Vec<String>,
+    /// A command that picks a train there on a line that does stop there, unlike
+    /// [`TrainChoices::example`], which keeps the rider's.
+    pub example: String,
 }
 
 impl TrainChoices {
-    /// The message: what the station has, or that the lines given don't normally stop
-    /// there, what picks the train, and an example, then its lines and its directions.
+    /// The message: what the station has, what picks the train, and an example, then its
+    /// lines and its directions. If the lines given don't normally stop there, that comes
+    /// first, with those that do and an example on one: asked only for what's missing, a
+    /// rider would give a direction just to learn that no train is due.
     fn message(&self) -> Vec<Text> {
         let what = match (self.line_settled, self.direction_settled) {
             (false, false) => "several lines, both ways",
@@ -93,19 +105,24 @@ impl TrainChoices {
                 Direction::South => format!("down (↓ {label})"),
             })
             .collect();
-        let (before, after) = if self.not_stopping.is_empty() {
-            (String::new(), format!(" has {what}; {pick}"))
-        } else {
-            (
-                format!("The {} normally stop at ", dont(&self.not_stopping)),
-                format!("; for a train rerouted there, {pick}"),
-            )
+        let plain = Style::new();
+        let (before, after) = match &self.not_stopping {
+            None => (String::new(), format!(" has {what}; {pick}")),
+            Some(NotStopping { lines, example }) => (
+                format!("The {} normally stop at ", dont(lines)),
+                format!(
+                    "; the {}, as in `{example}`. If the {} stops there now, at night or \
+                     rerouted, {pick}",
+                    does(&self.lines),
+                    lines.join(" or ")
+                ),
+            ),
         };
         vec![
             line(&[
-                (&before, Style::new()),
-                (&self.station, Style::new().bold()),
-                (&format!("{after}, as in `{}`.", self.example), Style::new()),
+                (&before, plain),
+                (&self.station, plain.bold()),
+                (&format!("{after}, as in `{}`.", self.example), plain),
                 (
                     &self
                         .impossible_direction
@@ -113,7 +130,7 @@ impl TrainChoices {
                         .map_or_else(String::new, |typed| {
                             format!(" No train leaves there going {typed}.")
                         }),
-                    Style::new(),
+                    plain,
                 ),
             ]),
             Text::from(format!("  Lines: {}", self.lines.join(" "))),
@@ -137,8 +154,9 @@ pub struct NoTrain {
     pub found: usize,
     /// Which train was asked for, counting from 1 (`--next`).
     pub next: u32,
-    /// Whether the line normally stops at the station: if not, that's why.
-    pub line_stops: bool,
+    /// The lines that normally stop at the station, if this one doesn't, which is why
+    /// there's none; empty if it does.
+    pub stopping: Vec<String>,
     /// The trip feeds that couldn't be loaded, each as what it is and why, such as
     /// `L (timed out)`: the train may be in one of them.
     pub failures: Vec<String>,
@@ -157,7 +175,17 @@ impl NoTrain {
             ..
         } = self;
         let due = format!("going {direction} due at {station} in the next 3 hours");
-        let mut message = Text::from(if *found == 0 {
+        let mut message = Text::new();
+        if !self.stopping.is_empty() {
+            message.push(
+                format!(
+                    "The {line} doesn't normally stop at {station}; the {}. ",
+                    does(&self.stopping)
+                ),
+                Style::new(),
+            );
+        }
+        let lists = if *found == 0 {
             format!("The MTA's data lists no {line} train {due}.")
         } else {
             let trains = if *found == 1 { "train" } else { "trains" };
@@ -165,11 +193,10 @@ impl NoTrain {
                 "The MTA's data lists only {found} {trains} on the {line} {due}, so there's no \
                  train {next} to follow."
             )
-        });
+        };
         let plain = Style::new();
-        if !self.line_stops {
-            message.push(format!(" The {line} doesn't normally stop there."), plain);
-        } else if self.failures.is_empty() {
+        message.push(lists, plain);
+        if self.stopping.is_empty() && self.failures.is_empty() {
             message.push(" The MTA may list one later.", plain);
         }
         if !self.failures.is_empty() {
@@ -1039,6 +1066,13 @@ fn ambiguous(query: &str, stations: &[&Complex], given: &[String]) -> Vec<Text> 
 fn dont(lines: &[String]) -> String {
     let verb = if lines.len() == 1 { "doesn't" } else { "don't" };
     format!("{} {verb}", listed(lines))
+}
+
+/// `lines` as the subject of what they do, as a station's lines are listed: `L does`,
+/// `4 5 6 do`.
+fn does(lines: &[String]) -> String {
+    let verb = if lines.len() == 1 { "does" } else { "do" };
+    format!("{} {verb}", lines.join(" "))
 }
 
 /// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past

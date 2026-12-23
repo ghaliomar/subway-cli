@@ -385,11 +385,12 @@ There are two ways to pick the train:
   The line also helps to tell which station you mean: `subway follow bergen st -l F`
   is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
   Atlantic Av-Barclays Ctr, not the L's Atlantic Av. If the line stops at several
-  stations of that name, `subway` lists only those. If it stops at none, its train can
-  still be followed, with a direction, when it's rerouted through the station;
-  otherwise the error says that the line doesn't normally stop there. A stop ID always
-  means its own station. This is only for `follow`: on a [board](#reading-the-board),
-  `-l` narrows down the trains at the station the name alone finds.
+  stations of that name, `subway` lists only those. If it stops at none, the error
+  says that it doesn't normally stop there, and which lines do; its train can still be
+  followed, with a direction, when it stops there after all, at night or rerouted. A
+  stop ID always means its own station. This is only for `follow`: on a
+  [board](#reading-the-board), `-l` narrows down the trains at the station the name
+  alone finds.
 
   `subway follow home` follows the next train on the line and in the direction the
   favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
