@@ -464,13 +464,24 @@ impl TripView<'_> {
 
     /// Where the train is, in words, as reported: `at Canal St`, `left Canal St, next
     /// Spring St`, or `next Spring St` if the stop it left isn't known or in `short`; `next
-    /// due at Spring St` if its position isn't reported. `None` if it has no stops ahead.
+    /// due at Spring St` if its position isn't reported. At its trip's first stop, `leaves
+    /// Canal St in 2 min`, or `waiting to leave Canal St` once that's past. `None` if it has
+    /// no stops ahead.
     fn position(&self, short: bool) -> Option<String> {
-        let next = self.trip().stops.first()?.name;
+        let first = self.trip().stops.first()?;
+        let next = first.name;
         let left = self.followed.passed.last().filter(|_| !short);
         Some(match (self.place(), left) {
-            (Place::Waiting, _) if short => "waiting to leave".to_owned(),
-            (Place::Waiting, _) => format!("waiting to leave {next}"),
+            (Place::Waiting, _) => {
+                let origin = if short { "its first stop" } else { next };
+                // It can't reach the rider's stop before it leaves, whatever its times say.
+                let sooner = matches!(self.picked(), Some(Picked::Ahead(_, stop))
+                    if stop.time < first.time);
+                match self.countdown(first).filter(|_| !sooner) {
+                    Some(minutes) => format!("leaves {origin} in {minutes}"),
+                    None => format!("waiting to leave {origin}"),
+                }
+            }
             (Place::Stopped | Place::Over, _) => format!("at {next}"),
             (Place::OnTheWay, Some(left)) => format!("left {}, next {next}", left.name),
             (Place::OnTheWay, None) => format!("next {next}"),
@@ -1094,7 +1105,7 @@ At 59 St · last stop Parkchester in 31 min
             let lines = plain(&view(followed), 80);
             assert_eq!(
                 lines[1],
-                "8 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall"
+                "8 min to 14 St-Union Sq · leaves Brooklyn Bridge-City Hall in 1 min"
             );
             assert!(
                 lines.contains(
@@ -1135,7 +1146,7 @@ At 59 St · last stop Parkchester in 31 min
             format!(
                 "
  6   Parkchester                                                updated 20:25:15
-Maybe 8 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall
+Maybe 8 min to 14 St-Union Sq · leaves Brooklyn Bridge-City Hall in 1 min
 ⚠ {warning}, so it may not come
 
   6   Brooklyn Bridge-City Hall            waiting to leave
@@ -1624,6 +1635,16 @@ left Bleecker St, next Astor Pl
         }
     }
 
+    /// It should have left the stop it's at a second ago.
+    fn leaves_late(followed: &mut Followed) {
+        followed.trip.stops[0].time = now() - SignedDuration::from_secs(1);
+    }
+
+    /// It's to leave the stop it's at after it's due at the others.
+    fn leaves_last(followed: &mut Followed) {
+        followed.trip.stops[0].time = now() + SignedDuration::from_hours(1);
+    }
+
     /// It hasn't left its first stop.
     fn waiting(followed: &mut Followed) {
         followed.trip.at_first_stop = true;
@@ -1710,7 +1731,7 @@ left Bleecker St, next Astor Pl
                 None,
                 UNION,
                 &[waiting],
-                "8 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall",
+                "8 min to 14 St-Union Sq · leaves Brooklyn Bridge-City Hall in 1 min",
             ),
             (
                 union,
@@ -1774,6 +1795,20 @@ left Bleecker St, next Astor Pl
     #[test]
     fn headline_before_it_leaves() {
         headlines(&[
+            (
+                FIRST,
+                None,
+                UNION,
+                &[waiting, leaves_late],
+                "8 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall",
+            ),
+            (
+                FIRST,
+                None,
+                UNION,
+                &[waiting, leaves_last],
+                "8 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall",
+            ),
             // It hasn't left, so it isn't due farther on now, whatever its times say.
             (
                 FIRST,
@@ -2580,6 +2615,16 @@ left Bleecker St, next Astor Pl
             [
                 "Next stop Astor Pl in 1 min",
                 "last stop Parkchester in 41 min",
+                ""
+            ]
+        );
+        let mut first = six(0, AT, 0);
+        first.trip.at_first_stop = true;
+        assert_eq!(
+            above(&first, UNION, 40),
+            [
+                "8 min to 14 St-Union Sq",
+                "leaves its first stop in 1 min",
                 ""
             ]
         );
