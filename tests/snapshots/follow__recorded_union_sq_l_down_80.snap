@@ -3,7 +3,7 @@ source: tests/follow.rs
 description: subway follow union sq -l L -d down at 80 columns
 ---
  L   Canarsie-Rockaway Pkwy                                     updated 11:23:55
-<1 min to 14 St-Union Sq · left 6 Av, next 14 St-Union Sq
+<1 min to 14 St-Union Sq · left 6 Av
 
   ○   8 Av
   │

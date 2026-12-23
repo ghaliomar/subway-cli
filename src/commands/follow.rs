@@ -1307,10 +1307,7 @@ mod tests {
         assert_eq!(session.station, Some(station));
         assert_eq!(session.followed.trip.trip_id, "025200_1..N03R");
         let coming = drawn(&session, at);
-        assert_eq!(
-            coming[1],
-            "1 min to 34 St-Penn Station · left 28 St, next 34 St-Penn Station"
-        );
+        assert_eq!(coming[1], "1 min to 34 St-Penn Station · left 28 St");
         let row = |lines: &[String], text: &str| {
             let found = lines.iter().skip(2).position(|line| line.contains(text));
             found.unwrap_or_else(|| panic!("no {text}: {lines:?}")) + 2

@@ -2423,9 +2423,7 @@ fn favorite_hidden_by_follow() {
     sandbox
         .run(&["follow", "bedford av", "-d", "down"])
         .success()
-        .stdout(contains(
-            "\n1 min to Bedford Av · left 1 Av, next Bedford Av\n",
-        ));
+        .stdout(contains("\n1 min to Bedford Av · left 1 Av\n"));
     sandbox
         .run(&["fav", "default", "follow"])
         .code(1)

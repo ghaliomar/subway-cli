@@ -352,9 +352,11 @@ impl TripView<'_> {
                 };
                 // A train that's due there and on its way there needs no more said; one
                 // that's still stops away does.
-                let position = self
-                    .position(short)
-                    .filter(|_| index > 0 || !self.is_due(stop));
+                let position = match index {
+                    0 if self.is_due(stop) => None,
+                    0 => Some(self.next_is_yours(short)),
+                    _ => self.position(short),
+                };
                 (first, to + &then(position))
             }
             (Some(Picked::Left(_, stop)), _) => {
@@ -449,6 +451,15 @@ impl TripView<'_> {
             (None, true) => "Maybe leaving now".to_owned(),
         };
         (first, format!(" from {}", stop.name))
+    }
+
+    /// Where a train is whose next stop is the rider's, which the headline has just named:
+    /// `left Canal St`, or if that stop isn't known or in `short`, `your stop is next`.
+    fn next_is_yours(&self, short: bool) -> String {
+        match (self.place(), self.followed.passed.last()) {
+            (Place::OnTheWay, Some(left)) if !short => format!("left {}", left.name),
+            _ => "your stop is next".to_owned(),
+        }
     }
 
     /// Where the train is, in words, as reported: `at Canal St`, `left Canal St, next
@@ -1706,7 +1717,21 @@ left Bleecker St, next Astor Pl
                 ON_THE_WAY,
                 UNION,
                 &[soon],
-                "<1 min to 14 St-Union Sq · left Astor Pl, next 14 St-Union Sq",
+                "<1 min to 14 St-Union Sq · left Astor Pl",
+            ),
+            (
+                union,
+                ON_THE_WAY,
+                UNION,
+                &[forget],
+                "1 min to 14 St-Union Sq · your stop is next",
+            ),
+            (
+                union,
+                None,
+                UNION,
+                &[],
+                "1 min to 14 St-Union Sq · your stop is next",
             ),
             (union, AT, UNION, &[], "At 14 St-Union Sq now"),
             (
