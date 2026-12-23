@@ -589,9 +589,8 @@ pub struct FollowArgs {
     /// Show every stop, even those far from the train
     ///
     /// Without this, stops far from both the train and the station it was picked at are
-    /// left out, with a line that says how many aren't shown. With it, every stop ahead
-    /// of the train is shown, and every stop it's known to have left. The JSON always
-    /// has them all.
+    /// left out. With it, every stop ahead of the train is shown, and every stop it's
+    /// known to have left. The JSON always has them all.
     #[arg(long = "all-stops")]
     pub all_stops: bool,
 
