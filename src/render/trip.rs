@@ -287,8 +287,10 @@ impl TripView<'_> {
 
     /// How wide the longest [headline](TripView::headline) this train is likely to get is, in
     /// short: that it has left the rider's stop, and that its next is the one with the
-    /// longest name; or without a station, when it's due at that one and at its last. It
-    /// counts all the trip's stops, so it's the same from one refresh to the next.
+    /// longest name, or without a station, when it's due at that one and at its last; or
+    /// what's said while it's at its first stop, which has the train's times but not that
+    /// name. It counts all the trip's stops, and whether the train has left its first or not,
+    /// so it's the same from one refresh to the next.
     fn longest_headline(&self) -> usize {
         let left = self.followed.passed.iter().map(|stop| stop.name);
         let names = left.chain(self.trip().stops.iter().map(|stop| stop.name));
@@ -300,18 +302,24 @@ impl TripView<'_> {
         let other = names.filter(|&name| Some(name) != picked);
         let longest = other.map(display_width).max().unwrap_or(0);
         let maybe = if self.doubtful() { "Maybe " } else { "" };
-        let around = match picked.or(station) {
+        let (moving, waiting) = match picked.or(station) {
             Some(station) => {
                 let due = if self.place() == Place::Unknown {
                     "due at "
                 } else {
                     ""
                 };
-                format!("{maybe}left {station} 10 min ago · next {due}")
+                (
+                    format!("{maybe}left {station} 10 min ago · next {due}"),
+                    format!("{maybe}10 min to {station} · leaves its first stop in 10 min"),
+                )
             }
-            None => format!("Next stop , {maybe}in 10 min · last stop, {maybe}in 100 min"),
+            None => (
+                format!("Next stop , {maybe}in 10 min · last stop, {maybe}in 100 min"),
+                format!("Was due to leave at 10:00 PM · last stop, {maybe}in 100+ min"),
+            ),
         };
-        display_width(&around) + longest
+        (display_width(&moving) + longest).max(display_width(&waiting))
     }
 
     /// The first line under the header, as the part that matters most, to be in bold, and
@@ -3155,7 +3163,7 @@ left Bleecker St, next Astor Pl
     #[test]
     fn rows_hold_still() {
         let count = uptown().len();
-        for width in [40, 50, 60, 80] {
+        for width in [40, 50, 56, 60, 80] {
             for since in [0, 3] {
                 for picked in (since..count).map(Some).chain([None]) {
                     holds_still(width, since, picked, false);
@@ -3236,6 +3244,52 @@ left Bleecker St, next Astor Pl
                     }
                 }
                 before = Some(drawn);
+            }
+        }
+    }
+
+    /// The rider's stop stays on its line from before the train leaves the first stop, at any
+    /// width, also where the names are so short that what's said there is the longest: on the
+    /// 42 St shuttle, whose first stop is the one before the rider's.
+    #[test]
+    fn rows_hold_still_as_the_train_starts() {
+        let shuttle = |from: &str, to: &str, next: usize, position| {
+            let mut followed = six(next, position, 0);
+            followed.trip.stops.truncate(2 - next);
+            let stops = [from, to].map(|stop| known_stop(stop).unwrap());
+            for (stop, known) in followed.trip.stops.iter_mut().zip(&stops[next..]) {
+                (stop.stop_id, stop.name) = *known;
+            }
+            for (stop, known) in followed.passed.iter_mut().zip(stops) {
+                (stop.stop_id, stop.name) = known;
+            }
+            followed
+        };
+        let waiting = Some(Position::NotStarted);
+        for (from, to) in [("901S", "902S"), ("902N", "901N")] {
+            for width in NARROWEST..=80 {
+                let mut rows = Vec::new();
+                for (next, position, seconds) in [
+                    (0, waiting, -600),
+                    (0, waiting, 30),
+                    (0, waiting, 600),
+                    (1, ON_THE_WAY, -90),
+                    (1, ON_THE_WAY, 90),
+                    (1, AT, 0),
+                ] {
+                    let mut followed = shuttle(from, to, next, position);
+                    late(&mut followed, seconds);
+                    let view = TripView {
+                        station: complex_for_stop(&to[..3]),
+                        ..view(&followed)
+                    };
+                    let lines = plain(&view, width);
+                    rows.push(lines.iter().position(|line| line.contains(YOUR)).unwrap());
+                }
+                assert!(
+                    rows.iter().all(|row| *row == rows[0]),
+                    "{to} {width} {rows:?}"
+                );
             }
         }
     }
