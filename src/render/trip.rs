@@ -2566,6 +2566,30 @@ left Bleecker St, next Astor Pl
         );
     }
 
+    /// `train is here` is the main thing its row says, so it isn't dim, at the rider's stop
+    /// or another. What says less of where the train is now stays dim.
+    #[test]
+    fn train_is_here_is_not_dim() {
+        let style = |followed: &Followed, words: &str| {
+            let rows = view(followed).track().draw(80);
+            let mut spans = rows.iter().flat_map(Text::spans);
+            // What's before the words in the same style is in the same span.
+            let span = spans.find(|span| span.text().ends_with(words));
+            span.unwrap().style()
+        };
+        let (plain, dim) = (Style::new(), Style::new().dimmed());
+        for name in ["Astor Pl", "14 St-Union Sq"] {
+            let mut followed = six_near(name, AT);
+            assert_eq!(style(&followed, "train is here"), plain);
+            followed.status = Status::Missing;
+            assert_eq!(style(&followed, "last seen here"), dim);
+        }
+        let on_the_way = six_near("Astor Pl", ON_THE_WAY);
+        assert_eq!(style(&on_the_way, "on its way"), dim);
+        let waiting = six(0, Some(Position::NotStarted), 0);
+        assert_eq!(style(&waiting, "waiting to leave"), dim);
+    }
+
     /// Where the train and each stop are on the screen, by line, as that's what a rider's
     /// eye keeps: the stops' names, and the folds' sizes.
     struct Drawn {

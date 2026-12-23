@@ -379,6 +379,11 @@ impl Track {
         text
     }
 
+    /// Whether the train is reported at a stop now.
+    fn is_here(&self) -> bool {
+        self.place == Place::Stopped && self.seen == Seen::Now
+    }
+
     /// What the train is doing, in words, beside its badge. Of a trip that's over, that
     /// it's at its last stop isn't known, so nothing.
     fn state(&self) -> &'static str {
@@ -416,7 +421,9 @@ impl Track {
             tags.push((note.clone(), dim));
         }
         if here && !self.state().is_empty() {
-            tags.push((self.state().to_owned(), dim));
+            // That the train is here is what the row is for; the rest is less sure.
+            let style = if self.is_here() { Style::new() } else { dim };
+            tags.push((self.state().to_owned(), style));
         }
         // Where the train of a trip that's over is drawn needs explaining, however narrow
         // the terminal.
