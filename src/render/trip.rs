@@ -250,10 +250,11 @@ impl TripView<'_> {
     ///
     /// It has one line where it always fits on one, and otherwise two, whatever it says,
     /// so that the track under it doesn't move as a train gets to the next stop and the
-    /// headline gets shorter or longer. On two lines, the second is where the train is, or
-    /// blank if there's nothing to say of that. In the few cases that don't fit, with a
-    /// long name in 40 columns, it breaks where it must, and the end of the second line is
-    /// cut: that's the name of the train's next stop, which is on the track.
+    /// headline gets shorter or longer. On two lines, the second is where the train is. If the
+    /// first has said it all, it's there [in other words](Self::again), as a blank one would
+    /// make two above the track, which look like a mistake. In the few cases that don't fit,
+    /// with a long name in 40 columns, it breaks where it must, and the end of the second line
+    /// is cut: that's the name of the train's next stop, which is on the track.
     fn first_lines(&self, width: usize) -> Vec<Text> {
         let (mark, bold, plain) = match self.followed.status {
             Status::Missing | Status::Lost => (WARNING, yellow().bold(), yellow()),
@@ -290,9 +291,28 @@ impl TripView<'_> {
             }
         }
         if !one_line && wrapped.len() < 2 {
-            wrapped.push(Text::new());
+            let again = self.again().map(Text::from);
+            wrapped.push(
+                again
+                    .filter(|again| again.width() <= room)
+                    .unwrap_or_default(),
+            );
         }
         wrapped
+    }
+
+    /// What's under a headline that takes one line of two, as `At Astor Pl now`: the same,
+    /// from where the rider is, or without a station, the last stop the train has left. `None`
+    /// if there's nothing to say.
+    fn again(&self) -> Option<String> {
+        let left = self.followed.passed.last();
+        match (self.picked(), self.place()) {
+            (Some(Picked::Ahead(0, _)), Place::Waiting) => Some("your stop is its first".into()),
+            (Some(Picked::Ahead(0, _)), Place::Stopped) => Some("the train is at your stop".into()),
+            (Some(Picked::Ahead(0, _)), _) => Some(self.next_is_yours(false)),
+            (None, _) => left.map(|stop| format!("left {}", stop.name)),
+            _ => None,
+        }
     }
 
     /// How wide the longest [headline](TripView::headline) this train is likely to get is, in
@@ -493,7 +513,7 @@ impl TripView<'_> {
         if self.place().at_stop() {
             let (first, from) = self.at_next(next, short);
             let end = if only {
-                ", its last stop".to_owned()
+                " · its last stop".to_owned()
             } else if self.is_running_late() && self.place() == Place::Stopped {
                 // Why the time after it is a least one.
                 format!(", late leaving{end}")
@@ -2873,7 +2893,7 @@ left Bleecker St, next Astor Pl
                 AT,
                 None,
                 &[],
-                "At Parkchester, its last stop",
+                "At Parkchester · its last stop",
             ),
             (
                 FIRST,
@@ -3442,7 +3462,7 @@ left Bleecker St, next Astor Pl
 
     impl Drawn {
         /// Reads `view` as drawn, `width` columns wide, checking that there's one train, and
-        /// that there's one blank line right above the track.
+        /// that there's one blank line above the track.
         fn of(view: &TripView, width: usize) -> Self {
             let mut drawn = Drawn {
                 stops: Vec::new(),
@@ -3452,7 +3472,9 @@ left Bleecker St, next Astor Pl
             let mut trains = 0;
             let names = uptown();
             let (start, rows) = track_at(view, width);
-            assert_eq!(plain(view, width)[start - 1], "");
+            let lines = plain(view, width);
+            assert_eq!(lines[start - 1], "");
+            assert_ne!(lines[start - 2], "");
             assert_ne!(rows[0], "");
             for (row, text) in (start..).zip(&rows) {
                 let text: Vec<char> = text.chars().collect();
@@ -3641,7 +3663,7 @@ left Bleecker St, next Astor Pl
                         ..view(&followed)
                     };
                     let lines = plain(&view, width);
-                    rows.push(lines.iter().position(|line| line.contains(YOUR)).unwrap());
+                    rows.push(lines.iter().rposition(|line| line.contains(YOUR)).unwrap());
                 }
                 assert!(
                     rows.iter().all(|row| *row == rows[0]),
@@ -3897,8 +3919,8 @@ left Bleecker St, next Astor Pl
     }
 
     /// The headline takes one line where it always fits on one, and otherwise two: the train's
-    /// place on the second, in full if it fits; blank, if there's nothing to say of it; and
-    /// if a name is too long for that, cut at the end. A number, its unit and `ago` stay on
+    /// place on the second, in full if it fits; and if a name is too long for that, cut at the
+    /// end. A number, its unit and `ago` stay on
     /// one line, and so does a time of day.
     #[test]
     fn headline_lines() {
@@ -3922,7 +3944,15 @@ left Bleecker St, next Astor Pl
                 ""
             ]
         );
-        assert_eq!(above(&there, Some("636"), 40), ["At Astor Pl now", "", ""]);
+        assert_eq!(
+            above(&there, Some("636"), 40),
+            ["At Astor Pl now", "the train is at your stop", ""]
+        );
+        // Below 25 columns, there's no room for that.
+        assert_eq!(
+            above(&there, Some("636"), 24)[2..],
+            ["At Astor Pl now", "", ""]
+        );
         let mut left = six_near("23 St-Baruch College", ON_THE_WAY);
         assert_eq!(
             above(&left, UNION, 40),
@@ -3968,6 +3998,53 @@ left Bleecker St, next Astor Pl
                 "now · next Sutphin Blvd-Archer Av-JFK…",
                 ""
             ]
+        );
+    }
+
+    /// Where the headline takes two lines, neither is blank when one says it all, or there
+    /// would be two blank lines above the track: the second says where that is for the rider.
+    #[test]
+    fn headline_said_again() {
+        let lines = |followed: &Followed, station, width| {
+            let [first, second, blank] = above(followed, station, width).try_into().unwrap();
+            assert_eq!(blank, "", "{first}");
+            (first, second)
+        };
+        let astor = Some("636");
+        let check = |followed: &Followed, station, first: &str, second: &str| {
+            let expected = (first.to_owned(), second.to_owned());
+            assert_eq!(lines(followed, station, 40), expected);
+        };
+        let mut coming = six_near("Astor Pl", ON_THE_WAY);
+        due(&mut coming);
+        check(&coming, astor, "Due now at Astor Pl", "left Bleecker St");
+        coming.passed.clear();
+        check(&coming, astor, "Due now at Astor Pl", "your stop is next");
+        late(&mut coming, 60);
+        check(
+            &coming,
+            astor,
+            "Was due at Astor Pl at 8:24 PM",
+            "your stop is next",
+        );
+        // Due where it's going while it's still at the stop before.
+        let mut before = six_near("Bleecker St", AT);
+        before.trip.stops[1].time = now();
+        check(&before, astor, "Due now at Astor Pl", "at Bleecker St");
+
+        let waiting = six(0, Some(Position::NotStarted), 0);
+        let (first, second) = lines(&waiting, Some("640"), 50);
+        assert_eq!(first, "Leaves in 1 min from Brooklyn Bridge-City Hall");
+        assert_eq!(second, "your stop is its first");
+
+        let last = six(uptown().len() - 1, AT, 0);
+        check(&last, None, "At Parkchester", "its last stop");
+        let last = six(uptown().len() - 1, ON_THE_WAY, 0);
+        check(
+            &last,
+            None,
+            "Last stop Parkchester in 1 min",
+            "left St Lawrence Av",
         );
     }
 
