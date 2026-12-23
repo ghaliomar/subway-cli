@@ -1231,8 +1231,8 @@ fn hostile_feed_text() {
 }
 
 /// The recorded ghost `130000_6..N03R`, still at Brooklyn Bridge 7½ minutes after it
-/// was due to leave, with its times at Astor Pl and Union Sq passed: the train is drawn
-/// waiting at Brooklyn Bridge, where it is, not at the last stop it was due at. Nor is it
+/// was due to leave, with its times at Astor Pl and Union Sq passed: it's drawn at
+/// Brooklyn Bridge, with `no train yet`, not at the last stop it was due at. Nor is it
 /// due at any stop it was due at by now, so those have no minutes. Picked at Union Sq,
 /// that stop has none, and its row and the headline say when it was due there, rather
 /// than that it's there.
@@ -1241,7 +1241,7 @@ fn recorded_ghost_is_at_its_first_stop() {
     let ghosts = fixtures("ghosts");
     let args = ["follow", "--trip", "130000_6..N03R", "--no-alerts"];
     let text = follow(&ghosts, NOW, &args, 80);
-    let train = "\n  6   Brooklyn Bridge-City Hall            waiting to leave\n";
+    let train = "\n  6   Brooklyn Bridge-City Hall            no train yet\n";
     assert!(text.contains(train), "{text}");
     assert!(text.contains("\n  ●   Astor Pl\n"), "{text}");
     assert!(!text.contains("due?"), "{text}");
@@ -1260,7 +1260,7 @@ fn recorded_ghost_is_at_its_first_stop() {
     assert!(picked.contains(train), "{picked}");
     assert!(
         picked
-            .contains("\nWas due at 14 St-Union Sq at 9:47 PM · waiting to leave its first stop\n"),
+            .contains("\nWas due at 14 St-Union Sq at 9:47 PM · was due to leave its first stop\n"),
         "{picked}"
     );
     assert!(

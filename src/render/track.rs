@@ -82,6 +82,18 @@ impl Place {
     }
 }
 
+/// What's known of the train.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seen {
+    /// Its trip is in the feed.
+    Now,
+    /// Its trip is missing from the feed, or over: its [`Place`] is where it was last seen.
+    Before,
+    /// There's no train, only a trip on the schedule. Its badge shows where one would be,
+    /// dim, and the words beside it say that there's none.
+    Never,
+}
+
 /// A stop on the track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stop {
@@ -107,9 +119,8 @@ pub(super) struct Track {
     pub(super) next: usize,
     /// Where it is, relative to that stop.
     pub(super) place: Place,
-    /// Whether that's only where it was last seen: the trip is missing from its feed, or
-    /// over.
-    pub(super) last_seen: bool,
+    /// What's known of it.
+    pub(super) seen: Seen,
     /// Whether it may not come, which makes its minutes dim, with `?`, as on a board.
     pub(super) doubtful: bool,
     /// The place in [`stops`](Track::stops) of the rider's stop.
@@ -357,10 +368,14 @@ impl Track {
         text
     }
 
-    /// The train's badge on the track.
+    /// The train's badge on the track, dim instead of in its color if there's no train.
     fn train(&self) -> Text {
         let mut text = Text::from(" ");
-        text.push_span(self.badge.clone());
+        text.push_span(if self.seen == Seen::Never {
+            Span::atomic(self.badge.text(), Style::new().dimmed())
+        } else {
+            self.badge.clone()
+        });
         text
     }
 
@@ -369,8 +384,9 @@ impl Track {
     fn state(&self) -> &'static str {
         match self.place {
             Place::Over => "",
+            _ if self.seen == Seen::Never => "no train yet",
             Place::Unknown => "position unknown",
-            _ if self.last_seen => "last seen here",
+            _ if self.seen == Seen::Before => "last seen here",
             Place::Waiting => "waiting to leave",
             Place::Stopped => "train is here",
             Place::OnTheWay => "on its way",
@@ -415,7 +431,7 @@ impl Track {
             stop.name,
             if left {
                 dim
-            } else if picked || here {
+            } else if picked || (here && self.seen != Seen::Never) {
                 bold
             } else {
                 Style::new()

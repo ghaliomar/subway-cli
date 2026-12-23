@@ -28,7 +28,8 @@
 //! ([`TripView::times`]).
 //!
 //! The first words are what a rider should act on, so they don't promise a train that may
-//! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. Once
+//! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. Where
+//! no train is assigned to the trip, nothing reads as if one were there. Once
 //! the train is no longer in the feed ([`Status`]), they say that instead, in yellow. Its
 //! track then has no minutes, as nothing updates them, and the train where it was last
 //! seen, or once its trip is over, at its last stop.
@@ -41,7 +42,7 @@ use std::iter;
 use super::alerts::{alerts_block, yellow};
 use super::badge::line_style;
 use super::board::together;
-use super::track::{Place, Stop, Track};
+use super::track::{Place, Seen, Stop, Track};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{PassedStop, Position, Trip, TripStop};
@@ -191,10 +192,19 @@ impl TripView<'_> {
         self.trip().at_first_stop || self.trip().position == Some(Position::NotStarted)
     }
 
-    /// Where the train is, or was when last seen.
+    /// Whether no train is assigned to the trip ([`Trip::assigned`]), or was when last seen:
+    /// there's only the schedule's plan of one, and nothing here may read as if a train
+    /// were somewhere.
+    fn no_train(&self) -> bool {
+        self.trip().assigned == Some(false)
+    }
+
+    /// Where the train is, or was when last seen. Without one, the trip is at its first stop
+    /// or nowhere known: a feed can play a schedule through a position too.
     fn place(&self) -> Place {
         match self.trip().position {
             _ if self.not_started() => Place::Waiting,
+            _ if self.no_train() => Place::Unknown,
             Some(Position::NotStarted) => Place::Waiting,
             Some(Position::AtStop) => Place::Stopped,
             Some(Position::OnTheWay) => Place::OnTheWay,
@@ -305,7 +315,8 @@ impl TripView<'_> {
             Status::Running => self.running_headline(short),
             Status::Missing => (
                 format!(
-                    "Lost track of this train {}",
+                    "Lost track of this {} {}",
+                    if self.no_train() { "trip" } else { "train" },
                     self.ago(self.followed.seen_at)
                 ),
                 then(self.last_known(short)),
@@ -320,6 +331,10 @@ impl TripView<'_> {
                         at(self.followed.seen_at)
                     )
                 },
+            ),
+            Status::Ended if self.no_train() => (
+                "This trip is over".to_owned(),
+                " · no train was assigned to it".to_owned(),
             ),
             // The feed drops a trip about when it's due at its last stop, so that's all
             // that's known, not that it got there.
@@ -452,11 +467,8 @@ impl TripView<'_> {
             (Some(minutes), false) => format!("Leaves in {minutes}"),
             (Some(minutes), true) => format!("Maybe leaves in {minutes}"),
             (None, false) => "Due to leave now".to_owned(),
-            // The warning under it says that it should have left.
-            (None, true) if self.trip().likely_ghost => {
-                format!("Was due to leave at {}", at(stop.time))
-            }
-            (None, true) => "Maybe leaving now".to_owned(),
+            // The warning under it says that it should have left, or that there's no train.
+            (None, true) => format!("Was due to leave at {}", at(stop.time)),
         };
         (first, format!(" from {}", stop.name))
     }
@@ -473,8 +485,9 @@ impl TripView<'_> {
     /// Where the train is, in words, as reported: `at Canal St`, `left Canal St, next
     /// Spring St`, or `next Spring St` if the stop it left isn't known or in `short`; `next
     /// due at Spring St` if its position isn't reported. At its trip's first stop, `leaves
-    /// Canal St in 2 min`, or `waiting to leave Canal St` once that's past. `None` if it has
-    /// no stops ahead.
+    /// Canal St in 2 min`, or `waiting to leave Canal St` once that's past. Without a train,
+    /// where the trip is `scheduled`, or `was due to leave`. `None` if it has no stops
+    /// ahead.
     fn position(&self, short: bool) -> Option<String> {
         let first = self.trip().stops.first()?;
         let next = first.name;
@@ -485,14 +498,23 @@ impl TripView<'_> {
                 // It can't reach the rider's stop before it leaves, whatever its times say.
                 let sooner = matches!(self.picked(), Some(Picked::Ahead(_, stop))
                     if stop.time < first.time);
-                match self.countdown(first).filter(|_| !sooner) {
-                    Some(minutes) => format!("leaves {origin} in {minutes}"),
-                    None => format!("waiting to leave {origin}"),
+                match (self.countdown(first), self.no_train()) {
+                    (Some(minutes), false) if !sooner => format!("leaves {origin} in {minutes}"),
+                    (_, false) => format!("waiting to leave {origin}"),
+                    (Some(minutes), true) if !sooner && short => {
+                        format!("scheduled to leave in {minutes}")
+                    }
+                    (Some(minutes), true) if !sooner => {
+                        format!("scheduled to leave {origin} in {minutes}")
+                    }
+                    (Some(_), true) => format!("scheduled to leave {origin}"),
+                    (None, true) => format!("was due to leave {origin}"),
                 }
             }
             (Place::Stopped | Place::Over, _) => format!("at {next}"),
             (Place::OnTheWay, Some(left)) => format!("left {}, next {next}", left.name),
             (Place::OnTheWay, None) => format!("next {next}"),
+            (Place::Unknown, _) if self.no_train() => format!("next scheduled at {next}"),
             (Place::Unknown, _) => format!("next due at {next}"),
         })
     }
@@ -527,6 +549,7 @@ impl TripView<'_> {
         let next = self.trip().stops.first()?.name;
         let left = self.followed.passed.last().filter(|_| !short);
         Some(match (self.place(), left) {
+            (Place::Waiting, _) if self.no_train() => format!("it was scheduled to leave {next}"),
             (Place::Waiting, _) => format!("last seen waiting to leave {next}"),
             (Place::Stopped | Place::Over, _) => format!("last seen at {next}"),
             (Place::OnTheWay, Some(left)) => {
@@ -664,7 +687,13 @@ impl TripView<'_> {
             stops,
             next,
             place,
-            last_seen: !self.running(),
+            seen: if self.no_train() {
+                Seen::Never
+            } else if self.running() {
+                Seen::Now
+            } else {
+                Seen::Before
+            },
             doubtful: self.doubtful(),
             picked,
             note: self.note(picked.is_some_and(|picked| picked < next)),
@@ -1210,14 +1239,14 @@ At 59 St · last stop Parkchester in 31 min
     fn trains_that_may_not_come() {
         let mut followed = six(0, AT, 0);
         followed.trip.at_first_stop = true;
-        let screen = |warning: &str| {
+        let screen = |leaves: &str, waiting: &str, warning: &str| {
             format!(
                 "
  6   Parkchester                                                updated 20:25:15
-Maybe 8 min to 14 St-Union Sq · leaves Brooklyn Bridge-City Hall in 1 min
+Maybe 8 min to 14 St-Union Sq · {leaves} in 1 min
 ⚠ {warning}, so it may not come
 
-  6   Brooklyn Bridge-City Hall            waiting to leave
+  6   Brooklyn Bridge-City Hall            {waiting}
   │
   ●   Canal St                     2?
   ┊   3 stops not shown
@@ -1231,17 +1260,77 @@ Maybe 8 min to 14 St-Union Sq · leaves Brooklyn Bridge-City Hall in 1 min
             )
         };
         followed.trip.assigned = Some(false);
-        let unassigned = screen("No train is assigned to this trip yet");
+        let unassigned = screen(
+            "scheduled to leave",
+            "no train yet",
+            "No train is assigned to this trip yet",
+        );
         check(&view(&followed), 80, &unassigned);
+        followed.trip.assigned = Some(true);
         followed.trip.likely_ghost = true;
         let view = view(&followed);
-        check(&view, 80, &screen("It should have left by now"));
+        let ghost = screen(
+            "leaves Brooklyn Bridge-City Hall",
+            "waiting to leave",
+            "It should have left by now",
+        );
+        check(&view, 80, &ghost);
         let dim = Style::new().dimmed();
         for row in [6, 8] {
             let line = &view.draw(80)[row];
             let minutes = line.spans().iter().find(|span| span.text().contains('?'));
             assert_eq!(minutes.unwrap().style(), dim, "{}", line.plain());
         }
+    }
+
+    /// A trip no train is assigned to has no train on the track: the badge there is dim, and
+    /// the words say that there's none, whatever position the feed gives it. A
+    /// train's are its line's color, and never say that.
+    #[test]
+    fn no_train() {
+        let badges = |followed: &Followed| {
+            let view = view(followed);
+            let row = view.track().draw(80).into_iter().find(|row| {
+                let badge = badge("6", false);
+                row.spans().iter().any(|span| span.text() == badge.text())
+            });
+            let row = row.unwrap();
+            let plain = row.plain();
+            let words = plain.rsplit("  ").next().unwrap().trim().to_owned();
+            (row.spans()[1].style(), words)
+        };
+        let dim = Style::new().dimmed();
+        for (next, position, at_first_stop) in [
+            (0, None, true),
+            (0, Some(Position::NotStarted), false),
+            (3, AT, false),
+            (3, ON_THE_WAY, false),
+            (3, None, false),
+        ] {
+            let mut followed = six(next, position, next);
+            followed.trip.at_first_stop = at_first_stop;
+            let (style, words) = badges(&followed);
+            assert_eq!(style, badge("6", false).style());
+            assert!(!words.contains("no train"), "{words}");
+            followed.trip.assigned = Some(false);
+            assert_eq!(badges(&followed), (dim, "no train yet".to_owned()));
+            let text = plain(&view(&followed), 80).concat();
+            for claim in ["train is here", "on its way", "waiting to leave", "· at "] {
+                assert!(!text.contains(claim), "{claim}: {text}");
+            }
+            followed.status = Status::Missing;
+            assert_eq!(badges(&followed), (dim, "no train yet".to_owned()));
+        }
+        // Its first stop isn't in bold, as one with a train at it is.
+        let mut followed = six(0, Some(Position::NotStarted), 0);
+        let name = |followed: &Followed| {
+            let row = view(followed).track().draw(80).remove(0);
+            let span = row.spans().iter().find(|span| span.text().contains(FIRST));
+            span.unwrap().style()
+        };
+        assert_eq!(name(&followed), Style::new().bold());
+        followed.trip.assigned = Some(false);
+        assert_eq!(name(&followed), Style::new());
     }
 
     /// Missing from the feed, the first thing said is that, in yellow, and that it may come
@@ -1426,6 +1515,13 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
   │
   6   Parkchester                          last stop
 ",
+            );
+            // A trip that no train ran.
+            let mut unassigned = followed.clone();
+            unassigned.trip.assigned = Some(false);
+            assert_eq!(
+                headline(&view(&unassigned)),
+                "This trip is over · no train was assigned to it"
             );
             // The rider's stop is the last, or one the train wasn't yet seen to leave.
             let rows = |stop, width| {
@@ -1932,7 +2028,21 @@ left Bleecker St, next Astor Pl
                 None,
                 UNION,
                 &[unassigned],
-                "Maybe 2 min to 14 St-Union Sq · next due at Astor Pl",
+                "Maybe 2 min to 14 St-Union Sq · next scheduled at Astor Pl",
+            ),
+            (
+                FIRST,
+                None,
+                UNION,
+                &[waiting, unassigned, leaves_late],
+                "Maybe 8 min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall",
+            ),
+            (
+                FIRST,
+                None,
+                UNION,
+                &[waiting, unassigned, leaves_last],
+                "Maybe 8 min to 14 St-Union Sq · scheduled to leave Brooklyn Bridge-City Hall",
             ),
             (
                 "14 St-Union Sq",
@@ -1953,7 +2063,7 @@ left Bleecker St, next Astor Pl
                 None,
                 Some("640"),
                 &[waiting, unassigned, due],
-                "Maybe leaving now from Brooklyn Bridge-City Hall",
+                "Was due to leave at 8:25 PM from Brooklyn Bridge-City Hall",
             ),
             (
                 FIRST,
@@ -2003,7 +2113,7 @@ left Bleecker St, next Astor Pl
                 None,
                 UNION,
                 &[unassigned],
-                "Maybe left 14 St-Union Sq 1 min ago, at 8:23 PM · next due at 28 St",
+                "Maybe left 14 St-Union Sq 1 min ago, at 8:23 PM · next scheduled at 28 St",
             ),
             (
                 "28 St",
@@ -2159,6 +2269,13 @@ left Bleecker St, next Astor Pl
                 None,
                 &[missing, waiting],
                 "⚠ Lost track of this train just now · last seen waiting to leave Brooklyn Bridge-City Hall",
+            ),
+            (
+                FIRST,
+                None,
+                None,
+                &[missing, waiting, unassigned],
+                "⚠ Lost track of this trip just now · it was scheduled to leave Brooklyn Bridge-City Hall",
             ),
         ]);
         // How long ago counts whole minutes from when it was last in the feed.
@@ -2810,6 +2927,14 @@ left Bleecker St, next Astor Pl
                 "8 min to 14 St-Union Sq",
                 "leaves its first stop in 1 min",
                 ""
+            ]
+        );
+        unassigned(&mut first);
+        assert_eq!(
+            above(&first, UNION, 40)[..2],
+            [
+                "Maybe 8 min to 14 St-Union Sq",
+                "scheduled to leave in 1 min"
             ]
         );
         // Names as long as a line, which only the next stop's gives way to.

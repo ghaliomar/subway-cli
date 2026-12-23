@@ -3,10 +3,10 @@ source: tests/follow.rs
 description: "subway follow union sq -l 6 -d up at 80 columns, a likely ghost"
 ---
  6   Parkchester                                                updated 21:47:32
-Maybe 4 min to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall
+Maybe 4 min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall
 ⚠ It should have left by now, so it may not come
 
-  6   Brooklyn Bridge-City Hall            waiting to leave
+  6   Brooklyn Bridge-City Hall            no train yet
   │
   ◉   14 St-Union Sq               4? min  your stop
   ●   Grand Central-42 St          9?      last stop
