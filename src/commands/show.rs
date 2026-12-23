@@ -65,7 +65,7 @@ use jiff::SignedDuration;
 
 use super::fav::refused_name;
 use super::output::{name_argument, note, shell_word, word_arguments};
-use super::target::{StationBy, Stop, Target, Uses, Walk, find_target, read_config};
+use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, source};
 use crate::alerts::{Alert, AlertCache, Relevant, board_routes, relevant};
@@ -111,14 +111,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         .stream()
         .is_some_and(crate::term::Stream::is_terminal);
     let walk = Walk::Used(args.walk);
-    let target = find_target(
-        &query,
-        &args.filters,
-        walk,
-        config,
-        StationBy::WordsAndLines,
-        &mut output.stderr,
-    )?;
+    let target = find_target(&query, &args.filters, walk, config, &mut output.stderr)?;
     let mut sources = Sources::new(args, &settings);
     if let Some(minutes) = args.bell {
         let directions = bell_directions(&query, &target, favorite)?;

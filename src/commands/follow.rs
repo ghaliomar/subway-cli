@@ -12,8 +12,8 @@
 //!   board ([`find_target`]), and whose saved lines and direction apply unless `-l` or
 //!   `-d` gives others; a favorite of several stations is a usage error
 //!   ([`CliError::FavoriteOfSeveralStations`]). Where a name could mean several
-//!   stations, the line picks one it stops at ([`StationBy::WordsAndLines`]), as a
-//!   board's `-l` does: `bergen st -l F` is one station, and `atlantic av -l Q` isn't
+//!   stations, the line picks one it stops at, as a board's `-l` does:
+//!   `bergen st -l F` is one station, and `atlantic av -l Q` isn't
 //!   the L's Atlantic Av. If it stops at none of them, a train rerouted there can still
 //!   be picked, and if there's none, the error says why. A favorite's station is the
 //!   one its own lines pick, whatever `-l` says. `subway follow` alone doesn't stand
@@ -44,8 +44,7 @@ use std::time::Duration;
 
 use super::output::{name_argument, word_arguments};
 use super::target::{
-    StationBy, Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config,
-    station_by_stop_id,
+    Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config, station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
@@ -211,14 +210,7 @@ impl Pick {
         } else {
             word_arguments(&query)
         };
-        let target = find_target(
-            &query,
-            &filters,
-            Walk::Unused,
-            config,
-            StationBy::WordsAndLines,
-            stderr,
-        )?;
+        let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
         let [stop] = target.stops.as_slice() else {
             return Err(several_stations(&query, &target.stops));
         };

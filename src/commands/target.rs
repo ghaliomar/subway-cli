@@ -313,23 +313,10 @@ pub enum Walk {
     Used(Option<u32>),
 }
 
-/// What tells a command which station the words typed, or saved with a favorite, name,
-/// when they could mean several, for [`find_target`] and [`resolve_target`]. A stop ID
-/// names its own station either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StationBy {
-    /// The words alone ([`resolve_station`]).
-    Words,
-    /// The words, and the lines given with `-l`, or for a favorite's, the lines saved with
-    /// them, so the station is one they stop at, if there is one ([`resolve_station_on`]).
-    WordsAndLines,
-}
-
 /// What `query` and the `-l` and `-d` options ask for in `show`, `alerts` and
 /// `follow`, and the walking time if the command uses one (`walk`), looked up among
 /// the favorites in the user's `config` first, unless it's a stop ID, which always
-/// means its station (CLI-8, CFG-2). `by` says whether the lines help to tell which
-/// station the words name.
+/// means its station (CLI-8, CFG-2).
 ///
 /// If `query` is a favorite whose lines are used (no `-l` lines) and some aren't
 /// subway lines, a note on `stderr` says so (CFG-2), and so does one if its direction
@@ -351,7 +338,6 @@ pub fn find_target(
     filters: &Filters,
     walk: Walk,
     config: UserConfig,
-    by: StationBy,
     stderr: &mut Sink,
 ) -> Result<Target, CliError> {
     let UserConfig {
@@ -379,7 +365,7 @@ pub fn find_target(
         let _ = stderr.wrapped(&warning);
         notes.push(note_message(&warning));
     }
-    let mut result = resolve_target(query, filters, walk, &favorites, by);
+    let mut result = resolve_target(query, filters, walk, &favorites);
     if let Some(favorite) = favorites.get(&key).filter(|_| !by_stop_id)
         && result.is_ok()
     {
@@ -1126,15 +1112,14 @@ pub fn any_stops_at(lines: &[String], station: &Complex) -> bool {
 /// ([`config::Stop::known_lines`]) apply unless `-l` gave some, and its saved
 /// direction unless `-d` gave one; `-d both` overrides a saved direction. So does its
 /// walking time, for a command that uses one, unless `--walk` gave one; `--walk 0`
-/// turns it off. Otherwise `query` is [resolved as a station](resolve_station), with
-/// the options as given. With [`StationBy::WordsAndLines`], the lines given also choose
-/// among the stations a name could mean ([`resolve_station_on`]). For a favorite's saved
-/// name, those are always its own saved lines: a favorite means one station, whatever
-/// `-l` asks to see there.
+/// turns it off. Otherwise `query` is resolved as a station, with the options as given.
+/// The lines given also choose among the stations a name could mean
+/// ([`resolve_station_on`]). For a favorite's saved name, those are always its own saved
+/// lines: a favorite means one station, whatever `-l` asks to see there.
 ///
 /// # Errors
 ///
-/// [`resolve_station`]'s, for `query` or for a favorite's saved station. For a
+/// [`resolve_station_on`]'s, for `query` or for a favorite's saved station. For a
 /// favorite, they name it, so the user knows which favorite to
 /// fix. [`CliError::WalkForSeveral`] if `--walk` is given for a favorite of several
 /// stations, each of which has its own walking time.
@@ -1143,12 +1128,7 @@ pub fn resolve_target(
     filters: &Filters,
     walk: Walk,
     favorites: &Favorites,
-    by: StationBy,
 ) -> Result<Target, CliError> {
-    let resolve = |name: &str, lines: &[String]| match by {
-        StationBy::Words => resolve_station(name),
-        StationBy::WordsAndLines => resolve_station_on(name, lines),
-    };
     let lines = filters.lines();
     let direction = filters.direction.as_ref().map(|given| given.direction);
     let key = query.to_lowercase();
@@ -1157,7 +1137,7 @@ pub fn resolve_target(
         .filter(|_| station_by_stop_id(query).is_none());
     let Some(favorite) = favorite else {
         let stop = Stop {
-            station: resolve(query, &lines)?,
+            station: resolve_station_on(query, &lines)?,
             lines,
             direction: direction.flatten(),
             walk: match walk {
@@ -1182,33 +1162,34 @@ pub fn resolve_target(
         .iter()
         .map(|saved| {
             let saved_lines = saved.known_lines();
-            let station = resolve(&saved.station, &saved_lines).map_err(|error| match error {
-                CliError::NoStation { query, .. } => CliError::NoStation {
-                    query,
-                    favorite: Some(key.clone()),
-                    favorites_skipped: false,
-                },
-                CliError::AmbiguousStation {
-                    query,
-                    stations,
-                    lines,
-                    ..
-                } => {
-                    let whole = favorite.stations.len() == 1 && refused_name(&key).is_none();
-                    let save_again =
-                        whole.then(|| save_as(&key, stations[0].first_stop_id(), saved));
+            let station =
+                resolve_station_on(&saved.station, &saved_lines).map_err(|error| match error {
+                    CliError::NoStation { query, .. } => CliError::NoStation {
+                        query,
+                        favorite: Some(key.clone()),
+                        favorites_skipped: false,
+                    },
                     CliError::AmbiguousStation {
                         query,
                         stations,
                         lines,
-                        favorite: Some(UnclearFavorite {
-                            name: key.clone(),
-                            save_again,
-                        }),
+                        ..
+                    } => {
+                        let whole = favorite.stations.len() == 1 && refused_name(&key).is_none();
+                        let save_again =
+                            whole.then(|| save_as(&key, stations[0].first_stop_id(), saved));
+                        CliError::AmbiguousStation {
+                            query,
+                            stations,
+                            lines,
+                            favorite: Some(UnclearFavorite {
+                                name: key.clone(),
+                                save_again,
+                            }),
+                        }
                     }
-                }
-                error => error,
-            })?;
+                    error => error,
+                })?;
             Ok(Stop {
                 station,
                 lines: if lines.is_empty() {
@@ -1359,14 +1340,7 @@ mod tests {
     /// CLI-4, CLI-8: station words resolve as a station, with no filters unless given.
     #[test]
     fn station_without_quotes() {
-        let target = resolve_target(
-            "union sq",
-            &none(),
-            Walk::Unused,
-            &Favorites::new(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("union sq", &none(), Walk::Unused, &Favorites::new()).unwrap();
         assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
         assert_eq!(target.stops[0].lines, Vec::<String>::new());
         assert_eq!(target.stops[0].direction, None);
@@ -1376,14 +1350,7 @@ mod tests {
     #[test]
     fn direction_and_line_filters() {
         let given = filters(&["l"], Some("down"));
-        let target = resolve_target(
-            "union sq",
-            &given,
-            Walk::Unused,
-            &Favorites::new(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("union sq", &given, Walk::Unused, &Favorites::new()).unwrap();
         assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
         assert_eq!(target.stops[0].lines, ["L"]);
         assert_eq!(target.stops[0].direction, Some(Direction::South));
@@ -1395,14 +1362,7 @@ mod tests {
             }
         );
         let both = filters(&[], Some("both"));
-        let target = resolve_target(
-            "union sq",
-            &both,
-            Walk::Unused,
-            &Favorites::new(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("union sq", &both, Walk::Unused, &Favorites::new()).unwrap();
         assert_eq!(target.stops[0].direction, None);
     }
 
@@ -1424,8 +1384,7 @@ mod tests {
             ("home", Walk::Used(None), None),
             ("home", Walk::Used(Some(3)), Some(3)),
         ] {
-            let target =
-                resolve_target(query, &none(), walk, &favorites(), StationBy::Words).unwrap();
+            let target = resolve_target(query, &none(), walk, &favorites()).unwrap();
             assert_eq!(target.stops[0].walk, expected, "{query} {walk:?}");
         }
     }
@@ -1433,14 +1392,7 @@ mod tests {
     /// CLI-8: a favorite's name, in any case, gives its station, lines and direction.
     #[test]
     fn favorite() {
-        let target = resolve_target(
-            "Work",
-            &none(),
-            Walk::Unused,
-            &favorites(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("Work", &none(), Walk::Unused, &favorites()).unwrap();
         assert_eq!(target.stops[0].station.first_stop_id(), "R20");
         assert!(target.stops[0].station.has_stop("L03"));
         assert_eq!(target.stops[0].lines, ["L"]);
@@ -1451,14 +1403,8 @@ mod tests {
     /// overrides a saved direction.
     #[test]
     fn options_override_a_favorite() {
-        let target = resolve_target(
-            "work",
-            &filters(&["4"], None),
-            Walk::Unused,
-            &favorites(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target =
+            resolve_target("work", &filters(&["4"], None), Walk::Unused, &favorites()).unwrap();
         assert_eq!(target.stops[0].lines, ["4"]);
         assert_eq!(target.stops[0].direction, Some(Direction::South));
 
@@ -1467,7 +1413,6 @@ mod tests {
             &filters(&[], Some("up")),
             Walk::Unused,
             &favorites(),
-            StationBy::Words,
         )
         .unwrap();
         assert_eq!(target.stops[0].lines, ["L"]);
@@ -1478,34 +1423,20 @@ mod tests {
             &filters(&[], Some("both")),
             Walk::Unused,
             &favorites(),
-            StationBy::Words,
         )
         .unwrap();
         assert_eq!(target.stops[0].direction, None);
 
         // `-l ,` names no lines, so the favorite's apply.
-        let target = resolve_target(
-            "work",
-            &filters(&[","], None),
-            Walk::Unused,
-            &favorites(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target =
+            resolve_target("work", &filters(&[","], None), Walk::Unused, &favorites()).unwrap();
         assert_eq!(target.stops[0].lines, ["L"]);
     }
 
     /// CLI-8, CFG-2: a favorite saved with a station name resolves that name.
     #[test]
     fn favorite_saved_as_a_name() {
-        let target = resolve_target(
-            "home",
-            &none(),
-            Walk::Unused,
-            &favorites(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("home", &none(), Walk::Unused, &favorites()).unwrap();
         assert_eq!(target.stops[0].station.name, "Bedford Av");
         assert_eq!(target.stops[0].direction, None);
     }
@@ -1515,14 +1446,7 @@ mod tests {
     #[test]
     fn not_a_favorite() {
         // "work work" happens to look most like York St.
-        let target = resolve_target(
-            "work work",
-            &none(),
-            Walk::Unused,
-            &favorites(),
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("work work", &none(), Walk::Unused, &favorites()).unwrap();
         assert_eq!(target.stops[0].station.name, "York St");
         assert_eq!(target.stops[0].lines, Vec::<String>::new());
     }
@@ -1545,8 +1469,7 @@ mod tests {
             ..Stop::default()
         });
         let favorites = Favorites::from([("gone".to_owned(), gone)]);
-        let error = resolve_target("Gone", &none(), Walk::Unused, &favorites, StationBy::Words)
-            .unwrap_err();
+        let error = resolve_target("Gone", &none(), Walk::Unused, &favorites).unwrap_err();
         assert!(
             matches!(
                 &error,
@@ -1572,14 +1495,7 @@ mod tests {
         let mut stderr = Vec::new();
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
         let config = user_config(loaded(favorites), Uses::Favorites, &mut sink);
-        let result = find_target(
-            query,
-            &none(),
-            Walk::Unused,
-            config,
-            StationBy::Words,
-            &mut sink,
-        );
+        let result = find_target(query, &none(), Walk::Unused, config, &mut sink);
         drop(sink);
         (result, String::from_utf8(stderr).unwrap())
     }
@@ -1720,26 +1636,12 @@ mod tests {
         favorites.insert("l08".to_owned(), at_union_sq(&["6", "ZZ"]));
         favorites.insert("bedford av".to_owned(), at_union_sq(&["6"]));
         for query in ["L08", "l08", " l08 "] {
-            let target = resolve_target(
-                query,
-                &none(),
-                Walk::Used(None),
-                &favorites,
-                StationBy::Words,
-            )
-            .unwrap();
+            let target = resolve_target(query, &none(), Walk::Used(None), &favorites).unwrap();
             assert_eq!(target.stops.len(), 1);
             assert_eq!(target.stops[0].station.name, "Bedford Av", "{query:?}");
             assert_eq!(target.stops[0].lines, Vec::<String>::new());
         }
-        let target = resolve_target(
-            "bedford av",
-            &none(),
-            Walk::Unused,
-            &favorites,
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("bedford av", &none(), Walk::Unused, &favorites).unwrap();
         assert_eq!(target.stops[0].station.name, "14 St-Union Sq");
 
         let config = UserConfig {
@@ -1766,15 +1668,7 @@ mod tests {
             };
             let mut stderr = Vec::new();
             let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
-            let target = find_target(
-                "L08",
-                &none(),
-                Walk::Unused,
-                config,
-                StationBy::Words,
-                &mut sink,
-            )
-            .unwrap();
+            let target = find_target("L08", &none(), Walk::Unused, config, &mut sink).unwrap();
             drop(sink);
             assert_eq!(target.stops[0].station.name, "Bedford Av");
             assert_eq!(target.notes, Vec::<String>::new());
@@ -1791,15 +1685,7 @@ mod tests {
         let mut stderr = Vec::new();
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 20);
         let config = user_config(loaded(Ok(favorites)), Uses::Favorites, &mut sink);
-        let target = find_target(
-            "work",
-            &none(),
-            Walk::Unused,
-            config,
-            StationBy::Words,
-            &mut sink,
-        )
-        .unwrap();
+        let target = find_target("work", &none(), Walk::Unused, config, &mut sink).unwrap();
         drop(sink);
         let message = "the favorite \"show\" is hidden by the command \"subway show\"; rename \
                        it in config.toml.";
@@ -1903,7 +1789,6 @@ mod tests {
             &none(),
             Walk::Unused,
             config,
-            StationBy::Words,
             &mut Sink::new(Vec::new(), ColorMode::Off, 80),
         )
         .unwrap();
@@ -2043,26 +1928,12 @@ mod tests {
             let (config, stderr) = read(text, Uses::Favorites);
             assert_eq!(stderr, format!("Note: {note}\n"), "{text}");
             let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
-            let target = find_target(
-                "bedford av",
-                &none(),
-                Walk::Unused,
-                config,
-                StationBy::Words,
-                &mut sink,
-            );
+            let target = find_target("bedford av", &none(), Walk::Unused, config, &mut sink);
             assert_eq!(target.unwrap().notes, std::slice::from_ref(&note), "{text}");
 
             let (config, _) = read(text, Uses::Favorites);
             let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
-            let error = find_target(
-                "home",
-                &none(),
-                Walk::Unused,
-                config,
-                StationBy::Words,
-                &mut sink,
-            );
+            let error = find_target("home", &none(), Walk::Unused, config, &mut sink);
             assert!(
                 matches!(
                     &error,
@@ -2091,14 +1962,7 @@ mod tests {
             assert_eq!(stderr, "", "{text}");
             assert!(config.notes.is_empty(), "{text}");
             let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
-            let error = find_target(
-                "home",
-                &none(),
-                Walk::Unused,
-                config,
-                StationBy::Words,
-                &mut sink,
-            );
+            let error = find_target("home", &none(), Walk::Unused, config, &mut sink);
             assert!(
                 matches!(
                     &error,
@@ -2215,15 +2079,7 @@ mod tests {
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 80);
         let given = filters(&["4"], None);
         let config = user_config(loaded(favorites()), Uses::Favorites, &mut sink);
-        let target = find_target(
-            "home",
-            &given,
-            Walk::Unused,
-            config,
-            StationBy::Words,
-            &mut sink,
-        )
-        .unwrap();
+        let target = find_target("home", &given, Walk::Unused, config, &mut sink).unwrap();
         drop(sink);
         assert_eq!(target.notes, Vec::<String>::new());
         assert_eq!(stderr, b"");
@@ -2274,8 +2130,7 @@ mod tests {
             let mut sink = Sink::new(&mut stderr, ColorMode::Off, 400);
             let config = config::load_config(&path).map(|config| (config, path.clone()));
             let config = user_config(config, Uses::FavoritesAndSettings, &mut sink);
-            let target =
-                find_target(query, &none(), walk, config, StationBy::Words, &mut sink).unwrap();
+            let target = find_target(query, &none(), walk, config, &mut sink).unwrap();
             drop(sink);
             (target, String::from_utf8(stderr).unwrap())
         };
@@ -2523,8 +2378,7 @@ mod tests {
             let config = config::load_config(&path).map(|config| (config, path.clone()));
             let config = user_config(config, Uses::FavoritesAndSettings, &mut sink);
             let given = filters(&[], direction);
-            let target =
-                find_target(query, &given, walk, config, StationBy::Words, &mut sink).unwrap();
+            let target = find_target(query, &given, walk, config, &mut sink).unwrap();
             drop(sink);
             (target, String::from_utf8(stderr).unwrap())
         };
@@ -2589,14 +2443,7 @@ mod tests {
         let mut sink = Sink::new(&mut stderr, ColorMode::Off, 400);
         let config = config::load_config(path).map(|config| (config, path.to_owned()));
         let config = user_config(config, Uses::FavoritesAndSettings, &mut sink);
-        let target = find_target(
-            query,
-            &filters(lines, None),
-            walk,
-            config,
-            StationBy::Words,
-            &mut sink,
-        );
+        let target = find_target(query, &filters(lines, None), walk, config, &mut sink);
         drop(sink);
         (target, String::from_utf8(stderr).unwrap())
     }
@@ -2631,14 +2478,7 @@ mod tests {
             ],
         };
         let favorites = Favorites::from([("commute".to_owned(), commute)]);
-        let target = resolve_target(
-            "commute",
-            &none(),
-            Walk::Used(None),
-            &favorites,
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("commute", &none(), Walk::Used(None), &favorites).unwrap();
         let [bedford, nassau] = &target.stops[..] else {
             panic!("{target:?}");
         };
@@ -2651,14 +2491,7 @@ mod tests {
         assert_eq!(nassau.direction, None);
         assert_eq!(nassau.walk, None);
         let given = filters(&["g"], Some("down"));
-        let target = resolve_target(
-            "commute",
-            &given,
-            Walk::Unused,
-            &favorites,
-            StationBy::Words,
-        )
-        .unwrap();
+        let target = resolve_target("commute", &given, Walk::Unused, &favorites).unwrap();
         for stop in &target.stops {
             assert_eq!(stop.lines, ["G"]);
             assert_eq!(stop.direction, Some(Direction::South));
@@ -2666,14 +2499,8 @@ mod tests {
         }
         // --walk, even 0, is for one station.
         for minutes in [0, 6] {
-            let error = resolve_target(
-                "Commute",
-                &none(),
-                Walk::Used(Some(minutes)),
-                &favorites,
-                StationBy::Words,
-            )
-            .unwrap_err();
+            let error = resolve_target("Commute", &none(), Walk::Used(Some(minutes)), &favorites)
+                .unwrap_err();
             assert!(
                 matches!(&error, CliError::WalkForSeveral { name, stations: 2 } if name == "commute"),
                 "{error:?}"
