@@ -39,13 +39,21 @@
 //! Times are the feed's own ([`feed_clock`]): how long a trip has been missing counts
 //! from the snapshot it was last in to this one, so a feed that stops updating doesn't
 //! make a trip look missing longer and longer.
+//!
+//! # The stops it has left
+//!
+//! A feed lists only the stops ahead of a train, so the ones it has left
+//! ([`Followed::passed`]) are gathered here: a trip's list loses stops from the top as
+//! its train leaves them, in 99.9% of the refreshes recorded, so from one refresh to the
+//! next, a stop gone from the top has been left.
 
 use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
-    PassedStop, Trip, base_trip_id, feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
+    PassedStop, Position, Trip, TripStop, base_trip_id, feed_clock, feed_trips, trip_ids,
+    trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 
@@ -111,7 +119,8 @@ pub struct Followed {
     /// take over from it.
     pub neighbors: HashSet<String>,
     /// The stops the train has left, as far as they're known, in the order it left
-    /// them.
+    /// them. Each is there once: if it's left again, that's the time that counts, so
+    /// however long a trip is followed, it's no longer than the bundled stop table.
     pub passed: Vec<PassedStop>,
 }
 
@@ -140,17 +149,64 @@ impl Followed {
     }
 
     /// The trip followed from now on: `trip`, found in `snapshot` at `now`, which
-    /// continues the one before as `successor_of` says.
+    /// continues this one as `successor_of` says.
     fn seen(
+        &self,
         trip: Trip,
         snapshot: &FeedMessage,
         now: Timestamp,
         successor_of: Option<Successor>,
     ) -> Followed {
+        let seen_at = feed_clock(snapshot, now);
         Followed {
+            neighbors: trip_ids(snapshot),
+            passed: self.passed_by(&trip.stops, seen_at),
             successor_of,
-            ..Followed::found(trip, snapshot, now)
+            ..Followed::new(trip, seen_at)
         }
+    }
+
+    /// The stops the train has left ([`Followed::passed`]), as of a snapshot of time
+    /// `at` in which those ahead of it are `ahead`: the ones known before, without any
+    /// that came back, and those now gone from the top of the trip's list.
+    ///
+    /// If `ahead` starts at a stop that wasn't on the list, the train was rerouted, and
+    /// which of the old stops it made can't be told, but for the one it was at, if it's
+    /// no longer listed.
+    fn passed_by(&self, ahead: &[TripStop], at: Timestamp) -> Vec<PassedStop> {
+        let old = &self.trip.stops;
+        let listed: HashSet<&str> = ahead.iter().map(|stop| stop.stop_id).collect();
+        // Where the new list starts on the old one. Usually, it's the end of it; if a
+        // stop is on it twice, that tells which of the two is next.
+        let start = match old.len().checked_sub(ahead.len()) {
+            Some(gone) if same_stops(&old[gone..], ahead) => gone,
+            _ => old
+                .iter()
+                .position(|stop| ahead.first().is_some_and(|next| same_stop(stop, next)))
+                .unwrap_or_else(|| {
+                    let there = self.trip.position == Some(Position::AtStop);
+                    let left = there
+                        && !self.trip.at_first_stop
+                        && old
+                            .first()
+                            .is_some_and(|stop| !listed.contains(stop.stop_id));
+                    usize::from(left)
+                }),
+        };
+        let gone = old[..start].iter().map(|stop| PassedStop {
+            left_at: Some(at),
+            ..PassedStop::unseen(stop.stop_id, stop.name)
+        });
+        let mut back = listed;
+        for stop in old {
+            back.remove(stop.stop_id);
+        }
+        let still = self
+            .passed
+            .iter()
+            .filter(|stop| !back.contains(stop.stop_id))
+            .cloned();
+        each_once(still.chain(gone).collect())
     }
 
     /// Whether there's nothing more to follow: the trip has ended, or it's lost.
@@ -180,7 +236,7 @@ impl Followed {
         if let Some((_, trip)) =
             trip_stops([snapshot], trip_id, now).filter(|(_, trip)| goes_on(trip))
         {
-            return Self::seen(trip, snapshot, now, self.successor_of.clone());
+            return self.seen(trip, snapshot, now, self.successor_of.clone());
         }
         let new = |candidate: &str| candidate != trip_id && !self.neighbors.contains(candidate);
         // By its base ID, a new trip takes over; so does the bare base beside it, the
@@ -229,7 +285,7 @@ impl Followed {
             trip_id: self.trip.trip_id.clone(),
             by,
         };
-        Self::seen(trip, snapshot, now, Some(successor))
+        self.seen(trip, snapshot, now, Some(successor))
     }
 
     /// Whether the trip, gone from its feed at `at`, has ended: its last stop was due
@@ -271,11 +327,34 @@ impl Followed {
     }
 }
 
+/// `stops` in the same order, but each only at its last place, if it's there more than
+/// once.
+fn each_once(mut stops: Vec<PassedStop>) -> Vec<PassedStop> {
+    let mut seen = HashSet::new();
+    stops.reverse();
+    stops.retain(|stop| seen.insert(stop.stop_id));
+    stops.reverse();
+    stops
+}
+
+/// Whether `a` and `b` are the same stops, in the same order.
+fn same_stops(a: &[TripStop], b: &[TripStop]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_stop(a, b))
+}
+
+/// Whether `a` and `b` are the same stop, whenever the trains are due there.
+fn same_stop(a: &TripStop, b: &TripStop) -> bool {
+    a.stop_id == b.stop_id
+}
+
 #[cfg(test)]
 mod tests {
+    use prost::Message as _;
+
     use super::*;
     use crate::gtfs_rt::{
         FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+        VehiclePosition, VehicleStopStatus,
     };
 
     /// The time of the first snapshot in these tests: 2026-12-19 04:28:38 New York
@@ -603,6 +682,31 @@ mod tests {
         );
     }
 
+    /// The position of the train of `trip_id`: `status` at `stop_id`, `sequence` stops
+    /// into its run.
+    fn vehicle(
+        trip_id: &str,
+        status: VehicleStopStatus,
+        stop_id: &str,
+        sequence: u32,
+    ) -> FeedEntity {
+        let vehicle = VehiclePosition {
+            trip: Some(TripDescriptor {
+                trip_id: Some(trip_id.to_owned()),
+                route_id: None,
+                nyct: None,
+            }),
+            current_stop_sequence: Some(sequence),
+            current_status: Some(status.into()),
+            stop_id: Some(stop_id.to_owned()),
+        };
+        FeedEntity {
+            id: format!("{trip_id} vehicle"),
+            trip_update: None,
+            vehicle: Some(vehicle.encode_to_vec()),
+        }
+    }
+
     /// `trip_id` on `route_id` through `stops`, two minutes apart from START + 60.
     fn through(trip_id: &str, route_id: &str, stops: &[&str]) -> TripUpdate {
         let times = (60..).step_by(120);
@@ -616,6 +720,156 @@ mod tests {
         Followed::found(trip, snapshot, at(0))
     }
 
+    /// The stops `followed` has left, each with when, in seconds after [`START`].
+    fn passed(followed: &Followed) -> Vec<(&str, Option<i64>)> {
+        followed
+            .passed
+            .iter()
+            .map(|stop| {
+                let left_at = stop.left_at.map(|time| time.as_second() - START);
+                (stop.stop_id, left_at)
+            })
+            .collect()
+    }
+
+    /// Stops gone from the top of the trip's list from one refresh to the next have been
+    /// left, at the time of the snapshot by the feed's clock, in order; and they stay
+    /// so while the trip is missing, through a change of ID, and once it's over.
+    #[test]
+    fn stops_left_are_kept() {
+        let list = |from: usize| {
+            let mut trip = six("023950_6..S01R", 100);
+            trip.stop_time_update.drain(..from);
+            trip
+        };
+        let start = followed();
+        let same = start.next(&snapshot(30, vec![list(0)]), at(35));
+        assert_eq!(passed(&same), []);
+        let one = same.next(&snapshot(60, vec![list(1)]), at(65));
+        assert_eq!(passed(&one), [("621S", Some(60))]);
+        assert_eq!(one.passed[0].name, "125 St");
+        let missing = one.next(&snapshot(90, Vec::new()), at(95));
+        assert_eq!(missing.status, Status::Missing);
+        assert_eq!(missing.passed, one.passed);
+        // Back, two stops further on.
+        let back = missing.next(&snapshot(120, vec![list(3)]), at(125));
+        let left = [("621S", Some(60)), ("622S", Some(120)), ("623S", Some(120))];
+        assert_eq!(passed(&back), left);
+        let mut renamed = list(4);
+        renamed.trip.trip_id = Some("023950_6..S".to_owned());
+        let renamed = back.next(&snapshot(150, vec![renamed]), at(155));
+        assert_eq!(renamed.trip.trip_id, "023950_6..S");
+        assert_eq!(passed(&renamed)[..3], left);
+        assert_eq!(passed(&renamed)[3..], [("635S", Some(150))]);
+        let ended = renamed.next(&snapshot(1800, Vec::new()), at(1800));
+        assert_eq!(ended.status, Status::Ended);
+        assert_eq!(ended.passed, renamed.passed);
+    }
+
+    /// A stop that comes back to the top of the list hasn't been left after all; left
+    /// again, it's the later time that counts.
+    #[test]
+    fn stops_that_come_back() {
+        let refresh = |followed: &Followed, offset, stops: &[&str]| {
+            let trip = through("023950_6..S01R", "6", stops);
+            followed.next(&snapshot(offset, vec![trip]), at(offset))
+        };
+        let left = refresh(&followed(), 30, &["635S", "640S"]);
+        assert_eq!(passed(&left).len(), 3);
+        let back = refresh(&left, 60, &["623S", "635S", "640S"]);
+        assert_eq!(passed(&back), [("621S", Some(30)), ("622S", Some(30))]);
+        let again = refresh(&back, 90, &["635S", "640S"]);
+        assert_eq!(passed(&again)[2], ("623S", Some(90)));
+        assert_eq!(passed(&again).len(), 3);
+    }
+
+    /// A stop that's on the list twice is left once the train has made its first stop
+    /// there, though it's still ahead, and is listed once, by the last time it's left.
+    #[test]
+    fn a_stop_made_twice() {
+        let refresh = |followed: &Followed, offset, stops: &[&str]| {
+            let trip = through("1_6..S", "6", stops);
+            followed.next(&snapshot(offset, vec![trip]), at(offset))
+        };
+        let first = snapshot(
+            0,
+            vec![through("1_6..S", "6", &["635S", "636S", "635S", "640S"])],
+        );
+        let start = found(&first, "1_6..S");
+        let one = refresh(&start, 30, &["636S", "635S", "640S"]);
+        assert_eq!(passed(&one), [("635S", Some(30))]);
+        let two = refresh(&one, 60, &["635S", "640S"]);
+        assert_eq!(passed(&two), [("635S", Some(30)), ("636S", Some(60))]);
+        let three = refresh(&two, 90, &["640S"]);
+        assert_eq!(passed(&three), [("636S", Some(60)), ("635S", Some(90))]);
+        // Its first stop there and the next, at once.
+        let past = refresh(&start, 30, &["635S", "640S"]);
+        assert_eq!(passed(&past), [("635S", Some(30)), ("636S", Some(30))]);
+        // All of them.
+        let jump = refresh(&start, 30, &["640S"]);
+        assert_eq!(passed(&jump), [("636S", Some(30)), ("635S", Some(30))]);
+    }
+
+    /// A list that changes otherwise keeps the stops left before, and adds those before
+    /// the one it now starts at; if that one wasn't on the list, only the stop the train
+    /// was reported at, unless it was waiting at its first stop.
+    #[test]
+    fn reroutes_keep_the_stops_left() {
+        let id = "1_6..S";
+        let refresh = |followed: &Followed, offset, stops: &[&str]| {
+            let trip = through(id, "6", stops);
+            followed.next(&snapshot(offset, vec![trip]), at(offset))
+        };
+        let first = snapshot(0, vec![through(id, "6", &["621S", "622S", "623S", "635S"])]);
+        let left = refresh(&found(&first, id), 30, &["622S", "623S", "635S", "640S"]);
+        assert_eq!(passed(&left), [("621S", Some(30))]);
+        let moved = refresh(&left, 60, &["623S", "631S", "640S"]);
+        assert_eq!(passed(&moved), [("621S", Some(30)), ("622S", Some(60))]);
+        let elsewhere = refresh(&left, 60, &["629S", "631S", "640S"]);
+        assert_eq!(passed(&elsewhere), passed(&left));
+
+        let mut there = left.clone();
+        there.trip.position = Some(Position::AtStop);
+        let gone = refresh(&there, 60, &["629S", "631S", "640S"]);
+        assert_eq!(passed(&gone), [("621S", Some(30)), ("622S", Some(60))]);
+        // A stop added before the one it's at.
+        let added = refresh(&there, 60, &["629S", "622S", "623S", "635S"]);
+        assert_eq!(passed(&added), passed(&left));
+        there.trip.at_first_stop = true;
+        let gone = refresh(&there, 60, &["629S", "631S", "640S"]);
+        assert_eq!(passed(&gone), passed(&left));
+    }
+
+    /// The stops a trip still lists before the one its train is reported at have been
+    /// left, and a trip that takes over is matched by where its train is, not by the
+    /// stops it's past. The old trip's stops before that one have been left too.
+    #[test]
+    fn stops_the_train_is_past() {
+        use VehicleStopStatus::StoppedAt;
+        let mut later = snapshot(30, vec![six("023950_6..S01R", 100)]);
+        later
+            .entity
+            .push(vehicle("023950_6..S01R", StoppedAt, "623S", 21));
+        let next = followed().next(&later, at(30));
+        assert_eq!(stop_ids(&next), ["623S", "635S", "640S"]);
+        assert_eq!(passed(&next), [("621S", Some(30)), ("622S", Some(30))]);
+
+        // Due at Union Sq when the trip was, but listed at 86 St ten minutes late.
+        let takes_over = trip(
+            "b_6..S",
+            "6",
+            vec![stop("623S", 880), stop("635S", 1300), stop("640S", 1840)],
+        );
+        let mut other = snapshot(60, vec![takes_over]);
+        assert_eq!(next.next(&other, at(60)).status, Status::Missing);
+        other.entity.push(vehicle("b_6..S", StoppedAt, "635S", 27));
+        let continued = next.next(&other, at(60));
+        assert_eq!(continued.trip.trip_id, "b_6..S");
+        assert_eq!(continued.trip.position, Some(Position::AtStop));
+        assert_eq!(passed(&continued)[2..], [("623S", Some(60))]);
+        assert_eq!(passed(&continued)[..2], passed(&next));
+    }
+
     /// A trip still in the feed that lists no stops any more is as good as gone: it has
     /// ended if its last stop was due, with the stops and the train as last known. The
     /// recording saw the A C E feed keep most trips so, and once a train went on under
@@ -627,7 +881,7 @@ mod tests {
         let start = found(&first, "112200_E..N66R");
         let ended = start.next(&snapshot(30, vec![empty()]), at(30));
         assert_eq!(ended.status, Status::Ended);
-        assert_eq!(stop_ids(&ended), ["F06N"]);
+        assert_eq!((stop_ids(&ended), passed(&ended)), (vec!["F06N"], vec![]));
 
         let done = trip("112200_E..N", "E", Vec::new());
         let ended = start.next(&snapshot(30, vec![empty(), done]), at(30));
