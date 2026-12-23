@@ -87,7 +87,7 @@ subway bedford av --json         # the board as JSON for scripts (with --watch, 
 subway times sq --window 15      # look 15 minutes ahead instead of 30
 subway bedford av --walk 6       # dim the trains you can't walk to in 6 minutes
 subway union sq --trips          # each train's trip ID
-subway follow union sq -l L -d down  # follow the next downtown L along its trip
+subway follow union sq -l L -d down  # where the next downtown L is, and its stops
 subway search bedford            # find stations, their stop IDs and accessibility
 subway search bedford --json     # the same, as JSON for scripts
 subway search 86 st --accessible # only the stations with step-free access
@@ -299,36 +299,117 @@ before you travel.
 
 ## Following a train
 
-`subway follow` shows one train: its line, where it's going, and every stop still
-ahead of it, with the minutes until it's due at each, `now` within the minute, as on
-the board. Stops it was due at before now, as a train held at its first stop has with
-stale times, are one row, as `now`: its first stop, if it hasn't left it, or else the
-last of them. The station picked at keeps its row among them, saying when the train
-was due there (`due 9:45 PM`) if it hasn't left its first stop. The JSON lists them
-all:
+`subway follow` shows one train on its way: how long until it's at your station, where
+it is now, and the stops around it, drawn along its line:
 
 ```
-$ subway follow union sq -l L -d up
- L   8 Av                                                       updated 11:23:55
-trip 065150_L..N
-   now  3 Av
- ›   2  14 St-Union Sq
-     4  6 Av
-     6  8 Av
+$ subway follow 1 av -l L -d down
+ L   Canarsie-Rockaway Pkwy                                     updated 11:23:55
+2 min to 1 Av · left 6 Av, next 14 St-Union Sq
+
+  ○   8 Av
+  │
+  ○   6 Av
+  L   on its way
+  ●   14 St-Union Sq            <1
+  │
+  ●   3 Av                       1
+  │
+  ◉   1 Av                       2 min   your stop
+  ●   Bedford Av                 6
+  ●   Lorimer St                 7
+  ●   Graham Av                  8
+  ┊   15 stops not shown
+  ●   Canarsie-Rockaway Pkwy    35       last stop
 ```
+
+- **The line's badge is the train.** Between two stops, its row says `on its way`; at a
+  stop, `train is here`, or `waiting to leave` if it has yet to leave its first. That's
+  where the MTA reports the train, not a guess from its times: when the MTA doesn't say,
+  the row says `position unknown`. If the MTA has no train for the trip yet, only its
+  schedule, the badge is dim and the row says `no train yet`: it stays at its first
+  stop, or where its schedule was when `subway` found it, since no train moves it.
+- **`◉` is your stop**, the station you picked the train at. `●` is a stop ahead, with
+  the minutes until the train is due there, rounded down: `<1` under a minute, and
+  `due` at the train's next stop when its time has passed but the train isn't reported
+  there. A stop has no minutes where the MTA's times can't be right, as when they'd put
+  the train there sooner than at a stop before it, but yours always has a time.
+- **`3+` is at least 3 minutes, for a train that's late.** When a train should have left
+  its first stop by now, or reached its next one, but hasn't, the MTA's times for the
+  stops after that often stay as they were, and would run down while the train stands
+  still. So `subway` counts those stops from now, with the time between them that the MTA
+  gives. Once the train is a minute late, their minutes have a `+`, and the summary says
+  what it's late for. So it is for a trip without a train that should have left its
+  first stop, though it may never leave. One that's further on by its schedule isn't
+  counted that way, as there's no telling where a train for it would be: once its time
+  at your stop has passed, that says `was due 2:10 AM`.
+
+  The MTA's data often puts a Staten Island Railway train a whole run from its last stop,
+  such as 42 minutes, however close it is. Its time there is then worked out from the
+  stop before and what other trips take from there.
+- **`○` is a stop the train has left.** The MTA's data lists only the stops ahead, so
+  `subway` sees them go from one refresh to the next. When it first finds a train, it
+  works them out from the trains behind it on the same line, and leaves out any they
+  don't confirm. So there may be few of them, or none, at first. Your stop stays after
+  the train has left it, with the time it did: `your stop · left 8:29 PM`, or just `left`
+  if `subway` wasn't watching at the time, as while a laptop sleeps.
+- **`┊` stands for stops not shown**, far from both the train and your stop, so a long
+  trip fits the terminal, and says how many they are. Above the first stop shown, it
+  counts those the train has left, as far as they're known; a `│` there says only that
+  the trip didn't start at that stop. `--all-stops` shows them all, ahead of the train and
+  behind it, with the track drawn between all of them.
+
+The line under the header sums it up: how long until the train is at your stop, then
+where it is now.
+
+| It says | When |
+|---|---|
+| `8 min to 14 St-Union Sq · leaves 8 Av in 2 min` | The train is waiting at its first stop; `waiting to leave 8 Av` once it should have left |
+| `3+ min to 14 St-Union Sq · late leaving 8 Av` | It should have left its first stop, or the one it's at, over a minute ago; `Was due to leave at 5:05 AM` if that's your stop |
+| `Maybe 8 min to 14 St-Union Sq · scheduled to leave 8 Av in 2 min` | No train is assigned to the trip yet, so it may not come (see below); `Maybe 6+ min` and `was due to leave 8 Av` once it should have left |
+| `6 min to Jay St-MetroTech · at Delancey St-Essex St` | It's at a stop before yours |
+| `3+ min to 14 St-Union Sq · late reaching Astor Pl` | It should have been at its next stop, before yours, over a minute ago |
+| `3 min to Bedford Av · left 1 Av` | Yours is its next stop |
+| `Due now at Bedford Av` | Yours is its next stop and its time has passed, but the MTA doesn't report it there yet |
+| `Was due at Bedford Av at 2:10 AM · left 1 Av` | The same, over a minute after that time |
+| `Was due at Bedford Av at 2:10 AM · no train yet` | The trip's time at your stop has passed by its schedule, and no train is assigned to it |
+| `At Jay St-MetroTech now` | The MTA reports it at your stop |
+| `Left Jay St-MetroTech 3 min ago, at 8:29 PM · next Bergen St` | It has left your stop |
+
+On a terminal too narrow for some of these, it always takes two lines, the second for
+where the train is, so that the track under it stays in place.
 
 There are two ways to pick the train:
 
-- **At a station**, a name, a stop ID or a [favorite](#favorites) of one station,
-  with its line (`-l`) and direction (`-d`): the next train due there on that line
-  going that way, or with `--next 2` the one after it, up to `--next 10`, among those due in the
-  next three hours. The station's stop is marked with `›`, in bold. `-l` and `-d` can
-  be left out where the station settles them: `subway follow bedford av -d up` needs
-  no `-l`, since only the L stops there, and at a terminal, where trains leave one
-  way, no `-d`. Otherwise, leaving them out is an error (exit 2) that lists the
-  station's lines and directions, with a command that would pick a train there.
-  `-d both` doesn't pick a direction. A line that doesn't stop at the station can
-  still be given, with a direction, for a train rerouted through it.
+- **At a station**, a name, a stop ID or a [favorite](#favorites) of one station, with
+  its line (`-l`) and direction (`-d`): the next train due there on that line going that
+  way, or with `--next 2` the one after it, up to `--next 10`, among those due in the
+  next three hours. A train that has already left the station isn't the next one, though
+  a board can still list it for a few seconds. They're in the order of the times `subway
+  follow` shows, so a train that's late, or a trip without a train that should have left
+  its first stop, can come after one that a board lists under it. `-l` and `-d` can be
+  left out where the station settles them: `subway follow bedford av -d up` needs no
+  `-l`, since only the L stops there, and at a terminal, where trains leave one way, no
+  `-d`. Otherwise, leaving them out is an error (exit 2) that lists the station's lines
+  and directions, with a command that would pick a train there. `-d both` doesn't pick a
+  direction.
+
+  If there's no such train, the error (exit 1) says that the MTA's data lists none, not
+  that none is due: the data can list a trip later that's due in the same three hours.
+  It also names any feed that couldn't be loaded, as the train may be in it. Where the
+  line's trains end, going that way, there's none to catch, and the error says so, with a
+  command that follows one on its way there from an earlier stop, if the data has one:
+  `subway follow 8 av -l L -d up` suggests `subway follow L02 -l L -d up`, for 6 Av.
+
+  The line also helps to tell which station you mean: `subway follow bergen st -l F`
+  is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
+  Atlantic Av-Barclays Ctr, not the L's Atlantic Av. If the line stops at several
+  stations of that name, `subway` lists only those. If it stops at none, the error
+  says that it doesn't normally stop there, and which lines do; its train can still be
+  followed, with a direction, when it stops there after all, at night or rerouted. A
+  stop ID always means its own station. This is only for `follow`: on a
+  [board](#reading-the-board), `-l` narrows down the trains at the station the name
+  alone finds.
 
   `subway follow home` follows the next train on the line and in the direction the
   favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
@@ -338,17 +419,26 @@ There are two ways to pick the train:
   alone doesn't follow the default favorite: it prints its help.
 - **By its trip ID**, with `--trip`, exactly as [`--trips`](#reading-the-board) shows
   it on a board, or as the board's [JSON](#json-output) gives it in `trip_id`:
-  `subway follow --trip 068150_L..S`. Nothing is marked, as no station is named. A
-  trip ID that isn't 1 to 64 printable ASCII characters is a usage error (exit 2); one
-  that isn't in the MTA's feeds is an error (exit 1) that says so, as when the trip
-  has ended or hasn't started yet. Every feed is searched, so any train on any board
-  can be followed.
+  `subway follow --trip 068150_L..S`. No stop is marked as yours, as no station is
+  named, and the summary is about the next stop and the last: `Next stop 68 St-Hunter
+  College in 1 min · last stop Parkchester in 29 min`. A trip ID that isn't 1
+  to 64 printable ASCII characters is a usage error (exit 2); one that isn't in the
+  MTA's feeds is an error (exit 1) that says so, as when the trip has ended or hasn't
+  started yet. Every feed is searched, so any train on any board can be followed.
 
-**A train that may not come** gets a warning in yellow under its trip ID: `This train
-hasn't left its first stop on time, so it may not come`, for one the board would mark
-with [`?`](#reading-the-board), or else `No train is assigned to this trip yet, so it
-may not come`, when the MTA's data says no train has been given the trip yet, as for a
-trip that hasn't started. Either can still come: it's a warning, not a verdict.
+**A train that may not come** gets a warning in yellow above its stops: `It should have
+left by now, so it may not come`, for one still at its first stop that the board would
+mark with [`?`](#reading-the-board), or else `No train is assigned to this trip yet, so
+it may not come`, when the MTA's data says no train has been given the trip yet, as for
+a trip that hasn't started. Either can still come, so the summary says `Maybe 8 min to
+14 St-Union Sq`: it's a warning, not a verdict. The minutes are then dim, with a `?`, as
+on the board (`8?`). A trip without a train is only a schedule, so nothing says that a
+train is at a stop or has left one, even though the MTA's data for the lettered lines
+moves some such trips from stop to stop as scheduled, and if the trip is over without a
+train ever assigned, the view says so and shows no stop as left. The stops that the data
+drops on the way stay on the track, yours too, as a train often comes late and makes
+them. Once a train is assigned, the view shows where that train is, which can be back at
+the first stop.
 
 The MTA's data sometimes lists a trip twice: the train running it, and a copy of its
 schedule that no train runs, still at its first stop. `subway follow` follows the
@@ -356,33 +446,58 @@ train: the copy that has left its first stop, or else the one predicted later. A
 listed twice counts once for `--next`.
 
 **Watching it:** with `--watch` (or `-w`), `subway follow` keeps following the train
-past the station, refreshing every 30 seconds, or every `--interval` seconds, or as
-often as the `interval` [setting](#settings) says, until its trip ends; then it leaves
-the last view on the screen, with the times its stops were due, and exits 0. Ctrl-C
-stops it sooner, as for a [board](#watch-mode). A train keeps its trip ID nearly all
-the way, but now and then the MTA's data drops it for a moment, or renames it:
+past your stop, refreshing every 30 seconds, or every `--interval` seconds, or as often
+as the `interval` [setting](#settings) says, until its trip ends; then it leaves the
+last view on the screen, `This train's trip is over`, with when it was due at its last
+stop, and exits 0. Ctrl-C stops it sooner, as for a [board](#watch-mode). Once the
+train is close to your stop, the stops keep their places on the screen and the train
+moves along them, until it's past the third stop after yours; then your stop moves to
+the top.
+
+A train keeps its trip ID nearly all the way, but now and then the MTA's data drops it
+for a moment, or renames it:
 
 - If the trip is renamed in the usual way, keeping its start time, line and
   direction, as `105400_2..N14R` becoming `105400_2..N`, it's followed under its new
-  ID at once, and the view says the ID it had: `trip 105400_2..N (was
-  105400_2..N14R)`.
-- If it leaves the data when its last stop is due, it has ended.
+  ID at once, even if the schedule's copy of it stays under the old one. The view says
+  nothing of it, as nothing changes for you; the [JSON](#subway-follow---json) has both
+  IDs.
+- If it leaves the data with only one or two stops to go, it has ended once its last
+  stop is due, or up to 2 minutes before. One lost earlier hasn't, even if all its times
+  have passed, as those of a train that's stuck: nothing says that the train got there.
 - If a new train on the same line, express or not alike, going the same way, is due
   at one of its stops within 2 minutes of when it was, that train is taken to
   continue it, as when the MTA gives a train a new trip mid-line.
-- Otherwise it's missing, and for up to 5 minutes its last known stops stay up, with
-  a warning saying since when, in case it comes back or a train takes over; after
-  that, it's gone, and watching ends, with its last known stops.
+- Otherwise it's missing: `Lost track of this train 1 min ago`, with when it was
+  expected at your stop. For up to 5 minutes it stays where it was, marked `last seen
+  here`, in case it comes back or a train takes over. After that, the view says `Don't
+  count on this train`, and watching ends.
 
 A train that was in the data at the same time as the one followed is another train,
 so it doesn't take over: the schedule's copy of a trip, or an express just ahead of a
 local. The one exception is the usual rename, which can overlap for a moment: a trip
 whose ID is just the base, such as `124450_6..N`, takes over from `124450_6..N01R`. A
 train that moves to another line's feed, as rerouted trains can, is followed there.
-Times count by the MTA's data, not the clock, so data that stops updating doesn't
-make a trip look missing longer. If the feeds can't be reached for a while, the view
-keeps counting down from the last data that loaded, and says so. With `--json`, it
+The 5 minutes count by the MTA's data, not the clock, so data that stops updating doesn't
+end the watching sooner, though how long ago the train was lost does go by the clock. If
+the feeds can't be reached for a while, the view keeps counting down from the last data
+that loaded, and says so. With `--json`, it
 prints a line of JSON for each refresh.
+
+**Service alerts** for the train's line and direction come under it, as [under a
+board](#service-alerts): up to four, then `+ N more`, with the command that lists them
+all, such as `subway alerts -l F -d down`. They're those along the whole line, those at
+the stops ahead of the train, and service changes under way at stops it passes by. The
+MTA's realtime data leaves the stops a train skips out of its list without a word, so
+when the F runs express, the alert is what says so: `Coney Island-bound F runs express
+from Smith-9 Sts to Kings Hwy`. An alert that `subway` can tell is only about stops
+behind the train is counted, not listed; where the stops it has left aren't known, one
+can still be listed.
+`--no-alerts`, or `alerts = false` in the [settings](#settings), leaves them out.
+
+**Warnings about the data** are only about the feed the train is in: that it couldn't
+be loaded, or is old. Every feed is fetched, to find the train, but one that carries
+other lines says nothing about this one. The JSON names every feed that failed.
 
 `follow` is a command, so a favorite called `follow` is hidden by it, and the
 [note](#favorites) about such favorites names it.
@@ -722,7 +837,8 @@ system.
 ## Settings
 
 The config file can also change the defaults of some of `subway <station>`'s options,
-in a `[settings]` table; `interval` applies to `subway follow --watch` too:
+in a `[settings]` table; `alerts` applies to `subway follow` too, and `interval` to
+`subway follow --watch`:
 
 ```toml
 [settings]
@@ -739,12 +855,12 @@ anyway, and `--window 45` looks 45 minutes ahead whatever `window` says.
 
 Settings are read as leniently as favorites. A key that isn't a setting, a value of
 the wrong type (`window = "20"`, `default = 3`) or one out of range (`window = 200`)
-gets a note on stderr naming it, every time you run `subway <station>` (once, with
-`--watch`) or `subway follow --watch`, and the built-in default applies until it's
-fixed; the other settings still apply. A `default` that isn't a name in quotes means
-there's no default favorite: `subway` alone then gives the note, and says there's no
-default, rather than print the help. With `--json`, the notes are in the JSON's
-`warnings.notes` too.
+gets a note on stderr naming it, every time you run `subway <station>` or `subway
+follow` (once, with `--watch`), and the built-in default applies until it's fixed; the
+other settings still apply. A `default` that isn't a name in quotes means there's no
+default favorite: `subway` alone then gives the note, and says there's no default,
+rather than print the help. With `--json`, the notes are in the JSON's `warnings.notes`
+too.
 
 `subway fav add`, `subway fav rm` and `subway fav default` keep the `[settings]` table
 when they rewrite the file, as they keep everything else, but not comments: the ones
@@ -827,8 +943,8 @@ by default passes the bell on to the terminal it runs in. Some terminals do noth
 unless their settings say otherwise: if you hear nothing, look for the bell in your
 terminal's settings.
 
-`subway follow --watch` [follows a train](#following-a-train) the same way, and ends
-by itself when the train's trip does.
+`subway follow --watch` [follows a train](#following-a-train) the same way, its alerts
+refreshed as seldom, and ends by itself when the train's trip does.
 
 ## JSON output
 
@@ -884,7 +1000,7 @@ object with these fields:
 |---|---|
 | `kind` | The MTA's kind of alert, such as `"Delays"` or `"Planned - Stops Skipped"` |
 | `urgent` | Whether it's about something going wrong, such as delays or a suspension (⚠ on the board), rather than planned work or a notice (•). It may not have started yet: see `starts`. |
-| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines. `null` in the lists that aren't grouped: the disruptions across the system that `subway alerts` lists without a station or lines, and the alerts coming up (`--upcoming`). |
+| `group` | `"here"` if it names the station, `"line"` if it covers a whole line, `"elsewhere"` if it's about other stops on the lines; for a followed train, see [`subway follow --json`](#subway-follow---json). `null` in the lists that aren't grouped: the disruptions across the system that `subway alerts` lists without a station or lines, and the alerts coming up (`--upcoming`). |
 | `routes` | The lines it names, such as `["E", "F", "R"]` |
 | `header` | Its one-line summary, with lines written as `[6]` |
 | `starts` | When it starts, if it hasn't started yet but starts soon, as the text's dimmed `from 12:01 PM`. `null` whenever it's in effect, even if another of its periods starts soon, for which the text still says `from …`. In the alerts coming up (`--upcoming`), when it next starts, never `null`. |
@@ -983,7 +1099,7 @@ as for the disruptions.
 
 ```
 $ subway follow union sq -l L -d up --json
-{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"at_station":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"at_station":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"at_station":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"at_station":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","position":"on_the_way","passed":[{"stop_id":"L08N","name":"Bedford Av","left_at":null},{"stop_id":"L06N","name":"1 Av","left_at":null}],"stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"picked":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"picked":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -996,19 +1112,24 @@ $ subway follow union sq -l L -d up --json
 | `trip.express` | Whether it runs as its line's express |
 | `trip.direction` | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
 | `trip.headsign` | Where it's going, or `null` if nothing says (`?` in the text) |
-| `trip.stops` | The stops still ahead of it, in the order it reaches them, as the MTA's data lists them |
-| `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"`, or `null` for a stop that `subway`'s station data doesn't have, whose ID isn't trusted |
-| `trip.stops[].name` | The stop's name, or `null` for a stop `subway`'s station data doesn't have (`?` in the text) |
-| `trip.stops[].time` | When the train is predicted there |
-| `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`, as in the text: `0` is `now` |
-| `trip.stops[].at_station` | `true` for a stop at the station the train was picked at, which the text marks with `›`; otherwise `false` |
-| `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when the data doesn't say for any trip in the trip's feed. |
+| `trip.position` | Where the train is, as the MTA reports it: `"at_stop"`, stopped at the first of `stops`; `"on_the_way"` to it; or `"not_started"`, if that's the trip's first stop and the train has yet to leave it. `null` when the MTA's data doesn't say, so nothing is claimed either way. A trip that no train is assigned to is only ever `"not_started"`, or `null` if its schedule had left the first stop when the trip was found: any position the data gives for it is the schedule's, not a train's. For a trip that isn't `"running"`, as last reported. |
+| `trip.passed` | The stops the train has left, as far as they're known, in the order it left them; may be empty. The MTA's data drops a stop once the train leaves it, so they're the ones `--watch` saw go, and those worked out, when the train was first found, from the trains behind it on the same line. Empty while no train is assigned to the trip. |
+| `trip.passed[].stop_id`, `trip.passed[].name` | As for `trip.stops` |
+| `trip.passed[].left_at` | When it left, by the MTA's data, to within a refresh, if `--watch` saw it go; `null` if not: if it was worked out from the trains behind, if the train hadn't been seen for more than 90 seconds, as after a laptop sleeps, the feeds can't be reached or with a longer `--interval`, or if more than two stops went at once |
+| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
+| `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
+| `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
+| `trip.stops[].time` | When the train is predicted there, as the MTA's data has it, but for the last stop of a Staten Island Railway train that the data puts a whole run away, such as 42 minutes, however close it is: that's worked out from the stop before |
+| `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`. They're from the MTA's times as they are: `0` for every stop whose time has passed, and sometimes fewer than at a stop before it. For a train that's late for the first thing it does next, the text counts the stops after that from now instead, so it can have more (`3+`), and it leaves out minutes that can't be right |
+| `trip.stops[].picked` | `true` for a stop at the station the train was picked at, the text's `your stop`; otherwise `false`. The train being there is `position`'s to say. |
+| `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when nothing in the trip's feed says which trips have one. |
 | `trip.likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, as for a board's [`likely_ghost`](#subway-show---json); otherwise `false` |
-| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone when its last stop was due; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
+| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
-| `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the text warns about it; otherwise `null` |
-| `warnings.failed_feeds` | The trip feeds that couldn't be loaded, as for [`subway show --json`](#subway-show---json); empty when all loaded |
+| `alerts` | The service alerts for the train's line and direction, each an [alert](#alerts) as in the board's JSON, all of them rather than the text's first four. `group` is `"here"` for one at a stop ahead of the train, or for a service change under way at a stop it passes by; `"line"` for one along the whole line; `"elsewhere"` for any other, such as one about stops behind it. `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`). |
+| `warnings.stale_minutes` | How many whole minutes old the MTA's data is in the feed the train is in, when that's over two minutes and the text warns about it; otherwise `null` |
+| `warnings.failed_feeds` | Every feed that couldn't be loaded, the alerts' included, as for [`subway show --json`](#subway-show---json), not just the one the train is in, as in the text; empty when all loaded |
 | `warnings.notes` | The notes written to stderr, without `Note:`, as for [`subway show --json`](#subway-show---json): about the config file, its settings, a favorite hidden by a command or a stop ID, or the favorite followed |
 
 ### `subway search --json`

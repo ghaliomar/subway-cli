@@ -77,42 +77,85 @@ versions may change the command-line interface.
   row of its own, with its ID after its time, dim and whole; where the IDs don't fit
   there, as on a narrow terminal, each goes on the line below its row. `next in 52
   min` names the train's ID too. The JSON has always had them, as `trip_id`.
-- `subway follow` shows one train: its line, where it's going, and every stop still
-  ahead of it, with the minutes until it's due at each. Pick it at a station, a name,
-  a stop ID or a favorite of one station, with its line and direction,
-  `subway follow union sq -l L -d down`, the next one due there,
-  or `--next 2` for the one after it; the station's stop is marked with `›`. `-l` and
-  `-d` can be left out where the station has only one line, or trains leaving one
-  way; otherwise leaving them out is a usage error (exit 2) that lists the station's
-  lines and directions. Or pick it by its trip ID, as `--trips` or the board's JSON
-  gives it: `subway follow --trip 068150_L..S`; one that isn't in the MTA's feeds is
-  an error (exit 1), and one that isn't a trip ID a usage error (exit 2). Where the
-  MTA's data lists a trip twice, the train and its schedule's copy still at its first
-  stop, it follows the train. With `--json`, it prints the trip as JSON, described in
-  the README. A favorite's saved lines and direction apply unless `-l` or `-d` is
-  given, as on its board; a favorite of several stations is a usage error (exit 2)
-  that lists them. `follow` reads the config file, as the board does, with the same
-  notes on stderr and in `warnings.notes`, the `interval` setting applying with
-  `--watch`. `follow` can't be a favorite's name; a favorite called `follow`, written
-  by hand, is hidden by the command, with the usual note.
-- `subway follow --watch` keeps following the train past the station, every 30
-  seconds, `--interval` or the `interval` setting, until its trip ends, then leaves
-  the last view up, with the times its stops were due, and exits 0. A trip the MTA
-  renames mid-trip, as it sometimes does by dropping the end of its ID
-  (`105400_2..N14R` becoming `105400_2..N`), is followed under its new ID at once,
-  and the view says the ID it had; so is a new train on the same line, express or
-  not alike, and direction, due at one of its stops within 2 minutes of it, as when
-  the MTA gives a train a new trip mid-line. A train that was in the data beside it
-  never takes over. Otherwise a trip that leaves the MTA's data when its last stop
-  isn't due is shown as missing, with its last known stops, for up to 5 minutes, in
-  case it comes back or a train takes over, and then watching ends. A train that
-  moves to another line's feed is followed there. With `--json`, one line per
-  refresh, each with new `status`, `missing_since` and `successor_of` fields, and the
-  notes about the settings in `warnings.notes`.
-- `subway follow` warns, in one line, when the train may not come: when it hasn't
-  left its first stop on time, as the board marks with `?`, or else when no train is
-  assigned to its trip yet. The JSON's trip has new `assigned` and `likely_ghost`
-  fields.
+- `subway follow` shows one train on its way, as in `subway follow union sq -l L -d
+  down`: how long until it's at your station, where it is now, and the stops around it
+  along its line. The line's badge marks the train, at a station or on its way between
+  two, as the MTA reports it, not as its predicted times suggest; when the MTA doesn't
+  say, neither does the view. Your stop is marked, and stays after the train has left
+  it, with the time it did if `subway` was watching. A train waiting at its first stop
+  says when it leaves. The stops ahead have the minutes until the train is due there,
+  and the next one `due` once that has passed without the train reported there. When the
+  train should have left its first stop, or reached its next one, but hasn't, the MTA's
+  times for the stops after that often stay put, so those count from now, with the time
+  between that the MTA gives, rather than run down while the train stands still. Once
+  it's a minute late, they're `3+ min`, at least three, and the summary says why: `late
+  leaving 8 Av`, or `late reaching Astor Pl`. So it is for a trip without a train that
+  should have left its first stop, and `subway follow` picks a train that can be at your
+  stop sooner before it. A Staten Island Railway train's time at its last stop, which
+  the MTA's data often has a whole run away, however close it is, is worked out from the
+  stop before. The stops it has left are dim. The MTA's data lists only those ahead, so
+  `subway` sees them go from one refresh to the next, and when it first finds a train,
+  works them out from the trains behind it on the same line, leaving out any they don't
+  confirm: there may be few, or none, at first. Stops far from the train and from yours
+  aren't shown, but counted, as in `22 stops not shown`, both ahead and behind, as far
+  as those are known, unless `--all-stops` asks for them all.
+- Pick the train for `subway follow` at a station, a name, a stop ID or a favorite of
+  one station, with its line and direction: the next one due there that hasn't already
+  left, or `--next 2` for the one after it. The line also tells which station a name
+  means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
+  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line
+  stops at none of the stations a name could mean, the error says so, with the lines
+  that do stop there, but a train rerouted there can still be followed. `-l` and `-d`
+  can be left out where the station has only one line, or trains leaving one way;
+  otherwise leaving them out is a usage error (exit 2) that lists the station's lines
+  and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
+  data lists none, as it may list one later, or that the line's trains end there, with a
+  command that follows one on its way there. Or pick it by its trip ID, as `--trips` or
+  the board's JSON gives it: `subway follow --trip 068150_L..S`; one that isn't in the
+  MTA's feeds is an error (exit 1), and one that isn't a trip ID a usage error (exit 2).
+  Where the MTA's data lists a trip twice, the train and its schedule's copy still at
+  its first stop, it follows the train. A favorite's saved lines and direction apply
+  unless `-l` or `-d` is given, as on its board; a favorite of several stations is a
+  usage error (exit 2) that lists them. `follow` reads the config file, as the board
+  does, with the same notes on stderr and in `warnings.notes`; the `alerts` setting
+  applies, and with `--watch`, `interval`. `follow` can't be a favorite's name; a
+  favorite called `follow`, written by hand, is hidden by the command, with the usual
+  note.
+- `subway follow` lists the service alerts for the train's line and direction under
+  it, as a board does, with `--alerts` and `--no-alerts`: those along the line, those
+  at the stops ahead, and service changes at stops the train skips, which the MTA's
+  data leaves out of its stops without a word. A feed that's old or couldn't be loaded
+  gets a warning only if the train is in it.
+- `subway follow` warns, in one line, when the train may not come: when it should have
+  left its first stop by now, as the board marks with `?`, or else when no train is
+  assigned to its trip yet. Its time is then a `Maybe 8 min`. Without a train, the badge
+  is dim, beside `no train yet`, the headline says when the trip is `scheduled to
+  leave`, and nothing says that a train is at a stop or has left one, though the MTA's
+  data moves some such trips along their schedule. The stops the data drops as it does
+  stay, yours too, with when they were due, as a train often comes late and makes them.
+- `subway follow --watch` keeps following the train past your station, every 30 seconds,
+  `--interval` or the `interval` setting, until its trip ends, then leaves the last view
+  up and exits 0. From a few stops before your station to the third after it, the stops
+  keep their places on the screen and the train moves along them. A trip the MTA renames
+  mid-trip, as it sometimes does by dropping the end of its ID (`105400_2..N14R`
+  becoming `105400_2..N`), is followed under its new ID at once, even if its schedule's
+  copy stays under the old one; so is a new train on the same line, express or not
+  alike, and direction, due at one of its stops within 2 minutes of it, as when the MTA
+  gives a train a new trip mid-line. Any other train that was in the data beside it
+  doesn't take over. A trip has ended if it leaves the MTA's data with one or two stops
+  to go, once its last stop is due, or up to 2 minutes before. Otherwise it's shown
+  where it was last seen, for up to 5 minutes, in case it comes back or a train takes
+  over, with how long ago that was and when it was expected at your station; then
+  watching ends, saying not to count on it. A train that moves to another line's feed is
+  followed there.
+- `subway follow --json` prints the train as JSON, one line per refresh with
+  `--watch`, as the README describes: its `position`, `at_stop` at the first of its
+  `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;
+  the stops it has `passed`, each with the time it left, or `null` if `subway` wasn't
+  watching then, as for one worked out from the trains behind; whether a train is
+  `assigned` to its trip and whether it's a `likely_ghost`; the `status` of its trip,
+  with `missing_since` and `successor_of`; the `alerts`, as the board's JSON has them;
+  and in `warnings.failed_feeds`, every feed that failed.
 - `subway home -d up --watch --bell 5` rings the terminal's bell when a train on the
   board gets to 5 minutes away, once per train: a prediction going from 5 to 6 and
   back doesn't ring again, and a train already that close when watching starts rings

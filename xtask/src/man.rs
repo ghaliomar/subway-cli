@@ -81,7 +81,8 @@ const FILES: &[(&str, &str)] = &[
          and is left out. An optional [settings] \
          table sets the defaults of some options, which the command line overrides: \
          window (like \
-         --window), interval (like --interval) and alerts (false is like --no-alerts); \
+         --window), interval (like --interval) and alerts (false is like --no-alerts), \
+         the last two for subway follow too; \
          and default, the favorite that subway without a station shows, which subway fav \
          default sets. A key that isn't a setting, or a setting with a bad value, gets a \
          note on stderr and is ignored: the built-in default applies, or for default, \

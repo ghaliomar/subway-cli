@@ -22,7 +22,7 @@ which need no API key, and draws a board in the terminal:
    L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
 ```
 
-It also follows one train along its trip (`subway follow`), searches stations
+It also shows where one train is along its trip (`subway follow`), searches stations
 (`subway search`), lists alerts in full (`subway alerts`) and keeps favorites in a
 config file (`subway fav`).
 
@@ -64,11 +64,11 @@ src/
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
-│                     names, trains that may not come, stale data
+├── arrivals.rs       upcoming trains at a station, one trip's stops and where its train
+│                     is, route and line names, trains that may not come, stale data
 ├── bell.rs           which trains watch mode rings the terminal bell for, once each
-├── trips.rs          following one trip from one refresh to the next: renamed,
-│                     missing, ended, continued or lost
+├── trips.rs          following one trip from one refresh to the next: the stops it has
+│                     left; renamed, missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -84,8 +84,9 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
-    ├── trip.rs       one train's trip, for `subway follow`
-    └── alerts.rs     alert lines under the board, and the full alert lists
+    ├── trip.rs       one train, for `subway follow`: the headline and the warnings
+    ├── track.rs      its track, with the stops and the train on it
+    └── alerts.rs     alert lines under a board or a train, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
 tests/                integration and command-line tests, fixtures, insta snapshots
@@ -148,14 +149,19 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 
 `subway follow` takes the same steps for one train. It picks the train at a station,
 or a favorite of one station found as for a board (`commands::target::find_target`),
-on one line in one direction, among those `arrivals::upcoming` finds, or takes the
-trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
-stops still ahead of it, and `render::TripView` draws it, or `json::Follow` gives it
-as JSON.
+but with the line given choosing among the stations a name could mean
+(`stations::resolve_preferring`), on one line in one direction, among those
+`arrivals::upcoming` finds that have yet to leave the station, or takes the trip ID
+given; `arrivals::trip_stops` then finds that trip in the feeds, with the stops still
+ahead of it and where the MTA reports the train (`arrivals::Trip::position`), and
+`trips::Followed` holds it with the stops it has left. `alerts::relevant_to_train` picks its alerts, fetched beside the feeds as for a
+board, and `render::TripView` draws it all, or `json::Follow` gives it as JSON. Every
+feed is fetched, but the text warns only about the one the train is in.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
-them at most every 2½ minutes and keeps the last good copy when a fetch fails. With
+them at most every 2½ minutes and keeps the last good copy when a fetch fails, for
+`subway follow` too. With
 `--bell`, `bell::should_ring` decides from each refresh's trains, a pure function of
 them, the time and the trains that have rung, whether a train has come within reach;
 the frame then rings the bell (`term::Screen::ring`), on a terminal only, and
@@ -267,37 +273,128 @@ route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/
 
 The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
 which no train runs, frozen at its first stop with stale predictions, as above.
-`arrivals::trip_stops` follows the copy
-that has left its first stop, or of two alike, the one predicted later at its last
-stop, which the stale copy never is; picking a train at a station counts such a trip
-once.
+`arrivals::trip_stops` follows the copy that has left its first stop, or of two alike,
+the one predicted later at its last stop, which the stale copy never is; picking a
+train at a station counts such a trip once.
+
+When there's no train to pick, the message says what the data lists, not what's due, as
+a trip can be listed later that's due in the same hours. If every trip listed at the
+station on that line, going that way, ends there, the line ends there and there's none to
+catch (`commands::follow::line_end`). The trips tell it, since the platform signs can't
+always: the 6 ends at Brooklyn Bridge, where the 4 goes on under the same signs, and
+lines end short at night. Without a trip listed there, the signs do, by having no word
+for that way; in the recordings, no train left a station a way it had none for. A trip
+with a stop that has no time doesn't count: at night, the L lists 8 Av, its last stop,
+first and without one, which makes 6 Av look like the end.
+
+Where the train is comes from its vehicle position in the feed, not from its predicted
+times, which run ahead of a train that's held. `arrivals::place` reads it against the
+stops the trip lists, since the lines report it differently: the 1 to 7 and the L say a
+train is at the next stop or on its way there, while the other lines say one between
+two stops is still at the one it left, though the trip no longer lists that one. The
+result (`arrivals::Position`) is that it's at the first stop listed, on its way there,
+or hasn't started; or nothing, if the feed gives no position or one that fits none of
+these, and the view then says that it isn't known rather than guess. The lettered lines
+say for a moment that a train is stopped at its first stop before it leaves, but a train
+that has made no stop yet has no stop sequence, which tells the two apart.
+
+Not every position is a train's. The lettered lines but the L give one for a trip that
+no train is assigned to as well, "stopped" at each stop from the time it's due there,
+and once a train is assigned, the trip often goes back to its first stop. So a trip
+without a train (`arrivals::Trip::assigned`) either hasn't started or is nowhere known,
+and it has left no stops. Its list loses them all the same, as its schedule goes on, so
+in watch mode, `Followed::next` keeps those that go, with the times they had: else the
+rider's stop would be gone just before a late train comes to it. Once a train is
+assigned, the feed's list is taken as it is.
+
+The feeds list only the stops ahead of a train, so `trips` works out those it has left
+(`trips::Followed::passed`). In watch mode, a stop gone from the top of the trip's list
+since the last refresh has been left, by about that refresh's time (`Followed::next`).
+Not so a stop listed after the one the vehicle position says the train has just left:
+that one goes because the train will skip it. And the time is given only if the train
+was watched: not if it was last seen more than 90 seconds before, as when a laptop
+sleeps, nor if more than two stops went at once, which no train makes in that time. The
+list starts over once a train is assigned to a trip that had none.
+
+On first sight there's nothing to compare with, so `Followed::found` infers them from
+the trains behind: those on the same route, in the same direction, whose lists end with
+all of this trip's. The stops the nearest of them still has before that are the ones
+this train has left, as far as every such train agrees and the vehicle position allows.
+In the recording, checked at every refresh of every trip seen from its start, one or
+more were wrong 0.2% of the time on the 1 to 7, 0.1% on the L and 0.7% on the A C E. Any
+that aren't confirmed are left out, as showing no stop is better than showing a wrong
+one.
+
+The Staten Island Railway's feed often gives a running trip's last stop as a whole run
+after its own clock, sliding, until the trip leaves the feed, a few minutes after its
+next-to-last stop or up to 53: 42 minutes for a local, and 25, 31 or 36 for the rush
+hour's patterns. As the time is worked out and the trip can stay after it, a train there
+isn't said to be `late reaching` its last stop. In the recording, it did for every trip
+at night, and in the morning for nearly all to St George. Trips that haven't started
+have it right, so the time those take from the stop before stands in for it, whenever
+the feed's leaves over a minute more for that leg (`arrivals::gives_last_time`). Without
+that, a trip would never seem near its end, and would be lost instead of ended. Real
+times stand. Boards don't need it: they leave out trains that end at the station.
+
+`render/trip.rs` writes the view's words: the headline, which says when the train is at
+the rider's stop and where it is now, and the warnings. It also decides which predicted
+times to believe. When what a train does next is overdue, leaving its first stop or
+reaching the next one, the feed often leaves the times further on as they are, and
+they'd run down while the train stands still. So those count from now, as much later as
+the train is overdue (`arrivals::Trip::due`), and `commands::follow` picks the next
+train by the same times, so that a trip that never left isn't picked before a real one.
+In the 24-hour recording, trains 3 minutes late or more came 6 to 7 minutes after the
+feed's time, by the median, and a minute and a half after this one. It's still the least
+it can be, so from a minute late on it's shown with a `+`. A trip without a train is
+shifted only while it's at its first stop, as nobody knows where a train for it would be
+after that, and the JSON isn't, as it has the feed's times. After that, minutes that go
+down along the track can't all be right, and those that contradict the rider's own
+stop's are left out. `render/track.rs` decides which stops have rows and draws them.
+It's apart so that one rule can hold for a whole trip: the rows hold still from one
+refresh to the next, from four stops before the rider's until the train has left the
+third after it, and the train moves down them. For the same reason, the headline takes
+one line only where the longest one the trip is likely to get fits, and two otherwise,
+and the warnings about the data and the alerts come under the track, where one that
+comes or goes doesn't move it. There's always one blank line above the track. If the
+trip is known to have started before the first stop shown
+(`trips::Followed::started_earlier`), a row above that stop says so, a `│` or the count
+of the stops left out, which also keeps the rows still as the train leaves it.
 
 With `--watch`, `subway follow` keeps following the trip by its ID, which the 24-hour
-recording found steady enough: a train picked from a board kept its ID until it
-reached the station 92 to 99% of the time, depending on the line. When the ID is
-missing from the trip's feed, it's looked for in the other feeds, as a train can move
-to another route's feed; failing that, `trips::Followed::next` decides what became of
-it from the state before and the new snapshot of its feed, a pure function: a new
-trip with the same base ID (`arrivals::base_trip_id`, up to the direction letter) is
-the same trip renamed, the change the recording saw in 76 of 80 mid-trip changes on
-the 1 to 7; a trip gone when its last stop was due has ended; a new trip on the same
-route, express or not alike, and direction, due at one of its stops within 2 minutes
-of it, continues it; otherwise it's missing for up to 5 minutes, as trips come back
-under the same ID after a median of 2½ minutes, and then lost. "New" means it wasn't
-in the last snapshot that had the followed trip (`trips::Followed::neighbors`): a
-trip beside it then is another train, such as its schedule's copy with the same base
-ID, or an express just ahead of a local, and 92 of the recording's 97 ID changes
-didn't overlap. The one exception is the usual rename: a trip whose ID is the bare
-base takes over from one whose ID had more, even if they overlapped. The MTA's own
-train ID, in its extension of the trip descriptor, isn't a better key: its exact text
-changes along the trip, and its normalized form is shared by a train and its
-schedule's copy, and used again the next day.
+recording found steady enough: a train picked from a board kept its ID until it reached
+the station 92 to 99% of the time, depending on the line. When the ID is missing from
+the trip's feed, it's looked for in the other feeds, as a train can move to another
+route's feed; failing that, `trips::Followed::next` decides what became of it from the
+state before and the new snapshot of its feed, a pure function: a new trip with the same
+base ID (`arrivals::base_trip_id`, up to the direction letter) is the same trip renamed,
+the change the recording saw in 76 of 80 mid-trip changes on the 1 to 7; a trip last
+seen with at most two stops to go, whose last stop was due then or within 2 minutes
+after, or comes due while it's missing, has ended; a new trip on the same route, express
+or not alike, and direction, due at one of its stops within 2 minutes of it, continues
+it; otherwise it's missing for up to 5 minutes, as trips come back under the same ID
+after a median of 2½ minutes, and then lost. A trip lost with more stops to go hasn't
+ended, whatever its times: one lost halfway would seem to have arrived once its last
+stop is due, and a train that's stuck can have all its times past. With one or two, it's
+safe to wait for the last stop to come due: the L drops over half its trips when they're
+two stops from the end, and of the 240 the 24-hour recording ends this way, none came
+back short of its last stop. An ID that's still there can also be only the schedule's
+copy, once the train has been renamed or is gone: if the trip had a train on its way,
+and what has its ID is at its first stop without one, the trip counts as gone from the
+feed. "New" means it wasn't in the last snapshot that had the followed trip
+(`trips::Followed::neighbors`): a trip beside it then is another train, such as its
+schedule's copy with the same base ID, or an express just ahead of a local, and 92 of
+the recording's 97 ID changes didn't overlap. The one exception is the usual rename: a
+trip whose ID is the bare base takes over from one whose ID had more, even if they
+overlapped. The MTA's own train ID, in its extension of the trip descriptor, isn't a
+better key: its exact text changes along the trip, and its normalized form is shared by
+a train and its schedule's copy, and used again the next day.
 
 The trip's own warnings come from the same facts as the board's `?`: a trip that's a
 likely ghost (`arrivals::likely_ghost`, by the feed's clock), or else one no train is
-assigned to (`arrivals::Trip::assigned`), gets one line saying it may not come. A feed
-that never says whether trains are assigned says nothing either way, rather than
-warning about every trip.
+assigned to (`arrivals::Trip::assigned`), gets one line saying it may not come. All
+feeds but the L's say only that a trip has a train, never that it has none, so a trip
+that doesn't say has none, if any trip in its feed has the MTA's extension. A feed
+without it says nothing either way, rather than a warning about every trip.
 
 ### How alerts are grouped
 
@@ -318,6 +415,20 @@ a route, a stop, a direction, or a combination.
 - **⚠ on a heading.** When an alert here changes service and is under way, the
   affected direction's heading gets a yellow ⚠, so a rider sees at a glance that their
   train is affected.
+
+`subway follow` groups them for its train instead (`alerts::relevant_to_train`): the
+stops ahead of it stand in for the station's, and a service change under way at a stop
+the train skips is *here* too. The trip feeds leave skipped stops out of a train's
+list, so an alert such as "Coney Island-bound F skips 4 Av-9 St" names only stops the
+train doesn't make, and by the station's rule it would only be counted. If the stops it
+names are behind the train, it is: a stop the train has left is known if watch mode saw
+it left or a train behind confirms it, and one it skipped, or made earlier, is told by
+the order of the stop IDs along the line (`F18`, `F20`, `F21`, …). An alert can also name
+stops on a line that the train's stops tell nothing of, as the one for the F's closure
+around York St does for an F in Queens. Those don't count if any other is behind the
+train and none is known not to be; if nothing is known of any, the alert is shown, as it
+may be ahead. Each platform is compared once, however often a trip lists it, since a
+broken or hostile feed can list one thousands of times.
 
 The board shows up to four alerts from *here* and *line*, two lines each, and says how
 many more there are; `subway alerts` shows everything in full. Its `--json` builds
@@ -412,6 +523,9 @@ maintain and about a thousand undocumented lines for fields nobody reads.
 The board needs a handful of fields: the trip ID, the route ID, the stop time updates
 and the feed header's timestamp, and of the MTA's extensions, only `is_assigned`, for
 [trains that never leave their first stop](#trains-that-never-leave-their-first-stop).
+`subway follow` also reads the vehicle positions, entities of their own that say
+whether a train is stopped at a stop or moving to it, for
+[where its train is](#following-one-train).
 `gtfs_rt.rs` declares just those messages with `#[derive(prost::Message)]`, which is
 what the generator would emit for them, with field numbers from the official
 `gtfs-realtime.proto`. The decoder skips fields a message doesn't declare, so
@@ -424,8 +538,11 @@ ordinary field with its number, so `gtfs_rt::TripDescriptor` declares it as one,
 `nyct`, without any extension support from `prost`. It's declared as bytes and decoded
 only when `TripDescriptor::is_assigned` reads it, so an extension that doesn't decode,
 garbage or an `is_assigned` of the wrong type, counts as no extension rather than
-failing the whole feed, which would take every 1 to 7 train off the board. Of that
-message, only `is_assigned` is declared, not the train's ID, a string nothing reads.
+failing the whole feed, which would take every 1 to 7 train off the board. An entity's
+vehicle position (`gtfs_rt::FeedEntity::vehicle`) is kept as bytes too, for the same
+reason, and so that a board spends no time on it: `vehicle_position` decodes it, only
+when a trip is followed. Of the extension's message, only `is_assigned` is declared,
+not the train's ID, a string nothing reads.
 One case can't be tolerated without a hand-written decoder: a field 1001 that isn't
 length-delimited at all, such as a varint, fails the feed as bad data, as any declared
 field with the wrong wire type does in `prost`, where it was skipped before. Tests in

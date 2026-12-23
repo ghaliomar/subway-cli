@@ -594,32 +594,71 @@ fn resized_terminal() {
 
 /// BRD-11: `subway follow --watch` ends by itself when the train's trip does, exit 0,
 /// leaving its last view on the screen, drawn in full, and the cursor shown: here, a
-/// downtown 6 from the recording in `fixtures/follow/`, then a refresh after it
-/// reached Brooklyn Bridge, without it.
+/// downtown 6 from the recording in `fixtures/follow/`, then on its way to its last stop,
+/// Brooklyn Bridge, a minute away, then a refresh after it got there, without it; with
+/// every stop, so that it's far taller than the terminal.
 #[test]
 fn follow_ends_with_the_trip() {
-    let start = 1_797_672_544;
-    let end = start + 1800;
-    let after = tempfile::tempdir().unwrap();
-    let empty = subway::gtfs_rt::FeedMessage {
-        header: subway::gtfs_rt::FeedHeader {
-            gtfs_realtime_version: "1.0".to_owned(),
-            timestamp: Some(end),
-        },
-        entity: Vec::new(),
+    use subway::gtfs_rt::{
+        FeedEntity, FeedHeader, FeedMessage, StopTimeEvent, StopTimeUpdate, TripDescriptor,
+        TripUpdate,
     };
-    std::fs::write(
-        after.path().join("gtfs.pb"),
-        prost::Message::encode_to_vec(&empty),
-    )
-    .unwrap();
+
+    let near = FOLLOW_RECORDED[1] + 1740;
+    let end = near + 60;
+    let feed = |time: u64, entity| {
+        let dir = tempfile::tempdir().unwrap();
+        let feed = FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some(time),
+            },
+            entity,
+        };
+        let bytes = prost::Message::encode_to_vec(&feed);
+        std::fs::write(dir.path().join("gtfs.pb"), bytes).unwrap();
+        dir
+    };
+    let last_stop = StopTimeUpdate {
+        stop_id: Some("640S".to_owned()),
+        arrival: Some(StopTimeEvent {
+            time: Some(end.cast_signed()),
+        }),
+        ..Default::default()
+    };
+    let trip = FeedEntity {
+        id: "1".to_owned(),
+        trip_update: Some(TripUpdate {
+            trip: TripDescriptor {
+                trip_id: Some("023950_6..S".to_owned()),
+                route_id: Some("6".to_owned()),
+                ..Default::default()
+            },
+            stop_time_update: vec![last_stop],
+        }),
+        ..Default::default()
+    };
+    let (near_the_end, after) = (feed(near, vec![trip]), feed(end, Vec::new()));
     let sequence = Sequence {
-        dirs: vec![fixtures().join("follow/2"), after.path().to_owned()],
-        times: vec![start, end],
-        temporary: vec![after],
+        dirs: vec![
+            fixtures().join("follow/2"),
+            near_the_end.path().to_owned(),
+            after.path().to_owned(),
+        ],
+        times: vec![FOLLOW_RECORDED[1], near, end],
+        temporary: vec![near_the_end, after],
     };
     let watching = Watching::start_on(
-        &["follow", "--trip", "023950_6..S", "-w", "--interval", "10"],
+        &[
+            "follow",
+            "--trip",
+            "023950_6..S",
+            "-w",
+            "--interval",
+            "10",
+            "--no-alerts",
+            "--all-stops",
+        ],
         None,
         COLUMNS,
         ROWS,
@@ -628,22 +667,25 @@ fn follow_ends_with_the_trip() {
     let (code, output, stderr) = watching.end();
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
     assert!(output.starts_with("\x1b[?25l"), "{output:?}");
-    assert!(
-        output.ends_with("Brooklyn Bridge-City Hall\r\n\x1b[?25h"),
-        "{output:?}"
-    );
-    let lines = plain_lines(&output);
+    assert!(output.ends_with("\r\n\x1b[?25h"), "{output:?}");
+    let lines: Vec<String> = plain_lines(&output)
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect();
     let ended = lines
         .iter()
-        .position(|line| line.starts_with("This trip has ended"))
+        .position(|line| line.starts_with("This train's trip is over"))
         .unwrap();
-    // The last view, drawn in full though it's taller than the terminal.
+    // The last view, drawn in full though it's taller than the terminal: every stop left
+    // behind, and the train at the last.
+    let left = lines[ended..]
+        .iter()
+        .filter(|line| line.starts_with("  ○"))
+        .count();
+    assert!(left >= 20, "{lines:?}");
+    let last = lines.last().unwrap();
     assert!(
-        lines[ended..]
-            .iter()
-            .filter(|line| line.contains(" AM "))
-            .count()
-            >= 20,
+        last.starts_with("  6   Brooklyn Bridge") && last.ends_with("last stop"),
         "{lines:?}"
     );
 }

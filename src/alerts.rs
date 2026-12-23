@@ -42,6 +42,10 @@
 //! glance that something is off for their train. A stair closure doesn't flag anything;
 //! skipped stops do.
 //!
+//! For one train along its trip, [`relevant_to_train`] sorts them the same way, with the
+//! stops still ahead of it as the station's, and with the service changes that make it
+//! pass stops by, which name only stops it doesn't make.
+//!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
 //! # Coming up
@@ -72,7 +76,7 @@
 //! but [`AlertCache`] refetches alerts at most every [`REFRESH_EVERY`], and keeps the
 //! last good copy when a fetch fails.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
@@ -693,6 +697,126 @@ pub fn relevant<'a>(
     result
 }
 
+/// Sorts the alerts visible at `now` into groups for one train: on `route`, as riders
+/// name it, going `direction`, or `None` if its stops don't say, with the platforms
+/// `ahead` of it, in the order it stops there, and those it has `passed`, as far as
+/// they're known.
+///
+/// They're [`relevant`]'s groups for its route and direction at the stops ahead, but for
+/// one thing: an alert that [affects service](Alert::affects_service) and is
+/// [active](Alert::active) on that route in that direction, but names no stop ahead, is
+/// **here** rather than **elsewhere** if it names a stop that the train doesn't make,
+/// unless that's behind it. That's what the MTA says of trains running express or
+/// rerouted, "Coney Island-bound F skips 4 Av-9 St and 15 St-Prospect Park": the realtime
+/// feeds just leave the stops out of the train's list, so the alert is all there is to
+/// tell a rider bound for one of them.
+///
+/// Of the stops an alert names, some may be on lines that the trip shows nothing of, as
+/// those of the F's closure around York St are for an F in Queens. Such an alert is
+/// behind the train if any of its stops is known to be, and none is known not to be.
+///
+/// No direction's flag means anything for one train, so none is set.
+#[must_use]
+pub fn relevant_to_train<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    route: &str,
+    direction: Option<Direction>,
+    ahead: &[&str],
+    passed: &[&str],
+) -> Relevant<'a> {
+    let along = Along::new(ahead, passed);
+    // Each platform once, however often an untrusted feed lists it: matching compares
+    // every scope of the alerts with every platform.
+    let ahead = unique(ahead.iter().copied());
+    let routes = [route];
+    let mut result = relevant(alerts, now, &routes, &ahead, direction);
+    result.flagged_directions.clear();
+    let interest = Interest::new(&routes, &ahead, direction);
+    let passed_by = |alert: &&Alert| {
+        if !(alert.affects_service() && alert.active(now)) {
+            return false;
+        }
+        let stops: Vec<Option<bool>> = alert
+            .scopes
+            .iter()
+            .filter(|scope| scope.route.is_some() && interest.matches(scope))
+            .filter_map(|scope| scope.stop_id.as_deref())
+            .map(|stop_id| along.is_behind(stop_id))
+            .collect();
+        stops.contains(&Some(false)) || (stops.contains(&None) && !stops.contains(&Some(true)))
+    };
+    let (here, elsewhere): (Vec<_>, Vec<_>) = result.elsewhere.into_iter().partition(passed_by);
+    result.here.extend(here);
+    result.elsewhere = elsewhere;
+    sort(&mut result.here, now);
+    result
+}
+
+/// What a train's stops tell about where other stops are along its trip.
+struct Along<'a> {
+    /// The platforms it has passed.
+    passed: HashSet<&'a str>,
+    /// For each line of which the train's stops show an order, by its letter or digit:
+    /// whether the stops' numbers go up along the trip, and that of the last stop passed
+    /// or, if none is known, the next one ahead.
+    lines: HashMap<char, (bool, u32)>,
+}
+
+impl<'a> Along<'a> {
+    /// What the platforms `ahead` of a train and those it has `passed`, each in the
+    /// order it stops there, tell.
+    fn new(ahead: &[&'a str], passed: &[&'a str]) -> Self {
+        // For each line, the numbers of the stops passed, then of those ahead.
+        let mut numbers: HashMap<char, (Vec<u32>, Vec<u32>)> = HashMap::new();
+        for (line, number) in passed.iter().filter_map(|stop| line_and_number(stop)) {
+            numbers.entry(line).or_default().0.push(number);
+        }
+        for (line, number) in ahead.iter().filter_map(|stop| line_and_number(stop)) {
+            numbers.entry(line).or_default().1.push(number);
+        }
+        let lines = numbers.into_iter().filter_map(|(line, (passed, ahead))| {
+            let limit = *passed.last().or(ahead.first())?;
+            let trip = [passed, ahead].concat();
+            let up = trip.is_sorted_by(|a, b| a < b);
+            let shown = trip.len() > 1 && (up || trip.is_sorted_by(|a, b| a > b));
+            shown.then_some((line, (up, limit)))
+        });
+        Along {
+            passed: passed.iter().copied().collect(),
+            lines: lines.collect(),
+        }
+    }
+
+    /// Whether the platform `stop_id`, which isn't one of those ahead of the train, is
+    /// behind it: one it has passed, or, since a stop it skipped was never on its list,
+    /// and those it made before it was first seen may not be known, one that comes before
+    /// them along the line. `None` if that can't be told.
+    ///
+    /// Stop IDs tell the order: a letter or digit for the line, then two digits that run
+    /// along it, up or down. In a 24-hour recording of the feeds, the numbers of a trip's
+    /// stops on one line ran one way in all but 13 of the 1.1 million lists of two or
+    /// more. So the stop is behind the train if, the way those numbers run, it comes
+    /// before the last one passed on its line, or if none is known, the next one ahead.
+    /// Where the trip's stops don't show a way, with fewer than two on that line, or out
+    /// of order, as when it makes one twice, it can't be told.
+    fn is_behind(&self, stop_id: &str) -> Option<bool> {
+        if self.passed.contains(stop_id) {
+            return Some(true);
+        }
+        let (line, number) = line_and_number(stop_id)?;
+        let &(up, limit) = self.lines.get(&line)?;
+        Some(if up { number < limit } else { number > limit })
+    }
+}
+
+/// The line and number of a platform's stop ID: `F` and 23 for `F23`.
+fn line_and_number(stop_id: &str) -> Option<(char, u32)> {
+    let mut chars = stop_id.chars();
+    let line = chars.next()?;
+    Some((line, chars.as_str().parse().ok()?))
+}
+
 /// What a rider is looking at, to match alerts' scopes against (ALR-5): the
 /// arguments of [`relevant`].
 struct Interest<'r> {
@@ -740,6 +864,15 @@ impl<'r> Interest<'r> {
             && scope.direction.is_none_or(|d| self.directions.contains(&d))
     }
 
+    /// Whether `stop_id` is one of the station's platforms.
+    fn is_here(&self, stop_id: &str) -> bool {
+        self.stop_ids.iter().any(|&platform| {
+            #[cfg(test)]
+            COMPARED.with(|compared| compared.set(compared.get() + 1));
+            platform == stop_id
+        })
+    }
+
     /// The first group `alert` fits, as [`relevant`] describes them, or `None` if it
     /// fits none.
     fn fit<'a>(&self, alert: &'a Alert) -> Option<Fit<'a>> {
@@ -747,11 +880,7 @@ impl<'r> Interest<'r> {
         let here: Vec<&Scope> = scopes
             .iter()
             .copied()
-            .filter(|s| {
-                s.stop_id
-                    .as_deref()
-                    .is_some_and(|id| self.stop_ids.contains(&id))
-            })
+            .filter(|s| s.stop_id.as_deref().is_some_and(|id| self.is_here(id)))
             .collect();
         if !here.is_empty() {
             Some(Fit::Here(here))
@@ -766,6 +895,13 @@ impl<'r> Interest<'r> {
             None
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Interest::is_here`] has compared two platforms on this thread,
+    /// for the test that a train's alerts are matched against each of its stops once.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The routes of `lines`, as [`line_name`](crate::arrivals::line_name) gives them,
@@ -2319,6 +2455,181 @@ mod tests {
         alone.flagged_directions.clone_from(&lex.flagged_directions);
         assert_eq!(alone, lex);
         assert_eq!(Relevant::merge(&[], now()), Relevant::default());
+    }
+
+    /// The headers of `alerts`, in order.
+    fn headers<'a>(alerts: &[&'a Alert]) -> Vec<&'a str> {
+        alerts.iter().map(|alert| alert.header.as_str()).collect()
+    }
+
+    /// For a train: alerts at the stops ahead of it are here, as at a station, and so is
+    /// a service change under way at a stop it passes by, wherever along the trip; not
+    /// one that hasn't started, or doesn't change service there, or only names stops
+    /// behind it, all of which are elsewhere. Another direction's are left out.
+    #[test]
+    fn relevant_to_a_train() {
+        let south = Some(Direction::South);
+        let at = |stop_id: &str| scope(Some("F"), Some(stop_id), south);
+        let skipped = "Planned - Stops Skipped";
+        let alerts = [
+            make(skipped, "past stops skipped", &[at("F23"), at("F25")]),
+            make("Station Notice", "stairs ahead", &[at("F24")]),
+            make("Station Notice", "stairs at a skipped stop", &[at("F25")]),
+            make(skipped, "made and skipped", &[at("F18"), at("F27")]),
+            make(skipped, "behind and skipped", &[at("F14"), at("F26")]),
+            make(skipped, "passed", &[at("F18")]),
+            make(skipped, "skipped behind it", &[at("F12"), at("F16")]),
+            make(
+                skipped,
+                "uptown",
+                &[scope(Some("F"), Some("F23"), Some(Direction::North))],
+            ),
+            make(
+                skipped,
+                "another line",
+                &[scope(Some("G"), Some("F23"), south)],
+            ),
+            make("Delays", "whole line", &[route("F")]),
+            Alert {
+                header: "soon".to_owned(),
+                ..make_at(
+                    skipped,
+                    &[at("F23")],
+                    vec![period(now() + SignedDuration::from_mins(5), None)],
+                )
+            },
+            // What matches is behind the train; the stop it skips is another line's, the
+            // other direction's, or any line's.
+            make(
+                skipped,
+                "a stop of another line, uptown",
+                &[
+                    at("F18"),
+                    scope(Some("G"), Some("F23"), south),
+                    scope(Some("F"), Some("F23"), Some(Direction::North)),
+                ],
+            ),
+            make(
+                skipped,
+                "a stop of no route",
+                &[at("F18"), scope(None, Some("F23"), south)],
+            ),
+        ];
+        let ahead = ["F20", "F21", "F24", "F27", "D43"];
+        let train = |passed: &[&str]| {
+            let rel = relevant_to_train(&alerts, now(), "F", south, &ahead, passed);
+            assert!(rel.flagged_directions.is_empty());
+            assert_eq!(headers(&rel.line), ["whole line"]);
+            (headers(&rel.here), headers(&rel.elsewhere))
+        };
+        let here = [
+            "behind and skipped",
+            "made and skipped",
+            "past stops skipped",
+            "stairs ahead",
+        ];
+        let elsewhere = [
+            "a stop of another line, uptown",
+            "a stop of no route",
+            "passed",
+            "skipped behind it",
+            "stairs at a skipped stop",
+            "soon",
+        ];
+        assert_eq!(train(&["F15", "F18"]), (here.to_vec(), elsewhere.to_vec()));
+        // The same with no passed stops known, as when the train was just picked.
+        assert_eq!(train(&[]), (here.to_vec(), elsewhere.to_vec()));
+    }
+
+    /// Which stops are behind a train, told by the trip's stop IDs on the same line:
+    /// up or down, whichever way they run; between the last stop passed and the next
+    /// one, it's being passed by now. On a line the trip shows no order on, or with an ID
+    /// that isn't like the MTA's, it can't be told.
+    #[test]
+    fn stops_behind_a_train() {
+        for (stop_id, ahead, passed, behind) in [
+            ("F16", &["F20", "F21"][..], &["F15", "F18"][..], Some(true)),
+            ("F15", &["F20", "F21"], &["F15", "F18"], Some(true)),
+            ("F19", &["F20", "F21"], &["F15", "F18"], Some(false)),
+            ("F23", &["F20", "F24"], &["F15", "F18"], Some(false)),
+            ("F39", &["F20", "F24"], &[], Some(false)),
+            ("F18", &["F20", "F24"], &[], Some(true)),
+            // Uptown, and the M, whose IDs run the other way.
+            ("F23", &["F20", "F18"], &[], Some(true)),
+            ("F16", &["F20", "F18"], &[], Some(false)),
+            ("M18", &["M16", "M14"], &[], Some(true)),
+            ("M12", &["M16", "M14"], &[], Some(false)),
+            // On to another line, and back, as an A by way of the F.
+            ("A24", &["D15", "A41", "A42"], &["A15"], Some(false)),
+            ("A12", &["D15", "A41", "A42"], &["A15"], Some(true)),
+            ("A12", &["D15", "D16"], &["A14", "A15"], Some(true)),
+            ("A24", &["D15", "D16"], &["A14", "A15"], Some(false)),
+            // One stop on the line, none, or out of order: no telling.
+            ("A12", &["A41"], &[], None),
+            ("B04", &["F20", "F24"], &["F18"], None),
+            ("H02", &["H04", "H12", "H11"], &[], None),
+            ("F18", &["F20", "F21", "F20"], &[], None),
+            ("F18", &["F20", "F21"], &["F20"], None),
+            ("626", &["627", "628"], &[], Some(true)),
+            ("626", &["", "é", "627"], &["6é"], None),
+            ("", &["F20", "F24"], &["F18"], None),
+            ("é1", &["é2", "é3"], &[], Some(true)),
+        ] {
+            assert_eq!(
+                Along::new(ahead, passed).is_behind(stop_id),
+                behind,
+                "{stop_id}, ahead {ahead:?}, passed {passed:?}"
+            );
+        }
+    }
+
+    /// An alert whose stops are behind the train, but for some on a line that the trip
+    /// shows nothing of, is behind it, as in the MTA's of December 23, 2026: the F's
+    /// closure around York St, for an F in Queens, on its way from Woodhaven Blvd. With a
+    /// stop skipped ahead or just now, it isn't; and with nothing but stops that can't be
+    /// told, it's shown, as it may be ahead.
+    #[test]
+    fn alerts_wholly_behind_a_train() {
+        let north = Some(Direction::North);
+        let ahead = ["G09", "G08", "F07", "F06", "F05", "F02", "F01"];
+        let york_st = ["A41", "F18", "F16", "F15", "F14", "D21", "D20"];
+        for (stops, passed, here) in [
+            (&york_st[..], &[][..], false),
+            (&york_st[..], &["F12", "F11", "G10"], false),
+            (&["A41", "D21"], &[], true),
+            (&["A41", "D21"], &["A41", "D21"], false),
+            (&["A41", "D21"], &["D21"], false),
+            // 169 St (`F03`), which this train skips.
+            (&["F18", "A41", "F03"], &[], true),
+            (&["F18", "F03"], &[], true),
+            (&["F18"], &[], false),
+        ] {
+            let scopes: Vec<Scope> = stops
+                .iter()
+                .map(|stop| scope(Some("F"), Some(stop), north))
+                .collect();
+            let alerts = [make("Planned - Reroute", "closure", &scopes)];
+            let rel = relevant_to_train(&alerts, now(), "F", north, &ahead, passed);
+            let case = format!("{stops:?}, passed {passed:?}");
+            assert_eq!(rel.here.len(), usize::from(here), "{case}");
+            assert_eq!(rel.elsewhere.len(), usize::from(!here), "{case}");
+        }
+    }
+
+    /// A trip that lists one stop over and over, as an untrusted feed can, is matched
+    /// against each scope of the alerts once for each platform, not for each time it's
+    /// listed.
+    #[test]
+    fn repeated_stops_are_matched_once() {
+        let scopes: Vec<Scope> = (0..500)
+            .map(|i| scope(Some("F"), Some(&format!("X{i}")), None))
+            .collect();
+        let alerts = [make("Planned - Stops Skipped", "long", &scopes)];
+        let ahead: Vec<&str> = ["F20", "F21"].into_iter().cycle().take(20_000).collect();
+        COMPARED.with(|compared| compared.set(0));
+        let rel = relevant_to_train(&alerts, now(), "F", None, &ahead, &ahead);
+        assert_eq!(rel.here.len(), 1);
+        assert_eq!(COMPARED.with(std::cell::Cell::get), 2 * 500);
     }
 
     /// ALR-5: alerts for the other direction are left out.

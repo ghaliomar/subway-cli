@@ -47,6 +47,29 @@
 //! copy of its schedule that no train runs; it takes the copy that has left its first
 //! stop, or else the one predicted later ([`trip_stops`] says why).
 //!
+//! Predicted times don't say where a train is: a train held between two stops is due at
+//! the next one "now", and then a minute ago. The feeds also give the position of each
+//! train that's running ([`VehiclePosition`]), and [`Position`] is read from it, with
+//! the stops the train has left ([`already_left`]).
+//!
+//! Not every position is a train's. The feeds of the lettered lines, but for the L's,
+//! give one for a trip that no train is assigned to as well, and move it along the
+//! schedule: "stopped" at each stop from the time it's due there. If a train is assigned
+//! later, the trip goes back to where that train is, often its first stop. So the
+//! position of a trip without a train says only whether it's still at its first stop,
+//! and never that a train is at a stop or has left one. The 1 to 7 and the L give no
+//! position for such a trip, and the Staten Island Railway says that every trip has a
+//! train, but for those about an hour away.
+//!
+//! Nor is every predicted time a prediction. Once a trip of the Staten Island Railway has
+//! left its first stop, its feed often gives it a time at its last stop that's the length
+//! of its whole run from the feed's own time, 42 minutes for a local, and later with each
+//! refresh, until the trip leaves the feed ([`has_last_time`]). In a recording, it did for
+//! every trip at night, and in the morning for nearly all to St George. So that time is
+//! worked out instead, from the stop before and the trips that haven't started, whose
+//! times are right ([`Trip::stops`]). Real times there stand. Boards leave out a train at
+//! its last stop, so they never show it.
+//!
 //! # Stale data
 //!
 //! Each feed says when it was generated. If the MTA stops updating a feed, its
@@ -58,7 +81,9 @@ use std::collections::{HashMap, HashSet};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::direction::Direction;
-use crate::gtfs_rt::{FeedMessage, StopTimeUpdate, TripUpdate};
+use crate::gtfs_rt::{
+    FeedEntity, FeedMessage, StopTimeUpdate, TripUpdate, VehiclePosition, VehicleStopStatus,
+};
 use crate::{headsigns, stations};
 
 /// Feed route IDs that riders know by another name (ARR-3): the three shuttles are all
@@ -67,9 +92,12 @@ const ROUTE_ALIASES: [(&str, &str); 5] = [
     ("GS", "S"),
     ("FS", "S"),
     ("H", "S"),
-    ("SS", "SIR"),
-    ("SI", "SIR"),
+    ("SS", STATEN_ISLAND_RAILWAY),
+    ("SI", STATEN_ISLAND_RAILWAY),
 ];
+
+/// The Staten Island Railway, as riders name it ([`route_name`]).
+pub const STATEN_ISLAND_RAILWAY: &str = "SIR";
 
 /// The route riders know for a feed route ID, and whether it's that route's express
 /// (ARR-3).
@@ -514,15 +542,20 @@ fn first_stop_at<'t>(
     Some((platform, direction, Timestamp::from_second(seconds).ok()?))
 }
 
+/// The platform of the stop `stop_id`, which is its ID without the direction letter.
+fn platform_of(stop_id: &'static str) -> &'static str {
+    let mut chars = stop_id.chars();
+    chars.next_back();
+    chars.as_str()
+}
+
 /// One of the stops still ahead of a trip ([`Trip::stops`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TripStop {
     /// The stop's ID, with its direction letter, such as `635S`, as the bundled stop
-    /// table has it ([`headsigns::known_stop`]); `None` if the feed's stop ID isn't in
-    /// the table, which then isn't kept, since feeds are untrusted.
-    pub stop_id: Option<&'static str>,
-    /// The stop's name, from the bundled stop table, or [`headsigns::UNKNOWN`] for a
-    /// stop it doesn't have.
+    /// table has it ([`headsigns::known_stop`]).
+    pub stop_id: &'static str,
+    /// The stop's name, from the bundled stop table.
     pub name: &'static str,
     /// When the train is predicted there: its arrival, or without one, its departure.
     pub time: Timestamp,
@@ -531,14 +564,56 @@ pub struct TripStop {
 impl TripStop {
     /// The stop's platform, its stop ID without the direction letter: `635`, not
     /// `635S`, as a station's platforms are named
-    /// ([`Complex::stop_ids`](crate::stations::Complex::stop_ids)). `None` if the stop
-    /// isn't in the bundled table.
+    /// ([`Complex::stop_ids`](crate::stations::Complex::stop_ids)).
     #[must_use]
-    pub fn platform(&self) -> Option<&'static str> {
-        let stop_id = self.stop_id?;
-        let mut chars = stop_id.chars();
-        chars.next_back()?;
-        Some(chars.as_str())
+    pub fn platform(&self) -> &'static str {
+        platform_of(self.stop_id)
+    }
+}
+
+/// Where a train is along its trip, as the feed reports it, rather than as its
+/// predicted times suggest: they can run ahead of a train that's held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    /// It hasn't started: it's waiting at the first of its [stops](Trip::stops), its
+    /// origin.
+    NotStarted,
+    /// It's stopped at the first of its [stops](Trip::stops).
+    AtStop,
+    /// It has left the stop before the first of its [stops](Trip::stops), and is on its
+    /// way there.
+    OnTheWay,
+}
+
+/// A stop that a train has left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedStop {
+    /// The stop's ID, with its direction letter, such as `635S`, as the bundled stop
+    /// table has it ([`headsigns::known_stop`]).
+    pub stop_id: &'static str,
+    /// The stop's name, from the bundled stop table.
+    pub name: &'static str,
+    /// When the train was found to have left, by the feed's clock; `None` if it wasn't
+    /// seen to, and is only known to have: by the stops of a train behind it, or because
+    /// it has got further since it was last seen.
+    pub left_at: Option<Timestamp>,
+}
+
+impl PassedStop {
+    /// A stop the train has left, without having been seen to.
+    #[must_use]
+    pub fn unseen(stop_id: &'static str, name: &'static str) -> Self {
+        PassedStop {
+            stop_id,
+            name,
+            left_at: None,
+        }
+    }
+
+    /// The stop's platform, as [`TripStop::platform`] gives it.
+    #[must_use]
+    pub fn platform(&self) -> &'static str {
+        platform_of(self.stop_id)
     }
 }
 
@@ -559,22 +634,72 @@ pub struct Trip {
     pub headsign: &'static str,
     /// The stops still ahead of it, in the order it reaches them, each with its
     /// predicted time, as the feed lists them. A stop the feed gives no time for is
-    /// left out.
+    /// left out, and so is one that isn't in the bundled stop table: some feeds list
+    /// points on the track between two stations beside the stations, such as `A39N`
+    /// between High St and Fulton St, where trains don't stop for riders. The stops
+    /// listed before the one the feed reports the train at are left out too: it has
+    /// passed them, and the list is behind.
+    ///
+    /// Where the feed gives no real time at the last stop of a Staten Island Railway trip
+    /// ([`has_last_time`]), the time there is as long after the stop before as in the
+    /// trips that haven't started. If the last stop is the only one left, it's that long
+    /// from now, so at the latest.
     pub stops: Vec<TripStop>,
     /// Whether the trip hasn't left its first stop: the feed lists that stop with a
-    /// departure and no arrival, as it does a trip's origin until the train leaves.
-    /// Its first stop is then where the train is, however long ago it was due to
-    /// leave.
+    /// departure and no arrival, as it does a trip's origin until the train leaves, and
+    /// doesn't report the train further on in its run. Its first stop is then where the
+    /// train is, however long ago it was due to leave.
     pub at_first_stop: bool,
+    /// Where the train is, if the feed says; `None` if it doesn't. If no train is
+    /// assigned to the trip ([`Trip::assigned`]), it's [`Position::NotStarted`] until
+    /// the trip leaves its first stop by its schedule, and then `None`: no train is
+    /// known to be anywhere. (A [followed](crate::trips::Followed) trip stays there.)
+    pub position: Option<Position>,
     /// Whether a train is assigned to the trip, as the MTA's extension says
     /// ([`is_assigned`](crate::gtfs_rt::TripDescriptor::is_assigned)): `Some(false)`
-    /// if it says not, or doesn't say for this trip while it does for others in the
-    /// feed, which the 1 to 7 and A C E feeds do once a train is assigned; `None` if
-    /// it says nothing for any trip in the feed, so nothing can be told.
+    /// if it says not, or doesn't say, which is how every feed but the L's says not;
+    /// `None` if no trip in the feed has the extension, so nothing can be told.
     pub assigned: Option<bool>,
     /// Whether the trip hasn't left its first stop on time, so it may not come
     /// ([`likely_ghost`]).
     pub likely_ghost: bool,
+}
+
+impl Trip {
+    /// Whether the train hasn't left its trip's first stop.
+    pub(crate) fn not_started(&self) -> bool {
+        self.at_first_stop || self.position == Some(Position::NotStarted)
+    }
+
+    /// The place among the [stops](Trip::stops) of the one whose time says what the train
+    /// does next: leaves its first, or reaches the next one.
+    pub(crate) fn coming(&self) -> usize {
+        let there = self.position == Some(Position::AtStop);
+        usize::from(there && !self.not_started() && self.assigned != Some(false))
+    }
+
+    /// How long ago, at `at`, the train should have done what it does next, if it hasn't by
+    /// then, by the MTA's times. `None` for a trip without a train that by its schedule is on
+    /// its way: nothing can be told of it. One still at its first stop has all of the way to
+    /// go, whether a train comes for it or not.
+    pub(crate) fn overdue(&self, at: Timestamp) -> Option<SignedDuration> {
+        let late = at.duration_since(self.stops.get(self.coming())?.time);
+        let known = self.assigned != Some(false) || self.not_started();
+        (known && !late.is_negative()).then_some(late)
+    }
+
+    /// When the train is due at the stop at `index` of its [stops](Trip::stops), if it was
+    /// `overdue` for what it does next ([`Trip::overdue`]).
+    ///
+    /// When it is, the feed often leaves the times further on as they are, and the minutes
+    /// would run down while the train stands still. It still has all of the way to go, so the
+    /// times after that count from now. In a 24-hour recording, trains three minutes late or
+    /// more came 6 to 7 minutes after the feed's time, and a minute and a half after this one.
+    pub(crate) fn due(&self, index: usize, overdue: Option<SignedDuration>) -> Option<Timestamp> {
+        let time = self.stops.get(index)?.time;
+        let late = overdue.filter(|_| index > self.coming());
+        Some(late.map_or(time, |late| time.checked_add(late).unwrap_or(time)))
+    }
 }
 
 /// The trip `trip_id` in `feeds` at `now`, with the stops still ahead of it and their
@@ -590,9 +715,9 @@ pub struct Trip {
 /// one predicted to reach its last stop later, since the schedule's predictions are
 /// stale. Copies alike in both count in the feed's order.
 ///
-/// The stops are as the feed lists them, the stops still ahead of the train. Their
-/// times aren't checked against the clock: a trip's first stop is often due a few
-/// seconds ago, as the train pulls in.
+/// The stops are as the feed lists them, the stops still ahead of the train, from the
+/// one it's reported at if that's further along. Their times aren't checked against the
+/// clock: a trip's first stop is often due a few seconds ago, as the train pulls in.
 #[must_use]
 pub fn trip_stops<'a>(
     feeds: impl IntoIterator<Item = &'a FeedMessage>,
@@ -601,36 +726,193 @@ pub fn trip_stops<'a>(
 ) -> Option<(usize, Trip)> {
     let trip_id = feed_trip_id(trip_id)?;
     feeds.into_iter().enumerate().find_map(|(index, feed)| {
-        let copies = feed
-            .entity
-            .iter()
-            .filter_map(|entity| entity.trip_update.as_ref())
-            .filter(|trip| trip.trip.trip_id.as_deref() == Some(trip_id));
-        let copy = preferred_copy(copies)?;
+        let copy = listed_copy(feed, trip_id)?;
         Some((index, trip_of(copy, trip_id, &FeedFacts::of(feed, now))))
     })
+}
+
+/// The copy of the trip `trip_id` in `feed` that [`trip_stops`] takes, if it lists it.
+fn listed_copy<'f>(feed: &'f FeedMessage, trip_id: &str) -> Option<&'f TripUpdate> {
+    preferred_copy(
+        feed.entity
+            .iter()
+            .filter_map(|entity| entity.trip_update.as_ref())
+            .filter(|trip| trip.trip.trip_id.as_deref() == Some(trip_id)),
+    )
 }
 
 /// What a feed says about all its trips that [`Trip`] needs from it.
 struct FeedFacts {
     /// The time the feed is for ([`feed_clock`]).
     clock: Timestamp,
-    /// Whether it says, for any trip, whether a train is assigned to it.
+    /// Whether it says which trips have a train ([`reports_assignments`]).
     reports_assignments: bool,
+    /// The position of each trip's train, by trip ID ([`vehicles`]).
+    vehicles: HashMap<String, VehiclePosition>,
+    /// How long its Staten Island Railway trips take to get to their last stop from the
+    /// one before, by the IDs of the two ([`last_legs`]).
+    last_legs: HashMap<(&'static str, &'static str), SignedDuration>,
 }
 
 impl FeedFacts {
     /// The facts of `feed` at `now`.
     fn of(feed: &FeedMessage, now: Timestamp) -> Self {
+        let vehicles = vehicles(feed);
         FeedFacts {
             clock: feed_clock(feed, now),
-            reports_assignments: feed
-                .entity
-                .iter()
-                .filter_map(|entity| entity.trip_update.as_ref())
-                .any(|trip| trip.trip.is_assigned().is_some()),
+            reports_assignments: reports_assignments(feed),
+            last_legs: last_legs(feed, &vehicles),
+            vehicles,
         }
     }
+
+    /// When a Staten Island Railway train that has left its first stop, now at `position` by
+    /// `vehicle`, gets to the last of the stops `ahead` of it, by the time of the stop
+    /// before and the feed's other trips ([`Trip::stops`]). `None` if they don't say, or
+    /// if the train is there.
+    fn last_time(
+        &self,
+        ahead: &[TripStop],
+        position: Option<Position>,
+        vehicle: Option<&VehiclePosition>,
+    ) -> Option<Timestamp> {
+        let (before, last) = match ahead {
+            // While it's at the stop before, it hasn't left, however long ago it was due there.
+            [before, last] if position == Some(Position::AtStop) => {
+                ((before.stop_id, before.time.max(self.clock)), last)
+            }
+            [.., before, last] => ((before.stop_id, before.time), last),
+            // It has left the stop before, where the feed still has it, by now.
+            [last] => {
+                let (stop_id, _) = headsigns::known_stop(vehicle?.stop_id.as_deref()?)?;
+                ((stop_id, self.clock), last)
+            }
+            [] => return None,
+        };
+        let leg = self.last_legs.get(&(before.0, last.stop_id))?;
+        before.1.checked_add(*leg).ok()
+    }
+}
+
+/// How long the trips of the Staten Island Railway in `feed` that haven't started, by its
+/// `vehicles`, take to get to their last stop from the one before, by the IDs of the two:
+/// the shortest, if they differ, as one that's late to start can have a later time only
+/// there. [`EXPRESS_LAST_LEG`] is always among them; the other feeds, whose trips have the
+/// right times, add none.
+fn last_legs(
+    feed: &FeedMessage,
+    vehicles: &HashMap<String, VehiclePosition>,
+) -> HashMap<(&'static str, &'static str), SignedDuration> {
+    let mut legs = HashMap::from([EXPRESS_LAST_LEG]);
+    for trip in feed
+        .entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .filter(|trip| is_staten_island_railway(trip))
+    {
+        let vehicle = vehicles.get(trip.trip.trip_id());
+        let place = place(trip, vehicle, None);
+        if let (Some(Position::NotStarted), [.., before, last]) =
+            (place.position, place.ahead.as_slice())
+        {
+            let leg = last.time.duration_since(before.time);
+            legs.entry((before.stop_id, last.stop_id))
+                .and_modify(|shortest: &mut SignedDuration| *shortest = leg.min(*shortest))
+                .or_insert(leg);
+        }
+    }
+    legs
+}
+
+/// The way from New Dorp to St George on the rush hour's express, by its schedule. Its last
+/// trips of the morning run when none is left to start, so the feed can't tell
+/// ([`last_legs`]).
+const EXPRESS_LAST_LEG: ((&str, &str), SignedDuration) =
+    (("S22N", "S31N"), SignedDuration::from_mins(13));
+
+/// How much later than the time worked out for a last stop ([`FeedFacts::last_time`]) a
+/// Staten Island Railway train can be due there for the feed to know ([`gives_last_time`]).
+const LAST_LEG_SLACK: SignedDuration = SignedDuration::from_mins(1);
+
+/// How far off a Staten Island Railway train's last stop can be, once it's the only one left,
+/// for the feed to know ([`gives_last_time`]). The longest way there without a stop, that of
+/// a train express to St George, takes 13 minutes, and the shortest run takes 25.
+const LAST_LEG_LONGEST: SignedDuration = SignedDuration::from_mins(18);
+
+/// Whether the feed whose facts are `facts` says when `trip`, whose train is at `place` by
+/// `vehicle`, is due at its last stop. The Staten Island Railway's
+/// often doesn't for a trip on its way: it gives a whole run of the trip from its own time,
+/// at every refresh, which is told by how long it leaves for the way from the stop before.
+/// Just after the start, when that's about right, so is the time. `true` if the way isn't
+/// known.
+fn gives_last_time(
+    trip: &TripUpdate,
+    place: &Place,
+    vehicle: Option<&VehiclePosition>,
+    facts: &FeedFacts,
+) -> bool {
+    let ahead = place.ahead.as_slice();
+    let Some(last) = ahead.last().filter(|_| is_staten_island_railway(trip)) else {
+        return true;
+    };
+    if ahead.len() == 1 {
+        return last.time.duration_since(facts.clock) <= LAST_LEG_LONGEST;
+    }
+    facts
+        .last_time(ahead, place.position, vehicle)
+        .is_none_or(|time| last.time.duration_since(time) <= LAST_LEG_SLACK)
+}
+
+/// Whether `feed` says at `now` when the trip `trip_id` is due at its last stop. The Staten
+/// Island Railway's often doesn't for a trip on its way ([One trip](self#one-trip)).
+/// `true` if it doesn't have the trip.
+#[must_use]
+pub fn has_last_time(feed: &FeedMessage, trip_id: &str, now: Timestamp) -> bool {
+    let Some(trip) = listed_copy(feed, trip_id).filter(|trip| is_staten_island_railway(trip))
+    else {
+        return true;
+    };
+    let facts = FeedFacts::of(feed, now);
+    let vehicle = facts.vehicles.get(trip_id);
+    let assigned = assigned(trip, facts.reports_assignments);
+    let place = place(trip, vehicle, assigned);
+    gives_last_time(trip, &place, vehicle, &facts)
+}
+
+/// Whether `trip` is on the Staten Island Railway.
+fn is_staten_island_railway(trip: &TripUpdate) -> bool {
+    let route = trip.trip.route_id.as_deref().and_then(feed_route);
+    route.is_some_and(|(route, _)| route == STATEN_ISLAND_RAILWAY)
+}
+
+/// Whether `feed` says which trips have a train assigned: whether any of its trips has
+/// the MTA's extension. All eight feeds have it on every trip. Whether it says so of any
+/// trip isn't enough to go by: on a quiet line, none may have a train for a while.
+fn reports_assignments(feed: &FeedMessage) -> bool {
+    feed.entity
+        .iter()
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .any(|trip| trip.trip.has_nyct())
+}
+
+/// Whether a train is assigned to `trip` ([`Trip::assigned`]), if its feed says
+/// ([`reports_assignments`]).
+fn assigned(trip: &TripUpdate, reported: bool) -> Option<bool> {
+    reported.then(|| trip.trip.is_assigned() == Some(true))
+}
+
+/// The positions of trains in `feed`, by trip ID; the first for a trip with several.
+///
+/// They're decoded here, all of the feed's at once, which takes about a tenth of the
+/// time the feed itself does, and only for following a trip: a board never gets here.
+fn vehicles(feed: &FeedMessage) -> HashMap<String, VehiclePosition> {
+    let mut vehicles = HashMap::new();
+    for vehicle in feed.entity.iter().filter_map(FeedEntity::vehicle_position) {
+        if let Some(trip_id) = vehicle.trip.as_ref().and_then(|trip| trip.trip_id.clone()) {
+            vehicles.entry(trip_id).or_insert(vehicle);
+        }
+    }
+    vehicles
 }
 
 /// Every trip in `feed` at `now` whose trip ID is one a feed may give
@@ -782,6 +1064,25 @@ fn at_first_stop(trip: &TripUpdate) -> bool {
     })
 }
 
+/// Whether the train of `trip` hasn't left its first stop ([`Trip::at_first_stop`]), by the
+/// stops it lists ([`at_first_stop`]) and its train's position, `vehicle`.
+///
+/// Now and then the 1 to 7's feed lists a stop on the way as it does an origin, as for a 6
+/// at Parkchester, 32nd on its run, so the train's place in its run decides, if it's past
+/// the first. Not without a train `assigned`: then the vehicle, if there's one, is that of
+/// another trip with the same ID, done with its run.
+fn is_at_first_stop(
+    trip: &TripUpdate,
+    vehicle: Option<&VehiclePosition>,
+    assigned: Option<bool>,
+) -> bool {
+    let further_on = assigned == Some(true)
+        && vehicle
+            .and_then(|vehicle| vehicle.current_stop_sequence)
+            .is_some_and(|place| place > 1);
+    at_first_stop(trip) && !further_on
+}
+
 /// A stop time update's predicted time, in Unix seconds: its arrival, or else its
 /// departure.
 fn stop_time(update: &StopTimeUpdate) -> Option<i64> {
@@ -807,33 +1108,246 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
             _ => None,
         }
     });
-    let stops = trip
-        .stop_time_update
-        .iter()
-        .filter_map(|update| {
-            let time = Timestamp::from_second(stop_time(update)?).ok()?;
-            let known = update.stop_id.as_deref().and_then(headsigns::known_stop);
-            Some(TripStop {
-                stop_id: known.map(|(id, _)| id),
-                name: known.map_or(headsigns::UNKNOWN, |(_, name)| name),
-                time,
-            })
-        })
-        .collect();
+    let assigned = assigned(trip, facts.reports_assignments);
+    let vehicle = facts.vehicles.get(trip_id);
+    let at_first_stop = is_at_first_stop(trip, vehicle, assigned);
+    let mut place = place(trip, vehicle, assigned);
+    if route == STATEN_ISLAND_RAILWAY
+        && place.position != Some(Position::NotStarted)
+        && !gives_last_time(trip, &place, vehicle, facts)
+        && let Some(time) = facts.last_time(&place.ahead, place.position, vehicle)
+        && let Some(last) = place.ahead.last_mut()
+    {
+        last.time = time;
+    }
     Trip {
         trip_id: trip_id.to_owned(),
         route: route.to_owned(),
         express,
         direction,
         headsign: headsigns::headsign(trip_id, last_stop),
-        stops,
-        at_first_stop: at_first_stop(trip),
-        assigned: match trip.trip.is_assigned() {
-            None if !facts.reports_assignments => None,
-            assigned => Some(assigned == Some(true)),
-        },
-        likely_ghost: likely_ghost(trip, facts.clock),
+        stops: place.ahead,
+        at_first_stop,
+        position: place.position,
+        assigned,
+        likely_ghost: at_first_stop && likely_ghost(trip, facts.clock),
     }
+}
+
+/// The stops riders know among `updates`, each with its predicted time
+/// ([`Trip::stops`]).
+fn known_stops(updates: &[StopTimeUpdate]) -> Vec<TripStop> {
+    updates
+        .iter()
+        .filter_map(|update| {
+            let time = Timestamp::from_second(stop_time(update)?).ok()?;
+            let (stop_id, name) = headsigns::known_stop(update.stop_id.as_deref()?)?;
+            Some(TripStop {
+                stop_id,
+                name,
+                time,
+            })
+        })
+        .collect()
+}
+
+/// The stops a train has left, as far as one snapshot of its feed tells
+/// ([`already_left`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlreadyLeft {
+    /// The last stops it has left, in the order it left them, if the feed names any.
+    pub stops: Vec<PassedStop>,
+    /// How many stops it can have left in all, those included.
+    pub at_most: usize,
+}
+
+/// What `feed` says about the stops that the train of the trip `trip_id` has left, from
+/// the train's position; nothing if the trip isn't in it, or its train's position isn't,
+/// as before the trip starts, or if no train is assigned to it.
+///
+/// Trip updates list only the stops ahead. But the A, C and E, among others, report a
+/// train that has just left a stop as still there, though its trip no longer lists that
+/// stop; and now and then a train at a stop while its trip still lists the ones before.
+#[must_use]
+pub fn already_left(feed: &FeedMessage, trip_id: &str) -> AlreadyLeft {
+    let vehicle = feed
+        .entity
+        .iter()
+        .filter_map(FeedEntity::vehicle_position)
+        .find(|vehicle| {
+            vehicle
+                .trip
+                .as_ref()
+                .and_then(|trip| trip.trip_id.as_deref())
+                == Some(trip_id)
+        });
+    listed_copy(feed, trip_id).map_or_default(|trip| {
+        let assigned = assigned(trip, reports_assignments(feed));
+        place(trip, vehicle.as_ref(), assigned).left
+    })
+}
+
+/// Where a trip's train is along it, as [`place`] works it out.
+struct Place {
+    /// The stops it has yet to leave ([`Trip::stops`]).
+    ahead: Vec<TripStop>,
+    /// Where it is relative to the first of those ([`Trip::position`]).
+    position: Option<Position>,
+    /// What's known of those it has left.
+    left: AlreadyLeft,
+}
+
+/// Where the train of `trip` is, by the stops the trip lists and the train's position,
+/// `vehicle`, if the feed gives it, and whether a train is `assigned` to the trip
+/// ([`Trip::assigned`]).
+///
+/// - A trip still at its first stop hasn't started, whatever its train: one whose feed
+///   says so ([`is_at_first_stop`]), or whose train is stopped at the first stop listed, or
+///   on its way there, without having made a stop before ([`has_started`]). The lettered
+///   lines report a train "stopped at" its first stop for a moment before it leaves.
+/// - Without a train, nothing else is known: the vehicle is the schedule's (see [One
+///   trip](self#one-trip)).
+/// - A train on its way to the first stop listed, or stopped there, is just that.
+/// - A train stopped at a stop the trip no longer lists has just left it, whether riders
+///   know that stop or it's only a point on the track ([`is_platform`]). That's how the
+///   lettered lines but the L report every train between two stops: in a 24-hour
+///   recording of the A C E, no train that had started was reported any other way.
+/// - A train stopped at a stop further down the list has passed those before.
+/// - A position that names anything else, such as a stop in the other direction, says
+///   nothing.
+fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>, assigned: Option<bool>) -> Place {
+    let updates = &trip.stop_time_update;
+    let unknown = |ahead| Place {
+        ahead,
+        position: None,
+        left: AlreadyLeft::default(),
+    };
+    let not_started = |ahead| Place {
+        position: Some(Position::NotStarted),
+        ..unknown(ahead)
+    };
+    let ahead = known_stops(updates);
+    let Some(first) = ahead.first() else {
+        return unknown(ahead);
+    };
+    if is_at_first_stop(trip, vehicle, assigned) {
+        // The first stop listed could be one riders don't know, left out of `ahead`.
+        let there = updates[0].stop_id.as_deref() == Some(first.stop_id);
+        return if there {
+            not_started(ahead)
+        } else {
+            unknown(ahead)
+        };
+    }
+    let Some((vehicle, stop_id)) =
+        vehicle.and_then(|vehicle| Some((vehicle, vehicle.stop_id.as_deref()?)))
+    else {
+        return unknown(ahead);
+    };
+    let started = has_started(vehicle);
+    if !started && first.stop_id == stop_id {
+        return not_started(ahead);
+    }
+    if assigned == Some(false) {
+        return unknown(ahead);
+    }
+    let listed = updates
+        .iter()
+        .position(|update| update.stop_id.as_deref() == Some(stop_id));
+    // The stops before the one the vehicle names.
+    let before = stops_before(trip, vehicle);
+    match (vehicle.current_status(), listed) {
+        (VehicleStopStatus::StoppedAt, Some(index)) => {
+            let passed: Vec<PassedStop> = known_stops(&updates[..index])
+                .into_iter()
+                .map(|stop| PassedStop::unseen(stop.stop_id, stop.name))
+                .collect();
+            let ahead = known_stops(&updates[index..]);
+            let position = match ahead.first() {
+                Some(first) if first.stop_id == stop_id => Some(Position::AtStop),
+                // At a point on the track before it.
+                Some(_) if started => Some(Position::OnTheWay),
+                _ => None,
+            };
+            Place {
+                ahead,
+                position,
+                left: AlreadyLeft {
+                    at_most: before.max(passed.len()),
+                    stops: passed,
+                },
+            }
+        }
+        (VehicleStopStatus::StoppedAt, None)
+            if is_platform(stop_id) && same_direction(stop_id, first.stop_id) =>
+        {
+            let stops: Vec<PassedStop> = headsigns::known_stop(stop_id)
+                .map(|(stop_id, name)| PassedStop::unseen(stop_id, name))
+                .into_iter()
+                .collect();
+            Place {
+                ahead,
+                position: Some(Position::OnTheWay),
+                left: AlreadyLeft {
+                    at_most: before.saturating_add(stops.len()),
+                    stops,
+                },
+            }
+        }
+        (VehicleStopStatus::IncomingAt | VehicleStopStatus::InTransitTo, Some(index))
+            if started && known_stops(&updates[..index]).is_empty() =>
+        {
+            Place {
+                ahead,
+                position: Some(Position::OnTheWay),
+                left: AlreadyLeft {
+                    stops: Vec::new(),
+                    at_most: before,
+                },
+            }
+        }
+        _ => unknown(ahead),
+    }
+}
+
+/// Whether the train of `vehicle` has left its first stop, by its place in its run
+/// ([`VehiclePosition::current_stop_sequence`]): at its first stop, it has none, or 0 on
+/// the L. (On the 1 to 7 it's 1, but their trips say themselves that they're still there,
+/// see [`at_first_stop`].)
+fn has_started(vehicle: &VehiclePosition) -> bool {
+    vehicle.current_stop_sequence.is_some_and(|place| place > 0)
+}
+
+/// How many stops the train of `trip` can have made before the one `vehicle` names, by
+/// its place in the train's run ([`VehiclePosition::current_stop_sequence`]): none if
+/// it has no place, as before the train leaves its first stop.
+fn stops_before(trip: &TripUpdate, vehicle: &VehiclePosition) -> usize {
+    // The 1 to 7 count from 1.
+    let first = trip
+        .trip
+        .route_id
+        .as_deref()
+        .is_some_and(|route| route.starts_with(|c: char| c.is_ascii_digit()));
+    vehicle
+        .current_stop_sequence
+        .map_or(0, |place| place.saturating_sub(u32::from(first)))
+        .try_into()
+        .unwrap_or(usize::MAX)
+}
+
+/// Whether `stop_id` looks like a platform's: a letter or digit for the line, two digits
+/// and a direction, as all of the bundled stops' do, and those of the points on the track
+/// that the feeds list beside them, such as `A39N`.
+fn is_platform(stop_id: &str) -> bool {
+    let [line, tens, ones, b'N' | b'S'] = stop_id.as_bytes() else {
+        return false;
+    };
+    line.is_ascii_alphanumeric() && tens.is_ascii_digit() && ones.is_ascii_digit()
+}
+
+/// Whether two platform stop IDs are in the same direction, by their last letters.
+fn same_direction(a: &str, b: &str) -> bool {
+    a.as_bytes().last() == b.as_bytes().last()
 }
 
 /// How old a feed can get before the board warns that times may be off (ARR-7).
@@ -922,6 +1436,7 @@ mod tests {
                 .map(|(i, trip)| FeedEntity {
                     id: i.to_string(),
                     trip_update: Some(trip),
+                    vehicle: None,
                 })
                 .collect(),
         }
@@ -1457,6 +1972,541 @@ mod tests {
         assert_eq!(RANKED.with(std::cell::Cell::get), 1_001);
     }
 
+    /// `feed` with the position of the train of `trip_id` added: `status` at `stop_id`,
+    /// `sequence` stops into its run.
+    fn with_vehicle(
+        mut feed: FeedMessage,
+        trip_id: &str,
+        status: VehicleStopStatus,
+        stop_id: &str,
+        sequence: Option<u32>,
+    ) -> FeedMessage {
+        let vehicle = VehiclePosition {
+            trip: Some(TripDescriptor {
+                trip_id: Some(trip_id.to_owned()),
+                route_id: None,
+                nyct: None,
+            }),
+            current_stop_sequence: sequence,
+            current_status: Some(status.into()),
+            stop_id: Some(stop_id.to_owned()),
+        };
+        feed.entity.push(FeedEntity {
+            id: format!("{trip_id} vehicle"),
+            trip_update: None,
+            vehicle: Some(vehicle.encode_to_vec()),
+        });
+        feed
+    }
+
+    /// The IDs of `stops`.
+    fn left_ids(left: &AlreadyLeft) -> Vec<&str> {
+        assert!(left.stops.iter().all(|stop| stop.left_at.is_none()));
+        left.stops.iter().map(|stop| stop.stop_id).collect()
+    }
+
+    /// Where a train is, from the position its feed gives, and what that says of the
+    /// stops it has left: at the first stop listed; on its way there; just gone from one
+    /// no longer listed; or at one further down the list, past those before it. A
+    /// position that fits none of these says nothing, and leaves the stops as listed.
+    #[test]
+    fn positions() {
+        use Position::{AtStop, NotStarted, OnTheWay};
+        use VehicleStopStatus::{InTransitTo, IncomingAt, StoppedAt};
+        let all: &[&str] = &["631S", "635S", "640S"];
+        for (status, stop_id, sequence, position, ahead, left, at_most) in [
+            (StoppedAt, "631S", Some(5), Some(AtStop), all, &[][..], 4),
+            (IncomingAt, "631S", Some(5), Some(OnTheWay), all, &[], 4),
+            (InTransitTo, "631S", Some(5), Some(OnTheWay), all, &[], 4),
+            // It has just left 51 St.
+            (
+                StoppedAt,
+                "630S",
+                Some(4),
+                Some(OnTheWay),
+                all,
+                &["630S"],
+                4,
+            ),
+            // At one further down.
+            (
+                StoppedAt,
+                "635S",
+                Some(6),
+                Some(AtStop),
+                &all[1..],
+                &["631S"],
+                5,
+            ),
+            (
+                StoppedAt,
+                "640S",
+                Some(1),
+                Some(AtStop),
+                &all[2..],
+                &["631S", "635S"],
+                2,
+            ),
+            // Without a place in its run, it hasn't started, so it isn't on its way.
+            (InTransitTo, "631S", None, Some(NotStarted), all, &[], 0),
+            (IncomingAt, "631S", None, Some(NotStarted), all, &[], 0),
+            (InTransitTo, "635S", None, None, all, &[], 0),
+            (StoppedAt, "631S", None, Some(NotStarted), all, &[], 0),
+            (StoppedAt, "631S", Some(0), Some(NotStarted), all, &[], 0),
+            (InTransitTo, "631S", Some(0), Some(NotStarted), all, &[], 0),
+            // But it can have just left its first stop.
+            (StoppedAt, "630S", None, Some(OnTheWay), all, &["630S"], 1),
+            // Not a position that says anything.
+            (InTransitTo, "635S", Some(6), None, all, &[], 0),
+            (InTransitTo, "630S", Some(4), None, all, &[], 0),
+            (StoppedAt, "630N", Some(4), None, all, &[], 0),
+            (StoppedAt, "", Some(4), None, all, &[], 0),
+            (StoppedAt, "garbageS", Some(4), None, all, &[], 0),
+            (StoppedAt, "6S", Some(4), None, all, &[], 0),
+            (StoppedAt, "\u{e9}9S", Some(4), None, all, &[], 0),
+        ] {
+            let case = format!("{status:?} {stop_id} {sequence:?}");
+            let listed = feed(vec![trip(
+                "1_6..S",
+                "6",
+                vec![stop("631S", 0), stop("635S", 300), stop("640S", 900)],
+            )]);
+            let feed = with_vehicle(listed, "1_6..S", status, stop_id, sequence);
+            let (_, trip) = trip_stops([&feed], "1_6..S", at(0)).unwrap();
+            assert_eq!(trip.position, position, "{case}");
+            let stops: Vec<&str> = trip.stops.iter().map(|stop| stop.stop_id).collect();
+            assert_eq!(stops, ahead, "{case}");
+            assert_eq!(feed_trips(&feed, at(0)), [trip], "{case}");
+            let known = already_left(&feed, "1_6..S");
+            assert_eq!(left_ids(&known), left, "{case}");
+            assert_eq!(known.at_most, at_most, "{case}");
+        }
+    }
+
+    /// Without a train's position, or with another trip's, nothing is known; a trip
+    /// still at its first stop hasn't started, whatever its train; and one that lists no stops
+    /// has no place to be.
+    #[test]
+    fn positions_without_a_train() {
+        use VehicleStopStatus::{InTransitTo, StoppedAt};
+        let position = |feed: &FeedMessage| {
+            let left = already_left(feed, "1_6..S");
+            let (_, trip) = trip_stops([feed], "1_6..S", at(0)).unwrap();
+            (trip.position, trip.stops.len(), left)
+        };
+        let nothing = AlreadyLeft::default();
+        let listed = || {
+            feed(vec![trip(
+                "1_6..S",
+                "6",
+                vec![stop("631S", 0), stop("635S", 9)],
+            )])
+        };
+        assert_eq!(position(&listed()), (None, 2, nothing.clone()));
+        let other = with_vehicle(listed(), "2_6..S", StoppedAt, "631S", Some(5));
+        assert_eq!(position(&other), (None, 2, nothing.clone()));
+        assert_eq!(already_left(&other, "3_6..S"), nothing);
+
+        let waiting = || {
+            let stops = vec![origin("631S", 60), stop("635S", 300)];
+            feed(vec![trip("1_6..S", "6", stops)])
+        };
+        let there = (Some(Position::NotStarted), 2, nothing.clone());
+        assert_eq!(position(&waiting()), there);
+        let ahead = with_vehicle(waiting(), "1_6..S", StoppedAt, "635S", Some(5));
+        assert_eq!(position(&ahead), there);
+        // A first stop riders don't know isn't one of the trip's.
+        let yard = feed(vec![trip(
+            "1_6..S",
+            "6",
+            vec![origin("XXXS", 60), stop("635S", 300)],
+        )]);
+        assert_eq!(position(&yard), (None, 1, nothing.clone()));
+
+        let empty = feed(vec![trip("1_6..S", "6", Vec::new())]);
+        let empty = with_vehicle(empty, "1_6..S", InTransitTo, "631S", Some(5));
+        assert_eq!(position(&empty), (None, 0, nothing));
+    }
+
+    /// Of a trip that no train is assigned to, only whether it's still at its first stop
+    /// is known: its vehicle is the schedule's, "stopped" at one stop after the other.
+    /// Its list is as the feed gives it, and no stop has been left.
+    #[test]
+    fn positions_without_an_assigned_train() {
+        use VehicleStopStatus::{InTransitTo, IncomingAt, StoppedAt};
+        let nyct = |is_assigned| Some(NyctTripDescriptor { is_assigned }.encode_to_vec());
+        let not_started = Some(Position::NotStarted);
+        for (status, stop_id, sequence, position) in [
+            (InTransitTo, "D43N", None, not_started),
+            (IncomingAt, "D43N", None, not_started),
+            (StoppedAt, "D43N", None, not_started),
+            (StoppedAt, "D43N", Some(5), None),
+            (InTransitTo, "D43N", Some(5), None),
+            // Past the first stops listed, just gone from one, and further down.
+            (StoppedAt, "D42N", None, None),
+            (StoppedAt, "D42N", Some(1), None),
+            (StoppedAt, "D44N", None, None),
+            (StoppedAt, "D44N", Some(4), None),
+        ] {
+            for assigned in [None, Some(false)] {
+                let stops = vec![stop("D43N", 0), stop("D42N", 90), stop("D41N", 180)];
+                let mut listed = trip("1_Q..N", "Q", stops);
+                listed.trip.nyct = nyct(assigned);
+                let feed = with_vehicle(feed(vec![listed]), "1_Q..N", status, stop_id, sequence);
+                let (_, trip) = trip_stops([&feed], "1_Q..N", at(0)).unwrap();
+                let case = format!("{status:?} {stop_id} {sequence:?} {assigned:?}");
+                assert_eq!(trip.assigned, Some(false), "{case}");
+                assert_eq!(trip.position, position, "{case}");
+                assert_eq!(trip.stops.len(), 3, "{case}");
+                assert_eq!(already_left(&feed, "1_Q..N"), AlreadyLeft::default());
+            }
+        }
+    }
+
+    /// Of two vehicles for one trip, the first counts, for where the train is and for the
+    /// stops it has left alike.
+    #[test]
+    fn the_first_of_two_vehicles() {
+        use VehicleStopStatus::StoppedAt;
+        let stops = vec![stop("631S", 0), stop("635S", 300), stop("640S", 900)];
+        let mut feed = feed(vec![trip("1_6..S", "6", stops)]);
+        for (stop_id, sequence) in [("635S", 6), ("640S", 7)] {
+            feed = with_vehicle(feed, "1_6..S", StoppedAt, stop_id, Some(sequence));
+        }
+        let (_, trip) = trip_stops([&feed], "1_6..S", at(0)).unwrap();
+        assert_eq!(trip.position, Some(Position::AtStop));
+        assert_eq!(trip.stops[0].stop_id, "635S");
+        let left = already_left(&feed, "1_6..S");
+        assert_eq!((left_ids(&left), left.at_most), (vec!["631S"], 5));
+    }
+
+    /// A train at a point on the track, which riders don't know as a stop, such as
+    /// `A39N` between High St (`A40N`) and Fulton St (`A38N`), or on its way to one, is
+    /// on its way to the next stop, and the lettered lines count stops from 0.
+    #[test]
+    fn positions_between_stations() {
+        use Position::OnTheWay;
+        use VehicleStopStatus::{IncomingAt, StoppedAt};
+        for (listed, status, sequence, position, ahead, left, at_most) in [
+            (
+                &["A39N", "A38N"][..],
+                StoppedAt,
+                Some(9),
+                Some(OnTheWay),
+                1,
+                &[][..],
+                9,
+            ),
+            (
+                &["A39N", "A38N"],
+                IncomingAt,
+                Some(9),
+                Some(OnTheWay),
+                1,
+                &[],
+                9,
+            ),
+            (&["A38N"], StoppedAt, Some(9), Some(OnTheWay), 1, &[], 9),
+            (
+                &["A40N", "A39N", "A38N"],
+                StoppedAt,
+                Some(9),
+                Some(OnTheWay),
+                1,
+                &["A40N"],
+                9,
+            ),
+            (
+                &["A40N", "A39N", "A38N"],
+                IncomingAt,
+                Some(9),
+                None,
+                2,
+                &[],
+                0,
+            ),
+            // Not started.
+            (&["A39N", "A38N"], StoppedAt, None, None, 1, &[], 0),
+            (&["A39N", "A38N"], IncomingAt, None, None, 1, &[], 0),
+        ] {
+            let case = format!("{listed:?} {status:?} {sequence:?}");
+            let stops = listed.iter().map(|id| stop(id, 60)).collect();
+            let feed = feed(vec![trip("1_A..N", "A", stops)]);
+            let feed = with_vehicle(feed, "1_A..N", status, "A39N", sequence);
+            let (_, trip) = trip_stops([&feed], "1_A..N", at(0)).unwrap();
+            assert_eq!(trip.position, position, "{case}");
+            assert_eq!(trip.stops.len(), ahead, "{case}");
+            let known = already_left(&feed, "1_A..N");
+            assert_eq!(left_ids(&known), left, "{case}");
+            assert_eq!(known.at_most, at_most, "{case}");
+        }
+    }
+
+    /// Real trains, in each of the ways the feeds report them (`tests/ghosts.rs` and
+    /// `tests/follow.rs` say where the snapshots are from): on the 1 to 7 and the L, at
+    /// the next stop or on the way there; on the A C E, also at the stop just left
+    /// (an A gone from Broadway Junction), or at one further down the list (an A at
+    /// Beach 60 St that still lists Beach 67 St); one that hasn't started, "on its way" to
+    /// its first stop or, just before it leaves, "stopped" there; and a Q without a train,
+    /// past five stops by its schedule, then with one, at the start of its trip.
+    ///
+    /// The snapshots in `tests/fixtures/follow/leaving/` are from December 18, 2026, at
+    /// 18:58:00, 18:58:30 and 18:59:01, cut to the trips of the downtown C, each as the
+    /// feed had it; `trips::tests` says where those in `unassigned/` are from.
+    #[test]
+    fn real_positions() {
+        let ace = include_bytes!("../tests/fixtures/ghosts/gtfs-ace.pb");
+        let l = include_bytes!("../tests/fixtures/ghosts/gtfs-l.pb");
+        let numbered = include_bytes!("../tests/fixtures/follow/1/gtfs.pb");
+        let later = include_bytes!("../tests/fixtures/follow/3/gtfs.pb");
+        let waiting = include_bytes!("../tests/fixtures/follow/leaving/1/gtfs-ace.pb");
+        let leaving = include_bytes!("../tests/fixtures/follow/leaving/2/gtfs-ace.pb");
+        let left_it = include_bytes!("../tests/fixtures/follow/leaving/3/gtfs-ace.pb");
+        let unassigned = include_bytes!("../tests/fixtures/follow/unassigned/1/gtfs-nqrw.pb");
+        let assigned = include_bytes!("../tests/fixtures/follow/unassigned/3/gtfs-nqrw.pb");
+        let not_started = Some(Position::NotStarted);
+        for (bytes, trip_id, position, next, left, at_most) in [
+            (
+                &numbered[..],
+                "023950_6..S01R",
+                Some(Position::OnTheWay),
+                "621S",
+                &[][..],
+                18,
+            ),
+            (
+                later,
+                "023950_6..S",
+                Some(Position::AtStop),
+                "621S",
+                &[],
+                18,
+            ),
+            (l, "129450_L..S", Some(Position::OnTheWay), "L12S", &[], 8),
+            (
+                ace,
+                "122350_A..N55R",
+                Some(Position::AtStop),
+                "A12N",
+                &[],
+                30,
+            ),
+            (
+                ace,
+                "124700_A..S57R",
+                Some(Position::OnTheWay),
+                "A55S",
+                &["A51S"],
+                22,
+            ),
+            (
+                ace,
+                "121700_A..S58R",
+                Some(Position::AtStop),
+                "H07S",
+                &["H06S"],
+                31,
+            ),
+            // At its terminal, Ozone Park-Lefferts Blvd.
+            (ace, "132400_A..N54R", not_started, "A65N", &[], 0),
+            // 168 St, then 163 St-Amsterdam Av.
+            (waiting, "113950_C..S04R", not_started, "A09S", &[], 0),
+            (leaving, "113950_C..S04R", not_started, "A09S", &[], 0),
+            (
+                left_it,
+                "113950_C..S04R",
+                Some(Position::AtStop),
+                "A10S",
+                &[],
+                1,
+            ),
+            (unassigned, "007450_Q..N39X002", None, "D38N", &[], 0),
+            (assigned, "007450_Q..N39X002", not_started, "D43N", &[], 0),
+        ] {
+            let feed = FeedMessage::decode(bytes).unwrap();
+            let (_, trip) = trip_stops([&feed], trip_id, at(0)).unwrap();
+            assert_eq!(trip.position, position, "{trip_id}");
+            assert_eq!(trip.stops[0].stop_id, next, "{trip_id}");
+            let known = already_left(&feed, trip_id);
+            assert_eq!(left_ids(&known), left, "{trip_id}");
+            assert_eq!(known.at_most, at_most, "{trip_id}");
+        }
+    }
+
+    /// A train that's further on in its run isn't at its first stop, though its trip lists
+    /// the next stop as the 1 to 7's do an origin, and it isn't a likely ghost either; a
+    /// real 6 at Parkchester was listed so. But the schedule's copy of a trip is at its
+    /// first stop, whatever the vehicle of a train that ran a trip of that ID.
+    #[test]
+    fn listed_as_an_origin_on_the_way() {
+        use VehicleStopStatus::StoppedAt;
+        for (sequence, assigned, waits) in [
+            (None, true, true),
+            (Some(1), true, true),
+            (Some(2), true, false),
+            (Some(38), false, true),
+        ] {
+            let feed = feed(vec![waiting(900, Some(assigned))]);
+            let first = feed.entity[0].trip_update.as_ref().unwrap();
+            let id = first.trip.trip_id().to_owned();
+            let stop_id = first.stop_time_update[0].stop_id().to_owned();
+            let feed = with_vehicle(feed, &id, StoppedAt, &stop_id, sequence);
+            let (_, trip) = trip_stops([&feed], &id, at(0)).unwrap();
+            let case = format!("{sequence:?} {assigned}");
+            assert_eq!(trip.at_first_stop, waits, "{case}");
+            assert_eq!(trip.likely_ghost, waits, "{case}");
+            let position = if waits {
+                Position::NotStarted
+            } else {
+                Position::AtStop
+            };
+            assert_eq!(trip.position, Some(position), "{case}");
+        }
+
+        // From December 18, 2026, at 21:02:06, cut to the trips of the uptown 6.
+        let bytes = include_bytes!("../tests/fixtures/follow/parkchester/1/gtfs.pb");
+        let feed = FeedMessage::decode(&bytes[..]).unwrap();
+        let (_, trip) = trip_stops([&feed], "121150_6..N", Timestamp::MAX).unwrap();
+        assert_eq!(trip.stops[0].name, "Parkchester");
+        assert!(!trip.at_first_stop);
+        assert_eq!(trip.position, Some(Position::AtStop));
+    }
+
+    /// The last stop of a Staten Island Railway train that has left its first stop, which
+    /// its feed puts a whole run away, is as long after the one before as in the trips that
+    /// haven't started, the shortest if they differ, or from now if the train should have
+    /// left that one; if it's the only one left, that long from the feed's time. The feed's
+    /// time stands if it's no more than a minute later than that, or 18 minutes from now
+    /// with that stop alone left, if no trip tells, if the train is there, for a trip that
+    /// hasn't started, and on every other line. The express to St George needs no other
+    /// trip to tell.
+    #[test]
+    fn last_stop_of_the_staten_island_railway() {
+        use VehicleStopStatus::StoppedAt;
+        // The time at the last stop of a trip through `listed`, whose train is stopped at
+        // `at_stop`, `place` stops into its run. Each of the `others` has the stop it's at,
+        // how long after it the last one is, and its place, if it has started.
+        let last = |listed: &[(&str, i64)],
+                    route: &str,
+                    at_stop: &str,
+                    place: Option<u32>,
+                    others: &[(&str, i64, Option<u32>)]| {
+            let listed = listed.iter().map(|(id, time)| stop(id, *time)).collect();
+            let mut trips = vec![trip("1_SI.S", route, listed)];
+            for (i, (from, leg, _)) in others.iter().enumerate() {
+                let stops = vec![stop(from, 3000), stop("S09S", 3000 + leg)];
+                trips.push(trip(&format!("other{i}_SI.S"), "SI", stops));
+            }
+            let mut feed = with_vehicle(feed(trips), "1_SI.S", StoppedAt, at_stop, place);
+            for (i, (from, _, place)) in others.iter().enumerate() {
+                feed = with_vehicle(feed, &format!("other{i}_SI.S"), StoppedAt, from, *place);
+            }
+            let (_, trip) = trip_stops([&feed], "1_SI.S", at(5)).unwrap();
+            trip.stops.last().unwrap().time.as_second() - NOW
+        };
+        let two = &[("S11S", 60), ("S09S", 2520)][..];
+        let one = &two[1..];
+        let others = &[
+            ("S11S", 210, None),
+            ("S11S", 180, None),
+            ("S11S", 200, None),
+            // On its way, its last stop is wrong too.
+            ("S11S", 20, Some(19)),
+        ][..];
+        assert_eq!(last(two, "SI", "S13S", Some(18), others), 240);
+        assert_eq!(last(two, "SS", "S11S", Some(19), others), 240);
+        assert_eq!(last(one, "SI", "S11S", Some(19), others), 180);
+        // Just gone from its first stop, it has no place in its run yet.
+        assert_eq!(last(two, "SI", "S13S", None, others), 240);
+
+        // Held at the stop before; on its way there, late, the time is as long after the
+        // feed's there, as it is for any other line.
+        let held = &[("S11S", -600), ("S09S", 2520)];
+        assert_eq!(last(held, "SI", "S11S", Some(19), others), 180);
+        assert_eq!(last(held, "SI", "S13S", Some(18), others), -420);
+
+        // Other runs are shorter, and real times stand.
+        let given = |time| [("S11S", 60), ("S09S", time)];
+        assert_eq!(last(&given(1500), "SI", "S13S", Some(18), others), 240);
+        assert_eq!(last(&given(301), "SI", "S13S", Some(18), others), 240);
+        assert_eq!(last(&given(300), "SI", "S13S", Some(18), others), 300);
+        assert_eq!(last(&given(90), "SI", "S13S", Some(18), others), 90);
+        let alone = |time| last(&[("S09S", time)], "SI", "S11S", Some(19), others);
+        assert_eq!(alone(1500), 180);
+        assert_eq!(alone(1081), 180);
+        assert_eq!(alone(1080), 1080);
+        assert_eq!(alone(60), 60);
+
+        let express = &[("S22N", 60), ("S31N", 2160)];
+        assert_eq!(last(express, "SI", "S21N", Some(11), &[]), 840);
+        assert_eq!(last(&express[1..], "SI", "S22N", Some(12), &[]), 780);
+
+        assert_eq!(last(two, "SI", "S13S", Some(18), &[]), 2520);
+        assert_eq!(
+            last(two, "SI", "S13S", Some(18), &[("S13S", 180, None)]),
+            2520
+        );
+        assert_eq!(last(one, "SI", "S09S", Some(20), others), 2520);
+        assert_eq!(last(two, "SI", "S11S", None, others), 2520);
+        assert_eq!(last(two, "1", "S13S", Some(18), others), 2520);
+    }
+
+    /// What a train does next is leave its first stop, or reach the next, or the one after the
+    /// stop it's at. If that's overdue, it's due at the stops after that as much later. Not if
+    /// it isn't due yet, nor for a trip without a train that has left by its schedule.
+    #[test]
+    fn overdue_trains_are_due_later() {
+        use Position::{AtStop, NotStarted, OnTheWay};
+        let shown = |assigned, position, times: [i64; 3]| {
+            let ids = ["631S", "635S", "640S"];
+            let stops = ids
+                .iter()
+                .zip(times)
+                .map(|(id, time)| stop(id, time))
+                .collect();
+            let feed = feed(vec![trip("1_6..S", "6", stops)]);
+            let (_, mut trip) = trip_stops([&feed], "1_6..S", at(0)).unwrap();
+            (trip.assigned, trip.position, trip.at_first_stop) = (assigned, position, false);
+            let due = |index| trip.due(index, trip.overdue(at(0))).unwrap().as_second() - NOW;
+            [due(0), due(1), due(2)]
+        };
+        let (train, none) = (Some(true), Some(false));
+        let late = [-300, 60, 120];
+        for assigned in [train, none, None] {
+            assert_eq!(shown(assigned, Some(NotStarted), late), [-300, 360, 420]);
+            let early = [1200, 1260, 1320];
+            assert_eq!(shown(assigned, Some(NotStarted), early), early);
+        }
+        assert_eq!(shown(train, Some(OnTheWay), late), [-300, 360, 420]);
+        assert_eq!(shown(train, None, late), [-300, 360, 420]);
+        assert_eq!(shown(train, Some(AtStop), late), late);
+        assert_eq!(shown(train, Some(AtStop), [-300, -60, 0]), [-300, -60, 60]);
+        assert_eq!(shown(none, None, late), late);
+    }
+
+    /// A board doesn't take trains' positions into account: it's the same with and
+    /// without them, a train reported past the station included.
+    #[test]
+    fn boards_ignore_positions() {
+        let listed = || {
+            feed(vec![trip(
+                "1_6..S",
+                "6",
+                vec![stop("631S", 0), stop("635S", 300), stop("640S", 900)],
+            )])
+        };
+        let past = with_vehicle(
+            listed(),
+            "1_6..S",
+            VehicleStopStatus::StoppedAt,
+            "640S",
+            Some(9),
+        );
+        let board = at_635(&past, &Filter::default());
+        assert_eq!(board.len(), 1);
+        assert_eq!(board, at_635(&listed(), &Filter::default()));
+    }
+
     /// A trip by its ID: its route, direction, headsign and every stop the feed lists,
     /// with the stop's name from the bundled table and its time; the first feed that
     /// has it counts. A trip no feed has, or an ID a feed may not give, is `None`.
@@ -1486,28 +2536,29 @@ mod tests {
                 direction: Some(Direction::South),
                 headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
                 at_first_stop: false,
+                position: None,
                 assigned: None,
                 likely_ghost: false,
                 stops: vec![
                     TripStop {
-                        stop_id: Some("631S"),
+                        stop_id: "631S",
                         name: "Grand Central-42 St",
                         time: at(60),
                     },
                     TripStop {
-                        stop_id: Some("635S"),
+                        stop_id: "635S",
                         name: "14 St-Union Sq",
                         time: at(300),
                     },
                     TripStop {
-                        stop_id: Some("640S"),
+                        stop_id: "640S",
                         name: "Brooklyn Bridge-City Hall",
                         time: at(900),
                     },
                 ],
             }
         );
-        assert_eq!(found.stops[1].platform(), Some("635"));
+        assert_eq!(found.stops[1].platform(), "635");
         let (index, l) = trip_stops([&first, &second], "066150_L..S", at(0)).unwrap();
         assert_eq!(
             (index, l.route.as_str(), l.headsign),
@@ -1526,9 +2577,9 @@ mod tests {
         assert_eq!(trip_stops([&bad], hostile, at(0)), None);
     }
 
-    /// A trip's stops keep only what the bundled table vouches for: a stop ID it
-    /// doesn't have, such as one with an escape sequence, is no stop ID, named `?`.
-    /// A stop without a time is left out, and a route that isn't one is `?`.
+    /// A trip's stops are only those the bundled table has: a point on the track
+    /// between two stations, such as `A39N`, isn't one, nor is a stop ID with an escape
+    /// sequence. A stop without a time is left out, and a route that isn't one is `?`.
     #[test]
     fn trip_stops_from_untrusted_feeds() {
         let mut timeless = stop("633S", 0);
@@ -1540,35 +2591,26 @@ mod tests {
                 stop("632S", 60),
                 timeless,
                 stop("634S\u{1b}]0;x\u{7}", 180),
-                stop("XYZS", 240),
+                stop("A39S", 240),
             ],
         );
         unknown.stop_time_update.push(origin("635S", 300));
         let trips = feed(vec![unknown]);
         let (_, found) = trip_stops([&trips], "1_6..S", at(0)).unwrap();
         assert_eq!(found.route, UNKNOWN_ROUTE);
-        let stops: Vec<(Option<&str>, &str)> =
-            found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
+        let stops: Vec<(&str, &str)> = found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
+        assert_eq!(stops, [("632S", "33 St"), ("635S", "14 St-Union Sq"),]);
         assert_eq!(
-            stops,
-            [
-                (Some("632S"), "33 St"),
-                (None, "?"),
-                (None, "?"),
-                (Some("635S"), "14 St-Union Sq"),
-            ]
-        );
-        assert_eq!(found.stops[1].platform(), None);
-        assert_eq!(
-            found.stops[3].time,
+            found.stops[1].time,
             at(300),
             "a departure counts without an arrival"
         );
     }
 
     /// A trip says whether a train is assigned to it, as the MTA's extension does, or
-    /// not when the extension says so for another trip in the feed, and nothing when
-    /// it says nothing for any; and whether it's a likely ghost, by the feed's clock.
+    /// not when the extension doesn't say, even if no trip in the feed has a train; and
+    /// nothing when no trip has the extension, or none that can be read; and whether it's
+    /// a likely ghost, by the feed's clock.
     #[test]
     fn trip_assignment_and_ghosts() {
         let found = |trips: Vec<TripUpdate>, trip_id: &str| {
@@ -1598,7 +2640,13 @@ mod tests {
         let mut silent = trip("c_6..N", "6", vec![stop("635N", 90), stop("631N", 300)]);
         silent.trip.nyct = None;
         assert_eq!(found(vec![unknown, silent], "c_6..N"), (Some(false), false));
-        assert_eq!(found(vec![waiting(420, None)], "1_6..N"), (None, true));
+        assert_eq!(
+            found(vec![waiting(420, None)], "1_6..N"),
+            (Some(false), true)
+        );
+        let mut garbled = trip("d_6..N", "6", vec![stop("635N", 60), stop("631N", 300)]);
+        garbled.trip.nyct = Some(vec![0xff]);
+        assert_eq!(found(vec![garbled], "d_6..N"), (None, false));
         assert_eq!(
             found(vec![waiting(660, Some(true))], "1_6..N"),
             (Some(true), true)

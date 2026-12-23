@@ -67,7 +67,7 @@
 
 use std::collections::HashSet;
 
-use super::alerts::{alert_line, yellow};
+use super::alerts::{alerts_block, yellow};
 use super::{Span, Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{Arrival, line_names, line_route, route_name};
@@ -105,10 +105,6 @@ const BADGE_GAP: usize = 2;
 /// What the board says under the trains when it marks one with `?`, as a likely ghost
 /// ([`Arrival::likely_ghost`]), after a dim `?`.
 const GHOST_NOTE: &str = "train hasn't left its first stop on time, so it may not come";
-
-/// The most alerts under the board (BRD-8). The board is about trains; the rest are a
-/// `subway alerts` away, and the board says how many there are.
-const MAX_ALERTS: usize = 4;
 
 /// What a departure board shows: the station and its trains, and what the rider asked
 /// for. [`draw`](Board::draw) lays it out for a terminal width.
@@ -328,7 +324,7 @@ const BELL_INDENT: usize = 2;
 /// its unit, `4 min`, made an atomic span, with a plain space instead, so that
 /// wrapping never splits it: "Next bell in 1" at the end of one line and "min." on the
 /// next would read wrong.
-fn together(text: &str, style: Style) -> Text {
+pub(super) fn together(text: &str, style: Style) -> Text {
     let mut out = Text::new();
     for (index, word) in text.split(' ').enumerate() {
         if index > 0 {
@@ -460,44 +456,11 @@ impl Board<'_> {
         }
         lines.extend(notes);
         if let Some(alerts) = self.alerts {
-            let block = self.alerts_block(alerts, width);
+            let block = alerts_block(alerts, self.now, self.hint, width);
             if !block.is_empty() {
                 lines.push(Text::new());
                 lines.extend(block);
             }
-        }
-        lines
-    }
-
-    /// The alerts under the board (BRD-8): up to [`MAX_ALERTS`] of those at the station
-    /// and line-wide, urgent ones first, then how many more there are and where to see
-    /// them. Empty if there are none at all.
-    fn alerts_block(&self, alerts: &Relevant, width: usize) -> Vec<Text> {
-        let candidates = alerts.board_alerts();
-        let shown = candidates.len().min(MAX_ALERTS);
-        let mut lines: Vec<Text> = candidates[..shown]
-            .iter()
-            .flat_map(|alert| alert_line(alert, self.now, width))
-            .collect();
-        let more = candidates.len() - shown + alerts.elsewhere.len();
-        if more > 0 {
-            let plural = if more == 1 { "" } else { "s" };
-            let dim = Style::new().dimmed();
-            let mut text = Text::styled(format!("+ {more} more alert{plural} on these lines"), dim);
-            let indent = Text::styled("  ", dim);
-            if !self.hint.is_empty() {
-                // The command is kept whole, on the next line if it doesn't fit beside
-                // the count, so it can be copied as one: a name split over two lines
-                // would paste as two commands. Only one wider than a whole line is
-                // wrapped, as no line of the board is wider than the terminal.
-                text.push(" · ", dim);
-                if indent.width() + display_width(self.hint) <= width {
-                    text.push_span(Span::atomic(self.hint, dim));
-                } else {
-                    text.push(self.hint, dim);
-                }
-            }
-            lines.extend(wrap_hanging(&indent, &text, width, None));
         }
         lines
     }

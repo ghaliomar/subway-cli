@@ -433,6 +433,26 @@ fn walk_out_of_range() {
     subway(&["union sq", "--walk", "-1"]).code(2).stdout("");
 }
 
+/// On a board and in the alerts, `-l` doesn't choose the station, as it does in `follow`:
+/// `atlantic av` is the L's Atlantic Av even with `-l Q`, which stops at Atlantic
+/// Av-Barclays Ctr.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_line_doesnt_choose_the_station() {
+    let sandbox = Sandbox::new();
+    for command in ["show", "alerts"] {
+        let run = sandbox
+            .run(&[command, "atlantic av", "-l", "Q", "--json"])
+            .success();
+        let json: serde_json::Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
+        assert_eq!(
+            json["station"]["stop_ids"],
+            serde_json::json!(["L24"]),
+            "{command}"
+        );
+    }
+}
+
 /// CLI-10, OUT-5: a name that fits several stations lists them, with the stop IDs to
 /// use instead, and exits 2.
 #[test]
@@ -2423,7 +2443,7 @@ fn favorite_hidden_by_follow() {
     sandbox
         .run(&["follow", "bedford av", "-d", "down"])
         .success()
-        .stdout(contains("trip 067700_L..S\n"));
+        .stdout(contains("\n1 min to Bedford Av · left 1 Av\n"));
     sandbox
         .run(&["fav", "default", "follow"])
         .code(1)
@@ -2543,7 +2563,10 @@ fn follow_suggestions_with_a_stop_id_favorite() {
         .clone();
     let view = text(&at_bedford.stdout);
     assert!(view.starts_with(" L "), "{view}");
-    assert!(view.contains(" › now  Bedford Av\n"), "{view}");
+    assert!(
+        view.contains("\n  ◉   Bedford Av       <1 min   your stop\n"),
+        "{view}"
+    );
 
     // Without -d, the station is named as typed, and the suggestion picks a train
     // there too, not at the favorite's station.

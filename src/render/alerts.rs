@@ -27,13 +27,17 @@
 
 use anstyle::AnsiColor;
 
-use super::{Style, Text, hang, route_text, wrap, wrap_hanging};
-use crate::alerts::{Alert, LABEL_WIDTH, Upcoming};
+use super::{Span, Style, Text, display_width, hang, route_text, wrap, wrap_hanging};
+use crate::alerts::{Alert, LABEL_WIDTH, Relevant, Upcoming};
 use crate::time::{Timestamp, day, same_day, time_of_day, weekday_time};
 
 /// How many lines an alert gets under the board. Two is enough to say what's going on;
 /// the full text is a `subway alerts` away.
 pub const BOARD_ALERT_LINES: usize = 2;
+
+/// The most alerts under the board (BRD-8). The board is about trains; the rest are a
+/// `subway alerts` away, and the board says how many there are.
+const MAX_ALERTS: usize = 4;
 
 /// The style of things that need attention: urgent alerts' labels and the board's
 /// warnings.
@@ -129,6 +133,45 @@ pub fn alert_line(alert: &Alert, now: Timestamp, width: usize) -> Vec<Text> {
         body.push(format!(" · {when}"), Style::new().dimmed());
     }
     wrap_hanging(&prefix(alert), &body, width, Some(BOARD_ALERT_LINES))
+}
+
+/// The alerts under the board (BRD-8), or under a followed train: up to [`MAX_ALERTS`]
+/// of those at the station and line-wide, urgent ones first, then how many more there
+/// are and where to see them, with `hint`, the command that lists them all. Empty if
+/// there are none at all.
+pub(super) fn alerts_block(
+    alerts: &Relevant,
+    now: Timestamp,
+    hint: &str,
+    width: usize,
+) -> Vec<Text> {
+    let candidates = alerts.board_alerts();
+    let shown = candidates.len().min(MAX_ALERTS);
+    let mut lines: Vec<Text> = candidates[..shown]
+        .iter()
+        .flat_map(|alert| alert_line(alert, now, width))
+        .collect();
+    let more = candidates.len() - shown + alerts.elsewhere.len();
+    if more > 0 {
+        let plural = if more == 1 { "" } else { "s" };
+        let dim = Style::new().dimmed();
+        let mut text = Text::styled(format!("+ {more} more alert{plural} on these lines"), dim);
+        let indent = Text::styled("  ", dim);
+        if !hint.is_empty() {
+            // The command is kept whole, on the next line if it doesn't fit beside the
+            // count, so it can be copied as one: a name split over two lines would
+            // paste as two commands. Only one wider than a whole line is wrapped, as no
+            // line of the board is wider than the terminal.
+            text.push(" · ", dim);
+            if indent.width() + display_width(hint) <= width {
+                text.push_span(Span::atomic(hint, dim));
+            } else {
+                text.push(hint, dim);
+            }
+        }
+        lines.extend(wrap_hanging(&indent, &text, width, None));
+    }
+    lines
 }
 
 /// One alert in full, as `subway alerts` shows it: the mark, label and text as on the
@@ -337,7 +380,6 @@ mod tests {
 
     use super::*;
     use crate::alerts::{Period, Scope};
-    use crate::render::{Span, display_width};
 
     /// The tests' "now": 2026-11-14 08:00 in New York.
     fn now() -> Timestamp {

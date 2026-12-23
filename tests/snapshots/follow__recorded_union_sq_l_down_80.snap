@@ -3,26 +3,15 @@ source: tests/follow.rs
 description: subway follow union sq -l L -d down at 80 columns
 ---
  L   Canarsie-Rockaway Pkwy                                     updated 11:23:55
-trip 068150_L..S
- › now  14 St-Union Sq
-     1  3 Av
-     2  1 Av
-     6  Bedford Av
-     7  Lorimer St
-     8  Graham Av
-    10  Grand St
-    11  Montrose Av
-    13  Morgan Av
-    14  Jefferson St
-    16  DeKalb Av
-    17  Myrtle-Wyckoff Avs
-    19  Halsey St
-    21  Wilson Av
-    22  Bushwick Av-Aberdeen St
-    24  Broadway Junction
-    25  Atlantic Av
-    27  Sutter Av
-    28  Livonia Av
-    30  New Lots Av
-    34  East 105 St
-    35  Canarsie-Rockaway Pkwy
+<1 min to 14 St-Union Sq · left 6 Av
+
+  ○   8 Av
+  │
+  ○   6 Av
+  L   on its way
+  ◉   14 St-Union Sq            <1 min   your stop
+  ●   3 Av                       1
+  ●   1 Av                       2
+  ●   Bedford Av                 6
+  ┊   17 stops not shown
+  ●   Canarsie-Rockaway Pkwy    35       last stop

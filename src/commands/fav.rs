@@ -831,7 +831,11 @@ fn same_lines(a: &[String], b: &[String]) -> bool {
 /// `favorite` has exactly one.
 fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Complex, CliError> {
     match resolve_station(query) {
-        Err(CliError::AmbiguousStation { query, stations }) => {
+        Err(CliError::AmbiguousStation {
+            query,
+            stations,
+            lines,
+        }) => {
             let saved: Vec<&'static Complex> = stations
                 .iter()
                 .copied()
@@ -846,7 +850,11 @@ fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Co
                 .collect();
             match saved[..] {
                 [station] => Ok(station),
-                _ => Err(CliError::AmbiguousStation { query, stations }),
+                _ => Err(CliError::AmbiguousStation {
+                    query,
+                    stations,
+                    lines,
+                }),
             }
         }
         result => result,

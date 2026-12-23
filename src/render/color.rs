@@ -5,9 +5,9 @@
 //! [`Text::render`](super::Text::render) writes the text accordingly. Colors are
 //! 24-bit; on a terminal that doesn't say it shows 24-bit color, each becomes the
 //! nearest color of the standard 256-color palette, chosen exactly as the Rich library
-//! chooses it ([`nearest_ansi256`]). Badges are the exception: their backgrounds come
-//! from a fixed table of palette colors, so that every line's color stays distinct
-//! (BRD-9).
+//! chooses it ([`nearest_ansi256`]). The lines' official colors are the exception: they
+//! come from a fixed table of palette colors, so that every line's color stays distinct
+//! (BRD-9), and the same as text, for the line a train is drawn on, as on its badge.
 
 use anstyle::{Ansi256Color, Color, RgbColor, Style};
 
@@ -45,28 +45,23 @@ pub enum ColorMode {
 impl ColorMode {
     /// `style` as it's written in this mode: in [`Ansi256`](ColorMode::Ansi256), its
     /// 24-bit colors are replaced by their [nearest](nearest_ansi256) 256-palette
-    /// colors (OUT-2a), except that a background in one of the badges' official
-    /// colors gets the badges' own palette color (BRD-9). Otherwise it's unchanged.
-    /// Colors that are already from a palette are left alone.
-    ///
-    /// Only badges have those backgrounds; the same colors as text are mapped as
-    /// any other color is.
+    /// colors (OUT-2a), except that one of the badges' official colors gets the
+    /// badges' own palette color (BRD-9), as a background or as text, so a badge and
+    /// the track drawn in its color match. Otherwise it's unchanged. Colors that are
+    /// already from a palette are left alone.
     pub(super) fn adapt(self, style: Style) -> Style {
         if self != ColorMode::Ansi256 {
             return style;
         }
         let downgrade = |color: Option<Color>| match color {
-            Some(Color::Rgb(rgb)) => Some(Color::Ansi256(nearest_ansi256(rgb))),
+            Some(Color::Rgb(rgb)) => Some(Color::Ansi256(
+                badge_ansi256(rgb).unwrap_or_else(|| nearest_ansi256(rgb)),
+            )),
             other => other,
         };
-        let background = match style.get_bg_color() {
-            Some(Color::Rgb(rgb)) => badge_ansi256(rgb).map(Color::Ansi256),
-            _ => None,
-        }
-        .or_else(|| downgrade(style.get_bg_color()));
         style
             .fg_color(downgrade(style.get_fg_color()))
-            .bg_color(background)
+            .bg_color(downgrade(style.get_bg_color()))
             .underline_color(downgrade(style.get_underline_color()))
     }
 }
@@ -208,22 +203,21 @@ mod tests {
         assert_eq!(ColorMode::Ansi256.adapt(Style::new()), Style::new());
     }
 
-    /// BRD-9, OUT-2a: a badge's official color is mapped by the badges' table as a
-    /// background, and as Rich mapped it anywhere else. The 4 5 6's green is 28 on a
-    /// badge, 29 as text.
+    /// BRD-9, OUT-2a: a badge's official color is mapped by the badges' table, as a
+    /// background and as text, so a line is drawn in its badge's color: the 4 5 6's
+    /// green is 28 in both, where Rich gave 29.
     #[test]
-    fn badge_backgrounds_use_their_own_table() {
+    fn badge_colors_use_their_own_table() {
         let green = RgbColor(0x00, 0x93, 0x3C);
+        assert_eq!(nearest_ansi256(green), Ansi256Color(29));
         let style = Style::new()
             .fg_color(Some(green.into()))
-            .bg_color(Some(green.into()))
-            .underline_color(Some(green.into()));
+            .bg_color(Some(green.into()));
         assert_eq!(
             ColorMode::Ansi256.adapt(style),
             Style::new()
-                .fg_color(Some(Ansi256Color(29).into()))
+                .fg_color(Some(Ansi256Color(28).into()))
                 .bg_color(Some(Ansi256Color(28).into()))
-                .underline_color(Some(Ansi256Color(29).into()))
         );
         assert_eq!(ColorMode::TrueColor.adapt(style), style);
     }

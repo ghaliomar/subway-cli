@@ -122,14 +122,18 @@ Examples:
 
     /// Follow one train along its trip
     ///
-    /// Shows one train's line, where it's going and the stops still ahead of it, with
-    /// the minutes until it's due at each.
+    /// Shows how long until the train is at your station and where it is now, stopped at
+    /// a station or between two, as the MTA reports it, on the line of its stops: those
+    /// it has left, as far as they're known, and those ahead, with the minutes until
+    /// it's due at each, or at least that many, as in `3+`, once it's running late. A trip
+    /// that has no train yet says so. The service alerts for its line and direction come
+    /// under it.
     ///
     /// Pick the train at a station, a name, a stop ID or a favorite of one station,
     /// with -l and -d for its line and direction, which can be left out where the
     /// station has only one, or the favorite saves them, unless -l or -d gives others:
-    /// the next one due there, or with --next, a later one. The station is marked on
-    /// its stop.
+    /// the next one due there, or with --next, a later one. The station is marked `your
+    /// stop`.
     ///
     /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
     /// or the `trip_id` of the board's JSON.
@@ -145,6 +149,7 @@ Examples:
                                            the favorite home saves
   subway follow --trip 068150_L..S         The train on that trip
   subway follow --trip 068150_L..S -w      Following it to the end of its trip
+  subway follow home --all-stops           Every stop, however far from the train
   subway follow --trip 068150_L..S --json  The same, as JSON"
     )]
     Follow(FollowArgs),
@@ -406,13 +411,7 @@ impl ShowArgs {
     /// `settings` say, or else yes.
     #[must_use]
     pub fn show_alerts(&self, settings: &Settings) -> bool {
-        if self.alerts {
-            true
-        } else if self.no_alerts {
-            false
-        } else {
-            settings.alerts.unwrap_or(true)
-        }
+        show_alerts(self.alerts, self.no_alerts, settings)
     }
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
@@ -442,6 +441,19 @@ impl ShowArgs {
             hint.push_str(&direction.typed);
         }
         hint
+    }
+}
+
+/// Whether to show alerts, given whether `--alerts` and `--no-alerts` apply, of which
+/// at most one does, the last given: as it says, or with neither, as the config file's
+/// `settings` say, or else yes.
+fn show_alerts(alerts: bool, no_alerts: bool, settings: &Settings) -> bool {
+    if alerts {
+        true
+    } else if no_alerts {
+        false
+    } else {
+        settings.alerts.unwrap_or(true)
     }
 }
 
@@ -495,6 +507,10 @@ impl AlertsArgs {
 /// The arguments of `follow`: a station, with the train's line and direction, or a
 /// trip ID.
 #[derive(Debug, Clone, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
 pub struct FollowArgs {
     /// Station name, stop ID, or favorite of one station, to pick the train at
     #[arg(
@@ -506,8 +522,9 @@ pub struct FollowArgs {
 
     /// The train's line, such as L, or 6X for the 6 express
     ///
-    /// Needed where more than one line stops at the station. Lines are named as for
-    /// `subway <station> -l`.
+    /// Needed where more than one line stops at the station. It also tells stations of
+    /// the same name apart: `bergen st -l F` is the one where the F stops. Lines are
+    /// named as for `subway <station> -l`.
     #[arg(
         short = 'l',
         long = "line",
@@ -533,7 +550,7 @@ pub struct FollowArgs {
     /// Which train to follow, counting from the next one due (1 to 10; default 1)
     ///
     /// --next 2 is the one after the next, among the trains on that line and in that
-    /// direction due at the station in the next three hours.
+    /// direction due at the station in the next three hours that haven't left it yet.
     #[arg(
         long = "next",
         value_name = "N",
@@ -553,13 +570,13 @@ pub struct FollowArgs {
 
     /// Keep following the train until its trip ends, or Ctrl-C
     ///
-    /// Follows it past the station until the trip ends, then leaves the last view on
+    /// Follows it past your station until the trip ends, then leaves the last view on
     /// the screen. It refreshes every --interval seconds, or else as often as the
     /// config file's `interval` setting says, or else every 30. A trip the MTA renames,
     /// as it sometimes does, is followed under its new ID, as is a new train found to
-    /// continue it, or the trip in another line's feed. One that goes missing keeps its
-    /// last known stops up for up to 5 minutes, in case it comes back or a train takes
-    /// over, then watching ends.
+    /// continue it, or the trip in another line's feed. One that goes missing is shown
+    /// where it was last seen for up to 5 minutes, with when it was expected at your
+    /// station, in case it comes back or a train takes over, then watching ends.
     #[arg(short = 'w', long = "watch")]
     pub watch: bool,
 
@@ -569,6 +586,29 @@ pub struct FollowArgs {
     /// table, as for a board's --watch.
     #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
     pub interval: Option<u64>,
+
+    /// Show every stop, even those far from the train
+    ///
+    /// Without this, stops far from both the train and the station it was picked at are
+    /// left out. With it, every stop ahead of the train is shown, and every stop it's
+    /// known to have left. The JSON always has them all.
+    #[arg(long = "all-stops")]
+    pub all_stops: bool,
+
+    /// Show service alerts under the train (the default, unless the config file says
+    /// `alerts = false`)
+    ///
+    /// Overrides --no-alerts, and `alerts = false` in the config file's
+    /// `[settings]` table.
+    #[arg(long = "alerts", overrides_with = "no_alerts")]
+    pub alerts: bool,
+
+    /// Don't show service alerts under the train
+    ///
+    /// The config file can make this the default, as `alerts = false` in its
+    /// `[settings]` table, as for a board.
+    #[arg(long = "no-alerts", overrides_with = "alerts")]
+    pub no_alerts: bool,
 
     /// Print the trip as JSON, for scripts
     ///
@@ -594,6 +634,13 @@ impl FollowArgs {
         self.interval
             .or(settings.interval)
             .unwrap_or(DEFAULT_INTERVAL)
+    }
+
+    /// Whether to show alerts under the train (CLI-11): as `--alerts` or `--no-alerts`
+    /// says, or else as the config file's `settings` say, or else yes, as for a board.
+    #[must_use]
+    pub fn show_alerts(&self, settings: &Settings) -> bool {
+        show_alerts(self.alerts, self.no_alerts, settings)
     }
 }
 
@@ -1462,6 +1509,28 @@ mod tests {
         let args = follow(&["--trip", "x_6..S", "-w", "--interval", "20"]);
         assert_eq!(args.interval_seconds(&settings(Some(15))), 20);
         assert!(parse_args(&["follow", "--trip", "x", "--interval", "9"]).is_err());
+    }
+
+    /// CLI-11: `follow` shows alerts as a board does: as the last of `--alerts` and
+    /// `--no-alerts` says, or else the config file, or else yes.
+    #[test]
+    fn follow_alerts() {
+        let shown = |flags: &[&str], alerts| {
+            let args = [&["follow", "--trip", "x_6..S"], flags].concat();
+            let Command::Follow(follow) = parse_args(&args).unwrap().command else {
+                panic!("not follow");
+            };
+            follow.show_alerts(&Settings {
+                alerts,
+                ..Settings::default()
+            })
+        };
+        assert!(shown(&[], None));
+        assert!(!shown(&[], Some(false)));
+        assert!(!shown(&["--no-alerts"], Some(true)));
+        assert!(shown(&["--alerts"], Some(false)));
+        assert!(shown(&["--no-alerts", "--alerts"], None));
+        assert!(!shown(&["--alerts", "--no-alerts"], None));
     }
 
     /// CLI-11: `--help` says that each default can come from the config file.

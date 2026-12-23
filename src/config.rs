@@ -72,8 +72,9 @@
 //!
 //! # Settings
 //!
-//! A `[settings]` table sets the defaults of some of `subway show`'s options
-//! ([`Settings`]); an option given on the command line wins over its setting:
+//! A `[settings]` table sets the defaults of some of `subway show`'s options, and
+//! `interval` and `alerts` those of `subway follow`'s too ([`Settings`]); an option given
+//! on the command line wins over its setting:
 //!
 //! ```toml
 //! [settings]
@@ -85,7 +86,7 @@
 //!
 //! They're read as leniently as favorites: a key that isn't a setting, and a value of
 //! the wrong type or out of range, is left out, and the built-in default applies. Each
-//! is a [`SettingProblem`], which `subway show` reports in a note. `default` is set
+//! is a [`SettingProblem`], which both report in a note. `default` is set
 //! and cleared with `subway fav default` ([`Config::set_default`],
 //! [`Config::clear_default`]), which rewrites the file as `fav add` does.
 //!
@@ -399,7 +400,8 @@ pub struct Settings {
     /// How many seconds apart to refresh with `--watch`, as `--interval` gives it: at
     /// least [`MIN_INTERVAL`].
     pub interval: Option<u64>,
-    /// Whether to show alerts under the board: `false` is `--no-alerts`.
+    /// Whether to show alerts under the board, or the train followed: `false` is
+    /// `--no-alerts`.
     pub alerts: Option<bool>,
     /// The favorite to show when no station is given, by name, in lowercase as
     /// favorites' names are. It may name no favorite, or one hidden by a command, in a
