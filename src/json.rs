@@ -459,7 +459,9 @@ pub struct Follow<'a> {
     station: Option<Station<'a>>,
     /// The trip.
     trip: FollowedTrip<'a>,
-    /// What became of it ([`trips::Status`]): `running`, `missing`, `ended` or `lost`.
+    /// What became of it ([`trips::Status`]): `running`, `missing`, `ended` or `lost`; or
+    /// `rerouted`, if it's running but won't stop at the station any more
+    /// ([`render::TripView::rerouted`]).
     status: &'static str,
     /// When it was last in the feed ([`rfc3339`]), if it isn't now; `None` while it's
     /// running.
@@ -611,6 +613,7 @@ impl<'a> Follow<'a> {
                 likely_ghost: trip.likely_ghost,
             },
             status: match followed.status {
+                trips::Status::Running if view.rerouted() => "rerouted",
                 trips::Status::Running => "running",
                 trips::Status::Missing => "missing",
                 trips::Status::Ended => "ended",

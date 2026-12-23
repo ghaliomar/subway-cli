@@ -377,6 +377,8 @@ where it is now.
 | `Was due at Bedford Av at 2:10 AM · no train yet` | The trip's time at your stop has passed by its schedule, and no train is assigned to it |
 | `At Jay St-MetroTech now` | The MTA reports it at your stop |
 | `Left Jay St-MetroTech 3 min ago, at 8:29 PM · next Bergen St` | It has left your stop |
+| `No longer due at Jay St-MetroTech · at 42 St-Bryant Pk` | The MTA's data no longer has it stop at yours: it was sent another way, or the data is wrong for a moment |
+| `Rerouted · this train won't stop at Jay St-MetroTech` | That has lasted 2 minutes, and the train can't have made your stop before it went |
 
 On a terminal too narrow for some of these, it always takes two lines, the second for
 where the train is, so that the track under it stays in place.
@@ -455,6 +457,12 @@ stop, and exits 0. Ctrl-C stops it sooner, as for a [board](#watch-mode). Once t
 train is close to your stop, the stops keep their places on the screen and the train
 moves along them, until it's past the third stop after yours; then your stop moves to
 the top.
+
+It also ends, and exits 0, when the MTA sends the train where it won't stop at your
+station: `Rerouted · this train won't stop at Jay St-MetroTech`. That's said once your
+stop has been gone from the train's list for 2 minutes, by the MTA's data, as a stop can
+go by mistake and come back. If the train still stops at your station, on other tracks for
+example, it's followed as before.
 
 A train keeps its trip ID nearly all the way, but now and then the MTA's data drops it
 for a moment, or renames it:
@@ -1126,7 +1134,7 @@ $ subway follow union sq -l L -d up --json
 | `trip.stops[].picked` | `true` for a stop at the station the train was picked at, the text's `your stop`; otherwise `false`. The train being there is `position`'s to say. |
 | `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when nothing in the trip's feed says which trips have one. |
 | `trip.likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, as for a board's [`likely_ghost`](#subway-show---json); otherwise `false` |
-| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
+| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; `"lost"`, gone over 5 minutes without a train found to continue it; or `"rerouted"`, in the MTA's data, but sent where it won't stop at `station` any more. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"`, `"lost"` or `"rerouted"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
 | `alerts` | The service alerts for the train's line and direction, each an [alert](#alerts) as in the board's JSON, all of them rather than the text's first four. `group` is `"here"` for one at a stop ahead of the train, or for a service change under way at a stop it passes by; `"line"` for one along the whole line; `"elsewhere"` for any other, such as one about stops behind it. `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`). |

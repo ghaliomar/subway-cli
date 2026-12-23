@@ -36,7 +36,9 @@
 //! the train is no longer in the feed ([`Status`]), they say that instead, in yellow. Its
 //! track then has no minutes, as nothing updates them, and the train where it was last
 //! seen, or once its trip is over, at its last stop; of a trip that no train ever ran, the
-//! track has the stops alone, none of them left.
+//! track has the stops alone, none of them left. So it is in yellow once the MTA has sent the
+//! train where it won't stop at the rider's station ([`TripView::rerouted`]), but it's still
+//! in the feed then, and on its track with its minutes.
 //!
 //! The warnings about the data come under the track, with the alerts, so that one that
 //! comes and goes doesn't move it.
@@ -225,6 +227,14 @@ impl TripView<'_> {
         }
     }
 
+    /// Whether the train was sent another way, or past the rider's station, and won't stop
+    /// there any more ([`Followed::skips`]), so there's nothing left to follow it for.
+    #[must_use]
+    pub fn rerouted(&self) -> bool {
+        self.station
+            .is_some_and(|station| self.followed.skips(station))
+    }
+
     /// The stop at the station picked at: the first of those ahead of the train, or if
     /// there's none, the last of those it has left. `None` without a station, or if the
     /// trip doesn't stop there, as when it's rerouted.
@@ -250,7 +260,8 @@ impl TripView<'_> {
     ///
     /// It has one line where it always fits on one, and otherwise two, whatever it says,
     /// so that the track under it doesn't move as a train gets to the next stop and the
-    /// headline gets shorter or longer. On two lines, the second is where the train is. If the
+    /// headline gets shorter or longer. On two lines, the second is where the train is, or the
+    /// name of the stop that a [rerouted](Self::rerouted) one won't make. If the
     /// first has said it all, it's there [in other words](Self::again), as a blank one would
     /// make two above the track, which look like a mistake. In the few cases that don't fit,
     /// with a long name in 40 columns, it breaks where it must, and the end of the second line
@@ -258,6 +269,7 @@ impl TripView<'_> {
     fn first_lines(&self, width: usize) -> Vec<Text> {
         let (mark, bold, plain) = match self.followed.status {
             Status::Missing | Status::Lost => (WARNING, yellow().bold(), yellow()),
+            Status::Running if self.rerouted() => (WARNING, yellow().bold(), yellow()),
             Status::Running | Status::Ended => ("", Style::new().bold(), Style::new()),
         };
         let mark = Text::styled(mark, bold);
@@ -266,9 +278,10 @@ impl TripView<'_> {
         let mut wrapped = Vec::new();
         for short in [false, true] {
             let (first, rest) = self.headline(short);
-            let (rest, place) = match rest.split_once(" · ") {
-                Some((rest, place)) if !one_line => (rest, place),
-                _ => (rest.as_str(), ""),
+            let (rest, between, place) = if one_line {
+                (rest.as_str(), "", "")
+            } else {
+                self.on_two_lines(&rest)
             };
             let mut line = together(&first, bold);
             line.append(together(rest, plain));
@@ -283,7 +296,7 @@ impl TripView<'_> {
             }
             if short {
                 if !place.is_empty() {
-                    line.push(" · ", plain);
+                    line.push(between, plain);
                     line.append(place);
                 }
                 let cut = self.running() && !one_line && width >= NARROWEST;
@@ -299,6 +312,17 @@ impl TripView<'_> {
             );
         }
         wrapped
+    }
+
+    /// `rest` of the [headline](TripView::headline), after its first words, on two lines: what's
+    /// on the first of them, what's between the two on one line, and what's on the second.
+    fn on_two_lines<'r>(&self, rest: &'r str) -> (&'r str, &'static str, &'r str) {
+        let between = if self.rerouted() { " at " } else { " · " };
+        match rest.split_once(between) {
+            Some((line, stop)) if self.rerouted() => (&rest[..line.len() + " at".len()], " ", stop),
+            Some((line, place)) => (line, between, place),
+            None => (rest, "", ""),
+        }
     }
 
     /// What's under a headline that takes one line of two, as `At Astor Pl now`: the same,
@@ -355,10 +379,18 @@ impl TripView<'_> {
     /// The first line under the header, as the part that matters most, to be in bold, and
     /// the rest: how long until the train is at the station it was picked at, or that
     /// it's there or has left, and where it is now; without a station, its next stop and
-    /// its last. Of a train no longer in the feed, that it isn't, and what was known. In
-    /// `short`, with less about where it is.
+    /// its last. Of a train no longer in the feed, that it isn't, and what was known; of one
+    /// [rerouted](Self::rerouted), that it won't stop there. In `short`, with less about where
+    /// it is.
     fn headline(&self, short: bool) -> (String, String) {
         match self.followed.status {
+            Status::Running if let Some(station) = self.station.filter(|_| self.rerouted()) => {
+                let name = self.name_of(station);
+                (
+                    "Rerouted".to_owned(),
+                    format!(" · this train won't stop at {name}"),
+                )
+            }
             Status::Running => self.running_headline(short),
             Status::Missing => (
                 format!(
@@ -955,11 +987,12 @@ impl TripView<'_> {
     /// its first stop on time ([`Trip::likely_ghost`]), as the board marks with `?`, or
     /// else no train is assigned to its trip yet ([`Trip::assigned`]), which the feeds
     /// say of the schedule's trips that no train may ever run. One line at most, the
-    /// first that applies. Nothing once the trip is over.
+    /// first that applies. Nothing once the trip is over, or [is for the
+    /// rider](TripView::rerouted).
     #[must_use]
     pub fn doubt(&self) -> Option<&'static str> {
         let trip = self.trip();
-        if self.followed.is_over() {
+        if self.followed.is_over() || self.rerouted() {
             None
         } else if trip.likely_ghost {
             Some(GHOST_WARNING)
@@ -1758,6 +1791,52 @@ It isn't in the MTA's data, but may come back.
         assert!(
             headline(&view(&followed)).ends_with(" · was expected at 14 St-Union Sq at 8:25 PM")
         );
+    }
+
+    /// A train sent past the rider's stop: once that has lasted two minutes, the first line
+    /// says that it won't stop there, in yellow, in one line or two, and nothing says any more
+    /// that it may not come. Until then, or without a station, the view is as it was.
+    #[test]
+    fn rerouted() {
+        let mut followed = six_near("Astor Pl", ON_THE_WAY);
+        let union = followed.trip.stops.remove(1);
+        let gone = |seconds| now() - SignedDuration::from_secs(seconds);
+        followed.dropped.insert(union.stop_id, gone(119));
+        followed.trip.likely_ghost = true;
+        assert!(!view(&followed).rerouted());
+        assert_eq!(
+            headline(&view(&followed)),
+            "No longer due at 14 St-Union Sq · next Astor Pl"
+        );
+        assert!(view(&followed).doubt().is_some());
+
+        followed.dropped.insert(union.stop_id, gone(120));
+        let picked = view(&followed);
+        assert!(picked.rerouted());
+        assert_eq!(picked.doubt(), None);
+        let line = &picked.draw(80)[1];
+        assert_eq!(
+            line.plain(),
+            "⚠ Rerouted · this train won't stop at 14 St-Union Sq"
+        );
+        assert_eq!(line.spans()[0].style(), yellow().bold());
+        assert_eq!(
+            plain(&picked, 40)[1..4],
+            [
+                "⚠ Rerouted · this train won't stop at",
+                "  14 St-Union Sq",
+                ""
+            ]
+        );
+        let narrow = plain(&picked, 30).join("\n");
+        let wrapped = "\n⚠ Rerouted · this train won't\n  stop at 14 St-Union Sq\n\n";
+        assert!(narrow.contains(wrapped), "{narrow}");
+        let any = TripView {
+            station: None,
+            ..picked
+        };
+        assert!(!any.rerouted() && any.doubt().is_some());
+        assert!(headline(&any).starts_with("Next stop Astor Pl"));
     }
 
     /// A lost train isn't expected anywhere: the view says not to count on it, and has the

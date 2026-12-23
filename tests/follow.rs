@@ -1529,6 +1529,64 @@ fn watch_ends_with_the_trip() {
     }
 }
 
+/// The header times of the snapshots in `fixtures/follow/rerouted/`, in Unix seconds:
+/// 07:45:06, 07:45:40, 07:47:37 and 07:48:05 on December 23, 2026.
+const REROUTED: [i64; 4] = [1_798_029_906, 1_798_029_940, 1_798_030_057, 1_798_030_085];
+
+/// Watch mode follows an F to Jay St-MetroTech that the MTA cuts short at 2 Av between the
+/// first two snapshots. Two minutes after that, not before, it says that the train won't stop
+/// there, and ends, exit 0: with `--json`, as `"rerouted"`, still in the feed.
+#[test]
+fn watch_ends_when_the_train_is_sent_elsewhere() {
+    let dirs = ["1", "2", "3", "4"].map(|dir| fixtures("follow/rerouted").join(dir));
+    let dirs = dirs.each_ref().map(std::path::PathBuf::as_path);
+    let jay = ["jay st", "-l", "F", "-d", "down"];
+    let watch = |picked: &[&str], more: &[&str], width| {
+        let args = [
+            &["follow"],
+            picked,
+            &["--watch", "--interval", "10", "--no-alerts"],
+            more,
+        ];
+        run_sequence(&dirs, &REROUTED, &args.concat(), width)
+    };
+    let (json, texts) = std::thread::scope(|scope| {
+        let json = scope.spawn(|| watch(&jay, &["--json"], 80));
+        let texts = [80, 40].map(|width| (width, scope.spawn(move || watch(&jay, &[], width))));
+        (
+            json.join().unwrap(),
+            texts.map(|(width, run)| (width, run.join().unwrap())),
+        )
+    });
+    assert_eq!((json.code, json.stderr.as_str()), (0, ""));
+    let lines: Vec<serde_json::Value> = json
+        .stdout
+        .lines()
+        .map(|line| parse(&format!("{line}\n")))
+        .collect();
+    let statuses: Vec<&str> = lines
+        .iter()
+        .map(|json| json["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["running", "running", "running", "rerouted"]);
+    assert_eq!(lines[3]["missing_since"], serde_json::Value::Null);
+    for (width, run) in texts {
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+        let views = frames(&run.stdout);
+        assert_eq!(views.len(), 4, "{}", run.stdout);
+        assert!(views[0].contains("\n21 min to Jay St-MetroTech"));
+        for view in &views[1..3] {
+            assert!(view.contains("\nNo longer due at Jay St-MetroTech"));
+        }
+        insta::with_settings!({
+            description => format!("subway follow jay st -l F -d down --watch, sent elsewhere, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_watch_rerouted_{width}"), views[3]);
+        });
+    }
+}
+
 /// The feed in `fixtures/<path>`, parsed.
 fn recorded_feed(path: &str) -> FeedMessage {
     subway::feeds::parse(&std::fs::read(fixtures(path)).unwrap()).unwrap()

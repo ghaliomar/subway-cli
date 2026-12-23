@@ -64,7 +64,8 @@ use crate::time::Timestamp;
 use crate::trips::Followed;
 
 /// Shows the train `args` picks, or with `--json`, prints it as JSON; with `--watch`,
-/// again every `--interval` seconds, until its trip ends or is lost.
+/// again every `--interval` seconds, until its trip ends or is lost, or it's sent where
+/// it won't stop at the station.
 ///
 /// # Errors
 ///
@@ -91,7 +92,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
                 let (current, now) = sources.refresh(&pick, interval, &notes)?;
                 Ok(Frame {
                     content: current.json(now)?,
-                    last: current.followed.is_over(),
+                    last: current.is_over(),
                     bell: false,
                 })
             });
@@ -100,7 +101,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
             let (current, now) = sources.refresh(&pick, interval, &notes)?;
             Ok(Frame {
                 content: current.draw(now, width, args.all_stops),
-                last: current.followed.is_over(),
+                last: current.is_over(),
                 bell: false,
             })
         });
@@ -773,6 +774,13 @@ impl Session {
         {
             self.feed = feed.message;
         }
+    }
+
+    /// Whether there's nothing more to follow: the trip has ended or it's lost, or the
+    /// train won't stop at the station it was picked at any more ([`Followed::skips`]).
+    fn is_over(&self) -> bool {
+        let skips = |station| self.followed.skips(station);
+        self.followed.is_over() || self.station.is_some_and(skips)
     }
 
     /// What couldn't be loaded on the latest refresh, as the view warns about it: the
