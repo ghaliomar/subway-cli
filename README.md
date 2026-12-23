@@ -667,7 +667,8 @@ name a station that can't be mistaken for another, and the commands `subway` sug
 rely on it. `subway fav add l08 …` is a usage error (exit 2), and nothing is saved. A
 favorite named like a stop ID, written by hand, is hidden by it, with a note, as one
 named after a command is. Nor can a name start with `-`, as `subway -w` reads it as
-an option.
+an option; a favorite with such a name, written by hand, is used after `--`, as in
+`subway -d up -- -w`.
 
 A favorite's name can be a station's, though, as in `subway fav add "union sq" union
 sq -l 4,5,6`, for your own Union Sq with your lines: names are looked up as favorites

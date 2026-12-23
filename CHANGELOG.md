@@ -287,6 +287,10 @@ versions may change the command-line interface.
   terminal, where pasting both would split a name or run half a command: when it
   doesn't fit beside the count, it moves to a line of its own, and only one too long
   for a whole line still wraps.
+- A command that `subway` suggests for a favorite whose name starts with `-`, written by
+  hand, now works: it has `--` before the name, with the options ahead of it, as in
+  `subway alerts -l L -- -x` under the board, or `subway fav rm -- -x`. It used to be
+  `subway alerts -x -l L`, which reads the name as an option.
 - On a narrow terminal, `subway search` leaves out the Borough column when the table
   can't fit with every header and word whole, rather than splitting words such as
   `accessible` and `Manhattan` in the middle, as it did at 40 columns since the

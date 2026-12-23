@@ -120,20 +120,21 @@ pub(super) fn note_message(note: &Text) -> String {
 /// meant to be copied, such as one with a favorite's name, so a name with a space, a
 /// `;` or a `$` is copied as the one word it is.
 ///
-/// A word that starts with a letter or a digit, and has only those and `-_.,+@%/:=`,
-/// which no shell treats specially there, is as it is. Any other is quoted the same
-/// way for POSIX shells, such as bash and zsh, and for fish: in single quotes, but for
-/// each single quote, written `"'"`, and each backslash, written `"\\"`, both in double
-/// quotes. Inside single quotes fish reads `\'` and `\\` as escapes where POSIX shells
+/// A word that starts with a letter, a digit or `-`, and has only letters, digits and
+/// `-_.,+@%/:=`, which no shell treats specially there, is as it is. Any other is
+/// quoted the same way for POSIX shells, such as bash and zsh, and for fish: in single
+/// quotes, but for each single quote, written `"'"`, and each backslash, written
+/// `"\\"`, both in double quotes. Inside single quotes fish reads `\'` and `\\` as escapes where POSIX shells
 /// don't, so a backslash there could end the quotes in fish and run the rest; outside
 /// them, in double quotes, both kinds read `"\\"` as one backslash and `"'"` as a
-/// quote. A leading `-` or `=` is quoted too, as zsh expands `=ls` and a program
-/// reads `-w` as an option, though quoting can't stop the latter.
+/// quote. A leading `=` is quoted too, as zsh expands `=ls`. A leading `-` isn't, as
+/// quoting can't keep a program from reading `-w` as an option: [`name_argument`] and
+/// [`word_arguments`] put `--` before it.
 pub(super) fn shell_word(word: &str) -> String {
     let plain = word
         .chars()
         .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric())
+        .is_some_and(|first| first.is_ascii_alphanumeric() || first == '-')
         && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.,+@%/:=".contains(c));
@@ -180,6 +181,30 @@ pub(super) fn shell_words(words: &str) -> String {
         .map(shell_word)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The favorite's `name` as an argument of a suggested command
+/// ([`with_options`](crate::cli::with_options)): as [`shell_word`] gives it, after `--`
+/// if it starts with `-`, as one written by hand can, which would be read as an option.
+pub(super) fn name_argument(name: &str) -> String {
+    after_dashes(shell_word(name), name.starts_with('-'))
+}
+
+/// `words`, typed as a station's name, as the arguments of a suggested command
+/// ([`with_options`](crate::cli::with_options)): as [`shell_words`] gives them, after
+/// `--` if one of them starts with `-`, which would be read as an option.
+pub(super) fn word_arguments(words: &str) -> String {
+    let dashed = words.split_whitespace().any(|word| word.starts_with('-'));
+    after_dashes(shell_words(words), dashed)
+}
+
+/// `arguments`, after `--` if one of them is `dashed`, starting with `-`.
+fn after_dashes(arguments: String, dashed: bool) -> String {
+    if dashed {
+        format!("-- {arguments}")
+    } else {
+        arguments
+    }
 }
 
 /// Both output streams.
@@ -293,7 +318,17 @@ mod tests {
             "\"\\\\\"\"'\"';echo INJECTED;#'"
         );
         assert_eq!(shell_word("=ls"), "'=ls'");
-        assert_eq!(shell_word("-w"), "'-w'");
+        assert_eq!(shell_word("-w"), "-w");
+        assert_eq!(shell_word("-my gym"), "'-my gym'");
+        assert_eq!(name_argument("-w"), "-- -w");
+        assert_eq!(name_argument("-my gym"), "-- '-my gym'");
+        assert_eq!(name_argument("work-2"), "work-2");
+        assert_eq!(name_argument("my -w"), "'my -w'");
+        assert_eq!(word_arguments("union -sq"), "-- union -sq");
+        assert_eq!(
+            word_arguments("bedford-nostrand avs"),
+            "bedford-nostrand avs"
+        );
         assert_eq!(shell_word("a=b"), "a=b");
         assert_eq!(shell_words("w 4 st & wash sq"), "w 4 st '&' wash sq");
         assert_eq!(shell_words("union  sq"), "union sq");

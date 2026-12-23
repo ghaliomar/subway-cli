@@ -1707,6 +1707,74 @@ fn favorite_names_are_quoted_in_suggested_commands() {
     );
 }
 
+/// CFG-2, CLI-12, CLI-17: a command that `subway` suggests for a favorite whose name
+/// starts with `-`, as one written by hand can, has `--` before the name, with the
+/// options ahead of it, so it runs as it is: under the board, in `subway follow`'s
+/// errors and in `subway fav rm`'s. So has one for a station typed that way.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn suggested_commands_for_names_like_options() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.-x]\nstation = \"635\"\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\nlines = [\"4\"]\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\nlines = [\"L\"]\n",
+    );
+    let flat = |stream: &[u8]| words(&text(stream)).join(" ");
+    // Runs the command `output` suggests, up to `end`, which must be `expected`.
+    let suggested = |output: &str, end: &str, expected: &str| {
+        let start = output.find(expected).unwrap_or_else(|| panic!("{output}"));
+        assert!(
+            output[start + expected.len()..].starts_with(end),
+            "{output}"
+        );
+        let args: Vec<&str> = expected.split(' ').skip(1).collect();
+        sandbox.run(&args).success().stderr("")
+    };
+
+    for (args, command) in [
+        (&["--", "-x"][..], "subway alerts -- -x"),
+        (
+            &["-l", "4,6", "-d", "up", "--", "-x"],
+            "subway alerts -l 4,6 -d up -- -x",
+        ),
+        (
+            &["-l", "6", "--", "union", "-sq"],
+            "subway alerts -l 6 -- union -sq",
+        ),
+    ] {
+        let board = sandbox.run(args).success().stderr("");
+        let board = text(&board.get_output().stdout);
+        suggested(&board, "\n", command).stdout(contains("Alerts · 14 St-Union Sq"));
+    }
+
+    let follow = sandbox.run(&["follow", "--", "-x"]).code(2).stdout("");
+    let stderr = flat(&follow.get_output().stderr);
+    suggested(&stderr, "`", "subway follow -l N -d up -- -x");
+
+    let rm = sandbox
+        .run(&["fav", "rm", "--station", "635", "--", "-y"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    let example = "subway fav rm --station 635 -l 4 -- -y";
+    assert!(stderr.contains(example), "{stderr}");
+    // A station with a word like an option is named by its stop ID.
+    let rm = sandbox
+        .run(&["fav", "rm", "--station=union -sq", "--", "-y"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    suggested(&stderr, "`", "subway fav rm --station R20 -l 4 -- -y")
+        .stdout("Removed 14 St-Union Sq (4) from -y, which has 1 station left.\n");
+    let rm = sandbox
+        .run(&["fav", "rm", "--station", "635", "--", "-y"])
+        .code(1)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    suggested(&stderr, "`", "subway fav rm -- -y").stdout("Removed -y.\n");
+}
+
 /// CFG-2, CFG-5: favorites that list their stations are kept as they are when `fav
 /// add` and `fav rm` change another one: each station's table, what's in it that
 /// `subway` doesn't read, a station in the favorite's own table that the list

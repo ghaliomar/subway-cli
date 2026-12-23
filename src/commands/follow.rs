@@ -41,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write as _};
 use std::time::Duration;
 
-use super::output::{shell_word, shell_words};
+use super::output::{name_argument, word_arguments};
 use super::target::{
     StationBy, Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config,
     station_by_stop_id,
@@ -53,7 +53,7 @@ use crate::arrivals::{
     Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route, feed_trips,
     is_line, line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
-use crate::cli::{Filters, FollowArgs};
+use crate::cli::{Filters, FollowArgs, with_options};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::{FeedMessage, StopTimeUpdate};
@@ -206,9 +206,9 @@ impl Pick {
         // A favorite's name in the example command is quoted for the shell as one
         // word where it isn't a plain word; a station's words each.
         let typed_query = if config.is_favorite(&query) {
-            shell_word(&query)
+            name_argument(&query)
         } else {
-            shell_words(&query)
+            word_arguments(&query)
         };
         let target = find_target(
             &query,
@@ -601,7 +601,7 @@ fn example(
         .or(lines.first())
         .map_or("L", String::as_str);
     let by_line = !given.is_empty() && station_by_stop_id(query).is_none();
-    let mut example = format!("subway follow {query}");
+    let mut example = String::new();
     if station.routes.len() != 1 || by_line {
         example.push_str(" -l ");
         example.push_str(line);
@@ -620,7 +620,7 @@ fn example(
         example.push_str(" -d ");
         example.push_str(way);
     }
-    example
+    with_options("subway follow", query, &example)
 }
 
 /// The lines an example may pick a train on at `station`, of those `given` with `-l`:

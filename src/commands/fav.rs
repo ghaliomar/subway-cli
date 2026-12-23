@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::error::code_points;
-use super::output::{note, note_message, shell_word, shell_words};
+use super::output::{name_argument, note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
     PathShown, Used, favorite_notes, favorites_not_a_table_note, hidden_favorite_notes,
@@ -20,7 +20,7 @@ use super::{CliError, Output};
 use crate::alerts::is_line_break;
 use crate::arrivals::{line_route, route_name};
 use crate::cli::{
-    FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
+    FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names, with_options,
 };
 use crate::config::{
     self, Change, Config, ConfigError, Favorite, Favorites, Put, Stationless, Stop,
@@ -538,11 +538,18 @@ fn remove_station(
             .find(|lines| !lines.is_empty())
             .unwrap_or_default()
             .join(",");
+        // A word that starts with - would be read as an option, as it isn't as typed,
+        // --station=union -sq.
+        let typed = if query.split_whitespace().any(|word| word.starts_with('-')) {
+            station.first_stop_id().to_owned()
+        } else {
+            shell_words(query)
+        };
         return Err(CliError::SeveralEntries {
-            example: format!(
-                "subway fav rm {} --station {} -l {pick}",
-                shell_word(&key),
-                shell_words(query)
+            example: with_options(
+                "subway fav rm",
+                &name_argument(&key),
+                &format!(" --station {typed} -l {pick}"),
             ),
             lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
             name: key,

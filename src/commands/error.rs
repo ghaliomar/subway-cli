@@ -14,7 +14,7 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use super::fav::refused_name;
-use super::output::shell_word;
+use super::output::{name_argument, shell_word};
 use super::target::any_stops_at;
 use super::{Output, Sink};
 use crate::config::ConfigError;
@@ -728,7 +728,7 @@ impl CliError {
                 (&format!("{station} is the only station of "), plain),
                 (name, bold),
                 ("; remove the favorite with ", plain),
-                (&format!("`subway fav rm {}`", shell_word(name)), plain),
+                (&format!("`subway fav rm {}`", name_argument(name)), plain),
                 (" instead.", plain),
             ]),
             CliError::WalkForSeveral { name, stations } => line(&[

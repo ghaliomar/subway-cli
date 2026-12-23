@@ -418,7 +418,8 @@ impl ShowArgs {
     /// "+ N more" line: `subway alerts` with `station`, the station as typed or the
     /// default favorite's name, as a command line should give it (a favorite's name
     /// with a space quoted for the shell, say), then `-l` with the lines given, if any,
-    /// joined by commas, then `-d` with the direction as typed, if given.
+    /// joined by commas, then `-d` with the direction as typed, if given; or the station
+    /// last, if it needs `--` before it ([`with_options`]).
     ///
     /// ```
     /// use clap::Parser as _;
@@ -430,17 +431,43 @@ impl ShowArgs {
     /// ```
     #[must_use]
     pub fn alerts_hint(&self, station: &str) -> String {
-        let mut hint = format!("subway alerts {station}");
+        let mut options = String::new();
         let lines = self.filters.lines();
         if !lines.is_empty() {
-            hint.push_str(" -l ");
-            hint.push_str(&lines.join(","));
+            options.push_str(" -l ");
+            options.push_str(&lines.join(","));
         }
         if let Some(direction) = &self.filters.direction {
-            hint.push_str(" -d ");
-            hint.push_str(&direction.typed);
+            options.push_str(" -d ");
+            options.push_str(&direction.typed);
         }
-        hint
+        with_options("subway alerts", station, &options)
+    }
+}
+
+/// `command` with its `arguments` and then its `options`, which are empty or start with
+/// a space, as a message suggests it. If the arguments start with `-- `, since one of
+/// them would be read as an option otherwise, the options go before them, as nothing
+/// after `--` is one.
+///
+/// ```
+/// use subway::cli::with_options;
+///
+/// assert_eq!(
+///     with_options("subway follow", "home", " -d up"),
+///     "subway follow home -d up"
+/// );
+/// assert_eq!(
+///     with_options("subway follow", "-- -x", " -d up"),
+///     "subway follow -d up -- -x"
+/// );
+/// ```
+#[must_use]
+pub fn with_options(command: &str, arguments: &str, options: &str) -> String {
+    if arguments.starts_with("-- ") {
+        format!("{command}{options} {arguments}")
+    } else {
+        format!("{command} {arguments}{options}")
     }
 }
 
