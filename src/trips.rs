@@ -77,7 +77,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
     PassedStop, Position, Trip, TripStop, UNASSIGNED_GHOST_AFTER, already_left, base_trip_id,
-    feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
+    feed_clock, feed_trips, has_last_time, trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 
@@ -222,6 +222,9 @@ impl Followed {
         } else {
             self.passed_by(&trip, snapshot, seen_at)
         };
+        if !has_last_time(snapshot, &trip.trip_id, now) {
+            self.keep_last_time(&mut trip);
+        }
         Followed {
             neighbors: trip_ids(snapshot),
             passed,
@@ -258,6 +261,18 @@ impl Followed {
             .filter(|position| *position == Position::NotStarted);
         stops.append(&mut trip.stops);
         trip.stops = stops;
+    }
+
+    /// Keeps the time a Staten Island Railway train was due at its last stop before, if
+    /// that's the only stop `trip` has left and the time was sooner. For a `trip` whose
+    /// feed doesn't say ([`has_last_time`]): the time worked out from there is later at
+    /// each refresh; the one from when the train was due at the stop before isn't.
+    fn keep_last_time(&self, trip: &mut Trip) {
+        if let ([last], Some(before)) = (trip.stops.as_mut_slice(), self.trip.stops.last())
+            && last.stop_id == before.stop_id
+        {
+            last.time = last.time.min(before.time);
+        }
     }
 
     /// The stops the train has left ([`Followed::passed`]), as of `snapshot`, of time
@@ -834,6 +849,11 @@ mod tests {
     ///   four seconds after the second.
     /// - `skipping/`: uptown As on December 23 at 01:06:58, 01:07:28 and 01:08:28, as
     ///   `141800_A..N04R`, gone from 125 St, changes to run express past 135 St.
+    /// - `staten-island/`: Staten Island Railway trains to Tottenville on December 23 at
+    ///   01:46:53, 01:47:23, 01:48:23 and 01:48:53. `006600_SI.S03R` is at Arthur Kill, the
+    ///   stop before the last, in the first, has left it in the next two, and is gone from
+    ///   the fourth. And at 05:49:35, once the feed gives real times: `030600_SI.S03R` has
+    ///   left Arthur Kill, and is due at Tottenville in a minute.
     /// - `copy/`: uptown 1s on December 18 at 19:52:27 and 19:52:57. `116300_1..N15R`, at
     ///   96 St in the first, is `116300_1..N` in the second, where the old ID has only the
     ///   schedule's copy, at South Ferry.
@@ -1333,6 +1353,81 @@ mod tests {
             assert_eq!(stop_ids(&next), ["S01S", "S03S", "S04S", "D26S"]);
             followed = Some(next);
         }
+    }
+
+    /// A real Staten Island Railway train to Tottenville is due there three minutes after
+    /// it was at Arthur Kill, as the feed last had it, though the feed says 42 minutes at
+    /// every refresh; and its trip has ended once it's gone from there. Found with only that
+    /// stop to go, it's due three minutes after it was found.
+    #[test]
+    fn real_trip_on_staten_island() {
+        let id = "006600_SI.S03R";
+        let snapshots = [
+            &include_bytes!("../tests/fixtures/follow/staten-island/1/gtfs-si.pb")[..],
+            include_bytes!("../tests/fixtures/follow/staten-island/2/gtfs-si.pb"),
+            include_bytes!("../tests/fixtures/follow/staten-island/3/gtfs-si.pb"),
+            include_bytes!("../tests/fixtures/follow/staten-island/4/gtfs-si.pb"),
+        ]
+        .map(recorded);
+        let follow = |(feed, now): &(FeedMessage, Timestamp)| {
+            let (_, trip) = trip_stops([feed], id, *now).unwrap();
+            Followed::found(trip, feed, *now)
+        };
+        let last = |followed: &Followed| followed.trip.stops.last().unwrap().time;
+        let minutes = SignedDuration::from_mins;
+        for (feed, now) in &snapshots[..3] {
+            let listed = feed.entity.iter().filter_map(|e| e.trip_update.as_ref());
+            let mut listed = listed.filter(|trip| trip.trip.trip_id() == id);
+            let updates = &listed.next().unwrap().stop_time_update;
+            let given = updates.last().unwrap().arrival.unwrap().time.unwrap();
+            assert_eq!(given - now.as_second(), 42 * 60);
+        }
+        let start = follow(&snapshots[0]);
+        assert_eq!(stop_ids(&start), ["S11S", "S09S"]);
+        let due = start.trip.stops[0].time + minutes(3);
+        assert_eq!(last(&start), due);
+        let mut followed = start;
+        for (feed, now) in &snapshots[1..3] {
+            followed = followed.next(feed, *now);
+            assert_eq!(stop_ids(&followed), ["S09S"]);
+            assert_eq!(last(&followed), due);
+        }
+        let (feed, now) = &snapshots[3];
+        assert_eq!(followed.next(feed, *now).status, Status::Ended);
+
+        let found = follow(&snapshots[1]);
+        assert_eq!(last(&found), snapshots[1].1 + minutes(3));
+        let next = found.next(&snapshots[2].0, snapshots[2].1);
+        assert_eq!(last(&next), last(&found));
+
+        let day = include_bytes!("../tests/fixtures/follow/staten-island/5/gtfs-si.pb");
+        let (feed, now) = recorded(&day[..]);
+        let (_, trip) = trip_stops([&feed], "030600_SI.S03R", now).unwrap();
+        assert_eq!(trip.stops.len(), 1);
+        assert_eq!(trip.stops[0].time, now + minutes(1));
+    }
+
+    /// Only the Staten Island Railway's times at a last stop are kept, and only if its feed
+    /// doesn't say, if they're sooner, and for the same stop.
+    #[test]
+    fn last_time_kept() {
+        let follow = |route: &str, time: i64, last: &str, later: i64| {
+            let first = snapshot(
+                0,
+                vec![trip("1", route, vec![stop("S11S", 0), stop("S09S", time)])],
+            );
+            let next = snapshot(30, vec![trip("1", route, vec![stop(last, later)])]);
+            let next = found(&first, "1").next(&next, at(30));
+            next.trip.stops[0].time.as_second() - START
+        };
+        // 42 minutes from the second snapshot.
+        let unknown = 30 + 42 * 60;
+        assert_eq!(follow("SI", 180, "S09S", unknown), 180);
+        assert_eq!(follow("SI", 180, "S09S", 210), 210);
+        assert_eq!(follow("SI", 180, "S09S", 90), 90);
+        assert_eq!(follow("SI", 9000, "S09S", unknown), unknown);
+        assert_eq!(follow("SI", 180, "S13S", unknown), unknown);
+        assert_eq!(follow("1", 180, "S09S", unknown), unknown);
     }
 
     /// Only a train that was watched has times for the stops it has left: not after more
