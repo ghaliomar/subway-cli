@@ -1621,6 +1621,17 @@ mod tests {
         assert!(changed > 200, "{changed}");
     }
 
+    /// STN-8: a preferred station counts only if its name has the query's words whole:
+    /// 168 St, on the 1, isn't an `8 st`, nor 14 St-Union Sq, on the L, a `4 st`, though
+    /// their names have those in them.
+    #[test]
+    fn preferred_by_whole_words() {
+        for (query, route) in [("8 st", "1"), ("4 st", "L")] {
+            let preferred = resolve_preferring(query, |complex| complex.has_route(route));
+            assert_eq!(preferred, resolve(query), "{query} {route}");
+        }
+    }
+
     /// STN-8: a preferred station counts though the search has more results than it gives
     /// that fit as well: `blv` starts a word in many names, and the first ten leave out
     /// the only one on the E.
