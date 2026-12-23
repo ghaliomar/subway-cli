@@ -1109,6 +1109,8 @@ mod tests {
  6   Parkchester                                                updated 20:25:15
 2 min to 14 St-Union Sq · left Bleecker St, next Astor Pl
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1139,7 +1141,7 @@ mod tests {
             "{header:?}"
         );
         assert_eq!(header.spans()[0], badge("6", true));
-        assert_eq!(track_rows(&view, 80)[5], "  6◆   on its way");
+        assert_eq!(track_rows(&view, 80)[7], "  6◆   on its way");
     }
 
     /// Farther away: the last stop left, the train, the next two stops, a fold, then as
@@ -1156,6 +1158,7 @@ mod tests {
  6   Parkchester                                                updated 20:25:15
 16 min to 86 St · at Astor Pl
 
+  ┊   3 stops not shown
   ○   Bleecker St
   │
   6   Astor Pl                             train is here
@@ -1184,6 +1187,8 @@ mod tests {
  6   Parkchester                                                updated 20:25:15
 At 14 St-Union Sq now
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1207,6 +1212,8 @@ At 14 St-Union Sq now
  6   Parkchester                                                updated 20:25:15
 Left 14 St-Union Sq just now, at 8:25 PM · next 23 St-Baruch College
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1231,6 +1238,8 @@ Left 14 St-Union Sq just now, at 8:25 PM · next 23 St-Baruch College
  6   Parkchester                                                updated 20:25:15
 Left 14 St-Union Sq 3 min ago, at 8:22 PM · at 33 St
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1257,6 +1266,7 @@ Left 14 St-Union Sq 3 min ago, at 8:22 PM · at 33 St
  6   Parkchester                                                updated 20:25:15
 Left 14 St-Union Sq 15 min ago, at 8:10 PM · at 103 St
 
+  ┊   5 stops not shown
   ○   14 St-Union Sq                       your stop · left 8:10 PM
   ┊   9 stops not shown
   ○   96 St
@@ -1271,7 +1281,11 @@ Left 14 St-Union Sq 15 min ago, at 8:10 PM · at 103 St
   ●   Parkchester                 23       last stop
 ",
         );
-        // It left at a time nobody saw.
+    }
+
+    /// Past the rider's stop, which it left at a time nobody saw.
+    #[test]
+    fn left_unseen() {
         let mut inferred = six_near("103 St", AT);
         for stop in &mut inferred.passed {
             stop.left_at = None;
@@ -1279,8 +1293,56 @@ Left 14 St-Union Sq 15 min ago, at 8:10 PM · at 103 St
         let view = view(&inferred);
         assert_eq!(headline(&view), "Left 14 St-Union Sq · at 103 St");
         assert_eq!(
-            track_rows(&view, 80)[0],
+            track_rows(&view, 80)[1],
             "  ○   14 St-Union Sq                       your stop · left"
+        );
+    }
+
+    /// The stops left that are known but not shown are counted above the first shown, in every
+    /// view, as those ahead are; one alone is shown. None are where all are shown.
+    #[test]
+    fn stops_left_that_are_not_shown() {
+        let top = |next: &str, position, station: Option<&str>, since: usize| {
+            let followed = six(place_of(next), position, since);
+            let view = TripView {
+                station: station.and_then(complex_for_stop),
+                ..view(&followed)
+            };
+            let mut rows = track_rows(&view, 80);
+            rows.truncate(3);
+            rows
+        };
+        for (station, first) in [
+            // Near the rider's stop, farther away, and without one.
+            (Some("631"), "  ○   14 St-Union Sq"),
+            (Some("611"), "  ○   28 St"),
+            (None, "  ○   23 St-Baruch College"),
+        ] {
+            let at = place_of(first.trim_start_matches("  ○   "));
+            for position in [ON_THE_WAY, AT] {
+                let top = |since| top("33 St", position, station, since);
+                assert_eq!(top(at)[0], first);
+                assert_eq!(top(at - 1)[0], format!("  ○   {}", uptown()[at - 1].1));
+                assert_eq!(top(at - 2)[..2], ["  ┊   2 stops not shown", first]);
+                assert_eq!(
+                    top(0)[..2],
+                    [format!("  ┊   {at} stops not shown").as_str(), first]
+                );
+            }
+        }
+        // Past the rider's stop, above it.
+        assert_eq!(
+            top("103 St", AT, UNION, 0)[..2],
+            [
+                "  ┊   5 stops not shown",
+                "  ○   14 St-Union Sq                       your stop · left 8:10 PM"
+            ]
+        );
+        assert_eq!(top("103 St", AT, UNION, 4)[0], "  ○   Astor Pl");
+        // One alone near the rider's stop has a piece of track after it, as the others.
+        assert_eq!(
+            top("Astor Pl", AT, UNION, 0),
+            ["  ○   Brooklyn Bridge-City Hall", "  │", "  ○   Canal St"]
         );
     }
 
@@ -1300,6 +1362,7 @@ Left 14 St-Union Sq 15 min ago, at 8:10 PM · at 103 St
  6   Parkchester                                                updated 20:25:15
 Next stop 68 St-Hunter College in 1 min · last stop Parkchester in 29 min
 
+  ┊   10 stops not shown
   ○   51 St
   │
   ○   59 St
@@ -1324,6 +1387,7 @@ Next stop 68 St-Hunter College in 1 min · last stop Parkchester in 29 min
  6   Parkchester                                                updated 20:25:15
 At 59 St · last stop Parkchester in 31 min
 
+  ┊   9 stops not shown
   ○   Grand Central-42 St
   │
   ○   51 St
@@ -1502,6 +1566,8 @@ Maybe 8 min to 14 St-Union Sq · {leaves} in 1 min
 ⚠ Lost track of this train 1 min ago · expected at 14 St-Union Sq at 8:28 PM
 It isn't in the MTA's data, but may come back.
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1542,6 +1608,8 @@ It isn't in the MTA's data, but may come back.
 It isn't in the MTA's data, but may come
 back.
 
+  ○   Brooklyn Bridg…
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1622,6 +1690,7 @@ back.
 ⚠ Lost track of this train just now · it left 14 St-Union Sq at 8:10 PM
 It isn't in the MTA's data, but may come back.
 
+  ┊   5 stops not shown
   ○   14 St-Union Sq                       your stop · left 8:10 PM
   ┊   9 stops not shown
   ○   96 St
@@ -1639,14 +1708,14 @@ It isn't in the MTA's data, but may come back.
         let mut there = six_near("14 St-Union Sq", AT);
         there.status = Status::Missing;
         assert_eq!(
-            track_rows(&view(&there), 80)[8],
+            track_rows(&view(&there), 80)[10],
             "  6   14 St-Union Sq                       your stop · last seen here"
         );
         let mut followed = six_near("Astor Pl", ON_THE_WAY);
         missing(&mut followed);
         due(&mut followed);
         assert_eq!(
-            track_rows(&view(&followed), 80)[8],
+            track_rows(&view(&followed), 80)[10],
             "  ◉   14 St-Union Sq                       your stop · was expected 8:25 PM"
         );
         assert!(
@@ -1668,6 +1737,8 @@ It isn't in the MTA's data, but may come back.
  6   Parkchester                                                updated 20:25:15
 ⚠ Don't count on this train · the MTA stopped reporting it at 8:19 PM
 
+  ○   Brooklyn Bridge-City Hall
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1711,6 +1782,7 @@ It isn't in the MTA's data, but may come back.
  6   Parkchester                                                updated 20:25:15
 This train's trip is over · it was due at Parkchester, its last stop, at 8:26 PM
 
+  ┊   5 stops not shown
   ○   14 St-Union Sq                       your stop · left 7:48 PM
   ┊   24 stops not shown
   ○   St Lawrence Av
@@ -1747,7 +1819,7 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                     "This train's trip is over · it was due at St Lawrence Av at 8:26 PM"
                 );
                 assert_eq!(
-                    rows("609", 80)[8],
+                    rows("609", 80)[9],
                     "  ○   St Lawrence Av                       your stop · was due 8:26 PM"
                 );
             }
@@ -1771,6 +1843,8 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
 2 min to 14 St-Union Sq
 left Bleecker St, next Astor Pl
 
+  ○   Brooklyn Bridg…
+  │
   ○   Canal St
   │
   ○   Spring St
@@ -1789,11 +1863,11 @@ left Bleecker St, next Astor Pl
         );
         let rows = |name, position| track_rows(&view(&six_near(name, position)), 40);
         assert_eq!(
-            rows("14 St-Union Sq", AT)[8],
+            rows("14 St-Union Sq", AT)[10],
             "  6   14 St-Union Sq           your stop"
         );
         assert_eq!(
-            rows("28 St", AT)[8..13],
+            rows("28 St", AT)[10..15],
             [
                 "  ○   14 St-Union Sq           your stop",
                 "  │",
@@ -1825,7 +1899,7 @@ left Bleecker St, next Astor Pl
         let mut doubtful = six_near("Astor Pl", None);
         doubtful.trip.assigned = Some(false);
         assert_eq!(
-            track_rows(&view(&doubtful), 40)[8..10],
+            track_rows(&view(&doubtful), 40)[10..12],
             [
                 "  ◉   14 St-Union Sq   2? min  your stop",
                 "  ●   23 St-Baruch …   4?",
@@ -2863,7 +2937,7 @@ left Bleecker St, next Astor Pl
             stop.time = now() + SignedDuration::from_secs(seconds);
         }
         assert_eq!(
-            track_rows(&view(&followed), 80)[6],
+            track_rows(&view(&followed), 80)[8],
             "  ●   Astor Pl                    <1"
         );
     }
@@ -3143,38 +3217,38 @@ left Bleecker St, next Astor Pl
                 1,
                 "^[1m2 min^[0m to 14 St-Union Sq · left Bleecker St, next Astor Pl",
             ),
-            (6, "  ^[2m│^[0m"),
-            (7, "  ^[2m○^[0m   ^[2mBleecker St^[0m"),
+            (8, "  ^[2m│^[0m"),
+            (9, "  ^[2m○^[0m   ^[2mBleecker St^[0m"),
             (
-                8,
+                10,
                 " ^[1m^[38;2;255;255;255m^[48;2;0;147;60m 6 ^[0m  ^[2mon its way^[0m",
             ),
             (
-                9,
+                11,
                 "  ^[38;2;0;147;60m●^[0m   Astor Pl                     1",
             ),
-            (10, "  ^[38;2;0;147;60m│^[0m"),
+            (12, "  ^[38;2;0;147;60m│^[0m"),
             (
-                11,
+                13,
                 "  ^[1m^[38;2;0;147;60m◉^[0m   ^[1m14 St-Union Sq^[0m             ^[1m  2 min^[0m   \
                  ^[1myour stop^[0m",
             ),
-            (15, "  ^[2m┊^[0m   ^[2m22 stops not shown^[0m"),
+            (17, "  ^[2m┊^[0m   ^[2m22 stops not shown^[0m"),
             (
-                16,
+                18,
                 "  ^[38;2;0;147;60m●^[0m   Parkchester                 41       ^[2mlast stop^[0m",
             ),
         ] {
             assert_eq!(codes(line, ColorMode::TrueColor), expected);
         }
         // In 256 colors, the track is the badge's green.
-        assert_eq!(codes(10, ColorMode::Ansi256), "  ^[38;5;28m│^[0m");
-        assert!(codes(8, ColorMode::Ansi256).contains("^[48;5;28m"));
+        assert_eq!(codes(12, ColorMode::Ansi256), "  ^[38;5;28m│^[0m");
+        assert!(codes(10, ColorMode::Ansi256).contains("^[48;5;28m"));
         // At a stop, the train's is in bold; the rider's, once left, is dim like the others.
         let followed = six_near("23 St-Baruch College", AT);
         let lines = view(&followed).draw(80);
         assert_eq!(
-            lines[11]
+            lines[13]
                 .render(ColorMode::TrueColor)
                 .replace('\u{1b}', "^"),
             "  ^[2m○^[0m   ^[2m14 St-Union Sq^[0m                       \
@@ -3182,11 +3256,11 @@ left Bleecker St, next Astor Pl
         );
         // The track up to the train is behind it, and dim; the track after it isn't.
         let rail = |line: usize| lines[line].spans()[1].style();
-        assert_eq!(rail(12), Style::new().dimmed());
+        assert_eq!(rail(14), Style::new().dimmed());
         let followed = six_near("Astor Pl", AT);
         let ahead = view(&followed).draw(80);
-        assert_eq!(ahead[10].spans()[1].style(), line_style("6"));
-        let name = &lines[13].spans()[3];
+        assert_eq!(ahead[12].spans()[1].style(), line_style("6"));
+        let name = &lines[15].spans()[3];
         assert_eq!(
             (name.text(), name.style()),
             ("23 St-Baruch College", Style::new().bold())
@@ -3281,8 +3355,10 @@ left Bleecker St, next Astor Pl
     /// to when it leaves the 3rd after, every stop from the 4th before to the rider's stays
     /// on its line of the screen, and the train moves down through them. Those after it
     /// move down one line each time the train leaves for the next, as it takes one itself,
-    /// so not as it arrives; with every stop shown, nothing ever moves. Farther away, and once past, the rows change as it leaves a
-    /// stop but not as it arrives, and the rider's stays where it is.
+    /// so not as it arrives; with every stop shown, nothing ever moves. Farther away, the
+    /// rows change as it leaves a stop but not as it arrives, and once it has left two, so
+    /// that those before the last are a stop or a fold, the rider's stays where it is. So it
+    /// does once the train is past.
     /// The headline takes as many lines throughout, so all this is true of a narrow terminal
     /// too, where it takes two.
     #[test]
@@ -3306,6 +3382,7 @@ left Bleecker St, next Astor Pl
         let stops = uptown();
         let mut near: Option<Drawn> = None;
         let mut far: Option<usize> = None;
+        let mut past: Option<usize> = None;
         let mut before: Option<Drawn> = None;
         for next in since..stops.len() {
             for position in [ON_THE_WAY, AT] {
@@ -3321,30 +3398,21 @@ left Bleecker St, next Astor Pl
                 let row = drawn.row(stops[next].1).unwrap();
                 let on_the_way = usize::from(position == ON_THE_WAY);
                 assert_eq!(drawn.train + on_the_way, row, "{context}");
-                // Every stop from the first shown is shown or counted, and none is folded
-                // alone.
-                let first = place_of(drawn.stops[0].0);
+                // Every stop known is shown or counted, and none is folded alone.
                 let folded: usize = drawn.folds.iter().sum();
-                assert_eq!(first + drawn.stops.len() + folded, stops.len(), "{context}");
+                assert_eq!(since + drawn.stops.len() + folded, stops.len(), "{context}");
                 assert!(drawn.folds.iter().all(|&hidden| hidden > 1), "{context}");
-                assert!(!all_stops || (first == since && folded == 0), "{context}");
+                assert!(!all_stops || folded == 0, "{context}");
                 assert_eq!(drawn.stops.last().unwrap().0, stops.last().unwrap().1);
 
                 // As it arrives, nothing moves.
                 if position == AT && picked.is_none_or(|picked| next + 4 != picked) {
                     assert_eq!(before.as_ref().unwrap().stops, drawn.stops, "{context}");
                 }
-                // The first stop is always on the same line, that after the train's if the
-                // train comes first.
-                let top = before
-                    .as_ref()
-                    .map_or(drawn.stops[0].1, |before| before.stops[0].1);
-                assert_eq!(drawn.stops[0].1, top, "{context}");
-
                 if let Some(picked) = picked {
                     let row = drawn.row(stops[picked].1).unwrap();
                     if next > picked + 3 {
-                        assert!(all_stops || row == top, "{context}");
+                        assert_eq!(*past.get_or_insert(row), row, "{context}");
                     } else if next + 4 > picked || (next + 4 == picked && position == AT) {
                         let near = near.get_or_insert_with(|| Drawn::of(&view, width));
                         let first = picked.saturating_sub(4).max(since);
@@ -3364,7 +3432,7 @@ left Bleecker St, next Astor Pl
                                 "{context} {name}"
                             );
                         }
-                    } else if !all_stops && next > since {
+                    } else if !all_stops && next > since + 1 {
                         assert_eq!(*far.get_or_insert(row), row, "{context}");
                     }
                 }

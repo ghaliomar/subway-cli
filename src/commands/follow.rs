@@ -1635,8 +1635,12 @@ mod tests {
         assert_eq!(session.source.name, "gtfs");
         let before = drawn(&session, at);
         assert_eq!(
-            before[6..8],
+            before[3..9],
             [
+                "  ┊   10 stops not shown",
+                "  ○   Brook Av",
+                "  │",
+                "  ○   3 Av-138 St",
                 "  6   on its way",
                 "  ●   125 St                       1 min"
             ]
@@ -1650,7 +1654,7 @@ mod tests {
             "Next stop 125 St in <1 min · last stop Brooklyn Bridge-City Hall in 29 min"
         );
         assert_eq!(names(&lines), names(&before));
-        assert_eq!(names(&lines).len(), 10, "{lines:?}");
+        assert_eq!(names(&lines).len(), 11, "{lines:?}");
         assert!(
             !lines.iter().any(|line| line.contains("023950")),
             "{lines:?}"

@@ -237,8 +237,9 @@ impl Track {
     /// and what's below moves down by the one row the train takes. With every stop shown,
     /// it's drawn between all of them: between some only, it reads as a longer way there.
     ///
-    /// A fold always stands for two stops or more: one alone is shown in its place,
-    /// taking the same row. Stops left before the first shown aren't counted.
+    /// A fold always stands for two stops or more: one alone is shown in its place. The
+    /// first row can be one, for the stops left before the first shown. While the rows are
+    /// fixed, how many those are is too.
     fn rows(&self) -> Vec<Row> {
         let count = self.stops.len();
         let next = self.next;
@@ -258,7 +259,8 @@ impl Track {
         match (self.near(), self.picked) {
             (Some(near), Some(picked)) => {
                 mark(&mut shown, *near.start(), picked);
-                mark(&mut joined, near.start() + 1, picked.max(next));
+                // From the first, for when there's one stop before it, shown too.
+                mark(&mut joined, *near.start(), picked.max(next));
                 end = picked;
             }
             (None, Some(picked)) if picked >= next => {
@@ -285,8 +287,7 @@ impl Track {
         }
 
         let mut rows = Vec::new();
-        let first = shown.iter().position(|&shown| shown).unwrap_or(count);
-        let mut index = first;
+        let mut index = 0;
         while index < count {
             let hidden = shown[index..].iter().take_while(|&&shown| !shown).count();
             if hidden > 1 {
