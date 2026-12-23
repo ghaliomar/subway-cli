@@ -39,6 +39,8 @@
 
 use std::iter;
 
+use jiff::SignedDuration;
+
 use super::alerts::{alerts_block, yellow};
 use super::badge::line_style;
 use super::board::together;
@@ -62,6 +64,10 @@ const MISSING_NOTE: &str = "It isn't in the MTA's data, but may come back.";
 
 /// What a warning starts with.
 const WARNING: &str = "⚠ ";
+
+/// How long after a time has come the train counts as late for it, and the view says so.
+/// Until then it's just `due`: the feeds' times are often that far off.
+const LATE: SignedDuration = SignedDuration::from_mins(1);
 
 /// The narrowest terminal the view is made for, in columns: on a narrower one, it does what
 /// it can.
@@ -470,9 +476,9 @@ impl TripView<'_> {
         let first = match (self.countdown(stop), self.doubtful()) {
             (Some(minutes), false) => format!("Leaves in {minutes}"),
             (Some(minutes), true) => format!("Maybe leaves in {minutes}"),
-            (None, false) => "Due to leave now".to_owned(),
-            // The warning under it says that it should have left, or that there's no train.
-            (None, true) => format!("Was due to leave at {}", at(stop.time)),
+            (None, false) if !self.is_late(stop) => "Due to leave now".to_owned(),
+            // For a train that may not come, the warning under it says why.
+            (None, _) => format!("Was due to leave at {}", at(stop.time)),
         };
         (first, format!(" from {}", stop.name))
     }
@@ -643,6 +649,11 @@ impl TripView<'_> {
     /// Whether the train's time at `stop` has come.
     fn is_due(&self, stop: &TripStop) -> bool {
         stop.time <= self.now
+    }
+
+    /// Whether the train is [late](LATE) for its time at `stop`.
+    fn is_late(&self, stop: &TripStop) -> bool {
+        self.now.duration_since(stop.time) >= LATE
     }
 
     /// The minutes until the train is due at `stop`, whole, or `<1`; `None` once it's due.
@@ -830,8 +841,6 @@ fn warn(text: &str, width: usize) -> Vec<Text> {
 
 #[cfg(test)]
 mod tests {
-    use jiff::SignedDuration;
-
     use super::super::{ColorMode, Span};
     use super::*;
     use crate::alerts::Alert;
@@ -1838,6 +1847,16 @@ left Bleecker St, next Astor Pl
         followed.trip.stops[0].time = now() - SignedDuration::from_secs(1);
     }
 
+    /// The next stop's time was 59 s ago.
+    fn late_59(followed: &mut Followed) {
+        followed.trip.stops[0].time = now() - SignedDuration::from_secs(59);
+    }
+
+    /// The next stop's time was a minute ago.
+    fn late_60(followed: &mut Followed) {
+        followed.trip.stops[0].time = now() - SignedDuration::from_secs(60);
+    }
+
     /// It's to leave the stop it's at after it's due at the others.
     fn leaves_last(followed: &mut Followed) {
         followed.trip.stops[0].time = now() + SignedDuration::from_hours(1);
@@ -2042,6 +2061,28 @@ left Bleecker St, next Astor Pl
                 Some("640"),
                 &[waiting, due],
                 "Due to leave now from Brooklyn Bridge-City Hall",
+            ),
+            (
+                FIRST,
+                None,
+                None,
+                &[waiting, due, late_59],
+                "Due to leave now from Brooklyn Bridge-City Hall · last stop Parkchester, was due at 8:25 PM",
+            ),
+            // A minute on, that would be wrong: it was to leave then, not now.
+            (
+                FIRST,
+                None,
+                Some("640"),
+                &[waiting, late_60],
+                "Was due to leave at 8:24 PM from Brooklyn Bridge-City Hall",
+            ),
+            (
+                FIRST,
+                None,
+                None,
+                &[waiting, due, late_60],
+                "Was due to leave at 8:24 PM from Brooklyn Bridge-City Hall · last stop Parkchester, was due at 8:25 PM",
             ),
         ]);
     }

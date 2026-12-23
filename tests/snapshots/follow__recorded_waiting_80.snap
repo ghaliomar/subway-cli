@@ -3,7 +3,7 @@ source: tests/follow.rs
 description: "subway follow --trip 130300_4..N06R at 80 columns, at its terminal"
 ---
  4   Woodlawn                                                   updated 21:47:32
-Due to leave now from Crown Hts-Utica Av · last stop Woodlawn in 62 min
+Was due to leave at 9:43 PM from Crown Hts-Utica Av · last stop in 62 min
 
   4   Crown Hts-Utica Av                          waiting to leave
   │
