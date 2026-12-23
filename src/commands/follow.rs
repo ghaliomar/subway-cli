@@ -428,18 +428,7 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
         match pick_at(stop_id, station, &lines, first.direction, typed, 1) {
             Ok(Pick::AtStation {
                 line, direction, ..
-            }) => {
-                let mut example = format!("subway follow {stop_id}");
-                if station.routes.len() != 1 {
-                    example.push_str(" -l ");
-                    example.push_str(&line);
-                }
-                if directions(station, Some(&line)).len() != 1 {
-                    example.push_str(" -d ");
-                    example.push_str(word(direction));
-                }
-                example
-            }
+            }) => command_at(station, stop_id, &line, direction),
             Err(CliError::PickOneTrain(choices)) => choices.example,
             Ok(Pick::ByTrip(_)) | Err(_) => format!("subway follow {stop_id}"),
         }
@@ -449,6 +438,21 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
         stations,
         example,
     }
+}
+
+/// The command that picks the next train on `line`, going `direction`, at the stop
+/// `stop_id` of `station`, with only the options the station doesn't settle.
+fn command_at(station: &Complex, stop_id: &str, line: &str, direction: Direction) -> String {
+    let mut command = format!("subway follow {stop_id}");
+    if station.routes.len() != 1 {
+        command.push_str(" -l ");
+        command.push_str(line);
+    }
+    if directions(station, Some(line)).len() != 1 {
+        command.push_str(" -d ");
+        command.push_str(word(direction));
+    }
+    command
 }
 
 /// A command that picks a train at `station`, typed as `query`, for the message that
