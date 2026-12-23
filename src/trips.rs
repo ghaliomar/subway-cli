@@ -465,8 +465,8 @@ fn same_service(a: &Trip, b: &Trip) -> bool {
 ///
 /// Working them out for every running train at every refresh of the 24-hour recording,
 /// and comparing them with the stops the train had been seen to leave, one or more were
-/// wrong 0.5% of the time on the 1 to 7, 0.3% on the L and 0.8% on the A C E, and none
-/// could be told 2%, 5% and 4% of the time.
+/// wrong 0.2% of the time on the 1 to 7, 0.1% on the L and 0.7% on the A C E, and none
+/// could be told 1.4%, 0.5% and 3.5% of the time.
 ///
 /// Each stop of the feed is looked at a few times at most, so it takes time in
 /// proportion to the feed's size: feeds are untrusted. One stop can be there more than
