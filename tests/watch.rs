@@ -595,7 +595,8 @@ fn resized_terminal() {
 /// BRD-11: `subway follow --watch` ends by itself when the train's trip does, exit 0,
 /// leaving its last view on the screen, drawn in full, and the cursor shown: here, a
 /// downtown 6 from the recording in `fixtures/follow/`, then a refresh after it
-/// reached Brooklyn Bridge, without it.
+/// reached Brooklyn Bridge, without it; with every stop, so that it's far taller than
+/// the terminal.
 #[test]
 fn follow_ends_with_the_trip() {
     let start = 1_797_672_544;
@@ -627,6 +628,7 @@ fn follow_ends_with_the_trip() {
             "--interval",
             "10",
             "--no-alerts",
+            "--all-stops",
         ],
         None,
         COLUMNS,
@@ -636,22 +638,25 @@ fn follow_ends_with_the_trip() {
     let (code, output, stderr) = watching.end();
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
     assert!(output.starts_with("\x1b[?25l"), "{output:?}");
-    assert!(
-        output.ends_with("Brooklyn Bridge-City Hall\r\n\x1b[?25h"),
-        "{output:?}"
-    );
-    let lines = plain_lines(&output);
+    assert!(output.ends_with("\r\n\x1b[?25h"), "{output:?}");
+    let lines: Vec<String> = plain_lines(&output)
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect();
     let ended = lines
         .iter()
-        .position(|line| line.starts_with("This trip has ended"))
+        .position(|line| line.starts_with("This train's trip is over"))
         .unwrap();
-    // The last view, drawn in full though it's taller than the terminal.
+    // The last view, drawn in full though it's taller than the terminal: every stop left
+    // behind, and the train at the last.
+    let left = lines[ended..]
+        .iter()
+        .filter(|line| line.starts_with("  ○"))
+        .count();
+    assert!(left >= 20, "{lines:?}");
+    let last = lines.last().unwrap();
     assert!(
-        lines[ended..]
-            .iter()
-            .filter(|line| line.contains(" AM "))
-            .count()
-            >= 20,
+        last.starts_with("  6   Brooklyn Bridge") && last.ends_with("last stop"),
         "{lines:?}"
     );
 }

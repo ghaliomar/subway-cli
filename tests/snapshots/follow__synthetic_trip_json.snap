@@ -16,9 +16,32 @@ description: "subway follow --trip 130600_6..S01R --json, indented"
     "headsign": "Brooklyn Bridge-City Hall",
     "likely_ghost": false,
     "line": "6",
-    "passed": [],
-    "position": null,
+    "passed": [
+      {
+        "left_at": null,
+        "name": "86 St",
+        "stop_id": "626S"
+      },
+      {
+        "left_at": null,
+        "name": "77 St",
+        "stop_id": "627S"
+      },
+      {
+        "left_at": null,
+        "name": "68 St-Hunter College",
+        "stop_id": "628S"
+      }
+    ],
+    "position": "on_the_way",
     "stops": [
+      {
+        "minutes": 0,
+        "name": "59 St",
+        "picked": false,
+        "stop_id": "629S",
+        "time": "2026-12-18T21:47:42-05:00"
+      },
       {
         "minutes": 2,
         "name": "Grand Central-42 St",

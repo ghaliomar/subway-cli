@@ -1,0 +1,19 @@
+---
+source: tests/follow.rs
+description: subway follow union sq -l 6 -d down --next 2 at 80 columns
+---
+ 6   Brooklyn Bridge-City Hall                                  updated 21:47:32
+12 min to 14 St-Union Sq · left 68 St-Hunter College, next 59 St
+
+  ○   68 St-Hunter College
+  6   on its way
+  ●   59 St                       <1
+  │
+  ●   Grand Central-42 St          2
+  ┊   3 stops not shown
+  ◉   14 St-Union Sq              12 min   your stop
+  ●   Astor Pl                    14
+  ●   Bleecker St                 16
+  ●   Spring St                   18
+  ●   Canal St                    20
+  ●   Brooklyn Bridge-City Hall   22       last stop

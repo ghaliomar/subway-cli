@@ -3,25 +3,11 @@ source: tests/follow.rs
 description: "subway follow --trip 023950_6..S --watch, ended, at 80 columns"
 ---
  6   Brooklyn Bridge-City Hall                                  updated 04:59:04
-trip 023950_6..S
-This trip has ended; these were its last stops
-    4:29 AM  125 St
-    4:31 AM  116 St
-    4:32 AM  110 St
-    4:33 AM  103 St
-    4:35 AM  96 St
-    4:37 AM  86 St
-    4:38 AM  77 St
-    4:40 AM  68 St-Hunter College
-    4:42 AM  59 St
-    4:43 AM  51 St
-    4:45 AM  Grand Central-42 St
-    4:47 AM  33 St
-    4:48 AM  28 St
-    4:49 AM  23 St-Baruch College
-    4:51 AM  14 St-Union Sq
-    4:52 AM  Astor Pl
-    4:54 AM  Bleecker St
-    4:55 AM  Spring St
-    4:56 AM  Canal St
-    4:58 AM  Brooklyn Bridge-City Hall
+This train's trip is over · it was due at Brooklyn Bridge-City Hall, its last
+stop, at 4:58 AM
+
+  ○   Spring St
+  │
+  ○   Canal St
+  │
+  6   Brooklyn Bridge-City Hall            last stop

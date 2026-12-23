@@ -9,7 +9,8 @@
 //!   train runs and its schedule's copy that no train runs, still at its first stop;
 //!   three uptown 6s, one with a train assigned, and two without, still at Brooklyn
 //!   Bridge, 6 minutes late, a likely ghost, and 3 minutes late; and a downtown L, so
-//!   the station has several lines.
+//!   the station has several lines. The feed says where the first two downtown trains
+//!   are, one at Grand Central and one on its way to 59 St, and not where the third is.
 //! - **Real snapshots**: the one in `fixtures/ghosts/` (see `tests/ghosts.rs`), whose
 //!   1 to 7 feed lists the trip `124450_6..N` twice, a train two stops from Pelham Bay
 //!   Park and its schedule's copy, frozen at Brooklyn Bridge for an hour; the main
@@ -39,10 +40,12 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use prost::Message as _;
-use subway::arrivals::trip_stops;
+use subway::alerts::{self, relevant_to_train};
+use subway::arrivals::{PassedStop, TripStop, trip_stops};
+use subway::direction::Direction;
 use subway::gtfs_rt::{
     FeedEntity, FeedHeader, FeedMessage, NyctTripDescriptor, StopTimeEvent, StopTimeUpdate,
-    TripDescriptor, TripUpdate,
+    TripDescriptor, TripUpdate, VehiclePosition, VehicleStopStatus,
 };
 use subway::render::{ColorMode, Text, TripView};
 use subway::stations::complex_for_stop;
@@ -119,6 +122,26 @@ fn trip(
     }
 }
 
+/// Where the train of `trip_id` is: `status` at `stop_id`, the stop in place `sequence`
+/// on its run, counting from 1.
+fn vehicle(trip_id: &str, status: VehicleStopStatus, stop_id: &str, sequence: u32) -> FeedEntity {
+    let position = VehiclePosition {
+        trip: Some(TripDescriptor {
+            trip_id: Some(trip_id.to_owned()),
+            route_id: None,
+            nyct: None,
+        }),
+        current_stop_sequence: Some(sequence),
+        current_status: Some(status.into()),
+        stop_id: Some(stop_id.to_owned()),
+    };
+    FeedEntity {
+        id: format!("{trip_id} vehicle"),
+        trip_update: None,
+        vehicle: Some(position.encode_to_vec()),
+    }
+}
+
 /// A feed generated at [`NOW`] with `entity`.
 fn feed(entity: Vec<FeedEntity>) -> FeedMessage {
     FeedMessage {
@@ -132,9 +155,14 @@ fn feed(entity: Vec<FeedEntity>) -> FeedMessage {
 
 /// A downtown 6 down the Lexington Av line, at Grand Central in `first` minutes and
 /// two minutes apart from there, but four from 23 St to Union Sq, and at Brooklyn
-/// Bridge two minutes after Canal St.
+/// Bridge two minutes after Canal St; and before Grand Central, at the stops from 86 St
+/// that it still has to make.
 fn downtown_6(first: i64) -> Vec<StopTimeUpdate> {
     [
+        ("626S", -7),
+        ("627S", -5),
+        ("628S", -3),
+        ("629S", -2),
         ("631S", 0),
         ("632S", 2),
         ("633S", 4),
@@ -147,6 +175,7 @@ fn downtown_6(first: i64) -> Vec<StopTimeUpdate> {
         ("640S", 20),
     ]
     .into_iter()
+    .filter(|(_, after)| first + after >= 0)
     .map(|(stop_id, after)| stop(stop_id, minute(first + after)))
     .collect()
 }
@@ -158,7 +187,9 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
     schedule_copy.extend(downtown_6(7));
     let gtfs = feed(vec![
         trip("130000_6..S01R", "6", Some(true), downtown_6(0)),
+        vehicle("130000_6..S01R", VehicleStopStatus::StoppedAt, "631S", 23),
         trip("130600_6..S01R", "6", Some(true), downtown_6(2)),
+        vehicle("130600_6..S01R", VehicleStopStatus::InTransitTo, "629S", 22),
         trip("129500_6..S01R", "6", None, schedule_copy),
         trip("129500_6..S01R", "6", Some(true), downtown_6(8)),
         trip(
@@ -207,11 +238,14 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
     vec![("gtfs.pb", gtfs), ("gtfs-l.pb", l)]
 }
 
-/// A directory with the feeds built here, as `SUBWAY_FIXTURES` reads it, and no
-/// alerts in effect.
+/// The alerts feed beside the feeds built here, with none in effect.
+const NO_ALERTS: &str = r#"{"entity": []}"#;
+
+/// A directory with the feeds built here, as `SUBWAY_FIXTURES` reads it, and
+/// [`NO_ALERTS`].
 fn synthetic_fixtures() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("alerts.json"), r#"{"entity": []}"#).unwrap();
+    std::fs::write(dir.path().join("alerts.json"), NO_ALERTS).unwrap();
     for (name, feed) in synthetic_feeds() {
         std::fs::write(dir.path().join(name), feed.encode_to_vec()).unwrap();
     }
@@ -311,13 +345,22 @@ fn follow(fixtures: &Path, now: i64, args: &[&str], width: usize) -> String {
     run.stdout
 }
 
-/// The view the library draws of the trip `trip_id` in the feeds built here, marked
-/// at the station with stop `station`, if given.
+/// The view the library draws of the trip `trip_id` in the feeds built here, picked at the
+/// station with stop `station`, if given, put together as `subway follow` does.
 fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> Vec<Text> {
     let feeds = synthetic_feeds();
     let now = Timestamp::from_second(NOW).unwrap();
-    let (_, trip) = trip_stops(feeds.iter().map(|(_, feed)| feed), trip_id, now).unwrap();
-    let followed = Followed::new(trip, now);
+    let (index, trip) = trip_stops(feeds.iter().map(|(_, feed)| feed), trip_id, now).unwrap();
+    let followed = Followed::found(trip, &feeds[index].1, now);
+    let trip = &followed.trip;
+    let alerts = alerts::parse(NO_ALERTS.as_bytes()).unwrap();
+    let ahead: Vec<&str> = trip.stops.iter().map(TripStop::platform).collect();
+    let passed: Vec<&str> = followed.passed.iter().map(PassedStop::platform).collect();
+    let relevant = relevant_to_train(&alerts, now, &trip.route, trip.direction, &ahead, &passed);
+    let way = match trip.direction.unwrap() {
+        Direction::North => "up",
+        Direction::South => "down",
+    };
     let view = TripView {
         followed: &followed,
         now,
@@ -325,8 +368,8 @@ fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> V
         stale_minutes: None,
         retrying_every: None,
         failures: &[],
-        alerts: None,
-        hint: "",
+        alerts: Some(&relevant),
+        hint: &format!("subway alerts -l {} -d {way}", trip.route),
         all_stops: false,
     };
     view.draw(width)
@@ -345,6 +388,25 @@ fn truecolor(lines: &[Text]) -> String {
         .collect()
 }
 
+/// The views in `output`, from watch mode off a terminal, each after a blank line: a view
+/// has blank lines of its own, so they're split where each starts, at its header.
+fn frames(output: &str) -> Vec<String> {
+    let mut frames: Vec<String> = Vec::new();
+    for line in output.lines() {
+        if line.contains(" updated ") {
+            // The blank line before it is between the two.
+            if let Some(last) = frames.last_mut() {
+                assert_eq!(last.pop(), Some('\n'), "{output}");
+            }
+            frames.push(String::new());
+        }
+        let frame = frames.last_mut().expect("a header first");
+        frame.push_str(line);
+        frame.push('\n');
+    }
+    frames
+}
+
 /// `json`, parsed, after checking it's one line with `schema` 1.
 fn parse(json: &str) -> serde_json::Value {
     let line = json.strip_suffix('\n').unwrap();
@@ -354,10 +416,10 @@ fn parse(json: &str) -> serde_json::Value {
     value
 }
 
-/// Picked at Union Sq on the 6 going down, the next train: its badge and destination,
-/// its trip ID and each stop with the minutes until it, Union Sq marked; as the library
-/// draws it, at 80 and 40 columns, with color off and in color. The escape character
-/// is shown as `␛`.
+/// Picked at Union Sq on the 6 going down, the next train: it's at Grand Central, four
+/// stops away, with the minutes until each stop, and Union Sq is the rider's; as the
+/// library draws it, at 80 and 40 columns, with color off and in color. The escape
+/// character is shown as `␛`.
 #[test]
 fn follow_at_a_station() {
     let dir = synthetic_fixtures();
@@ -370,8 +432,17 @@ fn follow_at_a_station() {
         );
         let lines = synthetic_view_lines("130000_6..S01R", Some("635"), width);
         assert_eq!(text, plain(&lines), "{width}");
-        assert_eq!(text.matches('›').count(), 1, "{text}");
-        assert!(text.contains(" ›  10  14 St-Union Sq\n"), "{text}");
+        // One stop is the rider's, one has the train, and each says so.
+        for once in ["◉   14 St-Union Sq ", "your stop", "train is here"] {
+            assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
+        }
+        let train = text.lines().find(|line| line.contains("train is here"));
+        assert!(train.unwrap().starts_with("  6   Grand Central"), "{text}");
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("10 min to 14 St-Union Sq · at Grand Central-42 St"),
+            "{text}"
+        );
         insta::with_settings!({
             description => format!("subway follow union sq -l 6 -d down at {width} columns"),
             omit_expression => true,
@@ -390,6 +461,17 @@ fn follow_at_a_station() {
     });
 }
 
+/// Checks `text`, what `subway follow union sq -l 6 -d down` with `more` prints at 80
+/// columns, against the snapshot `name`.
+fn snapshot_80(name: &str, more: &str, text: &str) {
+    insta::with_settings!({
+        description => format!("subway follow union sq -l 6 -d down {more} at 80 columns"),
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!(name.to_owned(), text);
+    });
+}
+
 /// `--next 2` picks the train after the next; a trip listed twice counts once, and
 /// shows the copy a train runs, not the schedule's still at its first stop; past the
 /// last train, there's none to follow (exit 1).
@@ -397,17 +479,29 @@ fn follow_at_a_station() {
 fn next_trains() {
     let dir = synthetic_fixtures();
     let args = ["follow", "union sq", "-l", "6", "-d", "down", "--next"];
+    // On its way to 59 St, so more than four stops away: some between aren't shown.
     let second = follow(dir.path(), NOW, &[&args[..], &["2"]].concat(), 80);
-    assert!(second.contains("trip 130600_6..S01R\n"), "{second}");
-    assert!(second.contains(" ›  12  14 St-Union Sq\n"), "{second}");
+    assert_eq!(
+        second,
+        plain(&synthetic_view_lines("130600_6..S01R", Some("635"), 80))
+    );
+    assert!(second.contains("\n12 min to 14 St-Union Sq "), "{second}");
+    assert!(
+        second.contains("\n  6   on its way\n  ●   59 St "),
+        "{second}"
+    );
+    snapshot_80("synthetic_on_its_way_80", "--next 2", &second);
 
+    // The feed doesn't say where this one is, and the view doesn't guess.
     let third = follow(dir.path(), NOW, &[&args[..], &["3"]].concat(), 80);
     assert_eq!(
         third,
         plain(&synthetic_view_lines("129500_6..S01R", Some("635"), 80))
     );
-    assert!(third.contains(" ›  18  14 St-Union Sq\n"), "{third}");
+    assert!(third.contains("\n18 min to 14 St-Union Sq "), "{third}");
+    assert!(third.contains("\n  6   position unknown\n"), "{third}");
     assert!(!third.contains("Pelham Bay Park"), "{third}");
+    snapshot_80("synthetic_position_unknown_80", "--next 3", &third);
 
     let fourth = run(dir.path(), NOW, &[&args[..], &["4"]].concat(), 80);
     assert_eq!(fourth.code, 1);
@@ -430,8 +524,9 @@ fn next_trains() {
     );
 }
 
-/// By its trip ID, the same train as picked at the station, without a station to
-/// mark; and its JSON, which has what the text shows.
+/// By its trip ID, the same train as picked at the station, without a stop that's the
+/// rider's: its headline is about its next stop and its last; and its JSON, which has
+/// what the text shows.
 #[test]
 fn follow_by_trip_id() {
     let dir = synthetic_fixtures();
@@ -440,15 +535,11 @@ fn follow_by_trip_id() {
         text,
         plain(&synthetic_view_lines("130600_6..S01R", None, 80))
     );
-    assert!(!text.contains('›'), "{text}");
-    let at_station = follow(
-        dir.path(),
-        NOW,
-        &["follow", "union sq", "-l", "6", "-d", "down", "--next", "2"],
-        80,
+    assert!(!text.contains('◉') && !text.contains("your stop"), "{text}");
+    assert_eq!(
+        text.lines().nth(1),
+        Some("Next stop 59 St in <1 min · last stop Brooklyn Bridge-City Hall in 22 min")
     );
-    assert_eq!(text, at_station.replace('›', " "));
-
     let json = parse(&follow(
         dir.path(),
         NOW,
@@ -458,7 +549,8 @@ fn follow_by_trip_id() {
     assert_eq!(json["station"], serde_json::Value::Null);
     assert_eq!(json["trip"]["trip_id"], "130600_6..S01R");
     let stops = json["trip"]["stops"].as_array().unwrap();
-    assert_eq!(stops.len(), 10);
+    assert_eq!(stops.len(), 11);
+    assert_eq!(json["trip"]["position"], "on_the_way");
     assert!(stops.iter().all(|stop| stop["picked"] == false));
     insta::with_settings!({
         description => "subway follow --trip 130600_6..S01R --json, indented",
@@ -466,6 +558,19 @@ fn follow_by_trip_id() {
     }, {
         insta::assert_snapshot!("synthetic_trip_json", serde_json::to_string_pretty(&json).unwrap());
     });
+
+    // Picked at the station, it's the same train, but for the stop that's picked.
+    let mut at_station = parse(&follow(
+        dir.path(),
+        NOW,
+        &[
+            "follow", "union sq", "-l", "6", "-d", "down", "--next", "2", "--json",
+        ],
+        80,
+    ));
+    assert_eq!(at_station["trip"]["stops"][5]["picked"], true);
+    at_station["trip"]["stops"][5]["picked"] = false.into();
+    assert_eq!(at_station["trip"], json["trip"]);
 }
 
 /// The JSON of a train picked at a station names the station and says which stop is
@@ -492,8 +597,9 @@ fn json_at_a_station() {
     assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
 }
 
-/// `--all-stops` shows every stop ahead of the train, here a whole trip of the L, which
-/// is far more than fit around it. The JSON has them all either way, so it's the same.
+/// A trip longer than fits around the train, here a whole trip of the L, leaves out the
+/// stops far from it, with a line that says how many; `--all-stops` shows every one, each
+/// ahead of the train in order. The JSON has them all either way, so it's the same.
 #[test]
 fn all_stops() {
     let run = |more: &[&str]| {
@@ -505,11 +611,29 @@ fn all_stops() {
     let json = parse(&json);
     let stops = json["trip"]["stops"].as_array().unwrap();
     assert_eq!(stops.len(), 22);
-    let text = run(&["--all-stops"]);
-    for stop in stops {
+    let ahead = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with("  ●") || line.starts_with("  ◉"))
+            .map(|line| line.chars().skip(6).collect())
+            .collect()
+    };
+
+    let all = run(&["--all-stops"]);
+    assert!(!all.contains("not shown"), "{all}");
+    let shown = ahead(&all);
+    assert_eq!(shown.len(), stops.len(), "{all}");
+    for (stop, row) in stops.iter().zip(&shown) {
         let name = stop["name"].as_str().unwrap();
-        assert!(text.contains(&format!("  {name}")), "{name}: {text}");
+        assert!(row.starts_with(&format!("{name}  ")), "{name}: {all}");
     }
+
+    let folded = run(&[]);
+    let shown = ahead(&folded);
+    assert_eq!(shown.len(), 5, "{folded}");
+    assert!(folded.contains("\n  ┊   17 stops not shown\n"), "{folded}");
+    // But for what's folded, it's the same view.
+    let (before, after) = folded.split_once("  ┊   17 stops not shown\n").unwrap();
+    assert!(all.starts_with(before) && all.ends_with(after), "{all}");
 }
 
 /// The alerts in `json`, each as its group and the first five words of its header.
@@ -616,6 +740,73 @@ fn choosing_alerts() {
             "{config:?} {flags:?}"
         );
     }
+}
+
+/// A downtown F that runs express in Brooklyn, as one did on the evening this view was
+/// designed for, with the MTA's own alert for it from the main fixtures: the stops it
+/// skips aren't on its track, with nothing there to say so, and the alert that names them
+/// is under it. What doesn't concern it is counted, with the command that lists it, which
+/// works.
+#[test]
+fn an_express_f_has_the_alert_for_its_stops() {
+    let after = FIXTURES_NOW - NOW;
+    let stops = [
+        ("F18S", 1),
+        ("A41S", 3),
+        ("F20S", 6),
+        ("F21S", 7),
+        ("F22S", 9),
+        ("F24S", 13),
+        ("F27S", 16),
+        ("F35S", 24),
+        ("F36S", 25),
+        ("F38S", 27),
+        ("F39S", 30),
+        ("D42S", 33),
+        ("D43S", 35),
+    ];
+    let trip_id = "067000_F..S";
+    let mut f = feed(vec![
+        trip(
+            trip_id,
+            "F",
+            Some(true),
+            stops
+                .into_iter()
+                .map(|(stop_id, minutes)| stop(stop_id, after + minute(minutes)))
+                .collect(),
+        ),
+        // The B D F M say a train between two stops is still at the one it left.
+        vehicle(trip_id, VehicleStopStatus::StoppedAt, "F16S", 31),
+    ]);
+    f.header.timestamp = Some(FIXTURES_NOW.unsigned_abs());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("gtfs-bdfm.pb"), f.encode_to_vec()).unwrap();
+    std::fs::copy(fixtures("alerts.json"), dir.path().join("alerts.json")).unwrap();
+    let args = ["follow", "jay st", "-l", "F", "-d", "down"];
+    let text = follow(dir.path(), FIXTURES_NOW, &args, 80);
+    let (track, alerts) = text.split_once("\n\n⚠ ").unwrap();
+    assert!(track.contains("\n  F   on its way\n"), "{text}");
+    for skipped in ["4 Av-9 St", "15 St-Prospect Park"] {
+        assert!(!track.contains(skipped), "{text}");
+    }
+    let alerts = alerts.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        alerts.contains("Coney Island-bound F runs express from Smith-9 Sts to Kings Hwy"),
+        "{text}"
+    );
+    insta::with_settings!({
+        description => "subway follow jay st -l F -d down at 80 columns, an F running express",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("express_f_80", text);
+    });
+    let hint = text.lines().last().unwrap();
+    let command = hint.split_once(" · subway ").unwrap().1;
+    assert_eq!(command, "alerts -l F -d down");
+    let args: Vec<&str> = command.split(' ').collect();
+    let listed = follow(dir.path(), FIXTURES_NOW, &args, 80);
+    assert!(listed.contains("Station at 5 Av only"), "{listed}");
 }
 
 /// ALR-8: in watch mode, the alerts are kept from one refresh to the next, as a
@@ -836,9 +1027,15 @@ fn recorded_trip_listed_twice() {
     assert_eq!(
         text,
         " 6   Pelham Bay Park                                            updated 21:47:32\n\
-         trip 124450_6..N\n     \
-         1  Buhre Av\n     \
-         3  Pelham Bay Park\n"
+         Next stop Buhre Av in 1 min · last stop Pelham Bay Park in 3 min\n\
+         \n  \
+           ○   Westchester Sq-E Tremont Av\n  \
+           │\n  \
+           ○   Middletown Rd\n  \
+           6   on its way\n  \
+           ●   Buhre Av                       1 min\n  \
+           │\n  \
+           ●   Pelham Bay Park                3       last stop\n"
     );
 }
 
@@ -853,6 +1050,7 @@ fn recorded_l_trip() {
         80,
     );
     assert!(text.starts_with(" L   Canarsie-Rockaway Pkwy "), "{text}");
+    assert!(text.contains("\n<1 min to 14 St-Union Sq "), "{text}");
     insta::with_settings!({
         description => "subway follow union sq -l L -d down at 80 columns",
         omit_expression => true,
@@ -886,7 +1084,12 @@ fn hostile_feed_text() {
     );
     assert!(text.starts_with(" ?   "), "{text}");
     assert!(
-        text.ends_with("     1  14 St-Union Sq\n     8  Astor Pl\n"),
+        text.ends_with(
+            "\n  ?   position unknown\n  \
+               ●   14 St-Union Sq    1 min\n  \
+               │\n  \
+               ●   Astor Pl          8       last stop\n"
+        ),
         "{text}"
     );
     let json = follow(
@@ -911,22 +1114,20 @@ fn hostile_feed_text() {
 }
 
 /// The recorded ghost `130000_6..N03R`, still at Brooklyn Bridge 7½ minutes after it
-/// was due to leave, with its times at Astor Pl and Union Sq passed: its `now` row is
-/// Brooklyn Bridge, where it is, not the last stop it was due at; picked at Union Sq,
-/// that stop keeps its marked row, with when it was due there rather than `now`.
+/// was due to leave, with its times at Astor Pl and Union Sq passed: the train is drawn
+/// waiting at Brooklyn Bridge, where it is, not at the last stop it was due at. Nor is it
+/// due at any stop it was due at by now, so those have no minutes. Picked at Union Sq,
+/// that stop has none, and the headline says when it was due there, rather
+/// than that it's there.
 #[test]
 fn recorded_ghost_is_at_its_first_stop() {
     let ghosts = fixtures("ghosts");
     let args = ["follow", "--trip", "130000_6..N03R", "--no-alerts"];
     let text = follow(&ghosts, NOW, &args, 80);
-    let rows: Vec<&str> = text.lines().filter(|line| line.starts_with("  ")).collect();
-    assert_eq!(
-        rows[..2],
-        [
-            "   now  Brooklyn Bridge-City Hall",
-            "     1  23 St-Baruch College"
-        ]
-    );
+    let train = "\n  6   Brooklyn Bridge-City Hall            waiting to leave\n";
+    assert!(text.contains(train), "{text}");
+    assert!(text.contains("\n  ●   Astor Pl\n"), "{text}");
+    assert!(!text.contains("due?"), "{text}");
     insta::with_settings!({
         description => "subway follow --trip 130000_6..N03R at 80 columns, the recorded ghost",
         omit_expression => true,
@@ -939,10 +1140,31 @@ fn recorded_ghost_is_at_its_first_stop() {
         &["follow", "union sq", "-l", "6", "-d", "up", "--no-alerts"],
         80,
     );
+    assert!(picked.contains(train), "{picked}");
     assert!(
-        picked.contains("   now  Brooklyn Bridge-City Hall\n ›   -  14 St-Union Sq, due "),
+        picked.contains("\nWas due at 14 St-Union Sq at 9:47 PM · waiting to leave\n"),
         "{picked}"
     );
+    assert!(
+        picked.contains("\n  ◉   14 St-Union Sq                       your stop\n"),
+        "{picked}"
+    );
+}
+
+/// A real train waiting at its first stop, the Woodlawn 4 held at Crown Hts-Utica Av in
+/// the ghosts snapshot, with one assigned: it's `waiting to leave`, and its stop has no
+/// minutes, with nothing to doubt.
+#[test]
+fn recorded_train_waiting_to_leave() {
+    let args = ["follow", "--trip", "130300_4..N06R", "--no-alerts"];
+    let text = follow(&fixtures("ghosts"), NOW, &args, 80);
+    assert!(!text.contains('⚠') && !text.contains('?'), "{text}");
+    insta::with_settings!({
+        description => "subway follow --trip 130300_4..N06R at 80 columns, at its terminal",
+        omit_expression => true,
+    }, {
+        insta::assert_snapshot!("recorded_waiting_80", text);
+    });
 }
 
 /// A 1 to 7 feed generated at `time` without the trips followed here: the next
@@ -1015,7 +1237,8 @@ fn watch_follows_a_train_to_the_end() {
 }
 
 /// Without `--json`, the same, each view after the last, as off a terminal; the last
-/// says the trip has ended, over its last known stops, at 80 and 40 columns.
+/// says the trip is over, with the train at its last stop and no minutes, at 80 and 40
+/// columns.
 #[test]
 fn watch_ends_with_the_trip() {
     let end = RECORDED[1] + 1800;
@@ -1036,14 +1259,17 @@ fn watch_ends_with_the_trip() {
             width,
         );
         assert_eq!((run.code, run.stderr.as_str()), (0, ""));
-        let views: Vec<&str> = run.stdout.split("\n\n").collect();
+        let views = frames(&run.stdout);
         assert_eq!(views.len(), 2, "{}", run.stdout);
-        assert!(views[1].contains("\nThis trip has ended; "), "{}", views[1]);
+        assert!(views[0].contains("\n  6   on its way\n"), "{}", views[0]);
         assert!(
-            views[1].ends_with("  Brooklyn Bridge-City Hall\n"),
+            views[1].contains("\nThis train's trip is over "),
             "{}",
             views[1]
         );
+        let last = views[1].lines().last().unwrap();
+        assert!(last.starts_with("  6   Brooklyn Bridge"), "{last}");
+        assert!(last.ends_with("  last stop"), "{last}");
         insta::with_settings!({
             description => format!("subway follow --trip 023950_6..S --watch, ended, at {width} columns"),
             omit_expression => true,
@@ -1151,7 +1377,18 @@ fn watch_honors_the_interval_setting() {
     }
 }
 
-/// A train that may not come says why, on a line of its own under its trip ID: one
+/// The warning for a train that hasn't left its first stop on time.
+const GHOST: &str = "⚠ It should have left by now, so it may not come";
+
+/// The warning for a trip no train is assigned to yet.
+const UNASSIGNED: &str = "⚠ No train is assigned to this trip yet, so it may not come";
+
+/// The lines of `view` that start with ⚠.
+fn warnings(view: &str) -> Vec<&str> {
+    view.lines().filter(|line| line.starts_with('⚠')).collect()
+}
+
+/// A train that may not come says why, on a line of its own under the headline: one
 /// that hasn't left its first stop on time, as the board marks with `?`, here picked
 /// as the next uptown 6 at Union Sq, or one no train is assigned to yet. A train with
 /// one assigned has no such line. The JSON says `assigned` and `likely_ghost`. As the
@@ -1168,10 +1405,12 @@ fn trains_that_may_not_run() {
     );
     let lines = synthetic_view_lines("129900_6..N03R", Some("635"), 80);
     assert_eq!(ghost, plain(&lines));
-    assert_eq!(
-        ghost.lines().nth(2),
-        Some("⚠ This train hasn't left its first stop on time, so it may not come")
+    assert_eq!(warnings(&ghost), [GHOST]);
+    assert!(
+        ghost.contains("\nMaybe 4 min to 14 St-Union Sq "),
+        "{ghost}"
     );
+    assert!(ghost.contains("  4? min  your stop\n"), "{ghost}");
     insta::with_settings!({
         description => "subway follow union sq -l 6 -d up at 80 columns, a likely ghost",
         omit_expression => true,
@@ -1186,10 +1425,8 @@ fn trains_that_may_not_run() {
     });
 
     let unassigned = follow(dir.path(), NOW, &["follow", "--trip", "130300_6..N03R"], 80);
-    assert_eq!(
-        unassigned.lines().nth(2),
-        Some("⚠ No train is assigned to this trip yet, so it may not come")
-    );
+    assert_eq!(warnings(&unassigned), [UNASSIGNED]);
+    assert!(unassigned.contains("maybe in 13 min"), "{unassigned}");
     let assigned = follow(dir.path(), NOW, &["follow", "--trip", "130100_6..N01R"], 80);
     assert!(!assigned.contains('⚠'), "{assigned}");
 
@@ -1218,23 +1455,13 @@ fn trains_that_may_not_run() {
 #[test]
 fn recorded_trains_that_may_not_run() {
     let ghosts = fixtures("ghosts");
-    let warning = |trip_id: &str| {
+    let text = |trip_id: &str| {
         let args = ["follow", "--trip", trip_id, "--no-alerts"];
-        let text = follow(&ghosts, NOW, &args, 80);
-        text.lines()
-            .nth(2)
-            .filter(|line| line.starts_with('⚠'))
-            .map(str::to_owned)
+        follow(&ghosts, NOW, &args, 80)
     };
-    assert_eq!(
-        warning("130000_6..N03R").as_deref(),
-        Some("⚠ This train hasn't left its first stop on time, so it may not come")
-    );
-    assert_eq!(
-        warning("130600_6..N01R").as_deref(),
-        Some("⚠ No train is assigned to this trip yet, so it may not come")
-    );
-    assert_eq!(warning("130300_4..N06R"), None);
+    assert_eq!(warnings(&text("130000_6..N03R")), [GHOST]);
+    assert_eq!(warnings(&text("130600_6..N01R")), [UNASSIGNED]);
+    assert_eq!(warnings(&text("130300_4..N06R")), [""; 0]);
 }
 
 /// The favorites the favorite tests read: a station's L going down, a station saved
@@ -1490,7 +1717,7 @@ fn a_favorite_shadows_a_station() {
     let shadowed = with_config(FAVORITES, &["follow", "bedford av"]);
     assert_eq!(shadowed.code, 0, "{}", shadowed.stderr);
     assert!(
-        shadowed.stdout.contains("  14 St-Union Sq\n"),
+        shadowed.stdout.contains("\nAt 14 St-Union Sq now\n"),
         "{}",
         shadowed.stdout
     );
@@ -1513,7 +1740,11 @@ fn broken_config() {
         "{}",
         text.stderr
     );
-    assert!(text.stdout.contains(" ›"), "{}", text.stdout);
+    assert!(
+        text.stdout.contains("\n  ◉   Bedford Av "),
+        "{}",
+        text.stdout
+    );
     let json = with_config(
         "favorites = [",
         &["follow", "bedford av", "-d", "up", "--json"],

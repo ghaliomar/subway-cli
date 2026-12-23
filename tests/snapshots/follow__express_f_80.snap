@@ -1,0 +1,25 @@
+---
+source: tests/follow.rs
+description: "subway follow jay st -l F -d down at 80 columns, an F running express"
+---
+ F   Coney Island-Stillwell Av                                  updated 11:23:55
+3 min to Jay St-MetroTech · left East Broadway, next York St
+
+  ○   East Broadway
+  F   on its way
+  ●   York St                      1
+  │
+  ◉   Jay St-MetroTech             3 min   your stop
+  ●   Bergen St                    6
+  ●   Carroll St                   7
+  ●   Smith-9 Sts                  9
+  ┊   7 stops not shown
+  ●   Coney Island-Stillwell Av   35       last stop
+
+⚠ Delays    Downtown  E   F   R  trains are running with delays while we conduct
+            track maintenance in Queens.
+⚠ Delays    Uptown  F  trains are running with delays while we conduct track
+            maintenance in Brooklyn.
+• Planned   In Brooklyn, Coney Island-bound  F  runs express from Smith-9 Sts to
+            Kings Hwy · Nov 13 - 16, Fri 9:45 PM to Mon 5:00 AM
+  + 1 more alert on these lines · subway alerts -l F -d down

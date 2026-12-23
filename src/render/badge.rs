@@ -94,7 +94,7 @@ const ANSI256_BACKGROUNDS: [(RgbColor, u8); 10] = [
 ];
 
 /// The 256-palette color for a badge whose background is `background`, or for text in
-/// that color, if it's one of the badges' official colors (BRD-9).
+/// that color ([`line_style`]), if it's one of the badges' official colors (BRD-9).
 pub(super) fn badge_ansi256(background: RgbColor) -> Option<Ansi256Color> {
     ANSI256_BACKGROUNDS
         .iter()
@@ -108,6 +108,32 @@ fn route_colors(route: &str) -> Option<(RgbColor, RgbColor)> {
         .iter()
         .find(|(name, _, _)| *name == route)
         .map(|&(_, background, text)| (background, text))
+}
+
+/// The colors a line is drawn in ([`line_style`]) where its official color is too close
+/// to a terminal's background to see: as (official color, color as text).
+///
+/// A badge is a block of its color with a letter on it, but a line's track is only thin
+/// strokes and dots. The A C E and SIR's dark blue has a contrast of 1.7:1 on a dark grey
+/// terminal (`#1E1E1E`), and the N Q R W's yellow 1.5:1 on a white one. These are the
+/// same hues, lighter and darker: 2.9:1 and 2.1:1. Both are also colors of the
+/// 256-color palette, or next to one (26 and 178), so they look the same there. The
+/// other colors have at least 2.3:1 on both.
+const LINE_COLORS: [(RgbColor, RgbColor); 2] = [
+    (RgbColor(0x00, 0x39, 0xA6), RgbColor(0x00, 0x62, 0xCF)),
+    (RgbColor(0xFC, 0xCC, 0x0A), RgbColor(0xD7, 0xAF, 0x00)),
+];
+
+/// The style of the track and stops of `route`'s line, as [`TripView`](super::TripView)
+/// draws them: its badge's color as text, but for the [two](LINE_COLORS) that wouldn't
+/// show on every terminal; grey for a route without a color, as its badge is.
+pub(super) fn line_style(route: &str) -> Style {
+    let (official, _) = route_colors(route).unwrap_or((GREY, WHITE));
+    let color = LINE_COLORS
+        .iter()
+        .find(|&&(color, _)| color == official)
+        .map_or(official, |&(_, text)| text);
+    Style::new().fg_color(Some(Color::Rgb(color)))
 }
 
 /// Whether `route` is a route with its own badge colors: one of the routes riders know,
@@ -374,6 +400,71 @@ mod tests {
         for (color, _) in ANSI256_BACKGROUNDS {
             assert!(backgrounds.contains(&color), "{color:?}");
         }
+    }
+
+    /// The contrast between two colors, as WCAG 2 defines it: from 1:1 to 21:1.
+    fn contrast(a: RgbColor, b: RgbColor) -> f64 {
+        let luminance = |RgbColor(r, g, b): RgbColor| {
+            let [r, g, b] = [r, g, b].map(|component| {
+                let c = f64::from(component) / 255.0;
+                if c <= 0.03928 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    /// The color of the 6×6×6 cube or the grey ramp at `index`, 16 or more.
+    fn palette(index: u8) -> RgbColor {
+        if index >= 232 {
+            let grey = 8 + 10 * (index - 232);
+            return RgbColor(grey, grey, grey);
+        }
+        let level = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
+        let index = index - 16;
+        RgbColor(level(index / 36), level(index / 6 % 6), level(index % 6))
+    }
+
+    /// A line's track is in its badge's color, but for the blue and the yellow, and
+    /// shows on a dark terminal and a white one, in 24-bit color and in 256 colors.
+    /// Lines whose badges differ differ here too, and a route without a color is grey.
+    #[test]
+    fn line_colors_show_on_dark_and_light_terminals() {
+        let mut seen = Vec::new();
+        for (route, _, _) in ROUTE_COLORS.into_iter().chain([("T", GREY, WHITE)]) {
+            let style = line_style(route);
+            let Some(Color::Rgb(color)) = style.get_fg_color() else {
+                panic!("{route}: {style:?}");
+            };
+            let (background, _) = route_colors(route).unwrap_or((GREY, WHITE));
+            let adjusted = ["A", "C", "E", "SIR", "N", "Q", "R", "W"].contains(&route);
+            assert_eq!(color == background, !adjusted, "{route}");
+            let Some(Color::Ansi256(index)) = ColorMode::Ansi256.adapt(style).get_fg_color() else {
+                panic!("{route}");
+            };
+            if !adjusted {
+                assert_eq!(Some(index), badge_ansi256(background), "{route}");
+            }
+            for shown in [color, palette(index.index())] {
+                for terminal in [RgbColor(0x1E, 0x1E, 0x1E), RgbColor(0, 0, 0), WHITE] {
+                    let contrast = contrast(shown, terminal);
+                    assert!(contrast >= 2.0, "{route} on {terminal:?}: {contrast}");
+                }
+            }
+            seen.push((background, color, index));
+        }
+        for (i, a) in seen.iter().enumerate() {
+            for b in &seen[i + 1..] {
+                assert_eq!(a.0 == b.0, a.1 == b.1, "{a:?} {b:?}");
+                assert_eq!(a.0 == b.0, a.2 == b.2, "{a:?} {b:?}");
+            }
+        }
+        assert_eq!(seen.last().unwrap().1, GREY);
     }
 
     /// BRD-9, OUT-2a: in 24-bit mode, badges keep their official colors.

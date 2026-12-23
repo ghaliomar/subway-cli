@@ -8,7 +8,7 @@
 //!
 //! Routes are drawn as [badges](badge) in their official colors, and alert text is
 //! [wrapped](wrap()) to the terminal's width without ever splitting a badge. Besides
-//! the board and the alert lists, [`TripView`] draws one train's trip, for `subway
+//! the board and the alert lists, [`TripView`] draws one train on its track, for `subway
 //! follow`.
 
 mod alerts;
@@ -16,6 +16,7 @@ mod badge;
 mod board;
 mod color;
 mod styled;
+mod track;
 mod trip;
 mod wrap;
 

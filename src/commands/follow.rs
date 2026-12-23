@@ -1024,6 +1024,20 @@ mod tests {
         )
     }
 
+    /// What each row of the track in `lines` is, without the minutes and what follows: its
+    /// glyph, and its stop's name or words.
+    fn names(lines: &[String]) -> Vec<String> {
+        lines[3..]
+            .iter()
+            .filter(|line| line.chars().count() > 6)
+            .map(|line| {
+                let glyph = line.chars().nth(2).unwrap();
+                let rest: String = line.chars().skip(6).collect();
+                format!("{glyph} {}", rest.split("  ").next().unwrap())
+            })
+            .collect()
+    }
+
     /// The session's view at `now`, as plain text, 80 columns wide.
     fn drawn(session: &Session, now: Timestamp) -> Vec<String> {
         session
@@ -1034,20 +1048,36 @@ mod tests {
     }
 
     /// The recording renamed the 6 `023950_6..S01R` to `023950_6..S` between
-    /// these snapshots: watch mode follows it on, and says the ID it had.
+    /// these snapshots: watch mode follows it on, on the same track. The view says nothing
+    /// of it, as nothing changes for the rider; the JSON has both IDs.
     #[test]
     fn follows_a_renamed_trip() {
         let pick = Pick::ByTrip("023950_6..S01R".to_owned());
         let (first, at) = recorded(1);
         let mut session = Session::start(&pick, first, at).unwrap();
         assert_eq!(session.source.name, "gtfs");
-        assert_eq!(drawn(&session, at)[1], "trip 023950_6..S01R");
+        let before = drawn(&session, at);
+        assert_eq!(
+            before[6..8],
+            [
+                "  6   on its way",
+                "  ●   125 St                       1 min"
+            ]
+        );
         let (second, at) = recorded(2);
         session.refresh(second, at, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Running);
         let lines = drawn(&session, at);
-        assert_eq!(lines[1], "trip 023950_6..S (was 023950_6..S01R)");
-        assert_eq!(lines[2], "   now  125 St");
+        assert_eq!(
+            lines[1],
+            "Next stop 125 St in <1 min · last stop Brooklyn Bridge-City Hall in 29 min"
+        );
+        assert_eq!(names(&lines), names(&before));
+        assert_eq!(names(&lines).len(), 10, "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("023950")),
+            "{lines:?}"
+        );
         let json: serde_json::Value = serde_json::from_slice(&session.json(at).unwrap()).unwrap();
         assert_eq!(json["trip"]["trip_id"], "023950_6..S");
         assert_eq!(
@@ -1059,24 +1089,30 @@ mod tests {
     }
 
     /// The recording lost the 2 `017350_2..N` for two minutes between these
-    /// snapshots: it's missing, with its last known stops, then running again, under
-    /// the same ID.
+    /// snapshots: it's missing, with the train where it was and its last known stops,
+    /// without minutes, then running again, under the same ID.
     #[test]
     fn tolerates_a_short_absence() {
         let pick = Pick::ByTrip("017350_2..N".to_owned());
         let (first, at) = recorded(1);
         let mut session = Session::start(&pick, first, at).unwrap();
-        let stops = drawn(&session, at)[2..].to_vec();
+        let before = drawn(&session, at);
+        assert_eq!(before[2], "  2   on its way");
         let seen = at;
         let (second, at) = recorded(2);
         session.refresh(second, at, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Missing);
         let lines = drawn(&session, at);
         assert_eq!(
-            lines[2],
-            "⚠ Not in the MTA's data since 04:28:34; these are its last known stops"
+            lines[1..5],
+            [
+                "⚠ Lost track of this train just now · last seen on its way to Simpson St",
+                "It isn't in the MTA's data, but may come back.",
+                "  2   last seen here",
+                "  ●   Simpson St",
+            ]
         );
-        assert_eq!(lines.len(), stops.len() + 3);
+        assert_eq!(names(&lines[1..])[1..], names(&before)[1..]);
         let json: serde_json::Value = serde_json::from_slice(&session.json(at).unwrap()).unwrap();
         assert_eq!(json["status"], "missing");
         assert_eq!(json["missing_since"], crate::time::rfc3339(seen));
@@ -1084,7 +1120,71 @@ mod tests {
         session.refresh(third, at, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Running);
         assert_eq!(session.followed.trip.trip_id, "017350_2..N");
-        assert!(!drawn(&session, at).iter().any(|line| line.starts_with('⚠')));
+        let back = drawn(&session, at);
+        assert_eq!(back[2], "  2   on its way");
+        assert_eq!(names(&back), names(&before));
+        assert!(!back.iter().any(|line| line.starts_with('⚠')));
+    }
+
+    /// The recording's uptown 1 `025200_1..N03R`, picked at 34 St-Penn Station, over these
+    /// snapshots: on its way there, then stopped there, then gone on. The headline and the
+    /// train's row say each. As it arrives, nothing else moves: every stop is on its row.
+    /// Once it has left, the rider's stop stays, on top, with when.
+    #[test]
+    fn arrives_at_the_stop_and_leaves() {
+        let station = complex_for_stop("128").unwrap();
+        let pick = pick(&["128", "-l", "1", "-d", "up"]).unwrap();
+        let (first, at) = recorded(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.station, Some(station));
+        assert_eq!(session.followed.trip.trip_id, "025200_1..N03R");
+        let coming = drawn(&session, at);
+        assert_eq!(
+            coming[1],
+            "1 min to 34 St-Penn Station · left 28 St, next 34 St-Penn Station"
+        );
+        let row = |lines: &[String], text: &str| {
+            let found = lines.iter().skip(2).position(|line| line.contains(text));
+            found.unwrap_or_else(|| panic!("no {text}: {lines:?}")) + 2
+        };
+        let stop = row(&coming, "34 St-Penn Station");
+        assert_eq!(coming[stop - 1], "  1   on its way");
+        assert_eq!(
+            coming[stop],
+            "  ◉   34 St-Penn Station            1 min   your stop"
+        );
+
+        let (second, at) = recorded(2);
+        session.refresh(second, at, Duration::from_secs(30));
+        let there = drawn(&session, at);
+        assert_eq!(there[1], "At 34 St-Penn Station now");
+        assert_eq!(
+            there[stop],
+            "  1   34 St-Penn Station                    your stop · train is here"
+        );
+        assert_eq!(there.len(), coming.len());
+        for (index, (before, after)) in coming.iter().zip(&there).enumerate().skip(3) {
+            if index != stop - 1 && index != stop {
+                let name = |line: &str| line.chars().take(32).collect::<String>();
+                assert_eq!(name(after), name(before));
+            }
+        }
+
+        let (third, at) = recorded(3);
+        session.refresh(third, at, Duration::from_secs(30));
+        let gone = drawn(&session, at);
+        assert_eq!(
+            gone[1],
+            "Left 34 St-Penn Station just now, at 4:30 AM · next Times Sq-42 St"
+        );
+        assert_eq!(
+            gone[3..6],
+            [
+                "  ○   34 St-Penn Station                    your stop · left 4:30 AM",
+                "  1   on its way",
+                "  ●   Times Sq-42 St               <1 min",
+            ]
+        );
     }
 
     /// When no feed loads, the trip stays as the last feeds had it, counted from now,
@@ -1095,17 +1195,22 @@ mod tests {
         let pick = Pick::ByTrip("023950_6..S01R".to_owned());
         let (first, at) = recorded(1);
         let mut session = Session::start(&pick, first, at).unwrap();
+        let before = drawn(&session, at);
         let later = at + jiff::SignedDuration::from_mins(5);
         session.refresh(outage(), later, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Running);
+        let warnings = [
+            "⚠ Data is 5 min old; times may be off",
+            "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+        ];
+        assert_eq!(warned(&session, later), warnings);
+        // They're at the end, under the track, which is as it was, five minutes on.
         let lines = drawn(&session, later);
-        assert_eq!(
-            lines[2..4],
-            [
-                "⚠ Data is 5 min old; times may be off",
-                "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
-            ]
-        );
+        let (track, end) = lines.split_at(lines.len() - 3);
+        assert_eq!(end, [&[""][..], &warnings].concat());
+        assert_eq!(names(track), names(&before));
+        let next = "  ●   125 St                     due";
+        assert!(track.contains(&next.to_owned()), "{track:?}");
         let json: serde_json::Value =
             serde_json::from_slice(&session.json(later).unwrap()).unwrap();
         assert_eq!(

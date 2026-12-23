@@ -3,8 +3,10 @@ source: tests/follow.rs
 description: "subway follow union sq -l 6 -d up at 80 columns, a likely ghost, TrueColor"
 ---
 ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mParkchester␛[0m                                                ␛[2mupdated 21:47:32␛[0m
-␛[2mtrip ␛[0m␛[2m129900_6..N03R␛[0m
-␛[33m⚠ This train hasn't left its first stop on time, so it may not come␛[0m
-   now  Brooklyn Bridge-City Hall
-␛[1m ›   4  14 St-Union Sq␛[0m
-     9  Grand Central-42 St
+␛[1mMaybe ␛[0m␛[1m4 min␛[0m␛[2m to 14 St-Union Sq · waiting to leave Brooklyn Bridge-City Hall␛[0m
+␛[33m⚠ It should have left by now, so it may not come␛[0m
+
+ ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mBrooklyn Bridge-City Hall␛[0m            ␛[2mwaiting to leave␛[0m
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[1m␛[38;2;0;147;60m◉␛[0m   ␛[1m14 St-Union Sq␛[0m             ␛[2m  4? min␛[0m  ␛[1myour stop␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Grand Central-42 St        ␛[2m  9?␛[0m      ␛[2mlast stop␛[0m

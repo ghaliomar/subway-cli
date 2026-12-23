@@ -2423,7 +2423,9 @@ fn favorite_hidden_by_follow() {
     sandbox
         .run(&["follow", "bedford av", "-d", "down"])
         .success()
-        .stdout(contains("trip 067700_L..S\n"));
+        .stdout(contains(
+            "\n1 min to Bedford Av · left 1 Av, next Bedford Av\n",
+        ));
     sandbox
         .run(&["fav", "default", "follow"])
         .code(1)
@@ -2543,7 +2545,10 @@ fn follow_suggestions_with_a_stop_id_favorite() {
         .clone();
     let view = text(&at_bedford.stdout);
     assert!(view.starts_with(" L "), "{view}");
-    assert!(view.contains(" › now  Bedford Av\n"), "{view}");
+    assert!(
+        view.contains("\n  ◉   Bedford Av       <1 min   your stop\n"),
+        "{view}"
+    );
 
     // Without -d, the station is named as typed, and the suggestion picks a train
     // there too, not at the favorite's station.

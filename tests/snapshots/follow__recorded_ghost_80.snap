@@ -3,32 +3,15 @@ source: tests/follow.rs
 description: "subway follow --trip 130000_6..N03R at 80 columns, the recorded ghost"
 ---
  6   Parkchester                                                updated 21:47:32
-trip 130000_6..N03R
-⚠ This train hasn't left its first stop on time, so it may not come
-   now  Brooklyn Bridge-City Hall
-     1  23 St-Baruch College
-     2  28 St
-     3  33 St
-     5  Grand Central-42 St
-     7  51 St
-     9  59 St
-    10  68 St-Hunter College
-    12  77 St
-    14  86 St
-    16  96 St
-    17  103 St
-    18  110 St
-    20  116 St
-    21  125 St
-    26  3 Av-138 St
-    28  Brook Av
-    29  Cypress Av
-    31  E 143 St-St Mary's St
-    32  E 149 St
-    34  Longwood Av
-    36  Hunts Point Av
-    38  Whitlock Av
-    40  Elder Av
-    41  Morrison Av-Soundview
-    42  St Lawrence Av
-    44  Parkchester
+Was due to leave at 9:40 PM from Brooklyn Bridge-City Hall · last stop
+Parkchester, maybe in 44 min
+⚠ It should have left by now, so it may not come
+
+  6   Brooklyn Bridge-City Hall            waiting to leave
+  │
+  ●   Canal St
+  ●   Spring St
+  ●   Bleecker St
+  ●   Astor Pl
+  ┊   26 stops not shown
+  ●   Parkchester                 44? min  last stop

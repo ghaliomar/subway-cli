@@ -324,7 +324,7 @@ const BELL_INDENT: usize = 2;
 /// its unit, `4 min`, made an atomic span, with a plain space instead, so that
 /// wrapping never splits it: "Next bell in 1" at the end of one line and "min." on the
 /// next would read wrong.
-fn together(text: &str, style: Style) -> Text {
+pub(super) fn together(text: &str, style: Style) -> Text {
     let mut out = Text::new();
     for (index, word) in text.split(' ').enumerate() {
         if index > 0 {
