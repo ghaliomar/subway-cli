@@ -7,7 +7,10 @@
 //! new snapshot of the trip's feed:
 //!
 //! - **It's there**, under its ID: it's running ([`Status::Running`]). A trip listed
-//!   twice is the copy [`trip_stops`] takes.
+//!   twice is the copy [`trip_stops`] takes. When only its schedule's copy is left there,
+//!   still at its first stop with no train, though the train followed had left that
+//!   stop, the train's trip has gone from the feed, and what follows applies: it was
+//!   renamed or has ended, and the 1 to 7's feed has kept the copy.
 //! - **It was renamed.** The usual change, 76 of the 80 mid-trip changes on the 1 to 7
 //!   in the recording, drops what follows the direction letter, `105400_2..N14R`
 //!   becoming `105400_2..N`. A trip with the same base ID ([`base_trip_id`]) is the
@@ -333,8 +336,9 @@ impl Followed {
         }
         let at = feed_clock(snapshot, now);
         let trip_id = self.trip.trip_id.as_str();
-        // A trip that lists no more stops is as good as gone.
-        let goes_on = |trip: &Trip| !trip.stops.is_empty();
+        // A trip that lists no more stops is as good as gone, and so is one that's only
+        // the schedule's copy of the train's.
+        let goes_on = |trip: &Trip| !trip.stops.is_empty() && !self.is_only_scheduled(trip);
         if let Some((_, trip)) =
             trip_stops([snapshot], trip_id, now).filter(|(_, trip)| goes_on(trip))
         {
@@ -372,6 +376,18 @@ impl Followed {
             status,
             ..self.clone()
         }
+    }
+
+    /// Whether `trip` can't be the followed one, though its ID may say so, as it's still at
+    /// its first stop with no train, and the followed one has a train that had left its
+    /// own. The 1 to 7's feed can list a trip twice, for its train and as its schedule's
+    /// copy, and keep only the copy: in a 24-hour recording, for 16 trains.
+    fn is_only_scheduled(&self, trip: &Trip) -> bool {
+        let old = &self.trip;
+        let had_left = old.assigned == Some(true)
+            && !old.at_first_stop
+            && old.position != Some(Position::NotStarted);
+        had_left && trip.assigned == Some(false) && trip.at_first_stop
     }
 
     /// The trip followed from now on: `trip`, found in `snapshot` at `now` to continue
@@ -818,6 +834,12 @@ mod tests {
     ///   four seconds after the second.
     /// - `skipping/`: uptown As on December 23 at 01:06:58, 01:07:28 and 01:08:28, as
     ///   `141800_A..N04R`, gone from 125 St, changes to run express past 135 St.
+    /// - `copy/`: uptown 1s on December 18 at 19:52:27 and 19:52:57. `116300_1..N15R`, at
+    ///   96 St in the first, is `116300_1..N` in the second, where the old ID has only the
+    ///   schedule's copy, at South Ferry.
+    /// - `copy-end/`: uptown 6s on December 18 at 21:51:03 and 21:52:03. `124450_6..N` is at
+    ///   its last stop, Pelham Bay Park, in the first, and only the schedule's copy of it,
+    ///   which was already there, is in the second.
     /// - `stuck/`: uptown 2s on December 19 at 02:39:37 and 02:40:07. `149350_2..N04R` is
     ///   held at 219 St in the first, overdue at every stop, and gone from the second.
     /// - `waiting/`: downtown Rs on December 23 at 04:55:25, 05:00:56 and 05:02:56.
@@ -882,6 +904,107 @@ mod tests {
         let ended = missing.next(&after, now);
         assert_eq!(ended.status, Status::Ended);
         assert_eq!(ended.passed, seen.passed);
+    }
+
+    /// A train's trip isn't followed to the schedule's copy of it that's left under its ID,
+    /// waiting at the first stop without a train: it's missing, or goes on under another
+    /// ID. That goes for one that has left its first stop: before that, a train taken off
+    /// a trip leaves its schedule, and so does a trip that never had one.
+    #[test]
+    fn copies_left_behind() {
+        let id = "023950_6..S01R";
+        let listed = |trip_id: &str, from: usize, assigned: Option<bool>, waiting: bool| {
+            let mut trip = six(trip_id, 100);
+            trip.stop_time_update.drain(..from);
+            if waiting {
+                let first = &mut trip.stop_time_update[0];
+                first.departure = first.arrival.take();
+            }
+            let nyct = NyctTripDescriptor {
+                is_assigned: assigned,
+            };
+            trip.trip.nyct = Some(nyct.encode_to_vec());
+            trip
+        };
+        let copy = || listed(id, 0, None, true);
+        let start = |trip| found(&snapshot(0, vec![trip]), id);
+        let gone = start(listed(id, 1, Some(true), false));
+        let missing = gone.next(&snapshot(30, vec![copy()]), at(30));
+        assert_eq!(missing.status, Status::Missing);
+        assert_eq!((missing.seen_at, &missing.trip), (at(0), &gone.trip));
+        let lost = missing.next(&snapshot(301, vec![copy()]), at(301));
+        assert_eq!(lost.status, Status::Lost);
+        let train = listed(id, 2, Some(true), false);
+        let back = missing.next(&snapshot(60, vec![train]), at(60));
+        assert_eq!((back.status, stop_ids(&back)[0]), (Status::Running, "623S"));
+
+        // Nor is it taken for the train by its base ID.
+        let bare = listed("023950_6..S", 0, None, true);
+        let next = missing.next(&snapshot(60, vec![copy(), bare]), at(60));
+        assert_eq!(next.status, Status::Missing);
+        let renamed = listed("023950_6..S", 1, Some(true), false);
+        let next = missing.next(&snapshot(60, vec![copy(), renamed]), at(60));
+        assert_eq!(next.trip.trip_id, "023950_6..S");
+
+        // Without its train, a trip on its way, or one waiting that has one, is itself.
+        for (assigned, from, waiting) in [(None, 1, false), (Some(true), 0, true)] {
+            let trip = listed(id, from, assigned, waiting);
+            let next = gone.next(&snapshot(30, vec![trip]), at(30));
+            assert_eq!(next.status, Status::Running, "{assigned:?}");
+        }
+        for (assigned, from, waiting) in [(Some(true), 0, true), (None, 0, true), (None, 1, false)]
+        {
+            let start = start(listed(id, from, assigned, waiting));
+            let next = start.next(&snapshot(30, vec![copy()]), at(30));
+            assert_eq!(next.status, Status::Running, "{assigned:?} {from}");
+        }
+        // Nor has a train left that's reported at its first stop, before any other, though
+        // it's listed as on its way, or that waits at a stop riders don't know.
+        let mut early = snapshot(0, vec![listed(id, 0, Some(true), false)]);
+        let there = VehicleStopStatus::StoppedAt;
+        early.entity.push(vehicle(id, there, "621S", 0));
+        let mut yard = listed(id, 0, Some(true), true);
+        yard.stop_time_update[0].stop_id = Some("XXXS".to_owned());
+        for first in [early, snapshot(0, vec![yard])] {
+            let next = found(&first, id).next(&snapshot(30, vec![copy()]), at(30));
+            assert_eq!(next.status, Status::Running);
+        }
+    }
+
+    /// A real 1 at 96 St that's renamed, and a real 6 at the end of its trip, whose
+    /// schedules' copies stay in the feed under their old IDs: the 1 is followed under its
+    /// new ID, and the 6's trip has ended.
+    #[test]
+    fn real_copies_left_behind() {
+        let (first, now) = recorded(include_bytes!("../tests/fixtures/follow/copy/1/gtfs.pb"));
+        let (_, trip) = trip_stops([&first], "116300_1..N15R", now).unwrap();
+        let train = Followed::found(trip, &first, now);
+        assert_eq!(train.trip.stops[0].name, "96 St");
+        let (second, now) = recorded(include_bytes!("../tests/fixtures/follow/copy/2/gtfs.pb"));
+        let (_, copy) = trip_stops([&second], "116300_1..N15R", now).unwrap();
+        assert_eq!(
+            (copy.assigned, copy.stops[0].name),
+            (Some(false), "South Ferry")
+        );
+        let next = train.next(&second, now);
+        assert_eq!(next.trip.trip_id, "116300_1..N");
+        assert_eq!(next.trip.position, Some(Position::AtStop));
+        assert_eq!(next.trip.stops[0].name, "96 St");
+        assert_eq!(next.passed, train.passed);
+
+        let (first, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/copy-end/1/gtfs.pb"
+        ));
+        let (_, trip) = trip_stops([&first], "124450_6..N", now).unwrap();
+        let train = Followed::found(trip, &first, now);
+        assert_eq!(stop_ids(&train), ["601N"]);
+        let (second, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/copy-end/2/gtfs.pb"
+        ));
+        assert!(trip_stops([&second], "124450_6..N", now).is_some());
+        let ended = train.next(&second, now);
+        assert_eq!(ended.status, Status::Ended);
+        assert_eq!(ended.trip, train.trip);
     }
 
     /// A real 2 held at 219 St, with five stops to go, until its times had all run
