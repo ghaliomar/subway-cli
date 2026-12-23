@@ -224,7 +224,7 @@ impl TripView<'_> {
     fn first_lines(&self, width: usize) -> Vec<Text> {
         let (mark, bold, plain) = match self.followed.status {
             Status::Missing | Status::Lost => (WARNING, yellow().bold(), yellow()),
-            Status::Running | Status::Ended => ("", Style::new().bold(), Style::new().dimmed()),
+            Status::Running | Status::Ended => ("", Style::new().bold(), Style::new()),
         };
         let mark = Text::styled(mark, bold);
         let room = width.saturating_sub(mark.width());
@@ -1725,7 +1725,7 @@ left Bleecker St, next Astor Pl
                 "Due now at 14 St-Union Sq · at Spring St",
             ),
         ]);
-        // The first part is bold, the rest dim.
+        // The first part is bold, and the rest isn't dim: where the train is matters too.
         let followed = six_near("Astor Pl", ON_THE_WAY);
         let line = &view(&followed).draw(80)[1];
         let spans: Vec<_> = line
@@ -1739,7 +1739,7 @@ left Bleecker St, next Astor Pl
                 ("2 min", Style::new().bold()),
                 (
                     " to 14 St-Union Sq · left Bleecker St, next Astor Pl",
-                    Style::new().dimmed()
+                    Style::new()
                 ),
             ]
         );
@@ -2126,7 +2126,7 @@ left Bleecker St, next Astor Pl
         for (line, expected) in [
             (
                 1,
-                "^[1m2 min^[0m^[2m to 14 St-Union Sq · left Bleecker St, next Astor Pl^[0m",
+                "^[1m2 min^[0m to 14 St-Union Sq · left Bleecker St, next Astor Pl",
             ),
             (6, "  ^[2m│^[0m"),
             (7, "  ^[2m○^[0m   ^[2mBleecker St^[0m"),
