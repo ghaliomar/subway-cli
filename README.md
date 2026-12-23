@@ -384,6 +384,10 @@ make a trip look missing longer. If the feeds can't be reached for a while, the 
 keeps counting down from the last data that loaded, and says so. With `--json`, it
 prints a line of JSON for each refresh.
 
+**Warnings about the data** are only about the feed the train is in: that it couldn't
+be loaded, or is old. Every feed is fetched, to find the train, but one that carries
+other lines says nothing about this one. The JSON names every feed that failed.
+
 `follow` is a command, so a favorite called `follow` is hidden by it, and the
 [note](#favorites) about such favorites names it.
 
@@ -1007,8 +1011,8 @@ $ subway follow union sq -l L -d up --json
 | `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone when its last stop was due; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
-| `warnings.stale_minutes` | How many whole minutes old the MTA's data is, when that's over two minutes and the text warns about it; otherwise `null` |
-| `warnings.failed_feeds` | The trip feeds that couldn't be loaded, as for [`subway show --json`](#subway-show---json); empty when all loaded |
+| `warnings.stale_minutes` | How many whole minutes old the MTA's data is in the feed the train is in, when that's over two minutes and the text warns about it; otherwise `null` |
+| `warnings.failed_feeds` | Every feed that couldn't be loaded, as for [`subway show --json`](#subway-show---json), not just the one the train is in, as in the text; empty when all loaded |
 | `warnings.notes` | The notes written to stderr, without `Note:`, as for [`subway show --json`](#subway-show---json): about the config file, its settings, a favorite hidden by a command or a stop ID, or the favorite followed |
 
 ### `subway search --json`

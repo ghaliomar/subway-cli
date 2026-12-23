@@ -621,9 +621,28 @@ fn unknown_trip() {
         "{}",
         partly.stderr
     );
-    // A trip in a feed that loaded is still followed, with a warning.
-    let text = follow(dir.path(), NOW, &["follow", "--trip", "130600_6..S01R"], 80);
-    assert!(text.contains("\n⚠ Couldn't load L (bad data)\n"), "{text}");
+}
+
+/// A trip in a feed that loaded is followed even if another feed didn't load, without
+/// a word about it in the text, since it says nothing about this train; the JSON names
+/// it.
+#[test]
+fn another_feed_fails() {
+    let dir = synthetic_fixtures();
+    let args = ["follow", "--trip", "130600_6..S01R"];
+    let loaded = follow(dir.path(), NOW, &args, 80);
+    std::fs::write(dir.path().join("gtfs-l.pb"), "not a feed").unwrap();
+    assert_eq!(follow(dir.path(), NOW, &args, 80), loaded);
+    let json = parse(&follow(
+        dir.path(),
+        NOW,
+        &[&args[..], &["--json"]].concat(),
+        80,
+    ));
+    assert_eq!(
+        json["warnings"]["failed_feeds"],
+        serde_json::json!([{"feed": "gtfs-l", "lines": ["L"], "reason": "bad data"}])
+    );
 }
 
 /// The real snapshot lists `124450_6..N` twice: the train, two stops from Pelham Bay

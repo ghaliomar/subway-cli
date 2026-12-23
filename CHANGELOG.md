@@ -94,7 +94,9 @@ versions may change the command-line interface.
   that lists them. `follow` reads the config file, as the board does, with the same
   notes on stderr and in `warnings.notes`, the `interval` setting applying with
   `--watch`. `follow` can't be a favorite's name; a favorite called `follow`, written
-  by hand, is hidden by the command, with the usual note.
+  by hand, is hidden by the command, with the usual note. A feed that's old or
+  couldn't be loaded gets a warning only if the train is in it; the JSON's
+  `failed_feeds` names every one that failed.
 - `subway follow --watch` keeps following the train past the station, every 30
   seconds, `--interval` or the `interval` setting, until its trip ends, then leaves
   the last view up, with the times its stops were due, and exits 0. A trip the MTA

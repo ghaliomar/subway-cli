@@ -39,6 +39,7 @@ use crate::arrivals::{Filter, NEXT_HORIZON, line_route, stale_minutes, trip_stop
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
+use crate::gtfs_rt::FeedMessage;
 use crate::json::{self, FailedFeed};
 use crate::render::{Text, TripView};
 use crate::stations::Complex;
@@ -496,8 +497,8 @@ struct Session {
     /// The feed the trip is in: on each refresh, it's looked for there, and so are
     /// trips that continue it.
     source: &'static FeedSource,
-    /// The last trip feeds of which at least one loaded.
-    feeds: FeedSet,
+    /// What that feed said, the last time it loaded: how old the data on the train is.
+    feed: FeedMessage,
     /// The trip feeds that couldn't be loaded on the latest refresh.
     failed: Vec<(&'static FeedSource, FetchError)>,
     /// In watch mode, when no feed loaded on the latest refresh, so the trip is as the
@@ -515,7 +516,7 @@ impl Session {
     ///
     /// [`CliError::FeedsUnavailable`] if no feed loaded, [`Pick::trip_id`]'s errors,
     /// and [`CliError::TripNotFound`] if no feed has the trip.
-    fn start(pick: &Pick, fetched: FeedSet, now: Timestamp) -> Result<Self, CliError> {
+    fn start(pick: &Pick, mut fetched: FeedSet, now: Timestamp) -> Result<Self, CliError> {
         if fetched.all_failed() {
             return Err(CliError::FeedsUnavailable(fetched.failures));
         }
@@ -526,13 +527,13 @@ impl Session {
                 failures: failures(&fetched.failures),
             });
         };
-        let feed = &fetched.feeds[index];
+        let feed = fetched.feeds.swap_remove(index);
         Ok(Session {
             station: pick.station(),
             followed: Followed::found(trip, &feed.message, now),
             source: feed.source,
-            failed: fetched.failures.clone(),
-            feeds: fetched,
+            feed: feed.message,
+            failed: fetched.failures,
             retrying_every: None,
             notes: Vec::new(),
         })
@@ -569,17 +570,30 @@ impl Session {
             (Some(own), _) => self.followed = self.followed.next(&own.message, now),
             (None, _) => {}
         }
-        self.feeds = fetched;
+        if let Some(feed) = fetched
+            .feeds
+            .into_iter()
+            .find(|feed| feed.source == self.source)
+        {
+            self.feed = feed.message;
+        }
     }
 
-    /// The feeds that couldn't be loaded on the latest refresh, as the view warns
-    /// about them: none when none could be reached, which it warns about instead.
+    /// What couldn't be loaded on the latest refresh, as the view warns about it: the
+    /// feed the train is in, if that's one of them. The others say nothing about this
+    /// train, so they're left to the JSON, which names every feed that failed. None when
+    /// no feed could be reached, which the view warns about instead.
     fn warnings(&self) -> Vec<String> {
         if self.retrying_every.is_some() {
-            Vec::new()
-        } else {
-            failures(&self.failed)
+            return Vec::new();
         }
+        let own: Vec<_> = self
+            .failed
+            .iter()
+            .filter(|(source, _)| *source == self.source)
+            .cloned()
+            .collect();
+        failures(&own)
     }
 
     /// The view of the train at `now`, with `failures` to warn about.
@@ -588,7 +602,7 @@ impl Session {
             followed: &self.followed,
             now,
             station: self.station,
-            stale_minutes: stale_minutes(self.feeds.messages(), now),
+            stale_minutes: stale_minutes([&self.feed], now),
             retrying_every: self.retrying_every,
             failures,
             alerts: None,
@@ -1044,9 +1058,64 @@ mod tests {
         session.refresh(l_only, later, Duration::from_secs(30));
         assert_eq!(session.followed.status, Status::Running);
         assert_eq!(session.followed.trip.trip_id, "023950_6..S01R");
-        assert!(
-            drawn(&session, later)
-                .contains(&"⚠ Couldn't load 1 2 3 4 5 6 7 S (HTTP 503)".to_owned())
+        assert_eq!(
+            warned(&session, later),
+            [
+                "⚠ Data is 5 min old; times may be off",
+                "⚠ Couldn't load 1 2 3 4 5 6 7 S (HTTP 503)",
+            ]
+        );
+    }
+
+    /// The view's warnings at `now`.
+    fn warned(session: &Session, now: Timestamp) -> Vec<String> {
+        let mut lines = drawn(session, now);
+        lines.retain(|line| line.starts_with('⚠'));
+        lines
+    }
+
+    /// Only the feed the train is in is warned about: another that fails, or is old,
+    /// says nothing about this train, on the first refresh or later. The JSON names
+    /// every feed that failed.
+    #[test]
+    fn warns_about_its_own_feed_only() {
+        let pick = Pick::ByTrip("023950_6..S01R".to_owned());
+        // The 6's feed, an L feed a month old, and the A C E's, which fails.
+        let refresh = |n| {
+            let (feeds, at) = recorded(n);
+            let mut set = FeedSet::from_responses([
+                (&FEEDS[1], Err(FetchError::TimedOut)),
+                (
+                    &FEEDS[6],
+                    Ok(include_bytes!("../../tests/fixtures/gtfs-l.pb").to_vec()),
+                ),
+            ]);
+            set.feeds.extend(feeds.feeds);
+            (set, at)
+        };
+        let failed = |session: &Session, at| {
+            let json: serde_json::Value =
+                serde_json::from_slice(&session.json(at).unwrap()).unwrap();
+            assert_eq!(json["warnings"]["stale_minutes"], serde_json::Value::Null);
+            json["warnings"]["failed_feeds"].clone()
+        };
+        let ace = serde_json::json!([
+            {"feed": "gtfs-ace", "lines": ["A", "C", "E"], "reason": "timed out"}
+        ]);
+        let (first, at) = refresh(1);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.source.name, "gtfs");
+        assert_eq!(warned(&session, at), [""; 0]);
+        assert_eq!(failed(&session, at), ace);
+        let (second, at) = refresh(2);
+        session.refresh(second, at, Duration::from_secs(30));
+        assert_eq!(warned(&session, at), [""; 0]);
+        assert_eq!(failed(&session, at), ace);
+        // Its own feed's age counts, from the snapshot it's in now, not the one 30
+        // seconds before.
+        assert_eq!(
+            warned(&session, at + jiff::SignedDuration::from_secs(165)),
+            ["⚠ Data is 2 min old; times may be off"]
         );
     }
 

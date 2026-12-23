@@ -538,9 +538,11 @@ struct FollowedStop {
 /// What's wrong with the data `subway follow` shows, or may be.
 #[derive(Debug, Serialize)]
 struct FollowWarnings<'a> {
-    /// How many whole minutes old the data is, if the text warns about it.
+    /// How many whole minutes old the data of the train's feed is, if the text warns
+    /// about it.
     stale_minutes: Option<i64>,
-    /// The sources that couldn't be loaded on this refresh.
+    /// The sources that couldn't be loaded on this refresh: all of them, not just the
+    /// train's feed, the only one the text names.
     failed_feeds: &'a [FailedFeed],
     /// The notes written to stderr, such as that a setting is left out, without their
     /// "Note:".
