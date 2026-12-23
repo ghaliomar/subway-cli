@@ -207,10 +207,8 @@ impl TripView<'_> {
     /// one of its platforms, in either direction.
     #[must_use]
     pub fn at_station(&self, stop: &TripStop) -> bool {
-        self.station.is_some_and(|station| {
-            stop.platform()
-                .is_some_and(|platform| station.stop_ids().any(|id| id == platform))
-        })
+        self.station
+            .is_some_and(|station| station.stop_ids().any(|id| id == stop.platform()))
     }
 
     /// Whole minutes until the train is due at `stop`, rounded down and never below 0,
@@ -314,7 +312,7 @@ mod tests {
     fn stop(stop_id: &str, seconds: i64) -> TripStop {
         let (stop_id, name) = known_stop(stop_id).unwrap();
         TripStop {
-            stop_id: Some(stop_id),
+            stop_id,
             name,
             time: now() + SignedDuration::from_secs(seconds),
         }

@@ -514,15 +514,20 @@ fn first_stop_at<'t>(
     Some((platform, direction, Timestamp::from_second(seconds).ok()?))
 }
 
+/// The platform of the stop `stop_id`, which is its ID without the direction letter.
+fn platform_of(stop_id: &'static str) -> &'static str {
+    let mut chars = stop_id.chars();
+    chars.next_back();
+    chars.as_str()
+}
+
 /// One of the stops still ahead of a trip ([`Trip::stops`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TripStop {
     /// The stop's ID, with its direction letter, such as `635S`, as the bundled stop
-    /// table has it ([`headsigns::known_stop`]); `None` if the feed's stop ID isn't in
-    /// the table, which then isn't kept, since feeds are untrusted.
-    pub stop_id: Option<&'static str>,
-    /// The stop's name, from the bundled stop table, or [`headsigns::UNKNOWN`] for a
-    /// stop it doesn't have.
+    /// table has it ([`headsigns::known_stop`]).
+    pub stop_id: &'static str,
+    /// The stop's name, from the bundled stop table.
     pub name: &'static str,
     /// When the train is predicted there: its arrival, or without one, its departure.
     pub time: Timestamp,
@@ -531,14 +536,10 @@ pub struct TripStop {
 impl TripStop {
     /// The stop's platform, its stop ID without the direction letter: `635`, not
     /// `635S`, as a station's platforms are named
-    /// ([`Complex::stop_ids`](crate::stations::Complex::stop_ids)). `None` if the stop
-    /// isn't in the bundled table.
+    /// ([`Complex::stop_ids`](crate::stations::Complex::stop_ids)).
     #[must_use]
-    pub fn platform(&self) -> Option<&'static str> {
-        let stop_id = self.stop_id?;
-        let mut chars = stop_id.chars();
-        chars.next_back()?;
-        Some(chars.as_str())
+    pub fn platform(&self) -> &'static str {
+        platform_of(self.stop_id)
     }
 }
 
@@ -559,7 +560,9 @@ pub struct Trip {
     pub headsign: &'static str,
     /// The stops still ahead of it, in the order it reaches them, each with its
     /// predicted time, as the feed lists them. A stop the feed gives no time for is
-    /// left out.
+    /// left out, and so is one that isn't in the bundled stop table: some feeds list
+    /// points on the track between two stations beside the stations, such as `A39N`
+    /// between High St and Fulton St, where trains don't stop for riders.
     pub stops: Vec<TripStop>,
     /// Whether the trip hasn't left its first stop: the feed lists that stop with a
     /// departure and no arrival, as it does a trip's origin until the train leaves.
@@ -812,10 +815,10 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         .iter()
         .filter_map(|update| {
             let time = Timestamp::from_second(stop_time(update)?).ok()?;
-            let known = update.stop_id.as_deref().and_then(headsigns::known_stop);
+            let (stop_id, name) = headsigns::known_stop(update.stop_id.as_deref()?)?;
             Some(TripStop {
-                stop_id: known.map(|(id, _)| id),
-                name: known.map_or(headsigns::UNKNOWN, |(_, name)| name),
+                stop_id,
+                name,
                 time,
             })
         })
@@ -1490,24 +1493,24 @@ mod tests {
                 likely_ghost: false,
                 stops: vec![
                     TripStop {
-                        stop_id: Some("631S"),
+                        stop_id: "631S",
                         name: "Grand Central-42 St",
                         time: at(60),
                     },
                     TripStop {
-                        stop_id: Some("635S"),
+                        stop_id: "635S",
                         name: "14 St-Union Sq",
                         time: at(300),
                     },
                     TripStop {
-                        stop_id: Some("640S"),
+                        stop_id: "640S",
                         name: "Brooklyn Bridge-City Hall",
                         time: at(900),
                     },
                 ],
             }
         );
-        assert_eq!(found.stops[1].platform(), Some("635"));
+        assert_eq!(found.stops[1].platform(), "635");
         let (index, l) = trip_stops([&first, &second], "066150_L..S", at(0)).unwrap();
         assert_eq!(
             (index, l.route.as_str(), l.headsign),
@@ -1526,9 +1529,9 @@ mod tests {
         assert_eq!(trip_stops([&bad], hostile, at(0)), None);
     }
 
-    /// A trip's stops keep only what the bundled table vouches for: a stop ID it
-    /// doesn't have, such as one with an escape sequence, is no stop ID, named `?`.
-    /// A stop without a time is left out, and a route that isn't one is `?`.
+    /// A trip's stops are only those the bundled table has: a point on the track
+    /// between two stations, such as `A39N`, isn't one, nor is a stop ID with an escape
+    /// sequence. A stop without a time is left out, and a route that isn't one is `?`.
     #[test]
     fn trip_stops_from_untrusted_feeds() {
         let mut timeless = stop("633S", 0);
@@ -1540,27 +1543,17 @@ mod tests {
                 stop("632S", 60),
                 timeless,
                 stop("634S\u{1b}]0;x\u{7}", 180),
-                stop("XYZS", 240),
+                stop("A39S", 240),
             ],
         );
         unknown.stop_time_update.push(origin("635S", 300));
         let trips = feed(vec![unknown]);
         let (_, found) = trip_stops([&trips], "1_6..S", at(0)).unwrap();
         assert_eq!(found.route, UNKNOWN_ROUTE);
-        let stops: Vec<(Option<&str>, &str)> =
-            found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
+        let stops: Vec<(&str, &str)> = found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
+        assert_eq!(stops, [("632S", "33 St"), ("635S", "14 St-Union Sq"),]);
         assert_eq!(
-            stops,
-            [
-                (Some("632S"), "33 St"),
-                (None, "?"),
-                (None, "?"),
-                (Some("635S"), "14 St-Union Sq"),
-            ]
-        );
-        assert_eq!(found.stops[1].platform(), None);
-        assert_eq!(
-            found.stops[3].time,
+            found.stops[1].time,
             at(300),
             "a departure counts without an arrival"
         );

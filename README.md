@@ -997,8 +997,8 @@ $ subway follow union sq -l L -d up --json
 | `trip.direction` | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
 | `trip.headsign` | Where it's going, or `null` if nothing says (`?` in the text) |
 | `trip.stops` | The stops still ahead of it, in the order it reaches them, as the MTA's data lists them |
-| `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"`, or `null` for a stop that `subway`'s station data doesn't have, whose ID isn't trusted |
-| `trip.stops[].name` | The stop's name, or `null` for a stop `subway`'s station data doesn't have (`?` in the text) |
+| `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
+| `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
 | `trip.stops[].time` | When the train is predicted there |
 | `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`, as in the text: `0` is `now` |
 | `trip.stops[].at_station` | `true` for a stop at the station the train was picked at, which the text marks with `›`; otherwise `false` |

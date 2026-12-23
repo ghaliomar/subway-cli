@@ -243,9 +243,7 @@ impl Followed {
         // When the trip was due at each of its stops, the first time if it stops twice.
         let mut due: HashMap<&str, Timestamp> = HashMap::new();
         for stop in &old.stops {
-            if let Some(stop_id) = stop.stop_id {
-                due.entry(stop_id).or_insert(stop.time);
-            }
+            due.entry(stop.stop_id).or_insert(stop.time);
         }
         trips
             .filter(|trip| {
@@ -256,7 +254,7 @@ impl Followed {
             })
             .filter_map(|trip| {
                 let next = trip.stops.first()?;
-                let then = due.get(next.stop_id?)?;
+                let then = due.get(next.stop_id)?;
                 let apart = next.time.duration_since(*then).abs();
                 (apart <= CONTINUITY).then_some((apart, trip))
             })
@@ -351,7 +349,7 @@ mod tests {
             .trip
             .stops
             .iter()
-            .filter_map(|stop| stop.stop_id)
+            .map(|stop| stop.stop_id)
             .collect()
     }
 

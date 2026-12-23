@@ -522,12 +522,10 @@ struct FollowedTrip<'a> {
 /// One of the stops still ahead of a followed trip.
 #[derive(Debug, Serialize)]
 struct FollowedStop {
-    /// The stop's ID, with its direction letter, such as `635S`, or `None` if it isn't
-    /// a stop the bundled table knows.
-    stop_id: Option<&'static str>,
-    /// The stop's name, or `None` if it isn't a stop the bundled table knows (the
-    /// text's `?`).
-    name: Option<&'static str>,
+    /// The stop's ID, with its direction letter, such as `635S`.
+    stop_id: &'static str,
+    /// The stop's name.
+    name: &'static str,
     /// When the train is predicted there ([`rfc3339`]).
     time: String,
     /// Whole minutes until then, rounded down and never below 0, as the text shows
@@ -575,7 +573,7 @@ impl<'a> Follow<'a> {
                     .iter()
                     .map(|stop| FollowedStop {
                         stop_id: stop.stop_id,
-                        name: Some(stop.name).filter(|&name| name != headsigns::UNKNOWN),
+                        name: stop.name,
                         time: rfc3339(stop.time),
                         minutes: view.minutes(stop),
                         at_station: view.at_station(stop),

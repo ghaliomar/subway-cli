@@ -663,7 +663,7 @@ fn recorded_l_trip() {
 
 /// ARR-3: feed text in a followed trip is untrusted: a route ID or stop ID with an
 /// escape sequence never reaches the output, in text or JSON. The route is `?`, and
-/// each such stop is a `?` with no stop ID.
+/// such a stop is left out, as any that isn't a station is.
 #[test]
 fn hostile_feed_text() {
     let hostile = feed(vec![trip(
@@ -674,6 +674,7 @@ fn hostile_feed_text() {
             stop("635S", minute(1)),
             stop("636S\u{1b}[2J", minute(3)),
             stop("\u{9b}31m", minute(5)),
+            stop("636S", minute(8)),
         ],
     )]);
     let dir = tempfile::tempdir().unwrap();
@@ -685,7 +686,7 @@ fn hostile_feed_text() {
     );
     assert!(text.starts_with(" ?   "), "{text}");
     assert!(
-        text.ends_with("     1  14 St-Union Sq\n     3  ?\n     5  ?\n"),
+        text.ends_with("     1  14 St-Union Sq\n     8  Astor Pl\n"),
         "{text}"
     );
     let json = follow(
@@ -706,14 +707,7 @@ fn hostile_feed_text() {
         .iter()
         .map(|stop| &stop["stop_id"])
         .collect();
-    assert_eq!(
-        stop_ids,
-        [
-            &serde_json::json!("635S"),
-            &serde_json::Value::Null,
-            &serde_json::Value::Null
-        ]
-    );
+    assert_eq!(stop_ids, ["635S", "636S"]);
 }
 
 /// The recorded ghost `130000_6..N03R`, still at Brooklyn Bridge 7½ minutes after it
