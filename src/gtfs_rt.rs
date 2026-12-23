@@ -88,7 +88,9 @@ pub struct VehiclePosition {
     /// 1 at its first stop on the 1 to 7, and from 0 on the other lines.
     ///
     /// The lettered lines but the L give a position even to a trip that hasn't started:
-    /// on its way to its first stop, without this number until it has left there.
+    /// on its way to its first stop, then stopped there, without this number until it has
+    /// left there. If no train is assigned to the trip, they then play its schedule: the
+    /// vehicle is "stopped" at each stop from the time it's due there, with this number.
     #[prost(uint32, optional, tag = "3")]
     pub current_stop_sequence: Option<u32>,
     /// What the train is doing at, or on its way to, [`stop_id`](VehiclePosition::stop_id):
@@ -166,6 +168,15 @@ impl TripDescriptor {
             .ok()?
             .is_assigned
     }
+
+    /// Whether it has the MTA's extension, in a form that can be read. Then a missing
+    /// [`is_assigned`](TripDescriptor::is_assigned) says that no train is assigned.
+    #[must_use]
+    pub fn has_nyct(&self) -> bool {
+        self.nyct
+            .as_deref()
+            .is_some_and(|nyct| NyctTripDescriptor::decode(nyct).is_ok())
+    }
 }
 
 /// What the MTA adds to a trip descriptor (`NyctTripDescriptor` in its
@@ -177,8 +188,8 @@ impl TripDescriptor {
 /// fail to decode, as a declared string field would.
 #[derive(Clone, Copy, PartialEq, prost::Message)]
 pub struct NyctTripDescriptor {
-    /// Whether a train has been assigned to the trip. The 1 to 7 and A C E feeds give
-    /// it only once one has, and the L's gives `false` until then, so `None` means not
+    /// Whether a train has been assigned to the trip. The feeds give it only once one
+    /// has, but for the L's, which gives `false` until then, so `None` means not
     /// yet, as `Some(false)` does. A trip no train is assigned to is only a schedule:
     /// it may never run ([`likely_ghost`](crate::arrivals::likely_ghost)).
     #[prost(bool, optional, tag = "2")]

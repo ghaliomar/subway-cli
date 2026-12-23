@@ -48,6 +48,10 @@
 //! next, a stop gone from the top has been left. When a trip is first found, there's no
 //! earlier list, but the trains behind it on its route still list the stops it has left
 //! ([`Followed::found`]).
+//!
+//! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though its
+//! list can lose them too: that's its schedule going on without a train. Once a train is
+//! assigned, the stops left are worked out as for a trip just found.
 
 use std::collections::{HashMap, HashSet};
 
@@ -123,6 +127,7 @@ pub struct Followed {
     /// The stops the train has left, as far as they're known, in the order it left
     /// them. Each is there once: if it's left again, that's the time that counts, so
     /// however long a trip is followed, it's no longer than the bundled stop table.
+    /// Empty while no train is assigned to the trip.
     pub passed: Vec<PassedStop>,
 }
 
@@ -169,9 +174,17 @@ impl Followed {
         successor_of: Option<Successor>,
     ) -> Followed {
         let seen_at = feed_clock(snapshot, now);
+        let passed = if trip.assigned == Some(false) {
+            Vec::new()
+        } else if self.trip.assigned == Some(false) {
+            // The list so far was the schedule's.
+            each_once(left_before(&trip, snapshot, now))
+        } else {
+            self.passed_by(&trip.stops, seen_at)
+        };
         Followed {
             neighbors: trip_ids(snapshot),
-            passed: self.passed_by(&trip.stops, seen_at),
+            passed,
             successor_of,
             ..Followed::new(trip, seen_at)
         }
@@ -426,8 +439,8 @@ mod tests {
 
     use super::*;
     use crate::gtfs_rt::{
-        FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
-        VehiclePosition, VehicleStopStatus,
+        FeedEntity, FeedHeader, NyctTripDescriptor, StopTimeEvent, StopTimeUpdate, TripDescriptor,
+        TripUpdate, VehiclePosition, VehicleStopStatus,
     };
 
     /// The time of the first snapshot in these tests: 2026-12-19 04:28:38 New York
@@ -616,6 +629,114 @@ mod tests {
         // Still gone when its last stop is due: it got there.
         let then = missing.next(&snapshot(1800, Vec::new()), at(1800));
         assert_eq!(then.status, Status::Ended);
+    }
+
+    /// The snapshots under `tests/fixtures/follow/` with names, cut from the recordings of
+    /// December 18 to 19 and December 23, 2026 to the trips on one route in one direction,
+    /// each entity as the feed had it:
+    ///
+    /// - `unassigned/`: uptown Qs on December 23 at 01:23:29, 01:24:29, 01:24:59 and
+    ///   01:26:29. `007450_Q..N39X002` has no train, and its schedule plays through Neck
+    ///   Rd; in the third, it has one, stopped at Coney Island, which leaves there.
+    fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
+        let feed = FeedMessage::decode(bytes).unwrap();
+        let clock = feed_clock(&feed, Timestamp::MAX);
+        (feed, clock)
+    }
+
+    /// A trip without a train has left no stops, though its schedule goes on past them;
+    /// once a train is assigned, the stops left are that train's, from then on, even if
+    /// the trip now lists fewer stops than before.
+    #[test]
+    fn stops_left_without_a_train() {
+        use VehicleStopStatus::StoppedAt;
+        let id = "1_Q..N";
+        let all = ["D43N", "D42N", "D41N", "D40N", "D39N"];
+        let refresh = |offset, assigned: Option<bool>, stops: &[&str], at_stop, sequence| {
+            let mut trip = through(id, "Q", stops);
+            let nyct = NyctTripDescriptor {
+                is_assigned: assigned,
+            };
+            trip.trip.nyct = Some(nyct.encode_to_vec());
+            let mut feed = snapshot(offset, vec![trip]);
+            feed.entity.push(vehicle(id, StoppedAt, at_stop, sequence));
+            feed
+        };
+        let start = found(&refresh(0, None, &all, "D43N", 0), id);
+        assert_eq!(start.trip.position, Some(Position::NotStarted));
+        let played = start.next(&refresh(30, None, &all[1..], "D43N", 0), at(30));
+        assert_eq!((played.trip.position, passed(&played)), (None, vec![]));
+        let played = played.next(&refresh(60, None, &all[2..], "D42N", 1), at(60));
+        assert_eq!((played.trip.position, passed(&played)), (None, vec![]));
+
+        // Its train is behind the schedule, or ahead of it.
+        let train = refresh(90, Some(true), &all[1..], "D43N", 0);
+        let behind = played.next(&train, at(90));
+        assert_eq!(behind.trip.position, Some(Position::OnTheWay));
+        assert_eq!(passed(&behind), [("D43N", None)]);
+        let later = refresh(120, Some(true), &all[2..], "D42N", 1);
+        let later = behind.next(&later, at(120));
+        assert_eq!(passed(&later), [("D43N", None), ("D42N", Some(120))]);
+        let ahead = played.next(&refresh(90, Some(true), &all[4..], "D39N", 4), at(90));
+        assert_eq!(ahead.trip.position, Some(Position::AtStop));
+        assert_eq!(passed(&ahead), []);
+
+        // A train taken off the trip leaves only the schedule.
+        let gone = later.next(&refresh(150, None, &all[3..], "D41N", 2), at(150));
+        assert_eq!((gone.trip.position, passed(&gone)), (None, vec![]));
+    }
+
+    /// A real Q whose schedule went on past five stops without a train: it was never at
+    /// any of them, and the train then assigned to it starts from Coney Island.
+    #[test]
+    fn real_trip_without_a_train() {
+        let id = "007450_Q..N39X002";
+        let snapshots = [
+            &include_bytes!("../tests/fixtures/follow/unassigned/1/gtfs-nqrw.pb")[..],
+            include_bytes!("../tests/fixtures/follow/unassigned/2/gtfs-nqrw.pb"),
+            include_bytes!("../tests/fixtures/follow/unassigned/3/gtfs-nqrw.pb"),
+            include_bytes!("../tests/fixtures/follow/unassigned/4/gtfs-nqrw.pb"),
+        ]
+        .map(recorded);
+        let (first, now) = &snapshots[0];
+        let (_, trip) = trip_stops([first], id, *now).unwrap();
+        let mut followed = Followed::found(trip, first, *now);
+        let mut seen = vec![followed.clone()];
+        for (feed, now) in &snapshots[1..] {
+            followed = followed.next(feed, *now);
+            seen.push(followed.clone());
+        }
+        let states: Vec<_> = seen
+            .iter()
+            .map(|followed| {
+                let left: Vec<&str> = followed.passed.iter().map(|stop| stop.stop_id).collect();
+                let trip = &followed.trip;
+                (
+                    trip.assigned,
+                    trip.position,
+                    trip.stops[0].name,
+                    left.join(" "),
+                )
+            })
+            .collect();
+        let state = |assigned, position, next, left: &str| {
+            (Some(assigned), position, next, left.to_owned())
+        };
+        assert_eq!(
+            states,
+            [
+                state(false, None, "Neck Rd", ""),
+                state(false, None, "Avenue U", ""),
+                state(
+                    true,
+                    Some(Position::NotStarted),
+                    "Coney Island-Stillwell Av",
+                    ""
+                ),
+                state(true, Some(Position::AtStop), "W 8 St-NY Aquarium", "D43N"),
+            ]
+        );
+        assert_eq!(seen[3].passed[0].left_at, Some(seen[3].seen_at));
     }
 
     /// A trip on the same route and direction, express or not alike, whose next
