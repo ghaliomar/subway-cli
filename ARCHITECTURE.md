@@ -326,8 +326,10 @@ that aren't confirmed are left out, as showing no stop is better than showing a 
 one.
 
 The Staten Island Railway's feed often gives a running trip's last stop as a whole run
-after its own clock, sliding, until the trip leaves the feed a few minutes after its
-next-to-last stop: 42 minutes for a local, and 25, 31 or 36 for the rush hour's patterns.
+after its own clock, sliding, until the trip leaves the feed, a few minutes after its
+next-to-last stop or up to 38: 42 minutes for a local, and 25, 31 or 36 for the rush
+hour's patterns. As the time is worked out and the trip can stay after it, a train there
+is never said to be late for its last stop.
 In the recording, it did for every trip at night, and in the morning for nearly all to St
 George. Trips that haven't started have it right, so the time those take from the stop
 before stands in for it, whenever the feed's leaves over a minute more for that leg
@@ -340,11 +342,12 @@ the rider's stop and where it is now, and the warnings. It also decides which pr
 times to believe. When what a train does next is overdue, leaving its first stop or
 reaching the next one, the feed often leaves the times further on as they are, and they'd
 run down while the train stands still. So `TripView::time` counts those from now, as much
-later as the train is overdue. In the 24-hour recording, trains 3 minutes late or more
+later as the train is overdue, and `commands::follow` picks the next train by the same
+rule, so that a trip that never left isn't picked before a real one. In the 24-hour recording, trains 3 minutes late or more
 came 6 to 7 minutes after the feed's time, by the median, and a minute and a half after
 this one. It's still the least it can be, so from a minute late on it's shown with a `+`.
-A trip without a train isn't shifted, as it may never leave, and neither is the JSON,
-which has the feed's times. After that, minutes that go down along the track can't all be
+A trip without a train is shifted only while it's at its first stop, as nobody knows where
+a train for it would be after that, and the JSON isn't, as it has the feed's times. After that, minutes that go down along the track can't all be
 right, and those that contradict the rider's own stop's are left out.
 `render/track.rs` decides which stops have rows and draws them. It's apart so that one
 rule can hold for a whole trip: the rows hold still from one refresh to the next, from

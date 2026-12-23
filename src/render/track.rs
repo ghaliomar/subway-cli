@@ -243,7 +243,7 @@ impl Track {
     /// Which rows there are.
     ///
     /// While the train is [near](Track::near) the rider's stop, every stop from [`NEAR`]
-    /// before it. Farther away, the last stop left, the next two, a fold and the rider's
+    /// before it, and the train's next. Farther away, the last stop left, the next two, a fold and the rider's
     /// stop. Once it's past the rider's stop and [`AFTER`] more, the rider's stop, a fold,
     /// the last stop left and the next two. Without a rider's stop, the last two left and
     /// the next two. Then in each case [`AFTER`] more, a fold and the trip's last stop.
@@ -279,6 +279,8 @@ impl Track {
                 mark(&mut shown, *near.start(), picked);
                 // From the first, for when there's one stop before it, shown too.
                 mark(&mut joined, *near.start(), picked.max(next));
+                // At the last of these, the train's next stop is one more.
+                mark(&mut shown, next, next + 1);
                 end = picked;
             }
             (None, Some(picked)) if picked >= next => {

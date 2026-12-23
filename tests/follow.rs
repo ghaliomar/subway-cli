@@ -1300,10 +1300,9 @@ fn hostile_feed_text() {
 
 /// The recorded ghost `130000_6..N03R`, still at Brooklyn Bridge 7½ minutes after it
 /// was due to leave, with its times at Astor Pl and Union Sq passed: it's drawn at
-/// Brooklyn Bridge, with `no train yet`, not at the last stop it was due at. Nor is it
-/// due at any stop it was due at by now, so those have no minutes. Picked at Union Sq,
-/// that stop has none, and its row and the headline say when it was due there, rather
-/// than that it's there.
+/// Brooklyn Bridge, with `no train yet`, not at the last stop it was due at. It has all of
+/// the way to go, so the minutes to each stop count from now, and it isn't due at any.
+/// Picked at Union Sq, it comes after the trains that can be there sooner.
 #[test]
 fn recorded_ghost_is_at_its_first_stop() {
     let ghosts = fixtures("ghosts");
@@ -1311,7 +1310,10 @@ fn recorded_ghost_is_at_its_first_stop() {
     let text = follow(&ghosts, NOW, &args, 80);
     let train = "\n  6   Brooklyn Bridge-City Hall            no train yet\n";
     assert!(text.contains(train), "{text}");
-    assert!(text.contains("\n  ●   Astor Pl\n"), "{text}");
+    assert!(
+        text.contains("\n  ●   Astor Pl                     6?\n"),
+        "{text}"
+    );
     assert!(!text.contains("due?"), "{text}");
     insta::with_settings!({
         description => "subway follow --trip 130000_6..N03R at 80 columns, the recorded ghost",
@@ -1322,18 +1324,34 @@ fn recorded_ghost_is_at_its_first_stop() {
     let picked = follow(
         &ghosts,
         NOW,
-        &["follow", "union sq", "-l", "6", "-d", "up", "--no-alerts"],
+        &[
+            "follow",
+            "union sq",
+            "-l",
+            "6",
+            "-d",
+            "up",
+            "--next",
+            "2",
+            "--no-alerts",
+        ],
         80,
     );
     assert!(picked.contains(train), "{picked}");
-    assert!(
-        picked.contains("\nWas due at 14 St-Union Sq at 9:47 PM · no train yet\n"),
-        "{picked}"
+    let headline =
+        "\nMaybe 7+ min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall\n";
+    assert!(picked.contains(headline), "{picked}");
+    let stop = "\n  ◉   14 St-Union Sq               7? min  your stop\n";
+    assert!(picked.contains(stop), "{picked}");
+    let next = follow(
+        &ghosts,
+        NOW,
+        &["follow", "union sq", "-l", "6", "-d", "up", "--no-alerts"],
+        80,
     );
     assert!(
-        picked
-            .contains("\n  ◉   14 St-Union Sq                       your stop · was due 9:47 PM\n"),
-        "{picked}"
+        next.contains("\n5 min to 14 St-Union Sq · at Canal St\n"),
+        "{next}"
     );
 }
 
@@ -1618,7 +1636,7 @@ fn warnings(view: &str) -> Vec<&str> {
 
 /// A train that may not come says why, on a line of its own under the headline: one
 /// that hasn't left its first stop on time, as the board marks with `?`, here picked
-/// as the next uptown 6 at Union Sq, or one no train is assigned to yet. A train with
+/// at Union Sq, after the uptown 6s that can be there sooner, or one no train is assigned to yet. A train with
 /// one assigned has no such line. The JSON says `assigned` and `likely_ghost`. As the
 /// library draws it, with color off and in color; the escape character is shown as
 /// `␛`.
@@ -1628,25 +1646,25 @@ fn trains_that_may_not_run() {
     let ghost = follow(
         dir.path(),
         NOW,
-        &["follow", "union sq", "-l", "6", "-d", "up"],
+        &["follow", "union sq", "-l", "6", "-d", "up", "--next", "2"],
         80,
     );
     let lines = synthetic_view_lines("129900_6..N03R", Some("635"), 80);
     assert_eq!(ghost, plain(&lines));
     assert_eq!(warnings(&ghost), [GHOST]);
     assert!(
-        ghost.contains("\nMaybe 4 min to 14 St-Union Sq "),
+        ghost.contains("\nMaybe 10+ min to 14 St-Union Sq "),
         "{ghost}"
     );
-    assert!(ghost.contains("  4? min  your stop\n"), "{ghost}");
+    assert!(ghost.contains(" 10? min  your stop\n"), "{ghost}");
     insta::with_settings!({
-        description => "subway follow union sq -l 6 -d up at 80 columns, a likely ghost",
+        description => "subway follow union sq -l 6 -d up --next 2 at 80 columns, a likely ghost",
         omit_expression => true,
     }, {
         insta::assert_snapshot!("synthetic_ghost_80", ghost);
     });
     insta::with_settings!({
-        description => "subway follow union sq -l 6 -d up at 80 columns, a likely ghost, TrueColor",
+        description => "subway follow union sq -l 6 -d up --next 2 at 80 columns, a likely ghost, TrueColor",
         omit_expression => true,
     }, {
         insta::assert_snapshot!("synthetic_ghost_80_truecolor", truecolor(&lines));
@@ -1654,7 +1672,7 @@ fn trains_that_may_not_run() {
 
     let unassigned = follow(dir.path(), NOW, &["follow", "--trip", "130300_6..N03R"], 80);
     assert_eq!(warnings(&unassigned), [UNASSIGNED]);
-    assert!(unassigned.contains("maybe in 13 min"), "{unassigned}");
+    assert!(unassigned.contains("maybe in 16+ min"), "{unassigned}");
     let assigned = follow(dir.path(), NOW, &["follow", "--trip", "130100_6..N01R"], 80);
     assert!(!assigned.contains('⚠'), "{assigned}");
 

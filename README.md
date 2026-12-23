@@ -339,8 +339,10 @@ $ subway follow 1 av -l L -d down
   stops after that often stay as they were, and would run down while the train stands
   still. So `subway` counts those stops from now, with the time between them that the MTA
   gives. Once the train is a minute late, their minutes have a `+`, and the summary says
-  what it's late for. A trip without a train isn't counted that way, as it may never
-  leave: once its time at your stop has passed, that says `was due 2:10 AM`.
+  what it's late for. So it is for a trip without a train that should have left its
+  first stop, though it may never leave. One that's further on by its schedule isn't
+  counted that way, as there's no telling where a train for it would be: once its time
+  at your stop has passed, that says `was due 2:10 AM`.
 
   The MTA's data often puts a Staten Island Railway train a whole run from its last stop,
   such as 42 minutes, however close it is. Its time there is then worked out from the
@@ -364,13 +366,13 @@ where it is now.
 |---|---|
 | `8 min to 14 St-Union Sq · leaves 8 Av in 2 min` | The train is waiting at its first stop; `waiting to leave 8 Av` once it should have left |
 | `3+ min to 14 St-Union Sq · late leaving 8 Av` | It should have left its first stop, or the one it's at, over a minute ago; `Was due to leave at 5:05 AM` if that's your stop |
-| `Maybe 8 min to 14 St-Union Sq · scheduled to leave 8 Av in 2 min` | No train is assigned to the trip yet, so it may not come (see below); `was due to leave 8 Av` once it should have left |
+| `Maybe 8 min to 14 St-Union Sq · scheduled to leave 8 Av in 2 min` | No train is assigned to the trip yet, so it may not come (see below); `Maybe 6+ min` and `was due to leave 8 Av` once it should have left |
 | `6 min to Jay St-MetroTech · at Delancey St-Essex St` | It's at a stop before yours |
 | `3+ min to 14 St-Union Sq · late reaching Astor Pl` | It should have been at its next stop, before yours, over a minute ago |
 | `3 min to Bedford Av · left 1 Av` | Yours is its next stop |
 | `Due now at Bedford Av` | Yours is its next stop and its time has passed, but the MTA doesn't report it there yet |
 | `Was due at Bedford Av at 2:10 AM · left 1 Av` | The same, over a minute after that time |
-| `Was due at Bedford Av at 2:10 AM · no train yet` | The trip's time at your stop has passed, and no train is assigned to it |
+| `Was due at Bedford Av at 2:10 AM · no train yet` | The trip's time at your stop has passed by its schedule, and no train is assigned to it |
 | `At Jay St-MetroTech now` | The MTA reports it at your stop |
 | `Left Jay St-MetroTech 3 min ago, at 8:29 PM · next Bergen St` | It has left your stop |
 
@@ -383,7 +385,9 @@ There are two ways to pick the train:
   with its line (`-l`) and direction (`-d`): the next train due there on that line
   going that way, or with `--next 2` the one after it, up to `--next 10`, among those
   due in the next three hours. A train that has already left the station isn't the
-  next one, though a board can still list it for a few seconds. `-l` and `-d` can be
+  next one, though a board can still list it for a few seconds. A trip without a train
+  that should have left its first stop over a minute ago has all of the way to go, so
+  it comes after the trains that can be there sooner, wherever a board lists it. `-l` and `-d` can be
   left out where the station settles them: `subway follow bedford av -d up` needs no
   `-l`, since only the L stops there, and at a terminal, where trains leave one way, no
   `-d`. Otherwise, leaving them out is an error (exit 2) that lists the station's lines

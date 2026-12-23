@@ -50,15 +50,15 @@ use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
-    Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_route, feed_trips, is_line,
-    line_matches, line_route, stale_minutes, trip_stops, upcoming,
+    Arrival, Filter, GRACE, NEXT_HORIZON, PassedStop, Position, Trip, TripStop, feed_route,
+    feed_trips, is_line, line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::{FeedMessage, StopTimeUpdate};
 use crate::json::{self, FailedFeed};
-use crate::render::{Text, TripView};
+use crate::render::{LATE, Text, TripView};
 use crate::stations::Complex;
 use crate::time::Timestamp;
 use crate::trips::Followed;
@@ -275,7 +275,7 @@ impl Pick {
         };
         let coming = trips_at(feeds, &platforms, now);
         let mut seen = HashSet::new();
-        let trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
+        let mut trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
             .into_iter()
             .filter(|train| {
                 train
@@ -284,6 +284,7 @@ impl Pick {
                     .is_none_or(|trip_id| coming.contains(trip_id) && seen.insert(trip_id.clone()))
             })
             .collect();
+        trains.sort_by_cached_key(|train| soonest(feeds, train, now));
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
         let Some(train) = trains.get(index) else {
             let end = trains
@@ -500,6 +501,27 @@ fn pick_at(
             })))
         }
     }
+}
+
+/// When `train` can be at the station it's due at, by the `feeds` at `now`. That's when it's
+/// due, but for a trip that no train is assigned to and that should have left its first stop
+/// over a minute ago: it still has all of the way to go, so it's later by as much as that.
+/// Otherwise, a trip that may never run, minutes away by its schedule, would be the next
+/// train instead of a real one.
+fn soonest(feeds: &FeedSet, train: &Arrival, now: Timestamp) -> Timestamp {
+    let trip = train
+        .trip_id
+        .as_deref()
+        .and_then(|trip_id| trip_stops(feeds.messages(), trip_id, now));
+    let overdue = trip
+        .filter(|(_, trip)| {
+            trip.assigned == Some(false) && trip.position == Some(Position::NotStarted)
+        })
+        .and_then(|(_, trip)| Some(now.duration_since(trip.stops.first()?.time)))
+        .filter(|late| *late >= LATE);
+    overdue.map_or(train.time, |late| {
+        train.time.checked_add(late).unwrap_or(train.time)
+    })
 }
 
 /// How `-d` names `direction`: `up` or `down`.

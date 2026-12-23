@@ -51,7 +51,7 @@ use super::board::together;
 use super::track::{NO_TRAIN_YET, Place, Seen, Stop, Track};
 use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
-use crate::arrivals::{PassedStop, Position, Trip, TripStop};
+use crate::arrivals::{PassedStop, Position, STATEN_ISLAND_RAILWAY, Trip, TripStop};
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock, time_of_day};
 use crate::trips::{Followed, Status};
@@ -71,7 +71,7 @@ const WARNING: &str = "⚠ ";
 
 /// How long after a time has come the train counts as late for it, and the view says so.
 /// Until then it's just `due`: the feeds' times are often that far off.
-const LATE: SignedDuration = SignedDuration::from_mins(1);
+pub(crate) const LATE: SignedDuration = SignedDuration::from_mins(1);
 
 /// The narrowest terminal the view is made for, in columns: on a narrower one, it does what
 /// it can.
@@ -428,11 +428,6 @@ impl TripView<'_> {
                     None => (format!("{left} {}", stop.name), position),
                 }
             }
-            // Only the schedule can have dropped it: there's no train that could skip it.
-            (None, Some(station)) if self.no_train() => (
-                format!("Was due at {}", self.name_of(station)),
-                then(Some(NO_TRAIN_YET.to_owned())),
-            ),
             (None, Some(station)) => (
                 format!("No longer due at {}", self.name_of(station)),
                 then(self.position(true)),
@@ -462,7 +457,11 @@ impl TripView<'_> {
         };
         let position = match index {
             // Without a train, nothing is on its way there, late or not.
-            _ if self.no_train() && self.is_due(stop) && (!next || self.is_late(stop)) => {
+            _ if self.no_train()
+                && self.countdown(index).is_none()
+                && self.is_due(stop)
+                && (!next || self.is_late(stop)) =>
+            {
                 Some(NO_TRAIN_YET.to_owned())
             }
             // A train that's due there and on its way there needs no more said, and nor
@@ -563,16 +562,22 @@ impl TripView<'_> {
 
     /// What a train that's [late](Self::is_running_late) hasn't done yet, which is why the
     /// minutes are at least so many: `late leaving Canal St`, or on its way, `late reaching
-    /// Spring St`. In `short`, `late leaving` and `late to Spring St`. `None` if it isn't.
+    /// Spring St`. In `short`, `late leaving` and `late to Spring St`. `None` if it isn't, or
+    /// there's no train to be late. Nor of a Staten Island Railway train with only its last
+    /// stop to go: when it's due there may be worked out ([`Trip::stops`]), and the feed can
+    /// keep its trip for half an hour after that.
     fn lateness(&self, short: bool) -> Option<String> {
-        let next = self.trip().stops.first()?.name;
-        self.is_running_late()
-            .then(|| match (self.place().at_stop(), short) {
+        let trip = self.trip();
+        let next = trip.stops.first()?.name;
+        let unsure = trip.route == STATEN_ISLAND_RAILWAY && trip.stops.len() == 1;
+        (self.is_running_late() && !self.no_train() && !unsure).then(|| {
+            match (self.place().at_stop(), short) {
                 (true, false) => format!("late leaving {next}"),
                 (true, true) => "late leaving".to_owned(),
                 (false, false) => format!("late reaching {next}"),
                 (false, true) => format!("late to {next}"),
-            })
+            }
+        })
     }
 
     /// Where the train is, in words, as reported: `at Canal St`, `left Canal St, next
@@ -635,9 +640,6 @@ impl TripView<'_> {
                     .map_or_else(String::new, |time| format!(" at {}", at(time)));
                 Some(format!("it left {}{time}", name(stop.name)))
             }
-            (None, Some(station)) if self.no_train() => {
-                Some(format!("it was due at {}", self.name_of(station)))
-            }
             (None, Some(station)) => {
                 Some(format!("it was no longer due at {}", self.name_of(station)))
             }
@@ -687,8 +689,9 @@ impl TripView<'_> {
     }
 
     /// How long ago the train should have done what it does next, if it hasn't, by the MTA's
-    /// times. `None` without a train, which nothing can be told of, or once it's not in the
-    /// feed.
+    /// times. `None` once it's not in the feed, or for a trip without a train that by its
+    /// schedule is on its way: nothing can be told of it. One still at its first stop has
+    /// all of the way to go, whether a train comes for it or not.
     ///
     /// That it hasn't is known up to when the feed last had it, so when the feeds can't be
     /// reached, or are old, this stops growing: the train may well be moving.
@@ -697,7 +700,8 @@ impl TripView<'_> {
         let seen_at = self.followed.seen_at;
         let known = seen_at.checked_add(LATE).unwrap_or(seen_at).min(self.now);
         let late = known.duration_since(next.time);
-        (self.running() && !self.no_train() && !late.is_negative()).then_some(late)
+        let known = !self.no_train() || self.not_started();
+        (self.running() && known && !late.is_negative()).then_some(late)
     }
 
     /// Whether the train is [late](LATE) for what it does next, so that the minutes until
@@ -1294,8 +1298,9 @@ Left 14 St-Union Sq 3 min ago, at 8:22 PM · at 33 St
   ○   28 St
   │
   6   33 St                                train is here
-  ┊   22 stops not shown
-  ●   Parkchester                 35 min   last stop
+  ●   Grand Central-42 St          2 min
+  ┊   21 stops not shown
+  ●   Parkchester                 35       last stop
 ",
         );
         check(
@@ -2521,6 +2526,25 @@ left Bleecker St, next Astor Pl
         ]);
     }
 
+    /// A Staten Island Railway train with only its last stop to go isn't said to be late: its
+    /// time there may be worked out, and its trip stays in the feed long after. With another
+    /// stop to make, or on another line, it is.
+    #[test]
+    fn never_late_for_the_end_of_staten_island() {
+        let headline = |route: &str, from| {
+            let mut followed = six(from, ON_THE_WAY, 0);
+            route.clone_into(&mut followed.trip.route);
+            late(&mut followed, 5 * 60);
+            headline(&view(&followed))
+        };
+        let last = uptown().len() - 1;
+        let next = uptown()[last].1;
+        assert!(!headline(STATEN_ISLAND_RAILWAY, last).contains("late"));
+        assert!(headline(STATEN_ISLAND_RAILWAY, last).ends_with(&format!("next {next}")));
+        assert!(headline(STATEN_ISLAND_RAILWAY, last - 1).contains("late reaching"));
+        assert!(headline("6", last).ends_with(&format!("late reaching {next}")));
+    }
+
     /// The same at the stop it's late for, once it's there or past it, and without a
     /// station; and where it doesn't matter that it's late.
     #[test]
@@ -2614,13 +2638,13 @@ left Bleecker St, next Astor Pl
                 &[late_60, missing],
                 "⚠ Lost track of this train just now · expected at 14 St-Union Sq at 8:25 PM",
             ),
-            // A trip without a train may never leave: nothing counts from now.
+            // A trip without a train that hasn't left has all of the way to go too.
             (
                 FIRST,
                 None,
                 UNION,
                 &[waiting, unassigned, late_60],
-                "Maybe 6 min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall",
+                "Maybe 7+ min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall",
             ),
         ]);
     }
@@ -2743,20 +2767,20 @@ left Bleecker St, next Astor Pl
                 &[unassigned, late_60],
                 "Was due at 14 St-Union Sq at 8:24 PM · no train yet",
             ),
-            // Its schedule has dropped the stop.
+            // The stops its schedule has gone past stay, so this one was cut from the trip.
             (
                 "28 St",
                 None,
                 UNION,
                 &[unassigned, forget],
-                "Was due at 14 St-Union Sq · no train yet",
+                "No longer due at 14 St-Union Sq · next scheduled at 28 St",
             ),
             (
                 "28 St",
                 None,
                 UNION,
                 &[unassigned, forget, missing],
-                "⚠ Lost track of this trip just now · it was due at 14 St-Union Sq",
+                "⚠ Lost track of this trip just now · it was no longer due at 14 St-Union Sq",
             ),
             (
                 "59 St",
@@ -2800,22 +2824,18 @@ left Bleecker St, next Astor Pl
             ("J", "Chambers St"),
             ("G", "Chambers St"),
         ] {
-            let cases: [(&[Change], String); 4] = [
+            let cases: [(&[Change], String); 3] = [
                 (
                     &[forget],
                     format!("No longer due at {name} · next due at 28 St"),
                 ),
                 (
                     &[forget, unassigned],
-                    format!("Was due at {name} · no train yet"),
+                    format!("No longer due at {name} · next scheduled at 28 St"),
                 ),
                 (
                     &[forget, missing],
                     format!("⚠ Lost track of this train just now · it was no longer due at {name}"),
-                ),
-                (
-                    &[forget, unassigned, missing],
-                    format!("⚠ Lost track of this trip just now · it was due at {name}"),
                 ),
             ];
             for (changes, expected) in cases {
