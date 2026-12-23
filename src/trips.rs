@@ -12,9 +12,12 @@
 //!   in the recording, drops what follows the direction letter, `105400_2..N14R`
 //!   becoming `105400_2..N`. A trip with the same base ID ([`base_trip_id`]) is the
 //!   same trip, so it's followed at once ([`Match::BaseId`]).
-//! - **It has ended**: its last stop was due, so the train got there and its trip left
-//!   the feed ([`Status::Ended`]). The A C E feed, among others, keeps most trips a few
-//!   minutes more, without any stops, so a trip without stops counts as gone from it.
+//! - **It has ended**: its last stop was due when it was last seen, so the train got
+//!   there and its trip left the feed ([`Status::Ended`]). The A C E feed, among others,
+//!   keeps most trips a few minutes more, without any stops, so a trip without stops
+//!   counts as gone from it. A trip with at most [`NEAR_END`] stops to go has ended too
+//!   once its last stop is due, if that's before it's lost: the L's feed drops most
+//!   trips while the train is still at the stop before the last.
 //! - **Something took over.** A trip on the same route, express or not alike, in the
 //!   same direction, whose next stop is one of the missing trip's, due there within
 //!   [`CONTINUITY`] of when the missing trip was, continues it ([`Match::Continuity`]):
@@ -73,9 +76,17 @@ pub const MISSING_FOR: SignedDuration = SignedDuration::from_mins(5);
 /// due there for it to continue the missing trip ([`Match::Continuity`]).
 pub const CONTINUITY: SignedDuration = SignedDuration::from_mins(2);
 
-/// How long before its last stop was due a trip can leave its feed and still count as
-/// ended there ([`Status::Ended`]), as predictions run a little late.
+/// How long before its last stop was due a trip can last be seen and still count as
+/// ended there ([`Status::Ended`]), as predictions run a little late. One last seen
+/// earlier was lost on the way, and stays so when its last stop is due, unless it had
+/// almost got there ([`NEAR_END`]).
 pub const ENDS_WITHIN: SignedDuration = SignedDuration::from_mins(2);
+
+/// With how many stops to go, at most, a trip gone from its feed counts as ended once
+/// its last stop is due ([`Status::Ended`]), rather than lost on the way. In a 24-hour
+/// recording, the L's feed dropped over half of its trips with two stops to go, two to
+/// five minutes before the last one was due.
+pub const NEAR_END: usize = 2;
 
 /// What became of a followed trip, as of the latest snapshot of its feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +96,9 @@ pub enum Status {
     /// It isn't, since it was last seen at [`Followed::seen_at`], for no longer than
     /// [`MISSING_FOR`]; its last known stops stand.
     Missing,
-    /// It left the feed when its last stop was due: it got there.
+    /// It left the feed when its last stop was due, within [`ENDS_WITHIN`] of when it was
+    /// last seen, or had at most [`NEAR_END`] stops to go then, and its last stop was due
+    /// before it was lost: it got there.
     Ended,
     /// It left the feed longer than [`MISSING_FOR`] ago, and no trip continues it.
     Lost,
@@ -242,10 +255,10 @@ impl Followed {
     /// What became of the trip, as of `snapshot`, a newer snapshot of its feed, at
     /// `now` (see the [module docs](self)): under its ID, the trip as it is there;
     /// otherwise a new trip with its base ID, or the bare base if the trip's ID had
-    /// more, new or not; otherwise ended if its last stop was due;
-    /// otherwise a new trip that continues it; otherwise missing for up to
-    /// [`MISSING_FOR`], or lost. A new trip is one that wasn't beside it before
-    /// ([`Followed::neighbors`]).
+    /// more, new or not; otherwise ended if its last stop was due when it was last seen,
+    /// or is now and it had almost got there ([`NEAR_END`]); otherwise a new trip that
+    /// continues it; otherwise missing for up to [`MISSING_FOR`], or lost. A new trip is
+    /// one that wasn't beside it before ([`Followed::neighbors`]).
     ///
     /// A trip that has ended or is lost stays so.
     #[must_use]
@@ -273,7 +286,7 @@ impl Followed {
         if let Some(trip) = renamed.filter(goes_on) {
             return self.continued_by(trip, snapshot, now, Match::BaseId);
         }
-        if self.ended_by(at) {
+        if self.at_its_end(at) {
             return Followed {
                 status: Status::Ended,
                 ..self.clone()
@@ -312,13 +325,21 @@ impl Followed {
         self.seen(trip, snapshot, now, Some(successor))
     }
 
-    /// Whether the trip, gone from its feed at `at`, has ended: its last stop was due
-    /// by [`ENDS_WITHIN`] after `at`, or it had no stops left.
-    fn ended_by(&self, at: Timestamp) -> bool {
-        self.trip
-            .stops
-            .last()
-            .is_none_or(|last| last.time.duration_since(at) <= ENDS_WITHIN)
+    /// Whether the trip, gone from its feed as of `at`, has ended: its last stop was due
+    /// by [`ENDS_WITHIN`] after it was last seen, or it had no stops left; or it had at
+    /// most [`NEAR_END`], and the last one is due by now.
+    ///
+    /// That one counts only if it was due within [`MISSING_FOR`] of when the trip was last
+    /// seen, as otherwise the trip was lost first. So whether it ended or was lost doesn't
+    /// depend on how often the feed is read.
+    fn at_its_end(&self, at: Timestamp) -> bool {
+        let stops = &self.trip.stops;
+        let Some(last) = stops.last() else {
+            return true;
+        };
+        let due_in = last.time.duration_since(self.seen_at);
+        due_in <= ENDS_WITHIN
+            || (stops.len() <= NEAR_END && due_in <= MISSING_FOR && last.time <= at)
     }
 
     /// Of `trips`, the one that continues the trip ([`Match::Continuity`]): on the same
@@ -598,23 +619,34 @@ mod tests {
         assert_eq!((back.status, back.seen_at), (Status::Running, at(120)));
     }
 
-    /// A trip that leaves its feed when its last stop is due, or up to two minutes
-    /// before, has ended; one gone earlier is missing, until its last stop is due.
+    /// A trip that leaves its feed when its last stop is due, or was last seen up to two
+    /// minutes before, has ended, however long after that the next snapshot is; one last
+    /// seen earlier, with more than two stops to go, is missing, then lost, even once its
+    /// last stop is due.
     #[test]
     fn ended() {
         let start = followed();
-        // Its last stop, Brooklyn Bridge, is due at START + 1840.
-        let ended = start.next(&snapshot(1720, Vec::new()), at(1720));
-        assert_eq!(ended.status, Status::Ended);
-        assert!(ended.is_over());
-        // Gone a moment after it was last seen near the end: ended, not missing.
-        let near = start.next(
-            &snapshot(1700, vec![six("023950_6..S01R", 1700 - 1740)]),
-            at(1700),
-        );
-        assert_eq!(near.status, Status::Running);
-        let gone = near.next(&snapshot(1730, Vec::new()), at(1730));
-        assert_eq!(gone.status, Status::Ended);
+        // Seen at START + `offset`, its last stop, Brooklyn Bridge, due `left` later.
+        let seen = |offset, left| {
+            let trip = six("023950_6..S01R", offset + left - 1740);
+            let next = start.next(&snapshot(offset, vec![trip]), at(offset));
+            assert_eq!(next.status, Status::Running);
+            next
+        };
+        for left in [120, 30, -30] {
+            for gone in [1730, 2300] {
+                let ended = seen(1700, left).next(&snapshot(gone, Vec::new()), at(gone));
+                assert_eq!(ended.status, Status::Ended, "{left} {gone}");
+                assert!(ended.is_over());
+            }
+        }
+        let early = seen(1700, 121);
+        let missing = early.next(&snapshot(1730, Vec::new()), at(1730));
+        assert_eq!(missing.status, Status::Missing);
+        let due = missing.next(&snapshot(1990, Vec::new()), at(1990));
+        assert_eq!(due.status, Status::Missing, "long due at its last stop");
+        let lost = due.next(&snapshot(2001, Vec::new()), at(2001));
+        assert_eq!(lost.status, Status::Lost);
         // A trip with no stops left has ended once it's gone.
         let mut empty = followed();
         empty.trip.stops.clear();
@@ -622,13 +654,77 @@ mod tests {
             empty.next(&snapshot(30, Vec::new()), at(30)).status,
             Status::Ended
         );
-        let early = start.next(&snapshot(1719, Vec::new()), at(1719));
-        assert_eq!(early.status, Status::Lost);
-        let missing = start.next(&snapshot(60, Vec::new()), at(60));
+    }
+
+    /// The followed 6, last seen at [`START`] with its last `stops` stops to go, of three,
+    /// a minute apart, the last one due `left` seconds later.
+    fn near_its_end(stops: usize, left: i64) -> Followed {
+        let list = [("623S", left - 120), ("635S", left - 60), ("640S", left)];
+        let list = list[3 - stops..].iter();
+        let list = list.map(|(id, time)| stop(id, *time)).collect();
+        let next = followed().next(&snapshot(0, vec![trip("023950_6..S01R", "6", list)]), at(0));
+        assert_eq!(
+            (next.status, next.trip.stops.len()),
+            (Status::Running, stops)
+        );
+        next
+    }
+
+    /// A trip last seen with one or two stops to go is missing until its last stop is due
+    /// by the feed's clock, and has then ended, if that's within the five minutes it can
+    /// be missing; if not, it's lost, and stays so. With three to go, it's lost either
+    /// way. Whether the feed was read in between makes no difference.
+    #[test]
+    fn ended_near_the_end() {
+        let gone = |followed: &Followed, offset| {
+            let next = followed.next(&snapshot(offset, Vec::new()), at(offset));
+            (next.status, next)
+        };
+        for stops in [1, 2] {
+            for left in [121, 240, 300] {
+                let case = format!("{stops} stops, {left} seconds");
+                let seen = near_its_end(stops, left);
+                let (status, missing) = gone(&seen, left - 1);
+                assert_eq!(status, Status::Missing, "{case}");
+                // It isn't due by the feed's clock yet, however late it is here.
+                let stale = missing.next(&snapshot(left - 1, Vec::new()), at(left + 60));
+                assert_eq!(stale.status, Status::Missing, "{case}");
+                assert_eq!(gone(&missing, left).0, Status::Ended, "{case}");
+                assert_eq!(gone(&seen, left).0, Status::Ended, "{case}");
+                assert_eq!(gone(&seen, 1800).0, Status::Ended, "{case}");
+            }
+            let seen = near_its_end(stops, 301);
+            let (status, missing) = gone(&seen, 300);
+            assert_eq!(status, Status::Missing);
+            let (status, lost) = gone(&missing, 301);
+            assert_eq!(status, Status::Lost, "lost as its last stop is due");
+            assert_eq!(gone(&lost, 330).0, Status::Lost);
+            assert_eq!(gone(&seen, 1800).0, Status::Lost);
+        }
+        let seen = near_its_end(3, 240);
+        let (status, missing) = gone(&seen, 240);
+        assert_eq!(status, Status::Missing);
+        assert_eq!(gone(&missing, 301).0, Status::Lost);
+        assert_eq!(gone(&seen, 1800).0, Status::Lost);
+    }
+
+    /// While a trip near its end is missing, until its last stop is due, another trip can
+    /// take over from it, by where and when it stops or by its base ID.
+    #[test]
+    fn continued_near_the_end() {
+        let missing = near_its_end(2, 240).next(&snapshot(60, Vec::new()), at(60));
         assert_eq!(missing.status, Status::Missing);
-        // Still gone when its last stop is due: it got there.
-        let then = missing.next(&snapshot(1800, Vec::new()), at(1800));
-        assert_eq!(then.status, Status::Ended);
+        for (trip_id, by) in [
+            ("030000_6..S", Match::Continuity),
+            ("023950_6..S", Match::BaseId),
+        ] {
+            let stops = vec![stop("635S", 200), stop("640S", 260)];
+            let new = snapshot(239, vec![trip(trip_id, "6", stops)]);
+            let next = missing.next(&new, at(239));
+            assert_eq!(next.status, Status::Running);
+            assert_eq!(next.trip.trip_id, trip_id);
+            assert_eq!(next.successor_of.unwrap().by, by);
+        }
     }
 
     /// The snapshots under `tests/fixtures/follow/` with names, cut from the recordings of
@@ -638,10 +734,67 @@ mod tests {
     /// - `unassigned/`: uptown Qs on December 23 at 01:23:29, 01:24:29, 01:24:59 and
     ///   01:26:29. `007450_Q..N39X002` has no train, and its schedule plays through Neck
     ///   Rd; in the third, it has one, stopped at Coney Island, which leaves there.
+    /// - `lost/`: Es to Jamaica on December 18 at 19:51:00, 19:54:32 and 19:55:02.
+    ///   `114200_E..N72R` is gone from the last two; it was back later, short of its end.
+    /// - `ending/`: Ls to 8 Av on December 23 at 00:28:27, 00:32:57 and 00:33:27.
+    ///   `143450_L..N`, at 6 Av in the first, is gone from the others. It was due at 8 Av
+    ///   four seconds after the second.
     fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
         let feed = FeedMessage::decode(bytes).unwrap();
         let clock = feed_clock(&feed, Timestamp::MAX);
         (feed, clock)
+    }
+
+    /// A real E gone from its feed at Briarwood, with three more stops to go, isn't taken
+    /// to have reached them once its last stop is due.
+    #[test]
+    fn real_trip_lost_on_the_way() {
+        let (first, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/lost/1/gtfs-ace.pb"
+        ));
+        let (_, trip) = trip_stops([&first], "114200_E..N72R", now).unwrap();
+        let mut followed = Followed::found(trip, &first, now);
+        assert_eq!(stop_ids(&followed), ["F05N", "G07N", "G06N", "G05N"]);
+        let left = followed.passed.clone();
+        let mut clock = now;
+        for bytes in [
+            &include_bytes!("../tests/fixtures/follow/lost/2/gtfs-ace.pb")[..],
+            include_bytes!("../tests/fixtures/follow/lost/3/gtfs-ace.pb"),
+        ] {
+            let (feed, now) = recorded(bytes);
+            followed = followed.next(&feed, now);
+            assert_eq!(followed.status, Status::Missing);
+            assert_eq!(followed.passed, left);
+            // Due there by now, or soon, but not when it was last seen.
+            clock = now;
+        }
+        let last = followed.trip.stops[3].time;
+        assert!(last.duration_since(clock) <= ENDS_WITHIN);
+    }
+
+    /// A real L gone from its feed at 6 Av, the stop before its last, as most are: it's
+    /// missing until it's due at 8 Av, and has then ended.
+    #[test]
+    fn real_trip_near_its_end() {
+        let (first, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/ending/1/gtfs-l.pb"
+        ));
+        let (_, trip) = trip_stops([&first], "143450_L..N", now).unwrap();
+        let seen = Followed::found(trip, &first, now);
+        assert_eq!(seen.trip.position, Some(Position::AtStop));
+        assert_eq!(stop_ids(&seen), ["L02N", "L01N"]);
+        let (before, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/ending/2/gtfs-l.pb"
+        ));
+        assert_eq!(seen.trip.stops[1].time.duration_since(now).as_secs(), 4);
+        let missing = seen.next(&before, now);
+        assert_eq!(missing.status, Status::Missing);
+        let (after, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/ending/3/gtfs-l.pb"
+        ));
+        let ended = missing.next(&after, now);
+        assert_eq!(ended.status, Status::Ended);
+        assert_eq!(ended.passed, seen.passed);
     }
 
     /// A trip without a train has left no stops, though its schedule goes on past them;
@@ -961,9 +1114,9 @@ mod tests {
         assert_eq!(renamed.trip.trip_id, "023950_6..S");
         assert_eq!(passed(&renamed)[..3], left);
         assert_eq!(passed(&renamed)[3..], [("635S", Some(150))]);
-        let ended = renamed.next(&snapshot(1800, Vec::new()), at(1800));
-        assert_eq!(ended.status, Status::Ended);
-        assert_eq!(ended.passed, renamed.passed);
+        let over = renamed.next(&snapshot(1800, Vec::new()), at(1800));
+        assert_eq!(over.status, Status::Lost);
+        assert_eq!(over.passed, renamed.passed);
     }
 
     /// A stop that comes back to the top of the list hasn't been left after all; left
