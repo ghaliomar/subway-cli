@@ -59,7 +59,7 @@
 //! nothing is redrawn in place. Errors are the same as without `--json`, on stderr.
 
 use std::io::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::SignedDuration;
 
@@ -423,7 +423,7 @@ impl Request<'_> {
     ///
     /// [`view`](Request::view)'s.
     fn board(&self, sources: &mut Sources, width: usize) -> Result<Frame<Vec<Text>>, CliError> {
-        let (feeds, alerts) = fetch(sources.alerts.as_mut());
+        let (feeds, alerts) = source::feeds_and_alerts(sources.alerts.as_mut());
         self.frame(sources, feeds, alerts, source::now(), width)
     }
 
@@ -434,7 +434,7 @@ impl Request<'_> {
     ///
     /// [`to_json`](Request::to_json)'s.
     fn json(&self, sources: &mut Sources) -> Result<Vec<u8>, CliError> {
-        let (feeds, alerts) = fetch(sources.alerts.as_mut());
+        let (feeds, alerts) = source::feeds_and_alerts(sources.alerts.as_mut());
         self.to_json(sources, feeds, alerts, source::now())
     }
 
@@ -643,34 +643,6 @@ fn station_alerts<'a>(
             .clone_from(&last.flagged_directions);
     }
     (parts, merged)
-}
-
-/// Fetches the trip feeds and, if there's a cache, the alerts through it, at the same
-/// time (ARR-1, ALR-8).
-///
-/// The alerts are those the cache has, even if its latest fetch failed, or if it has
-/// none, why the latest fetch failed. They're a copy, so the cache isn't left
-/// borrowed: alerts are a few dozen short texts, so copying them costs nothing
-/// noticeable.
-fn fetch(cache: Option<&mut AlertCache>) -> (FeedSet, Option<Result<Vec<Alert>, FetchError>>) {
-    std::thread::scope(|scope| {
-        let alerts = cache.map(|cache| {
-            scope.spawn(
-                move || match cache.get(Instant::now(), source::service_alerts) {
-                    Some(alerts) => Ok(alerts.to_vec()),
-                    // The cache has an error whenever it has no alerts.
-                    None => Err(cache.error().cloned().unwrap_or(FetchError::Other)),
-                },
-            )
-        });
-        let feeds = source::trip_feeds();
-        let alerts = alerts.map(|thread| {
-            thread
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        });
-        (feeds, alerts)
-    })
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! Where `show` and `alerts` get their data: the MTA's realtime feeds, and the clock.
+//! Where `show`, `alerts` and `follow` get their data: the MTA's realtime feeds, and
+//! the clock.
 //!
 //! Normally that's the network ([`feeds::fetch_all`], [`alerts::fetch`]) and the
 //! system clock. The core modules take their data and "now" as arguments, so they're
@@ -43,8 +44,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "test-hooks")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
-use crate::alerts::{self, Alert};
+use crate::alerts::{self, Alert, AlertCache};
 #[cfg(feature = "test-hooks")]
 use crate::feeds::FEEDS;
 use crate::feeds::{self, FeedSet, FetchError};
@@ -74,6 +76,35 @@ pub fn service_alerts() -> Result<Vec<Alert>, FetchError> {
         return alerts_in(&dirs);
     }
     alerts::fetch()
+}
+
+/// Fetches the trip feeds and, if there's a cache, the alerts through it, at the same
+/// time (ARR-1, ALR-8), so the alerts add nothing to the wait.
+///
+/// The alerts are those the cache has, even if its latest fetch failed, or if it has
+/// none, why the latest fetch failed. They're a copy, so the cache isn't left
+/// borrowed: alerts are a few dozen short texts, so copying them costs nothing
+/// noticeable.
+#[must_use]
+pub fn feeds_and_alerts(
+    cache: Option<&mut AlertCache>,
+) -> (FeedSet, Option<Result<Vec<Alert>, FetchError>>) {
+    std::thread::scope(|scope| {
+        let alerts = cache.map(|cache| {
+            scope.spawn(move || match cache.get(Instant::now(), service_alerts) {
+                Some(alerts) => Ok(alerts.to_vec()),
+                // The cache has an error whenever it has no alerts.
+                None => Err(cache.error().cloned().unwrap_or(FetchError::Other)),
+            })
+        });
+        let feeds = trip_feeds();
+        let alerts = alerts.map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (feeds, alerts)
+    })
 }
 
 /// The current time, or with test hooks, the time in `SUBWAY_NOW` for the latest

@@ -406,13 +406,7 @@ impl ShowArgs {
     /// `settings` say, or else yes.
     #[must_use]
     pub fn show_alerts(&self, settings: &Settings) -> bool {
-        if self.alerts {
-            true
-        } else if self.no_alerts {
-            false
-        } else {
-            settings.alerts.unwrap_or(true)
-        }
+        show_alerts(self.alerts, self.no_alerts, settings)
     }
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
@@ -442,6 +436,19 @@ impl ShowArgs {
             hint.push_str(&direction.typed);
         }
         hint
+    }
+}
+
+/// Whether to show alerts, given whether `--alerts` and `--no-alerts` apply, of which
+/// at most one does, the last given: as it says, or with neither, as the config file's
+/// `settings` say, or else yes.
+fn show_alerts(alerts: bool, no_alerts: bool, settings: &Settings) -> bool {
+    if alerts {
+        true
+    } else if no_alerts {
+        false
+    } else {
+        settings.alerts.unwrap_or(true)
     }
 }
 
