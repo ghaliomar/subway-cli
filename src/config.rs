@@ -65,7 +65,8 @@
 //! In `stations`, an entry without a `station` string is left out, with a warning
 //! ([`FavoriteProblems::skipped_stations`]); a favorite whose `stations` has no
 //! station at all, such as `stations = []`, is skipped, as one without a `station`
-//! is, with a warning too ([`Config::stationless`]). A favorite with both forms, a
+//! is, with a warning too ([`Config::stationless`]), and so is one whose own `station`
+//! isn't text, such as `station = 5`. A favorite with both forms, a
 //! `stations` list and a `station` (or `name`, `lines`, `direction` or `walk`) in its
 //! own table, shows the stations in the list, with a warning that the others are
 //! ignored ([`FavoriteProblems::ignored`]).
@@ -506,6 +507,20 @@ impl FavoriteProblems {
     }
 }
 
+/// Why an entry of `[favorites]` that's meant as a favorite has no station, so it's
+/// skipped ([`Config::stationless`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stationless {
+    /// Its `stations` has no station in it, as when it's empty or isn't a list.
+    EmptyList,
+    /// Its `station` is a list, as in `station = ["L08"]`: the value, as TOML, plain ASCII
+    /// with any control character escaped.
+    List(String),
+    /// Its `station` is neither text nor a list, as in `station = 5`: the value, as TOML,
+    /// like a list's.
+    NotText(String),
+}
+
 /// What the config file holds ([`load_config`]), and what [`save_config`] writes.
 ///
 /// Besides the favorites, it keeps everything in the file that isn't read as one, so
@@ -760,20 +775,27 @@ impl Config {
         }
     }
 
-    /// The keys of the entries of `[favorites]` skipped because they list
-    /// `stations` without a station in it, such as `stations = []`, in sorted order:
-    /// favorites someone meant to have, which get a warning (CFG-2).
+    /// The keys of the entries of `[favorites]` skipped because they list `stations`
+    /// without a station in it, such as `stations = []`, or have a `station` that isn't
+    /// text, such as `station = 5`, in sorted order, each with which it is: favorites
+    /// someone meant to have, which get a warning (CFG-2).
     #[must_use]
-    pub fn stationless(&self) -> Vec<&str> {
+    pub fn stationless(&self) -> Vec<(&str, Stationless)> {
         self.skipped
             .iter()
-            .filter(|(_, entry)| {
-                entry
-                    .as_table()
-                    .is_some_and(|table| table.contains_key(STATIONS_KEY))
-                    && parse_favorite(entry).is_none()
+            .filter(|(_, entry)| parse_favorite(entry).is_none())
+            .filter_map(|(key, entry)| {
+                let entry = entry.as_table()?;
+                let why = if entry.contains_key(STATIONS_KEY) {
+                    Stationless::EmptyList
+                } else {
+                    match entry.get("station")? {
+                        list @ toml::Value::Array(_) => Stationless::List(toml_value(list)),
+                        value => Stationless::NotText(toml_value(value)),
+                    }
+                };
+                Some((key.as_str(), why))
             })
-            .map(|(key, _)| key.as_str())
             .collect()
     }
 
@@ -3602,7 +3624,7 @@ station = 635
             config.favorite_problems("commute"),
             FavoriteProblems::default()
         );
-        assert_eq!(config.stationless(), Vec::<&str>::new());
+        assert_eq!(config.stationless(), []);
 
         // There's no limit on how many.
         let mut text = String::new();
@@ -3746,7 +3768,8 @@ station = 635
     /// CFG-2, CFG-5: a favorite whose `stations` has no station, empty, not a list, or
     /// with no entry that has one, isn't a favorite, even with a station in its own
     /// table: it's skipped, kept as it was, and named by `stationless`, for the
-    /// warning. Entries skipped for anything else aren't named.
+    /// warning. So is one whose `station` isn't text, with the value. Entries skipped
+    /// for anything else aren't named.
     #[test]
     fn stations_without_a_station() {
         let text = "[favorites.empty]\nstations = []\n\n\
@@ -3754,19 +3777,34 @@ station = 635
                     [favorites.Odd]\nstations = \"L08\"\n\n\
                     [favorites.stops]\nstations = [{ stop = \"L08\" }]\n\n\
                     [favorites.nostation]\nname = \"x\"\n\n\
-                    [favorites.ok]\nstation = \"L08\"\n";
+                    [favorites.number]\nstation = 5\n\n\
+                    [favorites.list]\nstation = [\"L\\u001b08\"]\n\n\
+                    [favorites.ok]\nstation = \"L08\"\n\n\
+                    [favorites.OK]\nstation = \"635\"\n";
         let config = parse_config(text).unwrap();
         assert_eq!(
             config.favorites,
             Favorites::from([("ok".to_owned(), at("L08"))])
         );
-        assert_eq!(config.stationless(), ["Odd", "empty", "flat", "stops"]);
+        assert_eq!(
+            config.stationless(),
+            [
+                ("Odd", Stationless::EmptyList),
+                ("empty", Stationless::EmptyList),
+                ("flat", Stationless::EmptyList),
+                ("list", Stationless::List("[\"L\\u001b08\"]".to_owned())),
+                ("number", Stationless::NotText("5".to_owned())),
+                ("stops", Stationless::EmptyList),
+            ]
+        );
         let values = |text: &str| text.parse::<toml::Table>().unwrap();
         assert_eq!(values(&round_trip_text(&config)), values(text));
         // Saving a favorite of that name replaces it.
         let mut config = config;
         config.add_favorite("empty".to_owned(), at("635"));
-        assert_eq!(config.stationless(), ["Odd", "flat", "stops"]);
+        config.add_favorite("number".to_owned(), at("635"));
+        let keys: Vec<&str> = config.stationless().iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys, ["Odd", "flat", "list", "stops"]);
     }
 
     /// CFG-5: a file written by 0.2.0, which didn't read `stations`, has it as a key it

@@ -23,7 +23,7 @@ use crate::cli::{
 };
 use crate::config::{
     self, Config, ConfigError, Favorite, FavoriteProblems, Favorites, Setting, SettingProblem,
-    Settings,
+    Settings, Stationless,
 };
 use crate::direction::Direction;
 use crate::render::{Span, Style, Text};
@@ -82,10 +82,10 @@ pub struct UserConfig {
     /// What the reader left out or ignored of each favorite that has anything, by
     /// name ([`Config::favorite_problems`]), for the notes when it's used.
     favorite_problems: BTreeMap<String, FavoriteProblems>,
-    /// The entries skipped because their `stations` has no station
-    /// ([`Config::stationless`]), by name, in lowercase, with their keys as written,
-    /// for the note when one's name is used.
-    stationless: BTreeMap<String, String>,
+    /// The entries skipped because their `stations` has no station, or their `station`
+    /// isn't text ([`Config::stationless`]), by name, in lowercase, with their keys as
+    /// written and why, for the note when one's name is used.
+    stationless: BTreeMap<String, (String, Stationless)>,
     /// The settings; none if the file couldn't be read.
     settings: Settings,
     /// What's left out of the settings, for [`UserConfig::settings`] to note.
@@ -261,7 +261,7 @@ fn user_config(
             let stationless = config
                 .stationless()
                 .into_iter()
-                .map(|key| (key.to_lowercase(), key.to_owned()))
+                .map(|(key, why)| (key.to_lowercase(), (key.to_owned(), why)))
                 .collect();
             UserConfig {
                 settings: config.settings().clone(),
@@ -361,9 +361,9 @@ pub fn find_target(
     // one: say why before looking for a station of that name.
     if !by_stop_id
         && !favorites.contains_key(&key)
-        && let Some(written) = stationless.get(&key)
+        && let Some((written, why)) = stationless.get(&key)
     {
-        let warning = stationless_note(written, PathShown::Elsewhere);
+        let warning = stationless_note(written, why, false, PathShown::Elsewhere);
         // Nothing more can be done if stderr is broken, and the board can still be
         // shown.
         let _ = stderr.wrapped(&warning);
@@ -739,20 +739,39 @@ fn skipped_stations_note(name: &str, count: usize, path: PathShown, fix: &Fix) -
     Some(text)
 }
 
-/// The [note] that the entry `key` of `[favorites]`, as written, has no station in its
-/// `stations`, so it isn't a favorite, and how to fix it, in the config file whose
-/// path is where `path` says.
+/// The [note] that the entry `key` of `[favorites]`, as written, isn't a favorite, for
+/// having no station, and `why`, which is that its `stations` has none or its `station`
+/// isn't text; and how to fix it, in the config file whose path is where `path` says. If
+/// its name is `taken`, in another case, by a favorite that isn't skipped, `subway fav
+/// add` would replace that one, so the note says to rename the entry.
 ///
 /// ```text
 /// Note: Favorite "commute" has no station in stations, so it's skipped. Fix the
 /// favorite in the config file (subway fav list shows where), or save it again with
 /// subway fav add.
+/// Note: Favorite "home" has station = 5, which isn't a station's name or stop ID in
+/// quotes, so it's skipped. Fix the favorite in the config file (subway fav list shows
+/// where), or save it again with subway fav add.
 /// ```
-pub(crate) fn stationless_note(key: &str, path: PathShown) -> Text {
-    let mut text = note(&format!(
-        "Favorite \"{key}\" has no station in stations, so it's skipped."
-    ));
-    push_fix_favorite(&mut text, path, &Fix::favorite(key));
+pub(crate) fn stationless_note(key: &str, why: &Stationless, taken: bool, path: PathShown) -> Text {
+    let has = match why {
+        Stationless::EmptyList => "no station in stations".to_owned(),
+        Stationless::List(value) => {
+            format!("station = {value}, which is a list, not one station in quotes")
+        }
+        Stationless::NotText(value) => {
+            format!("station = {value}, which isn't a station's name or stop ID in quotes")
+        }
+    };
+    let mut fix = Fix::favorite(key);
+    if taken && fix == Fix::Favorite {
+        fix = Fix::Rename(format!(
+            "there's another favorite named {}",
+            key.to_lowercase()
+        ));
+    }
+    let mut text = note(&format!("Favorite \"{key}\" has {has}, so it's skipped."));
+    push_fix_favorite(&mut text, path, &fix);
     text
 }
 
@@ -770,8 +789,9 @@ enum Fix {
         /// can't be read; empty for nothing.
         adding: &'static str,
     },
-    /// Rename it too, for a favorite whose name `subway fav add` refuses, and why it
-    /// does ([`refused_name`]): it can't be saved again under that name.
+    /// Rename it too, and why: for a favorite whose name `subway fav add` refuses
+    /// ([`refused_name`]), or whose name is another's ([`stationless_note`]), so it
+    /// can't be saved again under that name.
     Rename(String),
     /// Nothing: for a favorite of several stations, which `subway fav add` can't fix
     /// whole without making it one station, or one of its stations that it can't
@@ -1648,7 +1668,7 @@ mod tests {
             (favorites, BTreeMap::new()),
             (
                 Favorites::new(),
-                BTreeMap::from([("l08".to_owned(), "L08".to_owned())]),
+                BTreeMap::from([("l08".to_owned(), ("L08".to_owned(), Stationless::EmptyList))]),
             ),
         ] {
             let config = UserConfig {

@@ -185,9 +185,9 @@ fn station_cells(stop: &Stop) -> [Text; 3] {
 
 /// The [note]s about the favorites in `config`, in the order of their names: for each,
 /// what the reader left out or ignored of it, such as lines that don't exist, a
-/// `direction` that can't be read and a `walk` that isn't valid (CFG-2); then for each entry skipped because its `stations`
-/// has no station, that it's skipped. Each says the config file's path is where `path`
-/// says.
+/// `direction` that can't be read and a `walk` that isn't valid (CFG-2); then for each
+/// entry skipped because its `stations` has no station, or its `station` isn't text,
+/// that it's skipped. Each says the config file's path is where `path` says.
 fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
     let used = Used {
         lines: true,
@@ -197,10 +197,10 @@ fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
     let favorites = config.favorites().iter().flat_map(|(name, favorite)| {
         favorite_notes(name, favorite, &config.favorite_problems(name), path, used)
     });
-    let stationless = config
-        .stationless()
-        .into_iter()
-        .map(|key| stationless_note(key, path));
+    let stationless = config.stationless().into_iter().map(|(key, why)| {
+        let taken = config.favorites().contains_key(&key.to_lowercase());
+        stationless_note(key, &why, taken, path)
+    });
     favorites.chain(stationless).collect()
 }
 

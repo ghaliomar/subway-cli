@@ -3827,6 +3827,92 @@ fn notes_say_to_rename_what_fav_add_refuses() {
     );
 }
 
+/// CFG-2, CFG-5: a favorite whose `station` isn't text is skipped, after a note that
+/// says what it has instead, where its name is used and in `subway fav list`, in the
+/// JSON too. It's kept as written when the file is rewritten, and saving it again
+/// fixes it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_whose_station_isnt_text() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.\"Union Sq\"]\nstation = 5\n\n[favorites.gym]\nstation = [\"L08\"]\n\n\
+         [favorites.ok]\nstation = \"L08\"\n",
+    );
+    let note = |name: &str, has: &str, path: &str| {
+        format!(
+            "Favorite \"{name}\" has station = {has}, so it's skipped. Fix the favorite in \
+             the config file{path}, or save it again with subway fav add."
+        )
+    };
+    let five = "5, which isn't a station's name or stop ID in quotes";
+    let list = "[\"L08\"], which is a list, not one station in quotes";
+    let elsewhere = note("Union Sq", five, " (subway fav list shows where)");
+    // The name is then looked up as a station.
+    for args in [
+        &["union sq", "--no-alerts", "--json"][..],
+        &["alerts", "union sq", "--json"],
+    ] {
+        let run = sandbox.run(args).success().get_output().clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {elsewhere} "));
+        assert_eq!(json_notes(&run), serde_json::json!([elsewhere]));
+    }
+    let expected = |path| [note("Union Sq", five, path), note("gym", list, path)];
+    let list = sandbox.run(&["fav", "list"]).success();
+    let [union_sq, gym] = expected(" above");
+    assert_eq!(
+        joined_stderr(list.get_output()),
+        format!("Note: {union_sq} Note: {gym} ")
+    );
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    assert_eq!(
+        json_notes(list.get_output()),
+        serde_json::json!(expected(" (its path is in the JSON's config_file)"))
+    );
+
+    sandbox.run(&["fav", "add", "union sq", "L08"]).success();
+    let written = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(written.contains("station = [\"L08\"]"), "{written}");
+    sandbox
+        .run(&["union sq", "--no-alerts"])
+        .success()
+        .stderr("");
+}
+
+/// CFG-2, CLI-16: where a skipped favorite's name is that of one that works, in another
+/// case, `subway fav add` would replace the one that works, so the note about the other
+/// says to rename it instead; the one that works is used without a note.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn skipped_favorite_named_like_another() {
+    let sandbox = Sandbox::new();
+    for (entry, has) in [
+        ("stations = []", "no station in stations"),
+        (
+            "station = 5",
+            "station = 5, which isn't a station's name or stop ID in quotes",
+        ),
+    ] {
+        sandbox.write_config(&format!(
+            "[favorites.Home]\n{entry}\n\n[favorites.home]\nstation = \"L08\"\n"
+        ));
+        let list = sandbox.run(&["fav", "list"]).success();
+        assert_eq!(
+            joined_stderr(list.get_output()),
+            format!(
+                "Note: Favorite \"Home\" has {has}, so it's skipped. Fix the favorite and \
+                 rename it in the config file above, since there's another favorite named \
+                 home. "
+            )
+        );
+        sandbox
+            .run(&["home", "--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"))
+            .stderr("");
+    }
+}
+
 /// CFG-4, CLI-16: the errors about a favorite that would suggest saving it, or one of
 /// its stations, with `subway fav add` point to the config file instead when it has a
 /// name `subway fav add` refuses.

@@ -240,6 +240,10 @@ versions may change the command-line interface.
   array of tables, was shown from its `station` by 0.2.0, which didn't read
   `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
   name is used and in `subway fav list`, until it's fixed.
+- A favorite whose `station` isn't text in quotes, such as `station = 5` or `station =
+  ["L08"]`, is still skipped, but now with a note on stderr, and in the JSON's notes,
+  when its name is used and in `subway fav list`, saying what it has instead of a
+  station and how to fix it. It used to be skipped without a word.
 - A config file whose `favorites` isn't a table, such as `favorites = 3`,
   `favorites = ["home"]` or `[[favorites]]`, an easy slip beside
   `[[favorites.commute.stations]]`, now gets a note on stderr, and in the JSON's

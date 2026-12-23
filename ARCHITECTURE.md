@@ -597,8 +597,9 @@ lines, direction and walking time (`config::Stop`), since the walking time is to
 station's platform. A favorite of one station is written in its own table, as
 favorites were before they could have several; one of several lists them in a
 `stations` array of tables. The list wins over a station in the favorite's own table,
-an entry of it without a station is left out, and a favorite whose list has no station
-is skipped, each with a warning; `commands::target::favorite_notes` words them.
+an entry of it without a station is left out, and a favorite whose list has no station,
+or whose own `station` isn't text, is skipped (`config::Config::stationless`), each with
+a warning; `commands::target::favorite_notes` and `stationless_note` word them.
 
 The settings (`config::Settings`) are the defaults of `show`'s options, which is why
 `ShowArgs` keeps `--window` and `--interval` as `Option`s: the command line comes
