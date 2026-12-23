@@ -1549,11 +1549,7 @@ mod tests {
              14 St-Union Sq."
         );
         assert_eq!(message(&["L03", "-l", "L", "-d", "up"]), "006300_L..N");
-        let sixth = message(&["6 av", "-l", "L", "-d", "up"]);
-        assert!(
-            sixth.starts_with("The MTA's data lists no L train going ↑"),
-            "{sixth}"
-        );
+        assert_eq!(message(&["6 av", "-l", "L", "-d", "up"]), "006300_L..N");
     }
 
     /// The recorded snapshot `n` in `tests/fixtures/follow/`, as the 1 to 7 feed of a

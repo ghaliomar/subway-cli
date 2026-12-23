@@ -58,7 +58,7 @@
 //! others ([`Complex::access`]). It says how the station was built: whether an
 //! elevator is working today is another matter, which the data doesn't cover.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crate::direction::Direction;
@@ -349,6 +349,36 @@ pub fn complex_for_stop(stop_id: &str) -> Option<&'static Complex> {
     let stop_id = stop_id.to_uppercase();
     complexes().iter().find(|c| c.has_stop(&stop_id))
 }
+
+/// Whether the line ends, for trains that way, at the stop of a realtime stop ID, with its
+/// direction letter: whether its platform has no sign for that direction
+/// ([`Platform::label`]).
+///
+/// ```
+/// use subway::stations::is_line_end;
+///
+/// assert!(is_line_end("L01N"));
+/// assert!(!is_line_end("L01S"));
+/// assert!(!is_line_end("L02N"));
+/// assert!(!is_line_end("nope"));
+/// ```
+#[must_use]
+pub fn is_line_end(stop_id: &str) -> bool {
+    LINE_ENDS.contains(stop_id)
+}
+
+/// The stop IDs for which [`is_line_end`] holds, gathered the first time they're needed.
+static LINE_ENDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let platforms = complexes().iter().flat_map(|complex| &complex.platforms);
+    platforms
+        .flat_map(|platform| {
+            [Direction::North, Direction::South]
+                .into_iter()
+                .filter(|&way| platform.label(way).is_empty())
+                .map(|way| format!("{}{}", platform.stop_id, way.letter()))
+        })
+        .collect()
+});
 
 /// The most results [`search`] returns (STN-7).
 pub const MAX_RESULTS: usize = 10;

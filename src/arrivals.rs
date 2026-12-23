@@ -24,7 +24,8 @@
 //! - Only the first matching stop counts, so a train is listed once even if its route
 //!   comes back through the station.
 //! - A train whose last stop is the station is left out: it ends there, and nobody can
-//!   board it.
+//!   board it. The last stop is the last one listed, but for the L at night, whose feed
+//!   lists 8 Av, the last stop of trains to Manhattan, first and without a time.
 //! - A prediction up to 30 seconds in the past is a train in the station now
 //!   ([`GRACE`]); anything older has left.
 //! - Every feed is searched, not just those of the station's usual routes, so trains
@@ -379,15 +380,11 @@ pub fn upcoming<'a>(
                 return None;
             }
             let trip_id = trip.trip.trip_id.as_deref();
-            let last_stop = trip
-                .stop_time_update
-                .last()
-                .and_then(|u| u.stop_id.as_deref());
             Some(Arrival {
                 route: route.to_owned(),
                 express,
                 direction,
-                headsign: headsigns::headsign(trip_id.unwrap_or(""), last_stop),
+                headsign: headsigns::headsign(trip_id.unwrap_or(""), last_stop_id(trip)),
                 platform: platform.to_owned(),
                 time,
                 trip_id: trip_id.and_then(feed_trip_id).map(str::to_owned),
@@ -510,7 +507,7 @@ pub fn first_after<'a>(
 /// possible there (ARR-4).
 ///
 /// `None` if the trip never stops at the platforms, if that stop is its last (it ends
-/// there), if the stop has no predicted time, or if the stop ID's last letter isn't a
+/// there, see [`last_stop`]), if the stop has no predicted time, or if the stop ID's last letter isn't a
 /// direction. Later stops at the platforms never count.
 fn first_stop_at<'t>(
     trip: &'t TripUpdate,
@@ -527,7 +524,7 @@ fn first_stop_at<'t>(
                 .contains(&platform)
                 .then_some((index, update, platform, letter))
         })?;
-    if index + 1 == updates.len() {
+    if last_stop(trip) == Some(index) {
         return None;
     }
     let direction = match letter {
@@ -540,6 +537,32 @@ fn first_stop_at<'t>(
         .and_then(|event| event.time)
         .or_else(|| update.departure.and_then(|event| event.time))?;
     Some((platform, direction, Timestamp::from_second(seconds).ok()?))
+}
+
+/// The place of the last stop of `trip` among those it lists: the last one, unless one
+/// listed without a time is the end of the line for trains that way
+/// ([`stations::is_line_end`]). `None` if it lists no stops.
+///
+/// At night, the L's feed lists 8 Av without a time, and first, or now and then in the
+/// middle, for every train to Manhattan. The last one listed is then 6 Av, where trains go
+/// on. In the recordings, the few other stops listed without a time, for a refresh or two,
+/// weren't the end of a line.
+fn last_stop(trip: &TripUpdate) -> Option<usize> {
+    let updates = &trip.stop_time_update;
+    let listed_last = updates.last()?.stop_id.as_deref();
+    let line_end = updates.iter().rposition(|update| {
+        stop_time(update).is_none()
+            && update.stop_id.as_deref().is_some_and(|stop_id| {
+                listed_last.is_some_and(|last| same_direction(stop_id, last))
+                    && stations::is_line_end(stop_id)
+            })
+    });
+    Some(line_end.unwrap_or(updates.len() - 1))
+}
+
+/// The stop ID of the last stop of `trip` ([`last_stop`]), if it has one.
+fn last_stop_id(trip: &TripUpdate) -> Option<&str> {
+    trip.stop_time_update[last_stop(trip)?].stop_id.as_deref()
 }
 
 /// The platform of the stop `stop_id`, which is its ID without the direction letter.
@@ -1105,10 +1128,6 @@ fn stop_time(update: &StopTimeUpdate) -> Option<i64> {
 fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
     let (route, express) =
         feed_route(trip.trip.route_id.as_deref().unwrap_or("")).unwrap_or((UNKNOWN_ROUTE, false));
-    let last_stop = trip
-        .stop_time_update
-        .last()
-        .and_then(|u| u.stop_id.as_deref());
     let direction = trip.stop_time_update.iter().find_map(|update| {
         match update.stop_id.as_deref()?.chars().next_back()? {
             'N' => Some(Direction::North),
@@ -1133,7 +1152,7 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         route: route.to_owned(),
         express,
         direction,
-        headsign: headsigns::headsign(trip_id, last_stop),
+        headsign: headsigns::headsign(trip_id, last_stop_id(trip)),
         rerouted_from: None,
         stops: place.ahead,
         untimed: untimed_stops(&trip.stop_time_update),
@@ -1534,6 +1553,59 @@ mod tests {
             vec![stop("631S", 60), stop("635S", 300)],
         )]);
         assert_eq!(at_635(&feed, &Filter::default()), []);
+    }
+
+    /// The last stop is the last one listed, unless one listed without a time, anywhere in
+    /// the list, is the end of the line for trains that way: 8 Av for the L to Manhattan.
+    /// Another stop without a time isn't, nor is the other end of the line, nor one with a
+    /// time.
+    #[test]
+    fn last_stops() {
+        let untimed = |stop_id| StopTimeUpdate {
+            arrival: None,
+            ..stop(stop_id, 0)
+        };
+        let timed = |stop_id| stop(stop_id, 60);
+        for (stops, last) in [
+            (
+                vec![timed("L03N"), timed("L02N"), timed("L01N")],
+                Some("L01N"),
+            ),
+            (
+                vec![untimed("L01N"), timed("L03N"), timed("L02N")],
+                Some("L01N"),
+            ),
+            (
+                vec![timed("L03N"), untimed("L01N"), timed("L02N")],
+                Some("L01N"),
+            ),
+            (
+                vec![timed("L03N"), timed("L02N"), untimed("L01N")],
+                Some("L01N"),
+            ),
+            (vec![untimed("L01N")], Some("L01N")),
+            (
+                vec![untimed("L05N"), timed("L03N"), timed("L02N")],
+                Some("L02N"),
+            ),
+            (
+                vec![timed("L01N"), timed("L03N"), timed("L02N")],
+                Some("L02N"),
+            ),
+            (
+                vec![untimed("L01S"), timed("L02S"), timed("L03S")],
+                Some("L03S"),
+            ),
+            (
+                vec![untimed("L01N"), timed("L02S"), timed("L03S")],
+                Some("L03S"),
+            ),
+            (vec![timed("L03N"), untimed("nope")], Some("nope")),
+            (vec![], None),
+        ] {
+            let trip = trip("1_L..N", "L", stops);
+            assert_eq!(last_stop_id(&trip), last, "{:?}", trip.stop_time_update);
+        }
     }
 
     /// ARR-4: only the first stop at the station counts, even if it's out of the

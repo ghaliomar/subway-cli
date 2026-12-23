@@ -118,6 +118,10 @@ the tests in `src/trips.rs` and `src/arrivals.rs` say what they show. Neither th
 nor `ghosts/` has an `alerts.json`, so a test that runs `subway` on them leaves the
 alerts out with `--no-alerts`, unless it's about alerts that don't load.
 
+`tests/fixtures/last-stops/` holds feeds from recordings, cut to a few trips, each as
+recorded, whose last stop isn't what their trip ID or the end of their list says.
+`tests/last_stops.rs` says which they are.
+
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
 favorites it was written for, and that `subway` writes exactly the same text for them,

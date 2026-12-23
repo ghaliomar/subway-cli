@@ -239,6 +239,14 @@ schedule doesn't know, often one added in real time, shows the name of its last 
 instead. The tables are regenerated with `cargo xtask refresh-data` (see
 CONTRIBUTING.md), not downloaded at run time.
 
+The last stop is the last one the trip lists (`arrivals::last_stop`), and a board leaves
+out the trains that end at its station. The L at night is the exception: its feed lists 8
+Av, where its trains to Manhattan end, without a time and first, or now and then in the
+middle, so 6 Av comes last. A stop without a time counts as the last if it's the end of
+the line that way, which its platform shows by having no sign for that direction
+(`stations::is_line_end`). In the recordings, only 8 Av was, and the few others listed
+without a time were for a refresh or two.
+
 ### Trains that never leave their first stop
 
 The 1 to 7 feed carries scheduled trips that no train runs, mostly trips the MTA never
