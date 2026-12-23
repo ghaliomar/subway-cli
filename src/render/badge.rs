@@ -93,8 +93,8 @@ const ANSI256_BACKGROUNDS: [(RgbColor, u8); 10] = [
     (GREY, 244),
 ];
 
-/// The 256-palette color for a badge whose background is `background`, if that's one
-/// of the badges' official colors (BRD-9).
+/// The 256-palette color for a badge whose background is `background`, or for text in
+/// that color, if it's one of the badges' official colors (BRD-9).
 pub(super) fn badge_ansi256(background: RgbColor) -> Option<Ansi256Color> {
     ANSI256_BACKGROUNDS
         .iter()
