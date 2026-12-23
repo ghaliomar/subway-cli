@@ -502,8 +502,9 @@ struct FollowedTrip<'a> {
     /// Where it's going, or `None` if nothing says (the text's `?`).
     headsign: Option<&'a str>,
     /// Where it is relative to the first of [`stops`](FollowedTrip::stops)
-    /// ([`arrivals::Position`]): `not_started`, `at_stop`, or `on_the_way` to it; `None` if the feed
-    /// doesn't say. A trip that's no longer in the feed is where it was last seen.
+    /// ([`arrivals::Position`]): `not_started`, `at_stop`, or `on_the_way` to it; `None` if
+    /// the feed doesn't say, or if no train is assigned to the trip and it's past its first
+    /// stop. A trip that's no longer in the feed is where it was last seen.
     position: Option<&'static str>,
     /// The stops it has left, as far as they're known ([`trips::Followed::passed`]),
     /// the first it left first.
@@ -525,8 +526,8 @@ struct LeftStop {
     stop_id: &'static str,
     /// The stop's name.
     name: &'static str,
-    /// When it left, as seen between two refreshes ([`rfc3339`]), or `None` if that's
-    /// inferred from the train behind it ([`arrivals::PassedStop::left_at`]).
+    /// When it left, as seen between two refreshes ([`rfc3339`]), or `None` if it wasn't
+    /// seen to ([`arrivals::PassedStop::left_at`]).
     left_at: Option<String>,
 }
 

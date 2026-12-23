@@ -125,7 +125,8 @@ Examples:
     /// Shows how long until the train is at your station and where it is now, stopped at
     /// a station or between two, as the MTA reports it, on the line of its stops: those
     /// it has left, as far as they're known, and those ahead, with the minutes until
-    /// it's due at each. The service alerts for its line and direction come under it.
+    /// it's due at each. A trip that has no train yet says so. The service alerts for its
+    /// line and direction come under it.
     ///
     /// Pick the train at a station, a name, a stop ID or a favorite of one station,
     /// with -l and -d for its line and direction, which can be left out where the
