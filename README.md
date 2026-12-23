@@ -381,13 +381,13 @@ where the train is, so that the track under it stays in place.
 
 There are two ways to pick the train:
 
-- **At a station**, a name, a stop ID or a [favorite](#favorites) of one station,
-  with its line (`-l`) and direction (`-d`): the next train due there on that line
-  going that way, or with `--next 2` the one after it, up to `--next 10`, among those
-  due in the next three hours. A train that has already left the station isn't the
-  next one, though a board can still list it for a few seconds. A trip without a train
-  that should have left its first stop over a minute ago has all of the way to go, so
-  it comes after the trains that can be there sooner, wherever a board lists it. `-l` and `-d` can be
+- **At a station**, a name, a stop ID or a [favorite](#favorites) of one station, with
+  its line (`-l`) and direction (`-d`): the next train due there on that line going that
+  way, or with `--next 2` the one after it, up to `--next 10`, among those due in the
+  next three hours. A train that has already left the station isn't the next one, though
+  a board can still list it for a few seconds. They're in the order of the times `subway
+  follow` shows, so a train that's late, or a trip without a train that should have left
+  its first stop, can come after one that a board lists under it. `-l` and `-d` can be
   left out where the station settles them: `subway follow bedford av -d up` needs no
   `-l`, since only the L stops there, and at a terminal, where trains leave one way, no
   `-d`. Otherwise, leaving them out is an error (exit 2) that lists the station's lines

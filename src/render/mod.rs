@@ -27,7 +27,6 @@ pub use board::{Board, SIDE_BY_SIDE_WIDTH, Section, draw_boards};
 pub use color::ColorMode;
 pub use styled::{Span, Text, display_width};
 pub(crate) use styled::{is_unsafe, terminal_safe};
-pub(crate) use trip::LATE;
 pub use trip::TripView;
 pub use wrap::{hang, wrap, wrap_hanging};
 pub(crate) use wrap::{widest_part, widest_word};

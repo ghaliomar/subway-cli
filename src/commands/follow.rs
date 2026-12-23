@@ -37,7 +37,7 @@
 //! With `--json`, the trip is printed as [JSON](json::Follow) instead: one object on
 //! one line, from the same data.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write as _};
 use std::time::Duration;
 
@@ -50,15 +50,15 @@ use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
-    Arrival, Filter, GRACE, NEXT_HORIZON, PassedStop, Position, Trip, TripStop, feed_route,
-    feed_trips, is_line, line_matches, line_route, stale_minutes, trip_stops, upcoming,
+    Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route, feed_trips,
+    is_line, line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::{FeedMessage, StopTimeUpdate};
 use crate::json::{self, FailedFeed};
-use crate::render::{LATE, Text, TripView};
+use crate::render::{Text, TripView};
 use crate::stations::Complex;
 use crate::time::Timestamp;
 use crate::trips::Followed;
@@ -248,7 +248,8 @@ impl Pick {
     /// The trip ID of the train picked, in `feeds` at `now`.
     ///
     /// At a station, the trains are those due there on the line and in the direction
-    /// within [`NEXT_HORIZON`], soonest first, as the board would list them, but a trip
+    /// within [`NEXT_HORIZON`], soonest first, by the times the view shows, which can be
+    /// later than a board's for a late train or a trip that never left. A trip
     /// the feeds list twice counts once, and a train that has already left the station
     /// doesn't count ([`trips_at`]): the board lists it for [`GRACE`] after it was due,
     /// as it could still be there. One that's standing there does.
@@ -278,13 +279,19 @@ impl Pick {
         let mut trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
             .into_iter()
             .filter(|train| {
-                train
-                    .trip_id
-                    .as_ref()
-                    .is_none_or(|trip_id| coming.contains(trip_id) && seen.insert(trip_id.clone()))
+                train.trip_id.as_ref().is_none_or(|trip_id| {
+                    coming.contains_key(trip_id) && seen.insert(trip_id.clone())
+                })
             })
             .collect();
-        trains.sort_by_cached_key(|train| soonest(feeds, train, now));
+        // A train that's late, or a trip that never left, can come after one the board has
+        // under it.
+        trains.sort_by_key(|train| {
+            let trip_id = train.trip_id.as_ref();
+            *trip_id
+                .and_then(|trip_id| coming.get(trip_id))
+                .unwrap_or(&train.time)
+        });
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
         let Some(train) = trains.get(index) else {
             let end = trains
@@ -320,26 +327,30 @@ impl Pick {
     }
 }
 
-/// The IDs of the trips in `feeds` at `now` whose trains have still to leave one of
-/// `platforms`, by where they are rather than by their times: those that [`trip_stops`]
-/// would give with a stop there among the [stops ahead](Trip::stops), which leave out
-/// those a train has passed though its trip still lists them. In the 24-hour recording,
-/// 1.6% of the next trains on the A, C and E had.
+/// The trips in `feeds` at `now` whose trains have still to leave one of `platforms`, by
+/// where they are rather than by their times: those that [`trip_stops`] would give with a
+/// stop there among the [stops ahead](Trip::stops), which leave out those a train has passed
+/// though its trip still lists them. In the 24-hour recording, 1.6% of the next trains on the
+/// A, C and E had. Each trip's ID comes with when the train is due there, as the view shows
+/// it: later than the feed says if it's late for what it does next ([`Trip::due`]).
 ///
 /// All of them at once, since looking a trip up reads its whole feed, and an untrusted
 /// one can list any number of trips due at the station.
-fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashSet<String> {
+fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<String, Timestamp> {
     let mut found = HashSet::new();
-    let mut coming = HashSet::new();
-    for trip in feeds.messages().flat_map(|feed| feed_trips(feed, now)) {
-        // The first feed that has a trip counts.
-        if found.insert(trip.trip_id.clone())
-            && trip
-                .stops
-                .iter()
-                .any(|stop| platforms.contains(&stop.platform()))
-        {
-            coming.insert(trip.trip_id);
+    let mut coming = HashMap::new();
+    for feed in feeds.messages() {
+        let clock = feed_clock(feed, now);
+        for trip in feed_trips(feed, now) {
+            // The first feed that has a trip counts.
+            if !found.insert(trip.trip_id.clone()) {
+                continue;
+            }
+            let here = |stop: &TripStop| platforms.contains(&stop.platform());
+            let index = trip.stops.iter().position(here);
+            if let Some(time) = index.and_then(|index| trip.due(index, trip.overdue(clock))) {
+                coming.insert(trip.trip_id, time);
+            }
         }
     }
     coming
@@ -501,27 +512,6 @@ fn pick_at(
             })))
         }
     }
-}
-
-/// When `train` can be at the station it's due at, by the `feeds` at `now`. That's when it's
-/// due, but for a trip that no train is assigned to and that should have left its first stop
-/// over a minute ago: it still has all of the way to go, so it's later by as much as that.
-/// Otherwise, a trip that may never run, minutes away by its schedule, would be the next
-/// train instead of a real one.
-fn soonest(feeds: &FeedSet, train: &Arrival, now: Timestamp) -> Timestamp {
-    let trip = train
-        .trip_id
-        .as_deref()
-        .and_then(|trip_id| trip_stops(feeds.messages(), trip_id, now));
-    let overdue = trip
-        .filter(|(_, trip)| {
-            trip.assigned == Some(false) && trip.position == Some(Position::NotStarted)
-        })
-        .and_then(|(_, trip)| Some(now.duration_since(trip.stops.first()?.time)))
-        .filter(|late| *late >= LATE);
-    overdue.map_or(train.time, |late| {
-        train.time.checked_add(late).unwrap_or(train.time)
-    })
 }
 
 /// How `-d` names `direction`: `up` or `down`.

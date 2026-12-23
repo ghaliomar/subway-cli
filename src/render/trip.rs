@@ -71,7 +71,7 @@ const WARNING: &str = "⚠ ";
 
 /// How long after a time has come the train counts as late for it, and the view says so.
 /// Until then it's just `due`: the feeds' times are often that far off.
-pub(crate) const LATE: SignedDuration = SignedDuration::from_mins(1);
+const LATE: SignedDuration = SignedDuration::from_mins(1);
 
 /// The narrowest terminal the view is made for, in columns: on a narrower one, it does what
 /// it can.
@@ -196,7 +196,7 @@ impl TripView<'_> {
     /// Whether the train hasn't left its trip's first stop, or hadn't when last seen. Every
     /// part of the view that depends on it asks here, by way of its [place](Self::place).
     fn not_started(&self) -> bool {
-        self.trip().at_first_stop || self.trip().position == Some(Position::NotStarted)
+        self.trip().not_started()
     }
 
     /// Whether no train is assigned to the trip ([`Trip::assigned`]), or was when last seen:
@@ -682,26 +682,21 @@ impl TripView<'_> {
         }
     }
 
-    /// The place among [`Trip::stops`] of the stop whose time says what the train does next:
-    /// leaves its first, or reaches the next one.
+    /// The place among [`Trip::stops`] of the stop that's next for the train
+    /// ([`Trip::coming`]).
     fn coming(&self) -> usize {
-        usize::from(self.place() == Place::Stopped)
+        self.trip().coming()
     }
 
-    /// How long ago the train should have done what it does next, if it hasn't, by the MTA's
-    /// times. `None` once it's not in the feed, or for a trip without a train that by its
-    /// schedule is on its way: nothing can be told of it. One still at its first stop has
-    /// all of the way to go, whether a train comes for it or not.
+    /// How long ago the train should have done what it does next, if it hasn't
+    /// ([`Trip::overdue`]). `None` once it's not in the feed.
     ///
     /// That it hasn't is known up to when the feed last had it, so when the feeds can't be
     /// reached, or are old, this stops growing: the train may well be moving.
     fn overdue(&self) -> Option<SignedDuration> {
-        let next = self.trip().stops.get(self.coming())?;
         let seen_at = self.followed.seen_at;
         let known = seen_at.checked_add(LATE).unwrap_or(seen_at).min(self.now);
-        let late = known.duration_since(next.time);
-        let known = !self.no_train() || self.not_started();
-        (self.running() && known && !late.is_negative()).then_some(late)
+        self.trip().overdue(known).filter(|_| self.running())
     }
 
     /// Whether the train is [late](LATE) for what it does next, so that the minutes until
@@ -710,17 +705,10 @@ impl TripView<'_> {
         self.overdue().is_some_and(|late| late >= LATE)
     }
 
-    /// When the train is due at the stop at `index` of [`Trip::stops`], as shown.
-    ///
-    /// When what it does next is overdue, the feed often leaves the times further on as
-    /// they are, and the minutes would run down while the train stands still. It still has
-    /// all of the way to go, so the times after that count from now. In a 24-hour
-    /// recording, trains three minutes late or more came 6 to 7 minutes after the feed's
-    /// time, and a minute and a half after this one.
+    /// When the train is due at the stop at `index` of [`Trip::stops`], as shown: later than
+    /// the feed says if it's [overdue](Self::overdue) for what it does next ([`Trip::due`]).
     fn time(&self, index: usize) -> Option<Timestamp> {
-        let time = self.trip().stops.get(index)?.time;
-        let late = self.overdue().filter(|_| index > self.coming());
-        Some(late.map_or(time, |late| time.checked_add(late).unwrap_or(time)))
+        self.trip().due(index, self.overdue())
     }
 
     /// The minutes until the train is due at each of [`Trip::stops`], 0 once it's due;

@@ -665,6 +665,43 @@ pub struct Trip {
     pub likely_ghost: bool,
 }
 
+impl Trip {
+    /// Whether the train hasn't left its trip's first stop.
+    pub(crate) fn not_started(&self) -> bool {
+        self.at_first_stop || self.position == Some(Position::NotStarted)
+    }
+
+    /// The place among the [stops](Trip::stops) of the one whose time says what the train
+    /// does next: leaves its first, or reaches the next one.
+    pub(crate) fn coming(&self) -> usize {
+        let there = self.position == Some(Position::AtStop);
+        usize::from(there && !self.not_started() && self.assigned != Some(false))
+    }
+
+    /// How long ago, at `at`, the train should have done what it does next, if it hasn't by
+    /// then, by the MTA's times. `None` for a trip without a train that by its schedule is on
+    /// its way: nothing can be told of it. One still at its first stop has all of the way to
+    /// go, whether a train comes for it or not.
+    pub(crate) fn overdue(&self, at: Timestamp) -> Option<SignedDuration> {
+        let late = at.duration_since(self.stops.get(self.coming())?.time);
+        let known = self.assigned != Some(false) || self.not_started();
+        (known && !late.is_negative()).then_some(late)
+    }
+
+    /// When the train is due at the stop at `index` of its [stops](Trip::stops), if it was
+    /// `overdue` for what it does next ([`Trip::overdue`]).
+    ///
+    /// When it is, the feed often leaves the times further on as they are, and the minutes
+    /// would run down while the train stands still. It still has all of the way to go, so the
+    /// times after that count from now. In a 24-hour recording, trains three minutes late or
+    /// more came 6 to 7 minutes after the feed's time, and a minute and a half after this one.
+    pub(crate) fn due(&self, index: usize, overdue: Option<SignedDuration>) -> Option<Timestamp> {
+        let time = self.stops.get(index)?.time;
+        let late = overdue.filter(|_| index > self.coming());
+        Some(late.map_or(time, |late| time.checked_add(late).unwrap_or(time)))
+    }
+}
+
 /// The trip `trip_id` in `feeds` at `now`, with the stops still ahead of it and their
 /// predicted times, and the position among `feeds` of the feed it's in. `None` if no
 /// feed has a trip of that ID, or if `trip_id` isn't a trip ID a feed may give
@@ -2412,6 +2449,39 @@ mod tests {
         assert_eq!(last(one, "SI", "S09S", Some(20), others), 2520);
         assert_eq!(last(two, "SI", "S11S", None, others), 2520);
         assert_eq!(last(two, "1", "S13S", Some(18), others), 2520);
+    }
+
+    /// What a train does next is leave its first stop, or reach the next, or the one after the
+    /// stop it's at. If that's overdue, it's due at the stops after that as much later. Not if
+    /// it isn't due yet, nor for a trip without a train that has left by its schedule.
+    #[test]
+    fn overdue_trains_are_due_later() {
+        use Position::{AtStop, NotStarted, OnTheWay};
+        let shown = |assigned, position, times: [i64; 3]| {
+            let ids = ["631S", "635S", "640S"];
+            let stops = ids
+                .iter()
+                .zip(times)
+                .map(|(id, time)| stop(id, time))
+                .collect();
+            let feed = feed(vec![trip("1_6..S", "6", stops)]);
+            let (_, mut trip) = trip_stops([&feed], "1_6..S", at(0)).unwrap();
+            (trip.assigned, trip.position, trip.at_first_stop) = (assigned, position, false);
+            let due = |index| trip.due(index, trip.overdue(at(0))).unwrap().as_second() - NOW;
+            [due(0), due(1), due(2)]
+        };
+        let (train, none) = (Some(true), Some(false));
+        let late = [-300, 60, 120];
+        for assigned in [train, none, None] {
+            assert_eq!(shown(assigned, Some(NotStarted), late), [-300, 360, 420]);
+            let early = [1200, 1260, 1320];
+            assert_eq!(shown(assigned, Some(NotStarted), early), early);
+        }
+        assert_eq!(shown(train, Some(OnTheWay), late), [-300, 360, 420]);
+        assert_eq!(shown(train, None, late), [-300, 360, 420]);
+        assert_eq!(shown(train, Some(AtStop), late), late);
+        assert_eq!(shown(train, Some(AtStop), [-300, -60, 0]), [-300, -60, 60]);
+        assert_eq!(shown(none, None, late), late);
     }
 
     /// A board doesn't take trains' positions into account: it's the same with and
