@@ -34,7 +34,11 @@ versions may change the command-line interface.
   notes; a favorite whose list has no station, such as `stations = []`, is skipped,
   with a note when its name is used and in `subway fav list`. A note about a favorite
   whose name `subway fav add` refuses, such as `635`, written by hand, says to rename
-  it, not to save it again. `subway fav add` and
+  it, not to save it again. If a favorite skipped that way is the default, `subway`
+  alone gives the note too, then says the default can't be shown (exit 1), rather than
+  that it isn't one of your favorites; `subway fav list` notes it, even with no other
+  favorite to list, and `subway fav default` and `subway fav rm` with its name give the
+  note, `subway fav rm` saying to delete it from the file. `subway fav add` and
   `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
   they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
   didn't know now reads it.

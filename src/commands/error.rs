@@ -330,6 +330,15 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
+    /// The favorite to remove, or to make the default, is one the reader skips for
+    /// having no station (CFG-2), as the note before this error says.
+    SkippedFavorite {
+        /// The name as typed.
+        name: String,
+        /// Whether it was to be removed whole, which takes its entry out of the config
+        /// file by hand, rather than needing it fixed first.
+        removing: bool,
+    },
     /// `--walk` was given with a favorite of several stations (CLI-11): each station
     /// has its own walking time, so one for all of them would mean nothing.
     WalkForSeveral {
@@ -427,6 +436,12 @@ pub enum CliError {
         /// file then comes just before this error.
         favorites_unreadable: bool,
     },
+    /// The default favorite is one the reader skips for having no station (CFG-2), as
+    /// the note before this error says.
+    DefaultSkipped {
+        /// The default's name, in lowercase.
+        name: String,
+    },
     /// The default favorite is hidden by a command (CFG-4), or a stop ID, as the note
     /// before this error says.
     DefaultHidden {
@@ -512,6 +527,8 @@ impl CliError {
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
             | CliError::NoFavorite { .. }
+            | CliError::SkippedFavorite { .. }
+            | CliError::DefaultSkipped { .. }
             | CliError::NotInFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::HiddenFavorite { .. }
@@ -576,6 +593,7 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::NotInFavorite { .. }
+            | CliError::SkippedFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. } => vec![self.station_message()],
@@ -591,6 +609,7 @@ impl CliError {
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
+            | CliError::DefaultSkipped { .. }
             | CliError::DefaultHidden { .. } => vec![self.default_message()],
             CliError::PickOneTrain(choices) => choices.message(),
             CliError::FavoriteOfSeveralStations { .. }
@@ -654,6 +673,15 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
+            CliError::SkippedFavorite { name, removing } => {
+                let why = if *removing {
+                    "\" can't be removed while it's skipped (see the note above); delete it \
+                     from the config file."
+                } else {
+                    "\" can't be used until it's fixed (see the note above)."
+                };
+                line(&[("The favorite \"", plain), (name, bold), (why, plain)])
+            }
             CliError::NotInFavorite {
                 name,
                 station,
@@ -859,6 +887,15 @@ impl CliError {
                     (fix, plain),
                 ])
             }
+            CliError::DefaultSkipped { name } => line(&[
+                ("The default favorite \"", plain),
+                (name, bold),
+                (
+                    "\" can't be shown until it's fixed (see the note above). Name a station, \
+                     as in `subway union sq -w`, or fix the favorite.",
+                    plain,
+                ),
+            ]),
             CliError::DefaultHidden { name, station } => line(&[
                 ("The default favorite \"", plain),
                 (name, bold),
@@ -1740,6 +1777,12 @@ mod tests {
                 "The default favorite \"home\" can't be shown, since the favorites in the \
                  config file can't be read (see the note above). Name a station, as in \
                  `subway union sq -w`, or fix the file.",
+            ),
+            (
+                CliError::DefaultSkipped { name: name() },
+                EXIT_FAILURE,
+                "The default favorite \"home\" can't be shown until it's fixed (see the note \
+                 above). Name a station, as in `subway union sq -w`, or fix the favorite.",
             ),
             (
                 CliError::DefaultHidden {

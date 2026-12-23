@@ -22,7 +22,9 @@ use crate::arrivals::{line_route, route_name};
 use crate::cli::{
     FavAddArgs, FavCommand, FavDefaultArgs, FavListArgs, FavRmArgs, subcommand_names,
 };
-use crate::config::{self, Change, Config, ConfigError, Favorite, Put, Stop};
+use crate::config::{
+    self, Change, Config, ConfigError, Favorite, Favorites, Put, Stationless, Stop,
+};
 use crate::direction::Direction;
 use crate::json;
 use crate::render::{Style, Text, is_unsafe};
@@ -52,8 +54,9 @@ pub fn run(command: &FavCommand, output: &mut Output) -> Result<(), CliError> {
 /// none yet, since there may well be some, and `subway fav add` can't save one there.
 /// A favorite hidden by a command or a stop ID gets a note on stderr (CFG-4), and so
 /// does one naming lines that don't exist (CFG-2), one whose `direction` can't be
-/// read, one whose `walk` isn't valid, and a default that isn't one of the favorites
-/// (`default_gone_note`). Other problems in `[settings]` don't, as only `show` uses
+/// read, one whose `walk` isn't valid, one skipped for having no station, and a default
+/// that isn't one of the favorites (`default_gone_note`). Where all of them are
+/// skipped, it says there are none to list. Other problems in `[settings]` don't, as only `show` uses
 /// the settings.
 ///
 /// With `--json`, the favorites and the path are printed as
@@ -108,7 +111,7 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
             .wrapped(&Text::from("No favorites to list; see the note above."))?;
         return Ok(());
     }
-    if favorites.is_empty() {
+    if favorites.is_empty() && warnings.is_empty() {
         let mut hint = Text::from("No favorites yet. Add one with ");
         hint.push("subway fav add home bedford av", Style::new().bold())
             .push(".", Style::new());
@@ -118,27 +121,16 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    let mut table = Table::new([
-        ("Name", Fit::Wrap),
-        ("Station", Fit::Wrap),
-        ("Lines", Fit::Wrap),
-        ("Direction", Fit::Keep),
-    ]);
-    for (name, favorite) in &favorites {
-        let mut name_cell = Text::from(name.as_str());
-        if default.as_ref() == Some(name) {
-            name_cell.push(" (default)", Style::new());
+    if favorites.is_empty() {
+        // The file has some, but they're all skipped, as the notes say.
+        let notes = if warnings.len() == 1 { "note" } else { "notes" };
+        output.stdout.wrapped(&Text::from(format!(
+            "No favorites to list; see the {notes} below."
+        )))?;
+    } else {
+        for line in favorites_table(&favorites, default.as_deref()).lines(output.stdout.width()) {
+            output.stdout.line(&line)?;
         }
-        // Each station on a row of its own, the favorite's name on the first.
-        let mut name_cell = Some(name_cell);
-        for stop in &favorite.stations {
-            let mut row = vec![name_cell.take().unwrap_or_default()];
-            row.extend(station_cells(stop));
-            table.push(row);
-        }
-    }
-    for line in table.lines(output.stdout.width()) {
-        output.stdout.line(&line)?;
     }
     // Not wrapped with the table, so the path can be copied whole.
     let path = Text::styled(path.display().to_string(), Style::new().dimmed());
@@ -154,6 +146,30 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         output.stderr.wrapped(gone)?;
     }
     Ok(())
+}
+
+/// The table of `favorites` that `subway fav list` shows, with the `default` marked.
+fn favorites_table(favorites: &Favorites, default: Option<&str>) -> Table {
+    let mut table = Table::new([
+        ("Name", Fit::Wrap),
+        ("Station", Fit::Wrap),
+        ("Lines", Fit::Wrap),
+        ("Direction", Fit::Keep),
+    ]);
+    for (name, favorite) in favorites {
+        let mut name_cell = Text::from(name.as_str());
+        if default == Some(name.as_str()) {
+            name_cell.push(" (default)", Style::new());
+        }
+        // Each station on a row of its own, the favorite's name on the first.
+        let mut name_cell = Some(name_cell);
+        for stop in &favorite.stations {
+            let mut row = vec![name_cell.take().unwrap_or_default()];
+            row.extend(station_cells(stop));
+            table.push(row);
+        }
+    }
+    table
 }
 
 /// The cells of `subway fav list`'s table for a favorite's station, `stop`: the
@@ -217,12 +233,27 @@ fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
 /// says to clear it, or to make one the default once it's added. Where the favorites
 /// can't be read, since `favorites` isn't a table, the default may well be among them,
 /// so there's no such note: the one about the favorites says what's wrong.
+///
+/// A default that's in the file, but skipped for having no station, isn't gone: its
+/// own note ([`stationless_note`]) says how to fix it, and this one that `subway` alone
+/// can't show it.
 fn default_gone_note(config: &Config) -> Option<Text> {
     let name = config.settings().default.as_ref()?;
     if config.favorites().contains_key(name) || config.favorites_not_a_table() {
         return None;
     }
     let (plain, bold) = (Style::new(), Style::new().bold());
+    if skipped_entry(config, name).is_some() {
+        let mut text = note(&format!("the default favorite \"{name}\" is skipped, so "));
+        text.push("subway", bold)
+            .push(
+                " alone can't show it. Fix it, or clear the default with ",
+                plain,
+            )
+            .push("subway fav default --clear", bold)
+            .push(".", plain);
+        return Some(text);
+    }
     let mut text = note(&format!(
         "the default favorite \"{name}\" isn't one of your favorites"
     ));
@@ -253,7 +284,8 @@ fn default_gone_note(config: &Config) -> Option<Text> {
 ///
 /// # Errors
 ///
-/// [`CliError::NoFavorite`] if there's no such favorite, after a note if the
+/// [`CliError::NoFavorite`] if there's no such favorite, or
+/// [`CliError::SkippedFavorite`] if it's skipped for having no station, after a note if the
 /// favorites can't be read because `favorites` isn't a table,
 /// [`CliError::HiddenFavorite`] if a command or a stop ID hides it (CFG-4),
 /// [`CliError::Config`] if the config file can't be locked, read or written, or its
@@ -268,7 +300,7 @@ pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliErro
         let name = name.trim();
         let key = name.to_lowercase();
         if !config.favorites().contains_key(&key) {
-            return Err(no_favorite(name, &config, &path, output));
+            return Err(no_favorite(name, &config, &path, false, output));
         }
         if subcommand_names().contains(&key) {
             return Err(CliError::HiddenFavorite {
@@ -311,17 +343,41 @@ pub fn default(args: &FavDefaultArgs, output: &mut Output) -> Result<(), CliErro
     Ok(())
 }
 
-/// [`CliError::NoFavorite`] for the favorite `name`, as typed, which `config`, read
+/// The entry named `name`, in lowercase, that `config` skips for having no station
+/// ([`Config::stationless`]), if there's one: its key as written, and why.
+fn skipped_entry<'a>(config: &'a Config, name: &str) -> Option<(&'a str, Stationless)> {
+    let mut entries = config.stationless().into_iter();
+    entries.rfind(|(key, _)| key.to_lowercase() == name)
+}
+
+/// The error for the favorite `name`, as typed, which `config`, read
 /// from the file at `path`, doesn't have. If that may be because none of its favorites
 /// can be read, since its `favorites` isn't a table, the note that says so, and how a
 /// favorite should look (`favorites_not_a_table_note`), goes to stderr first, as
 /// wherever favorites are read: the file may well hold the favorite, written the
-/// wrong way.
-fn no_favorite(name: &str, config: &Config, path: &Path, output: &mut Output) -> CliError {
+/// wrong way. If the file does have it, but it's skipped for having no station, the
+/// note that says why ([`stationless_note`]) goes first, and the error is
+/// [`CliError::SkippedFavorite`], which says to delete it from the file if it's
+/// `removing` it. Otherwise it's [`CliError::NoFavorite`].
+fn no_favorite(
+    name: &str,
+    config: &Config,
+    path: &Path,
+    removing: bool,
+    output: &mut Output,
+) -> CliError {
     if config.favorites_not_a_table() {
         // Not wrapped, so the path can be copied whole. The error follows whether or
         // not the note could be written.
         let _ = output.stderr.line(&favorites_not_a_table_note(path));
+    }
+    if let Some((key, why)) = skipped_entry(config, &name.to_lowercase()) {
+        let note = stationless_note(key, &why, false, PathShown::Elsewhere);
+        let _ = output.stderr.wrapped(&note);
+        return CliError::SkippedFavorite {
+            name: name.to_owned(),
+            removing,
+        };
     }
     CliError::NoFavorite {
         name: name.to_owned(),
@@ -364,7 +420,8 @@ fn save_default(path: &Path, config: &mut Config, name: Option<String>) -> Resul
 ///
 /// # Errors
 ///
-/// [`CliError::NoFavorite`] if there's no such favorite, after a note if the
+/// [`CliError::NoFavorite`] if there's no such favorite, or
+/// [`CliError::SkippedFavorite`] if it's skipped for having no station, after a note if the
 /// favorites can't be read because `favorites` isn't a table, [`CliError::Config`] if
 /// the config file can't be locked, read or written, and [`CliError::Output`]; with
 /// `--station`, also [`resolve_station`]'s errors for the station, but for a name that
@@ -382,7 +439,7 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = config::load_config(&path)?;
     let written_as = config.key(&key).to_owned();
     if !config.remove_favorite(&key) {
-        return Err(no_favorite(name, &config, &path, output));
+        return Err(no_favorite(name, &config, &path, true, output));
     }
     let was_default = config.settings().default.as_ref() == Some(&key);
     if was_default {
@@ -425,7 +482,8 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 ///
 /// # Errors
 ///
-/// [`CliError::NoFavorite`] if there's no such favorite, after a note if the
+/// [`CliError::NoFavorite`] if there's no such favorite, or
+/// [`CliError::SkippedFavorite`] if it's skipped for having no station, after a note if the
 /// favorites can't be read because `favorites` isn't a table, then [`resolve_among`]'s
 /// errors, [`CliError::NotInFavorite`] if it doesn't have the station (with those
 /// lines), [`CliError::SeveralEntries`] if it has several entries of it and no `lines`
@@ -443,7 +501,7 @@ fn remove_station(
     let lock = config::lock(&path)?;
     let mut config = config::load_config(&path)?;
     let Some(favorite) = config.favorites().get(&key) else {
-        return Err(no_favorite(name, &config, &path, output));
+        return Err(no_favorite(name, &config, &path, false, output));
     };
     let station = resolve_among(query, Some(favorite))?;
     // The lines an entry shows, as -l can name them: not those that don't exist.

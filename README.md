@@ -838,7 +838,9 @@ a note.
 
 If the default names a favorite that isn't there, as after editing the file by hand,
 `subway` alone says so and how to fix it, and `subway fav list` notes it; so does
-`subway` alone for a default hidden by a command or a stop ID. The default only stands
+`subway` alone for a default hidden by a command or a stop ID. If the favorite is there
+but skipped, as with `stations = []`, both say why, and so does `subway fav default`
+with its name. The default only stands
 in for a station on the board: `subway alerts` without a station is still the whole
 system.
 
@@ -1183,7 +1185,7 @@ $ subway fav list --json
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both, as when the file's `direction` can't be read, which a note warns about. |
 | `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
 | `favorites[].stations` | Its stations, in order, one for a favorite of one station, each an object with `station`, `lines`, `unknown_lines` and `direction` as above: its own walking time, lines and direction. A favorite's own `station`, `lines`, `unknown_lines` and `direction` are its first station's. |
-| `warnings.notes` | The notes written to stderr, without `Note:`: if the favorites can't be read because `favorites` isn't a table, only the one saying so; otherwise one for each favorite hidden by a command or a stop ID, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station or its `station` isn't text, then one if the default names no favorite |
+| `warnings.notes` | The notes written to stderr, without `Note:`: if the favorites can't be read because `favorites` isn't a table, only the one saying so; otherwise one for each favorite hidden by a command or a stop ID, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station or its `station` isn't text, then one if the default names no favorite, or one that's skipped |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.

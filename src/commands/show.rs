@@ -103,7 +103,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
     let settings = config.settings(&mut output.stderr);
     let query = match args.query() {
         Some(query) => query,
-        None => config.default_favorite()?,
+        None => config.default_favorite(&mut output.stderr)?,
     };
     let favorite = config.is_favorite(&query);
     let terminal = output

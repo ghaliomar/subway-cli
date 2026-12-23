@@ -1548,10 +1548,16 @@ fn fav_changes_keep_what_favorites_hold() {
         assert!(removed.contains(entry), "{entry}: {removed}");
     }
     sandbox.run(&["fav", "rm", "GYM"]).success().stderr("");
+    // What's left is skipped, for having no station, as the notes say.
     sandbox
         .run(&["fav", "list"])
         .success()
-        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
+        .stdout(format!(
+            "No favorites to list; see the notes below.\n{}\n",
+            sandbox.config_path().display()
+        ))
+        .stderr(contains("Favorite \"office\" has no station"))
+        .stderr(contains("Favorite \"old\" has station = 635,"));
 }
 
 /// A favorite's name and its station's `name` show as typed, zero-width joiners and
@@ -4421,6 +4427,123 @@ fn default_favorite_gone() {
     let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
     assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
     assert_eq!(json["favorites"], serde_json::json!([]));
+}
+
+/// CLI-3, CLI-17, CFG-2, OUT-5: a default favorite that's skipped, as its `stations` has
+/// no station or its `station` isn't text, can't be shown: `subway` alone gives the
+/// note that says why, as its name does, then says so, exiting 1. `fav default` and
+/// `fav rm` with its name give the note too, and leave the file as it was, `fav rm`
+/// saying to delete it there, and `fav list` and its JSON note both why it's skipped and that it's the default, with or
+/// without other favorites. Fixing it as the note says brings its board back.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_favorite_skipped() {
+    for (entry, has) in [
+        ("stations = []", "no station in stations"),
+        (
+            "station = 5",
+            "station = 5, which isn't a station's name or stop ID in quotes",
+        ),
+    ] {
+        let note = |path: &str| {
+            format!(
+                "Favorite \"Home\" has {has}, so it's skipped. Fix the favorite in the config \
+                 file{path}, or save it again with subway fav add."
+            )
+        };
+        let elsewhere = note(" (subway fav list shows where)");
+        let default = "the default favorite \"home\" is skipped, so subway alone can't show \
+                       it. Fix it, or clear the default with subway fav default --clear.";
+        for (others, listed) in [
+            ("", "No favorites to list; see the note below.\n".to_owned()),
+            (
+                "\n[favorites.work]\nstation = \"635\"\n",
+                "Name  Station  Lines  Direction\nwork  635      all    both\n".to_owned(),
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let config =
+                format!("[settings]\ndefault = \"home\"\n\n[favorites.Home]\n{entry}\n{others}");
+            sandbox.write_config(&config);
+            for args in [&[][..], &["-w"], &["--json"]] {
+                let run = sandbox.run(args).code(1).stdout("");
+                assert_eq!(
+                    joined_stderr(run.get_output()),
+                    format!(
+                        "Note: {elsewhere} The default favorite \"home\" can't be shown until \
+                         it's fixed (see the note above). Name a station, as in `subway union \
+                         sq -w`, or fix the favorite. "
+                    )
+                );
+            }
+            let unusable = "can't be used until it's fixed (see the note above).";
+            let kept = "can't be removed while it's skipped (see the note above); delete it \
+                        from the config file.";
+            for (args, error) in [
+                (&["fav", "default", "home"][..], unusable),
+                (&["fav", "rm", "home"], kept),
+                (&["fav", "rm", "home", "--station", "L08"], unusable),
+            ] {
+                let run = sandbox.run(args).code(1).stdout("");
+                assert_eq!(
+                    joined_stderr(run.get_output()),
+                    format!("Note: {elsewhere} The favorite \"home\" {error} ")
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(sandbox.config_path()).unwrap(),
+                config
+            );
+            let path = sandbox.config_path().display().to_string();
+            let run = sandbox
+                .run(&["fav", "list"])
+                .success()
+                .stdout(format!("{listed}{path}\n"));
+            assert_eq!(
+                joined_stderr(run.get_output()),
+                format!("Note: {} Note: {default} ", note(" above"))
+            );
+            let run = sandbox.run(&["fav", "list", "--json"]).success();
+            assert_eq!(
+                json_notes(run.get_output()),
+                serde_json::json!([note(" (its path is in the JSON's config_file)"), default])
+            );
+
+            sandbox.run(&["fav", "add", "home", "L08"]).success();
+            sandbox
+                .run(&["--no-alerts"])
+                .success()
+                .stdout(contains("Bedford Av"))
+                .stderr("");
+        }
+    }
+}
+
+/// CFG-2: where several skipped favorites have a name, in other cases, every command
+/// that's given it says of the same one why it's skipped.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn skipped_favorites_with_the_same_name() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.HOME]\nstation = 5\n\n\
+         [favorites.Home]\nstations = []\n",
+    );
+    for args in [
+        &[][..],
+        &["home"],
+        &["fav", "default", "home"],
+        &["fav", "rm", "home"],
+        &["fav", "rm", "home", "--station", "L08"],
+    ] {
+        let run = sandbox.run(args).code(1).stdout("");
+        let stderr = joined_stderr(run.get_output());
+        assert!(
+            stderr.starts_with("Note: Favorite \"Home\" has no station in stations,"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stderr.matches("Note:").count(), 1, "{args:?}: {stderr}");
+    }
 }
 
 /// CLI-3, CFG-4, OUT-5: a default favorite hidden by a command, as one written by

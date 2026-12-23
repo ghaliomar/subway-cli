@@ -140,18 +140,26 @@ impl UserConfig {
     /// # Errors
     ///
     /// [`CliError::NoDefault`] if there's no default, or the config file was skipped;
+    /// [`CliError::DefaultSkipped`] if it names one skipped for having no station, after
+    /// a note on `stderr` that says so (`stationless_note`);
     /// [`CliError::DefaultGone`] if no favorite has its name, which may be because
     /// the favorites can't be read, as [`read_config`] has already written a note
     /// about; and
     /// [`CliError::DefaultHidden`] if a command or a stop ID hides the favorite, which
     /// [`read_config`] has already written a note about.
-    pub fn default_favorite(&self) -> Result<String, CliError> {
+    pub fn default_favorite(&self, stderr: &mut Sink) -> Result<String, CliError> {
         let Some(name) = &self.settings.default else {
             return Err(CliError::NoDefault {
                 favorites_skipped: self.skipped,
             });
         };
         if !self.favorites.contains_key(name) {
+            if let Some((written, why)) = self.stationless.get(name) {
+                // The error follows whether or not the note could be written.
+                let _ =
+                    stderr.wrapped(&stationless_note(written, why, false, PathShown::Elsewhere));
+                return Err(CliError::DefaultSkipped { name: name.clone() });
+            }
             return Err(CliError::DefaultGone {
                 name: name.clone(),
                 any_favorites: !self.favorites.is_empty(),
@@ -1840,9 +1848,10 @@ mod tests {
         with_search.insert("search".to_owned(), Favorite::from(Stop::default()));
         let mut with_l08 = favorites();
         with_l08.insert("l08".to_owned(), Favorite::from(Stop::default()));
+        let mut stderr = Sink::new(io::sink(), ColorMode::Off, 80);
         assert_eq!(
             config(Some("work"), favorites())
-                .default_favorite()
+                .default_favorite(&mut stderr)
                 .unwrap(),
             "work"
         );
@@ -1912,7 +1921,7 @@ mod tests {
                 },
             ),
         ] {
-            let error = config.default_favorite().unwrap_err();
+            let error = config.default_favorite(&mut stderr).unwrap_err();
             assert_eq!(format!("{error:?}"), format!("{expected:?}"));
         }
     }
@@ -1987,7 +1996,7 @@ mod tests {
         let mut sink = Sink::new(io::sink(), ColorMode::Off, 80);
         assert_eq!(config.settings(&mut sink).window, Some(20));
         assert!(matches!(
-            config.default_favorite(),
+            config.default_favorite(&mut sink),
             Err(CliError::DefaultGone {
                 favorites_unreadable: true,
                 ..
