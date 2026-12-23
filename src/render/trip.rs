@@ -340,11 +340,15 @@ impl TripView<'_> {
             // that's known, not that it got there.
             Status::Ended => (
                 "This train's trip is over".to_owned(),
-                then(self.trip().stops.last().map(|last| {
-                    let at = at(last.time);
-                    // The track says that it's the last stop.
-                    let its = if short { "" } else { ", its last stop," };
-                    format!("it was due at {}{its} at {at}", last.name)
+                then(self.over_before().or(self.trip().stops.last()).map(|stop| {
+                    let at = at(stop.time);
+                    // The track says which is the last stop too.
+                    let its = if short || self.over_before().is_some() {
+                        ""
+                    } else {
+                        ", its last stop,"
+                    };
+                    format!("it was due at {}{its} at {at}", stop.name)
                 })),
             ),
         }
@@ -696,24 +700,35 @@ impl TripView<'_> {
             },
             doubtful: self.doubtful(),
             picked,
-            note: self.note(picked.is_some_and(|picked| picked < next)),
+            note: self.note(),
             all_stops: self.all_stops,
+        }
+    }
+
+    /// The rider's stop, if the trip is over and the train wasn't seen to leave it, as when
+    /// its last stops went from the feed at once. All that's known is when it was due
+    /// there. `None` if it's the trip's last, where a trip that's over ends anyway.
+    fn over_before(&self) -> Option<&TripStop> {
+        match self.picked()? {
+            Picked::Ahead(index, stop)
+                if self.followed.status == Status::Ended && index + 1 < self.trip().stops.len() =>
+            {
+                Some(stop)
+            }
+            _ => None,
         }
     }
 
     /// What to say of the rider's stop on the track, beside that it's theirs: that the
     /// train has `left` it, and when, if that's known; when a missing train was expected
-    /// there, unless it was there already; or when a train that's still stops away was due.
-    fn note(&self, left: bool) -> Option<String> {
+    /// there, unless it was there already; or when a train was due there that's still stops
+    /// away, or whose trip is over with nobody having seen it leave.
+    fn note(&self) -> Option<String> {
         match self.picked()? {
-            Picked::Left(
-                _,
-                PassedStop {
-                    left_at: Some(time),
-                    ..
-                },
-            ) => Some(format!("left {}", time_of_day(*time))),
-            _ if left => Some("left".to_owned()),
+            Picked::Left(_, stop) => Some(match stop.left_at {
+                Some(time) => format!("left {}", time_of_day(time)),
+                None => "left".to_owned(),
+            }),
             Picked::Ahead(index, stop)
                 if self.followed.status == Status::Missing
                     && !(index == 0 && self.place().at_stop()) =>
@@ -724,10 +739,13 @@ impl TripView<'_> {
                     time_of_day(stop.time)
                 ))
             }
-            Picked::Ahead(1.., stop) if self.running() && self.is_due(stop) => {
+            Picked::Ahead(index, stop)
+                if self.over_before().is_some()
+                    || (self.running() && index > 0 && self.is_due(stop)) =>
+            {
                 Some(format!("was due {}", time_of_day(stop.time)))
             }
-            _ => None,
+            Picked::Ahead(..) => None,
         }
     }
 
@@ -1491,7 +1509,8 @@ It isn't in the MTA's data, but may come back.
 
     /// A trip that has ended was due at its last stop when it left the feed, so its train is
     /// there, with every other stop behind it, whether it was last seen on its way or not
-    /// reported. All that's said is that it was due.
+    /// reported. All that's said is that it was due, there or at the rider's stop, if it
+    /// wasn't seen to leave that one.
     #[test]
     fn ended() {
         let last = uptown().len() - 1;
@@ -1536,9 +1555,17 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                 "  6   Parkchester                          your stop · last stop"
             );
             if next < last {
+                let penultimate = TripView {
+                    station: complex_for_stop("609"),
+                    ..view(&followed)
+                };
+                assert_eq!(
+                    headline(&penultimate),
+                    "This train's trip is over · it was due at St Lawrence Av at 8:26 PM"
+                );
                 assert_eq!(
                     rows("609", 80)[8],
-                    "  ○   St Lawrence Av                       your stop · left"
+                    "  ○   St Lawrence Av                       your stop · was due 8:26 PM"
                 );
             }
             // Even at 40 columns, the train's row says why it's there.
