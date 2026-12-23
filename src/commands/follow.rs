@@ -90,7 +90,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
         return watch(interval, &mut output.stdout, |width| {
             let (current, now) = sources.refresh(&pick, interval, &notes)?;
             Ok(Frame {
-                content: current.draw(now, width),
+                content: current.draw(now, width, args.all_stops),
                 last: current.followed.is_over(),
                 bell: false,
             })
@@ -101,7 +101,7 @@ pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
         output.stdout.write_all(&session.json(now)?)?;
         return Ok(());
     }
-    for line in session.draw(now, output.stdout.width()) {
+    for line in session.draw(now, output.stdout.width(), args.all_stops) {
         output.stdout.line(&line)?;
     }
     Ok(())
@@ -627,7 +627,7 @@ impl Session {
     }
 
     /// Gives `show` the view of the train at `now`, with the alerts that concern it, if
-    /// they're shown and loaded.
+    /// they're shown and loaded, and with stops folded.
     fn view<T>(&self, now: Timestamp, show: impl FnOnce(&TripView) -> T) -> T {
         let relevant = match &self.alerts {
             Some(Ok(alerts)) => Some(train_alerts(&self.followed, alerts, now)),
@@ -646,9 +646,10 @@ impl Session {
         })
     }
 
-    /// The train at `now`, laid out `width` columns wide.
-    fn draw(&self, now: Timestamp, width: usize) -> Vec<Text> {
-        self.view(now, |view| view.draw(width))
+    /// The train at `now`, laid out `width` columns wide, with every stop if `all_stops`
+    /// (`--all-stops`). It's for the text only: the JSON has every stop anyway.
+    fn draw(&self, now: Timestamp, width: usize, all_stops: bool) -> Vec<Text> {
+        self.view(now, |view| TripView { all_stops, ..*view }.draw(width))
     }
 
     /// The train at `now` as a line of JSON, with everything that failed to load on the
@@ -1025,7 +1026,11 @@ mod tests {
 
     /// The session's view at `now`, as plain text, 80 columns wide.
     fn drawn(session: &Session, now: Timestamp) -> Vec<String> {
-        session.draw(now, 80).iter().map(Text::plain).collect()
+        session
+            .draw(now, 80, false)
+            .iter()
+            .map(Text::plain)
+            .collect()
     }
 
     /// The recording renamed the 6 `023950_6..S01R` to `023950_6..S` between

@@ -581,6 +581,15 @@ pub struct FollowArgs {
     #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
     pub interval: Option<u64>,
 
+    /// Show every stop, rather than fold those far from the train
+    ///
+    /// Without this, the stops far from both the train and the station it was picked at
+    /// are folded into one line that says how many there are. With it, every stop ahead
+    /// of the train is shown, and every stop it's known to have left. The JSON always
+    /// has them all.
+    #[arg(long = "all-stops")]
+    pub all_stops: bool,
+
     /// Show service alerts under the train (the default, unless the config file says
     /// `alerts = false`)
     ///

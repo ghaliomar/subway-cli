@@ -96,7 +96,8 @@ versions may change the command-line interface.
   `--watch`. `follow` can't be a favorite's name; a favorite called `follow`, written
   by hand, is hidden by the command, with the usual note. A feed that's old or
   couldn't be loaded gets a warning only if the train is in it; the JSON's
-  `failed_feeds` names every one that failed. The service alerts for the train's line
+  `failed_feeds` names every one that failed. `--all-stops` shows every stop of a long
+  trip, rather than fold those far from the train and your station. The service alerts for the train's line
   and direction come under it, as under a board, unless `--no-alerts` or the `alerts`
   setting leaves them out: those along the line, those at the stops ahead, and service
   changes at stops the train skips, which its list of stops leaves out without a word.

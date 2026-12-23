@@ -384,6 +384,11 @@ make a trip look missing longer. If the feeds can't be reached for a while, the 
 keeps counting down from the last data that loaded, and says so. With `--json`, it
 prints a line of JSON for each refresh.
 
+**The whole trip:** stops far from both the train and your station are folded into a
+line that says how many there are, so a long trip fits the terminal. `--all-stops`
+shows them all, ahead of the train and behind it, as far as those are known. The JSON
+always has them.
+
 **Service alerts** for the train's line and direction come under it, as
 [under a board](#service-alerts): first four, then `+ N more`, with the command that
 lists them all, such as `subway alerts -l F -d down`. They're those along the whole

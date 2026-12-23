@@ -491,6 +491,26 @@ fn json_at_a_station() {
     assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
 }
 
+/// `--all-stops` shows every stop ahead of the train, here a whole trip of the L, which
+/// is far more than fit around it. The JSON has them all either way, so it's the same.
+#[test]
+fn all_stops() {
+    let run = |more: &[&str]| {
+        let args = [&["follow", "union sq", "-l", "L", "-d", "down"], more].concat();
+        follow(&fixtures(""), FIXTURES_NOW, &args, 80)
+    };
+    let json = run(&["--json"]);
+    assert_eq!(run(&["--json", "--all-stops"]), json);
+    let json = parse(&json);
+    let stops = json["trip"]["stops"].as_array().unwrap();
+    assert_eq!(stops.len(), 22);
+    let text = run(&["--all-stops"]);
+    for stop in stops {
+        let name = stop["name"].as_str().unwrap();
+        assert!(text.contains(&format!("  {name}")), "{name}: {text}");
+    }
+}
+
 /// The alerts in `json`, each as its group and the first five words of its header.
 fn alert_groups(json: &serde_json::Value) -> Vec<(&str, String)> {
     let short = |header: &str| header.split(' ').take(5).collect::<Vec<_>>().join(" ");
