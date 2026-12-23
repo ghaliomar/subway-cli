@@ -44,6 +44,7 @@ fn bdfm_feed() -> Vec<u8> {
             },
             stop_time_update: stops.iter().map(|&(id, at)| stop(id, at)).collect(),
         }),
+        vehicle: None,
     };
     // Locals stop at Bergen St (F20) and Carroll St (F21); expresses go straight
     // from Jay St (A41) to 7 Av (F24) and Church Av (F27).
@@ -95,6 +96,7 @@ fn ace_feed() -> Vec<u8> {
                 },
                 stop_time_update: vec![stop("A41S", 600), stop("A42S", 720)],
             }),
+            vehicle: None,
         }],
     }
     .encode_to_vec()

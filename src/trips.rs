@@ -319,6 +319,7 @@ mod tests {
                 .map(|(i, trip)| FeedEntity {
                     id: i.to_string(),
                     trip_update: Some(trip),
+                    vehicle: None,
                 })
                 .collect(),
         }

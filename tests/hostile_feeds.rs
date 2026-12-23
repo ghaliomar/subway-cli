@@ -99,6 +99,7 @@ fn trip_feed() -> Vec<u8> {
                 stop(&format!("640{direction}{HOSTILE}"), 600),
             ],
         }),
+        vehicle: None,
     };
     FeedMessage {
         header: FeedHeader {
@@ -373,6 +374,7 @@ fn json_leaves_out_untrusted_trip_ids() {
                         stop("640S", 900),
                     ],
                 }),
+                vehicle: None,
             })
             .collect(),
     };

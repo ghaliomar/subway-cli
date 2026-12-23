@@ -1100,6 +1100,7 @@ mod tests {
                         },
                         stop_time_update: vec![stop("A32S", 0), stop("A34S", 1200)],
                     }),
+                    vehicle: None,
                 })
                 .into_iter()
                 .collect(),

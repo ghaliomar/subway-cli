@@ -113,6 +113,7 @@ fn trip(
             },
             stop_time_update: stops,
         }),
+        vehicle: None,
     }
 }
 

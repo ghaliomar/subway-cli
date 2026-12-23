@@ -4,15 +4,16 @@
 //! feed is a [`FeedMessage`]: a header with the time it was generated, and entities,
 //! some of which are [`TripUpdate`]s. A trip update names the trip (its trip ID and
 //! route) and lists the stops still ahead of it, each with a predicted arrival or
-//! departure time.
+//! departure time. Other entities are [`VehiclePosition`]s, which say where a trip's
+//! train is.
 //!
-//! Only the fields the board reads are declared here (ARR-8): the trip ID, the route
-//! ID, the stop time updates and the header timestamp, and of the MTA's own
-//! extensions, whether a train has been assigned to the trip ([`NyctTripDescriptor`]).
-//! Protocol buffer decoders skip fields a message doesn't declare, so everything else
-//! in the feed is ignored. Field numbers are those of the official
-//! `gtfs-realtime.proto` (package `transit_realtime`, proto2), and for the extension,
-//! of the MTA's `nyct-subway.proto`.
+//! Only the fields `subway` reads are declared here (ARR-8): the trip ID, the route
+//! ID, the stop time updates and the header timestamp; where a train is; and of the
+//! MTA's own extensions, whether a train has been assigned to the trip
+//! ([`NyctTripDescriptor`]). Protocol buffer decoders skip fields a message doesn't
+//! declare, so everything else in the feed is ignored. Field numbers are those of the
+//! official `gtfs-realtime.proto` (package `transit_realtime`, proto2), and for the
+//! extension, of the MTA's `nyct-subway.proto`.
 //!
 //! These types are written by hand with `prost`'s derive macros instead of generated
 //! from the `.proto` file: that's what the generator would produce for these fields,
@@ -29,7 +30,7 @@ pub struct FeedMessage {
     #[prost(message, required, tag = "1")]
     pub header: FeedHeader,
     /// The feed's contents. Entities other than trip updates (vehicle positions,
-    /// alerts) have no `trip_update`.
+    /// alerts) have no `trip_update`; the MTA gives a trip's train an entity of its own.
     #[prost(message, repeated, tag = "2")]
     pub entity: Vec<FeedEntity>,
 }
@@ -54,6 +55,68 @@ pub struct FeedEntity {
     /// The trip update, if this entity is one.
     #[prost(message, optional, tag = "3")]
     pub trip_update: Option<TripUpdate>,
+    /// The [`VehiclePosition`], if this entity is one, still encoded:
+    /// [`vehicle_position`](FeedEntity::vehicle_position) reads it.
+    ///
+    /// It's declared as bytes, and decoded only when it's read, for the same reasons as
+    /// [`TripDescriptor::nyct`], and with the same limit: one that can't be read doesn't
+    /// fail the whole feed. And a board, which doesn't need it, spends no time on it.
+    #[prost(bytes = "vec", optional, tag = "4")]
+    pub vehicle: Option<Vec<u8>>,
+}
+
+impl FeedEntity {
+    /// Where a train is, if this entity says: `None` if it isn't a vehicle position, or
+    /// is one that can't be read.
+    #[must_use]
+    pub fn vehicle_position(&self) -> Option<VehiclePosition> {
+        VehiclePosition::decode(self.vehicle.as_deref()?).ok()
+    }
+}
+
+/// Where a trip's train is: at a stop, or on its way to one.
+///
+/// The message also has the time of the position (field 5), which isn't declared: it's
+/// no guide to when a train left a stop, since on the A, C and E it's in the future
+/// while the train moves.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct VehiclePosition {
+    /// The trip the train is running, by the same ID as its [`TripUpdate`]'s.
+    #[prost(message, optional, tag = "1")]
+    pub trip: Option<TripDescriptor>,
+    /// Where [`stop_id`](VehiclePosition::stop_id) comes on the train's run, counted from
+    /// 1 at its first stop on the 1 to 7, and from 0 on the other lines.
+    ///
+    /// The lettered lines but the L give a position even to a trip that hasn't started:
+    /// on its way to its first stop, without this number until it has left there.
+    #[prost(uint32, optional, tag = "3")]
+    pub current_stop_sequence: Option<u32>,
+    /// What the train is doing at, or on its way to, [`stop_id`](VehiclePosition::stop_id):
+    /// a [`VehicleStopStatus`]. As the format says, a feed that doesn't give it, or
+    /// gives a value that isn't one, means [`InTransitTo`](VehicleStopStatus::InTransitTo),
+    /// and the method of the same name reads it so.
+    #[prost(
+        enumeration = "VehicleStopStatus",
+        optional,
+        tag = "4",
+        default = "InTransitTo"
+    )]
+    pub current_status: Option<i32>,
+    /// The platform stop, with its direction, as [`StopTimeUpdate::stop_id`].
+    #[prost(string, optional, tag = "7")]
+    pub stop_id: Option<String>,
+}
+
+/// What a train is doing at the stop its [`VehiclePosition`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum VehicleStopStatus {
+    /// It's about to arrive there.
+    IncomingAt = 0,
+    /// It's standing there.
+    StoppedAt = 1,
+    /// It has left the stop before, and is on its way there.
+    InTransitTo = 2,
 }
 
 /// Predictions for one trip.
@@ -229,16 +292,125 @@ mod tests {
         assert_eq!(unassigned.is_assigned(), None);
     }
 
+    /// Where trains are comes through, in each way the feeds have of saying it: the 1 to
+    /// 7 and the A C E leave out the status of a train on its way, and the L gives it.
+    #[test]
+    fn vehicle_positions() {
+        let ace = include_bytes!("../tests/fixtures/ghosts/gtfs-ace.pb");
+        let l = include_bytes!("../tests/fixtures/ghosts/gtfs-l.pb");
+        let numbered = include_bytes!("../tests/fixtures/follow/1/gtfs.pb");
+        for (bytes, trip_id, stop_id, sequence, given, status) in [
+            (
+                &numbered[..],
+                "023950_6..S01R",
+                "621S",
+                Some(19),
+                None,
+                VehicleStopStatus::InTransitTo,
+            ),
+            (
+                numbered,
+                "017350_2..N",
+                "217N",
+                Some(44),
+                Some(0),
+                VehicleStopStatus::IncomingAt,
+            ),
+            (
+                l,
+                "129450_L..S",
+                "L12S",
+                Some(8),
+                Some(2),
+                VehicleStopStatus::InTransitTo,
+            ),
+            (
+                ace,
+                "124700_A..S57R",
+                "A51S",
+                Some(21),
+                Some(1),
+                VehicleStopStatus::StoppedAt,
+            ),
+            // Not started yet.
+            (
+                ace,
+                "132400_A..N54R",
+                "A65N",
+                None,
+                None,
+                VehicleStopStatus::InTransitTo,
+            ),
+        ] {
+            let feed = fixture(bytes);
+            let vehicle = feed
+                .entity
+                .iter()
+                .filter_map(FeedEntity::vehicle_position)
+                .find(|vehicle| vehicle.trip.as_ref().unwrap().trip_id() == trip_id)
+                .unwrap();
+            assert_eq!(vehicle.stop_id.as_deref(), Some(stop_id), "{trip_id}");
+            assert_eq!(vehicle.current_stop_sequence, sequence, "{trip_id}");
+            assert_eq!(vehicle.current_status, given, "{trip_id}");
+            assert_eq!(vehicle.current_status(), status, "{trip_id}");
+        }
+    }
+
+    /// A vehicle position that can't be read, such as garbage, a stop ID that isn't
+    /// UTF-8 or a status that isn't a varint, doesn't fail the feed, and counts as none.
+    /// A status that isn't one the format has reads as on its way, as the format says.
+    #[test]
+    fn malformed_vehicles_are_tolerated() {
+        let decode = |vehicle: &[u8]| {
+            let mut bytes = FeedMessage {
+                header: FeedHeader {
+                    gtfs_realtime_version: "1.0".to_owned(),
+                    timestamp: None,
+                },
+                entity: Vec::new(),
+            }
+            .encode_to_vec();
+            // FeedEntity.id is field 1 and FeedEntity.vehicle field 4.
+            let entity = [field(0x0a, b"1"), field(0x22, vehicle)].concat();
+            bytes.extend(field(0x12, &entity));
+            let feed = FeedMessage::decode(&bytes[..]).unwrap();
+            assert_eq!(feed.entity[0].vehicle.as_deref(), Some(vehicle));
+            feed.entity[0].vehicle_position()
+        };
+        for garbage in [
+            &[0xff][..],
+            &[0x00, 0x01],
+            &[0x3a, 0x05, 0x41],
+            &[0x3a, 0x01, 0xff],
+            &[0x22, 0x01, 0x01],
+            &[0x0a, 0x01, 0xff],
+        ] {
+            assert_eq!(decode(garbage), None, "{garbage:?}");
+        }
+        let vehicle = decode(&[0x3a, 0x01, 0x41, 0x20, 0x01]).unwrap();
+        assert_eq!(vehicle.stop_id.as_deref(), Some("A"));
+        assert_eq!(vehicle.current_status(), VehicleStopStatus::StoppedAt);
+        let unknown = decode(&[0x20, 0x63]).unwrap();
+        assert_eq!(unknown.current_status(), VehicleStopStatus::InTransitTo);
+        let entity = FeedEntity {
+            id: "1".to_owned(),
+            trip_update: None,
+            vehicle: None,
+        };
+        assert_eq!(entity.vehicle_position(), None);
+    }
+
+    /// `bytes` as a length-delimited field, after its key, a single byte here.
+    fn field(key: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut out = vec![key];
+        prost::encode_length_delimiter(bytes.len(), &mut out).unwrap();
+        out.extend_from_slice(bytes);
+        out
+    }
+
     /// A feed of one trip whose trip descriptor ends with `extension`, raw protocol
     /// buffer bytes, such as a field 1001 the MTA's extension shouldn't look like.
     fn feed_with(extension: &[u8]) -> Vec<u8> {
-        /// `bytes` as a length-delimited field, after its key, a single byte here.
-        fn field(key: u8, bytes: &[u8]) -> Vec<u8> {
-            let mut out = vec![key];
-            prost::encode_length_delimiter(bytes.len(), &mut out).unwrap();
-            out.extend_from_slice(bytes);
-            out
-        }
         let mut descriptor = TripDescriptor {
             trip_id: Some("130000_6..N03R".to_owned()),
             route_id: Some("6".to_owned()),
@@ -252,6 +424,7 @@ mod tests {
         let mut entity = FeedEntity {
             id: "1".to_owned(),
             trip_update: None,
+            vehicle: None,
         }
         .encode_to_vec();
         entity.extend(field(0x1a, &update));
