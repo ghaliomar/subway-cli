@@ -268,13 +268,11 @@ impl Track {
                 end = picked;
             }
             (None, Some(picked)) => {
+                // The train has left AFTER more, so there's always a fold between the rider's
+                // stop and the last one left.
                 mark(&mut shown, picked, picked);
-                let left = next.saturating_sub(1).max(picked);
-                mark(&mut shown, left, next + 1);
-                // The rider's stop and the last one left are always one row apart: a
-                // piece of track, a stop or a fold.
-                let from = if left == picked + 1 { left } else { next };
-                mark(&mut joined, from, next + 1);
+                mark(&mut shown, next.saturating_sub(1), next + 1);
+                mark(&mut joined, next, next + 1);
             }
             (_, None) => {
                 mark(&mut shown, next.saturating_sub(2), next + 1);
