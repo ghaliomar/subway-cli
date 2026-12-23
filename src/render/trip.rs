@@ -858,6 +858,21 @@ mod tests {
         );
     }
 
+    /// An express has its diamond in the header as on the track.
+    #[test]
+    fn express() {
+        let mut followed = six_near("Astor Pl", ON_THE_WAY);
+        followed.trip.express = true;
+        let view = view(&followed);
+        let header = &view.draw(80)[0];
+        assert!(
+            header.plain().starts_with(" 6◆   Parkchester "),
+            "{header:?}"
+        );
+        assert_eq!(header.spans()[0], badge("6", true));
+        assert_eq!(track_rows(&view, 80)[5], "  6◆   on its way");
+    }
+
     /// Farther away: the last stop left, the train, the next two stops, a fold, then as
     /// near.
     #[test]
