@@ -118,6 +118,15 @@ pub const WATCHED_WITHIN: SignedDuration = SignedDuration::from_secs(90);
 /// for them ([`WATCHED_WITHIN`]).
 pub const LEFT_AT_ONCE: usize = 2;
 
+/// How long before it was due a stop can go from the top of a trip's list and the train still
+/// have made it, as predictions run a little late.
+pub const MADE_WITHIN: SignedDuration = SignedDuration::from_mins(1);
+
+/// How far apart the times of stops in a row can be, at most, for them to be bunched up: the
+/// feed's own guesses for stops that a train is late for, from a train whose position is stuck
+/// ([`have_been_made`]).
+const BUNCHED_WITHIN: SignedDuration = SignedDuration::from_secs(10);
+
 /// What became of a followed trip, as of the latest snapshot of its feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -334,7 +343,9 @@ impl Followed {
     ///
     /// A stop can also go from the list without the train having made it, as when a train
     /// starts to run express. So if the feed names the last stop it has left
-    /// ([`already_left`]), those listed after that one haven't been left.
+    /// ([`already_left`]), those listed after that one haven't been left. But not if they were
+    /// due by then, or about to be: the train has made them, and its position is stuck
+    /// ([`have_been_made`]).
     ///
     /// If the list now starts at a stop that wasn't on it, the train was rerouted, and
     /// which of the old stops it made can't be told, but for the one it was at, if it's
@@ -343,7 +354,8 @@ impl Followed {
         let ahead = &trip.stops;
         let old = &self.trip.stops;
         let listed: HashSet<&str> = ahead.iter().map(|stop| stop.stop_id).collect();
-        let start = start_on(old, ahead).unwrap_or_else(|| {
+        let next = start_on(old, ahead);
+        let start = next.unwrap_or_else(|| {
             let there = self.trip.position == Some(Position::AtStop);
             let left = there
                 && !self.trip.at_first_stop
@@ -352,7 +364,9 @@ impl Followed {
                     .is_some_and(|stop| !listed.contains(stop.stop_id));
             usize::from(left)
         });
+        let made = next.is_some() && have_been_made(old, ahead, start, at);
         let gone = match already_left(snapshot, &trip.trip_id).stops.last() {
+            _ if made => &old[..start],
             Some(last) => match old[..start]
                 .iter()
                 .rposition(|stop| stop.stop_id == last.stop_id)
@@ -609,6 +623,29 @@ fn each_once(mut stops: Vec<PassedStop>) -> Vec<PassedStop> {
     stops.retain(|stop| seen.insert(stop.stop_id));
     stops.reverse();
     stops
+}
+
+/// Whether the train has made the first `gone` stops of its `old` list, which aren't on the
+/// `new` one of time `at`, wherever the feed says it is. In a recording of a morning, the B D F
+/// M feed had 15 D trains at Bedford Park Blvd for up to an hour after they left it, while their
+/// lists lost each stop as they made it. So that's so once all of them were due.
+///
+/// Seven of those then had the next stops a second apart, always a minute from then, until
+/// four went at once. So it's also so for stops [bunched up](BUNCHED_WITHIN) with the one
+/// that's now next, all due within [`MADE_WITHIN`], if the rest of the list is as it was: a train
+/// sent another way loses stops further on too, or gets new ones.
+fn have_been_made(old: &[TripStop], new: &[TripStop], gone: usize, at: Timestamp) -> bool {
+    let (left, rest) = old.split_at(gone);
+    let apart = |stops: &[TripStop]| stops[1].time.duration_since(stops[0].time).abs();
+    left.iter().all(|stop| stop.time <= at)
+        || (left
+            .iter()
+            .all(|stop| stop.time.duration_since(at) <= MADE_WITHIN)
+            && same_stops(rest, new)
+            && old
+                .windows(2)
+                .take(gone)
+                .all(|stops| apart(stops) <= BUNCHED_WITHIN))
 }
 
 /// Where the list `new` starts on the `old` one, if its first stop is on it. Usually, it's
@@ -941,6 +978,10 @@ mod tests {
     /// - `unrun/`: Franklin Av shuttles to Prospect Park on December 23 at 01:40:20,
     ///   01:42:51, 01:43:51 and 01:46:51. `010000_FS.S01R` never has a train: its schedule
     ///   starts, goes past two of its four stops, and is gone from the last two.
+    /// - `unmoved/`: a D to Coney Island, `031500_D..S05R`, on December 23 at 05:28:03 and
+    ///   05:28:33. It has left stop after stop, but is still reported at Bedford Park Blvd.
+    /// - `bunched/`: a D, `053625_D..S14R`, on December 23 at 09:38:11 and 09:38:41, whose
+    ///   list lost its first four stops in the second.
     fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
         let feed = FeedMessage::decode(bytes).unwrap();
         let clock = feed_clock(&feed, Timestamp::MAX);
@@ -1739,8 +1780,8 @@ mod tests {
         assert_eq!(passed(&next), [("621S", None), ("622S", Some(150))]);
     }
 
-    /// A stop gone from the list while the train is still reported at the one before it,
-    /// or just gone from there, hasn't been left: the train won't stop there.
+    /// A stop gone from the list before it was due, while the train is still reported at the
+    /// one before it, or just gone from there, hasn't been left: the train won't stop there.
     #[test]
     fn stops_skipped_are_not_left() {
         use VehicleStopStatus::StoppedAt;
@@ -1752,22 +1793,22 @@ mod tests {
         };
         let listed = ["A17N", "A15N", "A14N", "A12N"];
         let first = snapshot(0, vec![through(id, "A", &listed)]);
-        let there = refresh(&found(&first, id), 30, &listed[1..], "A15N");
-        assert_eq!(passed(&there), [("A17N", Some(30))]);
+        let there = refresh(&found(&first, id), 10, &listed[1..], "A15N");
+        assert_eq!(passed(&there), [("A17N", Some(10))]);
         // It leaves 125 St as 135 St goes, or 135 St goes after that.
-        let both = refresh(&there, 60, &["A12N"], "A15N");
-        let left = [("A17N", Some(30)), ("A15N", Some(60))];
+        let both = refresh(&there, 20, &["A12N"], "A15N");
+        let left = [("A17N", Some(10)), ("A15N", Some(20))];
         assert_eq!(passed(&both), left);
-        let gone = refresh(&there, 60, &["A14N", "A12N"], "A15N");
+        let gone = refresh(&there, 20, &["A14N", "A12N"], "A15N");
         assert_eq!(passed(&gone), left);
-        let skips = refresh(&gone, 90, &["A12N"], "A15N");
+        let skips = refresh(&gone, 30, &["A12N"], "A15N");
         assert_eq!(passed(&skips), left);
         // Reported further on, it did stop there; and a stop that's not on the lists says
         // nothing.
-        let made = refresh(&gone, 90, &["A12N"], "A14N");
-        assert_eq!(passed(&made)[2..], [("A14N", Some(90))]);
-        let elsewhere = refresh(&gone, 90, &["A12N"], "A16N");
-        assert_eq!(passed(&elsewhere)[2..], [("A14N", Some(90))]);
+        let made = refresh(&gone, 30, &["A12N"], "A14N");
+        assert_eq!(passed(&made)[2..], [("A14N", Some(30))]);
+        let elsewhere = refresh(&gone, 30, &["A12N"], "A16N");
+        assert_eq!(passed(&elsewhere)[2..], [("A14N", Some(30))]);
 
         let id = "141800_A..N04R";
         let (first, now) = recorded(include_bytes!(
@@ -1786,6 +1827,145 @@ mod tests {
             assert_eq!(followed.passed.last().unwrap().stop_id, "A15N");
         }
         assert_eq!(followed.trip.position, Some(Position::AtStop));
+    }
+
+    /// Stops gone from the top of the list that were all due have been left, wherever the
+    /// train is still reported, as when its position is stuck. If one wasn't due yet, the
+    /// position says which were. A real D was reported at Bedford Park Blvd for 20
+    /// minutes, as it left each stop, 174-175 Sts here.
+    #[test]
+    fn stops_due_are_left_wherever_the_train_is_reported() {
+        let id = "1_D..S";
+        // Due 60, 180, 300 and 420 seconds in.
+        let listed = ["D04S", "D05S", "D06S", "D07S"];
+        let refresh = |offset, stops: &[&str]| {
+            let mut trip = through(id, "D", &listed);
+            trip.stop_time_update
+                .retain(|stop| stops.contains(&stop.stop_id.as_deref().unwrap()));
+            let mut feed = snapshot(offset, vec![trip]);
+            feed.entity
+                .push(vehicle(id, VehicleStopStatus::StoppedAt, "D03S", 1));
+            feed
+        };
+        let first = found(&refresh(0, &listed), id);
+        assert_eq!(passed(&first), [("D03S", None)]);
+        let next = |offset, stops| first.next(&refresh(offset, stops), at(offset));
+        assert_eq!(passed(&next(59, &listed[1..])), [("D03S", None)]);
+        assert_eq!(passed(&next(60, &listed[1..]))[1..], [("D04S", Some(60))]);
+        assert_eq!(passed(&next(179, &listed[2..])), [("D03S", None)]);
+        assert_eq!(passed(&next(180, &listed[2..])).len(), 3);
+        // Sent another way from the stop it was at, it's taken to have left that one, but not
+        // if it's reported back at the one before, as a real C sent down the F's tracks was.
+        let mut there = refresh(60, &listed);
+        there.entity[1] = vehicle(id, VehicleStopStatus::StoppedAt, "D04S", 2);
+        let there = first.next(&there, at(60));
+        assert_eq!(there.trip.position, Some(Position::AtStop));
+        let mut elsewhere = refresh(90, &[]);
+        elsewhere.entity[0].trip_update = Some(through(id, "D", &["A14S", "D12S"]));
+        assert_eq!(passed(&there.next(&elsewhere, at(90))), [("D03S", None)]);
+
+        let id = "031500_D..S05R";
+        let (before, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/unmoved/1/gtfs-bdfm.pb"
+        ));
+        let (_, trip) = trip_stops([&before], id, now).unwrap();
+        let train = Followed::found(trip, &before, now);
+        assert_eq!(train.trip.stops[0].stop_id, "D08S");
+        assert_eq!(train.passed.last().unwrap().stop_id, "D03S");
+        let (after, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/unmoved/2/gtfs-bdfm.pb"
+        ));
+        let train = train.next(&after, now);
+        assert_eq!(train.trip.stops[0].stop_id, "D09S");
+        let last = train.passed.last().unwrap();
+        assert_eq!((last.stop_id, last.left_at), ("D08S", Some(now)));
+    }
+
+    /// Stops that went at once, due within a minute and a second apart, have been left if the
+    /// rest of the list is as it was: the D trains whose position is stuck lose them so, as the
+    /// real one here does four from 34 St on. If they're further apart or off, or if another
+    /// went or came further on, the train may have been sent another way.
+    #[test]
+    fn stops_bunched_up_are_left() {
+        let id = "1_D..S";
+        let names = ["D04S", "D05S", "D06S", "D07S", "D08S"];
+        let list = |offset, stops: &[(usize, i64)]| {
+            let update = |&(index, time): &(usize, i64)| stop(names[index], time);
+            let trip = trip(id, "D", stops.iter().map(update).collect());
+            let mut feed = snapshot(offset, vec![trip]);
+            feed.entity
+                .push(vehicle(id, VehicleStopStatus::StoppedAt, "D03S", 1));
+            feed
+        };
+        for (before, after, left) in [
+            (
+                &[(0, 88), (1, 89), (2, 90), (4, 400)][..],
+                &[(2, 90), (4, 400)][..],
+                true,
+            ),
+            (
+                &[(0, 70), (1, 80), (2, 90), (4, 400)],
+                &[(2, 95), (4, 400)],
+                true,
+            ),
+            (
+                &[(0, 89), (1, 90), (2, 91), (4, 400)],
+                &[(2, 91), (4, 400)],
+                true,
+            ),
+            // One is due in more than a minute.
+            (
+                &[(0, 90), (1, 91), (2, 92), (4, 400)],
+                &[(2, 92), (4, 400)],
+                false,
+            ),
+            // The next one, or one of them, is further off.
+            (
+                &[(0, 88), (1, 89), (2, 100), (4, 400)],
+                &[(2, 100), (4, 400)],
+                false,
+            ),
+            (
+                &[(0, 70), (1, 81), (2, 82), (4, 400)],
+                &[(2, 82), (4, 400)],
+                false,
+            ),
+            (&[(0, 70), (2, 100), (4, 400)], &[(2, 100), (4, 400)], false),
+            // One further on went, or came.
+            (
+                &[(0, 88), (1, 89), (2, 90), (3, 300), (4, 400)],
+                &[(2, 90), (4, 400)],
+                false,
+            ),
+            (
+                &[(0, 88), (1, 89), (2, 90), (4, 400)],
+                &[(2, 90), (3, 300), (4, 400)],
+                false,
+            ),
+        ] {
+            let first = found(&list(0, before), id);
+            let train = first.next(&list(30, after), at(30));
+            let expected = if left { before.len() - after.len() } else { 0 };
+            assert_eq!(passed(&train).len(), 1 + expected, "{before:?} {after:?}");
+        }
+
+        let id = "053625_D..S14R";
+        let (before, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/bunched/1/gtfs-bdfm.pb"
+        ));
+        let (_, trip) = trip_stops([&before], id, now).unwrap();
+        let train = Followed::found(trip, &before, now);
+        assert_eq!(train.passed.last().unwrap().stop_id, "D03S");
+        let (after, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/bunched/2/gtfs-bdfm.pb"
+        ));
+        let train = train.next(&after, now);
+        assert_eq!(train.trip.stops[0].stop_id, "D21S");
+        let left: Vec<&str> = train.passed.iter().map(|stop| stop.stop_id).collect();
+        assert_eq!(
+            left[left.len() - 5..],
+            ["D03S", "D15S", "D16S", "D17S", "D20S"]
+        );
     }
 
     /// A trip on the same route and direction, express or not alike, whose next
