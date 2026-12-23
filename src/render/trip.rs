@@ -1034,6 +1034,7 @@ mod tests {
                 express: false,
                 direction: Some(Direction::North),
                 headsign: "Parkchester",
+                rerouted_from: None,
                 stops: stops[next..]
                     .iter()
                     .enumerate()
@@ -1043,6 +1044,7 @@ mod tests {
                         time: after(80 + 90 * count(index)),
                     })
                     .collect(),
+                untimed: Vec::new(),
                 at_first_stop: false,
                 position,
                 assigned: Some(true),

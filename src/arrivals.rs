@@ -632,6 +632,9 @@ pub struct Trip {
     pub direction: Option<Direction>,
     /// Where it's going ([`headsigns::headsign`]).
     pub headsign: &'static str,
+    /// Where a trip with its ID goes otherwise, if this one goes somewhere else: the MTA
+    /// sent its train to another last stop, and kept the ID.
+    pub rerouted_from: Option<&'static str>,
     /// The stops still ahead of it, in the order it reaches them, each with its
     /// predicted time, as the feed lists them. A stop the feed gives no time for is
     /// left out, and so is one that isn't in the bundled stop table: some feeds list
@@ -645,6 +648,11 @@ pub struct Trip {
     /// trips that haven't started. If the last stop is the only one left, it's that long
     /// from now, so at the latest.
     pub stops: Vec<TripStop>,
+    /// The IDs of the stops that the feed lists without a time, in its order, so they
+    /// aren't among [`stops`](Trip::stops), though the train still makes them. At night,
+    /// the L's feed lists the last stop of trains to Manhattan, 8 Av, so, and first. Each
+    /// is there once, so there are never more than bundled stops.
+    pub untimed: Vec<&'static str>,
     /// Whether the trip hasn't left its first stop: the feed lists that stop with a
     /// departure and no arrival, as it does a trip's origin until the train leaves, and
     /// doesn't report the train further on in its run. Its first stop is then where the
@@ -1126,7 +1134,9 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         express,
         direction,
         headsign: headsigns::headsign(trip_id, last_stop),
+        rerouted_from: None,
         stops: place.ahead,
+        untimed: untimed_stops(&trip.stop_time_update),
         at_first_stop,
         position: place.position,
         assigned,
@@ -1148,6 +1158,19 @@ fn known_stops(updates: &[StopTimeUpdate]) -> Vec<TripStop> {
                 time,
             })
         })
+        .collect()
+}
+
+/// The IDs of the stops riders know among `updates` that have no time
+/// ([`Trip::untimed`]).
+fn untimed_stops(updates: &[StopTimeUpdate]) -> Vec<&'static str> {
+    let mut seen = HashSet::new();
+    updates
+        .iter()
+        .filter(|update| stop_time(update).is_none())
+        .filter_map(|update| headsigns::known_stop(update.stop_id.as_deref()?))
+        .map(|(stop_id, _)| stop_id)
+        .filter(|stop_id| seen.insert(*stop_id))
         .collect()
 }
 
@@ -2535,6 +2558,8 @@ mod tests {
                 express: false,
                 direction: Some(Direction::South),
                 headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
+                rerouted_from: None,
+                untimed: Vec::new(),
                 at_first_stop: false,
                 position: None,
                 assigned: None,
@@ -2600,11 +2625,27 @@ mod tests {
         assert_eq!(found.route, UNKNOWN_ROUTE);
         let stops: Vec<(&str, &str)> = found.stops.iter().map(|s| (s.stop_id, s.name)).collect();
         assert_eq!(stops, [("632S", "33 St"), ("635S", "14 St-Union Sq"),]);
+        assert_eq!(found.untimed, ["633S"], "still listed");
         assert_eq!(
             found.stops[1].time,
             at(300),
             "a departure counts without an arrival"
         );
+    }
+
+    /// A stop listed without a time over and over is kept once: feeds are untrusted, and
+    /// what looks through [`Trip::untimed`] would take longer with each copy.
+    #[test]
+    fn untimed_stops_are_there_once() {
+        let untimed = |stop_id| StopTimeUpdate {
+            arrival: None,
+            ..stop(stop_id, 0)
+        };
+        let mut stops = vec![stop("632S", 60)];
+        stops.extend((0..1000).flat_map(|_| [untimed("634S"), untimed("633S")]));
+        let trips = feed(vec![trip("1_6..S", "6", stops)]);
+        let (_, found) = trip_stops([&trips], "1_6..S", at(0)).unwrap();
+        assert_eq!(found.untimed, ["634S", "633S"]);
     }
 
     /// A trip says whether a train is assigned to it, as the MTA's extension does, or
