@@ -1000,9 +1000,10 @@ as for the disruptions.
 
 ### `subway follow --json`
 
+<!-- Integration: replace with the real output once the train's position is read. -->
 ```
 $ subway follow union sq -l L -d up --json
-{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"at_station":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"at_station":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"at_station":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"at_station":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","position":null,"passed":[],"stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"picked":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"picked":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -1015,12 +1016,16 @@ $ subway follow union sq -l L -d up --json
 | `trip.express` | Whether it runs as its line's express |
 | `trip.direction` | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
 | `trip.headsign` | Where it's going, or `null` if nothing says (`?` in the text) |
-| `trip.stops` | The stops still ahead of it, in the order it reaches them, as the MTA's data lists them |
+| `trip.position` | Where the train is, as the MTA reports it: `"at_stop"`, stopped at the first of `stops`, or not yet gone from its first stop; or `"on_the_way"` to it. `null` when the MTA's data doesn't say, so nothing is claimed either way. For a trip that isn't `"running"`, as last reported. |
+| `trip.passed` | The stops the train has left, as far as they're known, in the order it left them; may be empty. The MTA's data drops a stop once the train leaves it, so they're the ones `--watch` saw it leave, and those that a train behind it, on the same way to the same last stop, still has ahead of it. |
+| `trip.passed[].stop_id`, `trip.passed[].name` | As for `trip.stops` |
+| `trip.passed[].left_at` | When it left, by the MTA's data, to within a refresh, if `--watch` saw it leave; `null` if it's inferred from the train behind |
+| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them |
 | `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
 | `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
 | `trip.stops[].time` | When the train is predicted there |
-| `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0`, as in the text: `0` is `now` |
-| `trip.stops[].at_station` | `true` for a stop at the station the train was picked at, which the text marks with `›`; otherwise `false` |
+| `trip.stops[].minutes` | Whole minutes until then, rounded down and never below `0` |
+| `trip.stops[].picked` | `true` for a stop at the station the train was picked at, the text's `your stop`; otherwise `false`. The train being there is `position`'s to say. |
 | `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when the data doesn't say for any trip in the trip's feed. |
 | `trip.likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, as for a board's [`likely_ghost`](#subway-show---json); otherwise `false` |
 | `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone when its last stop was due; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |

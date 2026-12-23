@@ -447,8 +447,8 @@ impl<'a> Arrival<'a> {
     }
 }
 
-/// What `subway follow --json` prints: one train's trip, with the stops still ahead of
-/// it, as the text shows it.
+/// What `subway follow --json` prints: one train's trip, where the train is on it, and
+/// the stops behind and ahead of it.
 #[derive(Debug, Serialize)]
 pub struct Follow<'a> {
     /// [`SCHEMA`].
@@ -501,7 +501,14 @@ struct FollowedTrip<'a> {
     direction: Option<&'static str>,
     /// Where it's going, or `None` if nothing says (the text's `?`).
     headsign: Option<&'a str>,
-    /// The stops still ahead of it, in order.
+    /// Where it is relative to the first of [`stops`](FollowedTrip::stops)
+    /// ([`arrivals::Position`]): `not_started`, `at_stop`, or `on_the_way` to it; `None` if the feed
+    /// doesn't say. A trip that's no longer in the feed is where it was last seen.
+    position: Option<&'static str>,
+    /// The stops it has left, as far as they're known ([`trips::Followed::passed`]),
+    /// the first it left first.
+    passed: Vec<LeftStop>,
+    /// The stops still ahead of it, in order, the one it's at included.
     stops: Vec<FollowedStop>,
     /// Whether a train is assigned to it ([`arrivals::Trip::assigned`]), or `None` if
     /// the feed doesn't say for any trip.
@@ -509,6 +516,18 @@ struct FollowedTrip<'a> {
     /// Whether it hasn't left its first stop on time, so it may not come
     /// ([`likely_ghost`](arrivals::likely_ghost)).
     likely_ghost: bool,
+}
+
+/// One of the stops a followed trip has left.
+#[derive(Debug, Serialize)]
+struct LeftStop {
+    /// The stop's ID, with its direction letter, such as `635S`.
+    stop_id: &'static str,
+    /// The stop's name.
+    name: &'static str,
+    /// When it left, as seen between two refreshes ([`rfc3339`]), or `None` if that's
+    /// inferred from the train behind it ([`arrivals::PassedStop::left_at`]).
+    left_at: Option<String>,
 }
 
 /// One of the stops still ahead of a followed trip.
@@ -523,8 +542,8 @@ struct FollowedStop {
     /// Whole minutes until then, rounded down and never below 0, as the text shows
     /// them.
     minutes: i64,
-    /// Whether it's at the station the train was picked at, which the text marks.
-    at_station: bool,
+    /// Whether it's at the station the train was picked at, the text's "your stop".
+    picked: bool,
 }
 
 /// What's wrong with the data `subway follow` shows, or may be.
@@ -562,6 +581,20 @@ impl<'a> Follow<'a> {
                 express: trip.express,
                 direction: trip.direction.map(Direction::letter),
                 headsign: Some(trip.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+                position: trip.position.map(|position| match position {
+                    arrivals::Position::NotStarted => "not_started",
+                    arrivals::Position::AtStop => "at_stop",
+                    arrivals::Position::OnTheWay => "on_the_way",
+                }),
+                passed: followed
+                    .passed
+                    .iter()
+                    .map(|stop| LeftStop {
+                        stop_id: stop.stop_id,
+                        name: stop.name,
+                        left_at: stop.left_at.map(rfc3339),
+                    })
+                    .collect(),
                 stops: trip
                     .stops
                     .iter()
@@ -570,7 +603,7 @@ impl<'a> Follow<'a> {
                         name: stop.name,
                         time: rfc3339(stop.time),
                         minutes: view.minutes(stop),
-                        at_station: view.at_station(stop),
+                        picked: view.at_station(stop),
                     })
                     .collect(),
                 assigned: trip.assigned,
@@ -1074,6 +1107,135 @@ mod tests {
             trips: false,
             bell: None,
         }
+    }
+
+    /// A downtown L followed at [`now`], due at 3 Av in 20 seconds and Bedford Av in 200,
+    /// its position not known; it was seen to leave 14 St-Union Sq 90 seconds ago, and is
+    /// inferred to have left 6 Av before.
+    fn followed_l() -> trips::Followed {
+        let at = |seconds| now() + jiff::SignedDuration::from_secs(seconds);
+        let stop = |stop_id, name, seconds| arrivals::TripStop {
+            stop_id,
+            name,
+            time: at(seconds),
+        };
+        let trip = arrivals::Trip {
+            trip_id: "066150_L..S".to_owned(),
+            route: "L".to_owned(),
+            express: false,
+            direction: Some(crate::direction::Direction::South),
+            headsign: "Canarsie-Rockaway Pkwy",
+            stops: vec![stop("L05S", "3 Av", 20), stop("L08S", "Bedford Av", 200)],
+            at_first_stop: false,
+            position: None,
+            assigned: Some(true),
+            likely_ghost: false,
+        };
+        let left = |stop_id, name, left_at| arrivals::PassedStop {
+            stop_id,
+            name,
+            left_at,
+        };
+        let passed = vec![
+            left("L02S", "6 Av", None),
+            left("L03S", "14 St-Union Sq", Some(at(-90))),
+        ];
+        trips::Followed {
+            passed,
+            ..trips::Followed::new(trip, now())
+        }
+    }
+
+    /// A followed train's JSON says where it is, `null` where the feed doesn't, the
+    /// stops it has left, each with when, or `null` where that's inferred, and which of
+    /// those ahead was picked; and the alerts, `null` if they aren't shown, or in their
+    /// groups.
+    #[test]
+    fn followed_train() {
+        let followed = followed_l();
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let relevant = alerts::Relevant {
+            here: vec![&alert],
+            elsewhere: vec![&alert],
+            ..alerts::Relevant::default()
+        };
+        let json = |position, alerts| -> serde_json::Value {
+            let mut followed = followed.clone();
+            followed.trip.position = position;
+            let view = render::TripView {
+                followed: &followed,
+                now: now(),
+                station: complex_for_stop("L08"),
+                stale_minutes: None,
+                retrying_every: None,
+                failures: &[],
+                alerts,
+                hint: "",
+                all_stops: false,
+            };
+            serde_json::from_str(&line(&Follow::new(&view, &[], &[]))).unwrap()
+        };
+        let known = json(Some(arrivals::Position::OnTheWay), Some(&relevant));
+        assert_eq!(known["trip"]["position"], "on_the_way");
+        assert_eq!(
+            known["trip"]["passed"],
+            serde_json::json!([
+                {"stop_id": "L02S", "name": "6 Av", "left_at": null},
+                {
+                    "stop_id": "L03S",
+                    "name": "14 St-Union Sq",
+                    "left_at": "2026-11-14T11:22:25-05:00",
+                },
+            ])
+        );
+        assert_eq!(
+            known["trip"]["stops"],
+            serde_json::json!([
+                {
+                    "stop_id": "L05S",
+                    "name": "3 Av",
+                    "time": "2026-11-14T11:24:15-05:00",
+                    "minutes": 0,
+                    "picked": false,
+                },
+                {
+                    "stop_id": "L08S",
+                    "name": "Bedford Av",
+                    "time": "2026-11-14T11:27:15-05:00",
+                    "minutes": 3,
+                    "picked": true,
+                },
+            ])
+        );
+        let groups: Vec<&serde_json::Value> = known["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| &alert["group"])
+            .collect();
+        assert_eq!(groups, ["here", "elsewhere"]);
+        let stopped = json(Some(arrivals::Position::AtStop), None);
+        assert_eq!(stopped["trip"]["position"], "at_stop");
+        let waiting = json(Some(arrivals::Position::NotStarted), None);
+        assert_eq!(waiting["trip"]["position"], "not_started");
+        assert_eq!(stopped["alerts"], serde_json::Value::Null);
+        let unknown = json(None, None);
+        assert_eq!(unknown["trip"]["position"], serde_json::Value::Null);
+        assert!(
+            unknown["trip"]
+                .as_object()
+                .unwrap()
+                .contains_key("position")
+        );
     }
 
     /// CLI-11, BRD-3, BRD-5, ARR-6, ALR-4: a board has each direction it shows, with

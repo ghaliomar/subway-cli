@@ -459,7 +459,7 @@ fn follow_by_trip_id() {
     assert_eq!(json["trip"]["trip_id"], "130600_6..S01R");
     let stops = json["trip"]["stops"].as_array().unwrap();
     assert_eq!(stops.len(), 10);
-    assert!(stops.iter().all(|stop| stop["at_station"] == false));
+    assert!(stops.iter().all(|stop| stop["picked"] == false));
     insta::with_settings!({
         description => "subway follow --trip 130600_6..S01R --json, indented",
         omit_expression => true,
@@ -468,7 +468,8 @@ fn follow_by_trip_id() {
     });
 }
 
-/// The JSON of a train picked at a station names the station and marks its stop.
+/// The JSON of a train picked at a station names the station and says which stop is
+/// at it.
 #[test]
 fn json_at_a_station() {
     let dir = synthetic_fixtures();
@@ -479,14 +480,14 @@ fn json_at_a_station() {
         80,
     ));
     assert_eq!(json["station"]["name"], "14 St-Union Sq");
-    let marked: Vec<&serde_json::Value> = json["trip"]["stops"]
+    let picked: Vec<&serde_json::Value> = json["trip"]["stops"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|stop| stop["at_station"] == true)
+        .filter(|stop| stop["picked"] == true)
         .map(|stop| &stop["stop_id"])
         .collect();
-    assert_eq!(marked, ["635S"]);
+    assert_eq!(picked, ["635S"]);
     assert_eq!(json["trip"]["stops"][4]["minutes"], 10);
     assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
 }
