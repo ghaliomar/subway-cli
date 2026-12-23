@@ -804,8 +804,9 @@ mod tests {
         );
     }
 
-    /// At the rider's stop, then just gone from it, then long gone: the stop stays, with
-    /// the time the train left it.
+    /// At the rider's stop, then just gone from it, three stops past it and long gone: the
+    /// stop stays, with the time the train left it, and so does all above it until the train
+    /// is past the third.
     #[test]
     fn at_and_after_the_stop() {
         check(
@@ -838,16 +839,47 @@ At 14 St-Union Sq now
  6   Parkchester                                                updated 20:25:15
 Left 14 St-Union Sq just now, at 8:25 PM · next 23 St-Baruch College
 
+  ○   Canal St
+  │
+  ○   Spring St
+  │
+  ○   Bleecker St
+  │
+  ○   Astor Pl
+  │
   ○   14 St-Union Sq                       your stop · left 8:25 PM
   6   on its way
   ●   23 St-Baruch College         1 min
-  │
   ●   28 St                        2
   ●   33 St                        4
-  ●   Grand Central-42 St          5
-  ●   51 St                        7
-  ┊   20 stops not shown
+  ┊   22 stops not shown
   ●   Parkchester                 38       last stop
+",
+        );
+        check(
+            &view(&six_near("33 St", AT)),
+            80,
+            "
+ 6   Parkchester                                                updated 20:25:15
+Left 14 St-Union Sq 3 min ago, at 8:22 PM · at 33 St
+
+  ○   Canal St
+  │
+  ○   Spring St
+  │
+  ○   Bleecker St
+  │
+  ○   Astor Pl
+  │
+  ○   14 St-Union Sq                       your stop · left 8:22 PM
+  │
+  ○   23 St-Baruch College
+  │
+  ○   28 St
+  │
+  6   33 St                                train is here
+  ┊   22 stops not shown
+  ●   Parkchester                 35 min   last stop
 ",
         );
         check(
@@ -1220,7 +1252,7 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
             );
             if next < last {
                 assert_eq!(
-                    rows("609", 80)[0],
+                    rows("609", 80)[8],
                     "  ○   St Lawrence Av                       your stop · left"
                 );
             }
@@ -1265,7 +1297,7 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
             "  6   14 St-Union Sq           your stop"
         );
         assert_eq!(
-            rows("28 St", AT)[..5],
+            rows("28 St", AT)[8..13],
             [
                 "  ○   14 St-Union Sq           your stop",
                 "  │",
@@ -1332,7 +1364,8 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                 Some("635"),
                 vec!["Spring St", "Bleecker St", "Astor Pl", "14 St-Union Sq"],
             ),
-            ("14 St-Union Sq", Some("638"), vec!["23 St-Baruch College"]),
+            // Canal St, four stops back.
+            ("23 St-Baruch College", Some("639"), vec!["28 St"]),
             (
                 "14 St-Union Sq",
                 None,
@@ -2044,15 +2077,19 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
         let followed = six_near("23 St-Baruch College", AT);
         let lines = view(&followed).draw(80);
         assert_eq!(
-            lines[3].render(ColorMode::TrueColor).replace('\u{1b}', "^"),
+            lines[11]
+                .render(ColorMode::TrueColor)
+                .replace('\u{1b}', "^"),
             "  ^[2m○^[0m   ^[2m14 St-Union Sq^[0m                       \
              ^[2myour stop · left 8:25 PM^[0m"
         );
         // The track up to the train is behind it, and dim; the track after it isn't.
         let rail = |line: usize| lines[line].spans()[1].style();
-        assert_eq!(rail(4), Style::new().dimmed());
-        assert_eq!(rail(6), line_style("6"));
-        let name = &lines[5].spans()[3];
+        assert_eq!(rail(12), Style::new().dimmed());
+        let followed = six_near("Astor Pl", AT);
+        let ahead = view(&followed).draw(80);
+        assert_eq!(ahead[10].spans()[1].style(), line_style("6"));
+        let name = &lines[13].spans()[3];
         assert_eq!(
             (name.text(), name.style()),
             ("23 St-Baruch College", Style::new().bold())
@@ -2113,10 +2150,12 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
 
     /// The rule that rows hold still, over whole trips: on its way to a stop, at it, on its
     /// way to the next, for every stop the rider may be at and for a train first seen at
-    /// its first stop or further along. Once it's within 4 stops of the rider's, each stop
-    /// from 4 before it stays on its row, and the train moves down through them. Farther
-    /// away, and after it, the rows change as it leaves a stop but not as it arrives, and the
-    /// rider's stays where it is.
+    /// its first stop or further along. From when it's at the 4th stop before the rider's
+    /// to when it leaves the 3rd after, every stop from the 4th before to the rider's stays
+    /// on its line of the screen, and the train moves down through them. Those after it
+    /// move down one line each time the train leaves for the next, as it takes one itself,
+    /// so not as it arrives. Farther away, and once past, the rows change as it leaves a
+    /// stop but not as it arrives, and the rider's stays where it is.
     #[test]
     fn rows_hold_still() {
         let stops = uptown();
@@ -2166,22 +2205,26 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
 
                             if let Some(picked) = picked {
                                 let row = drawn.row(stops[picked].1).unwrap();
-                                if next > picked {
+                                if next > picked + 3 {
                                     // Under the header, the headline and a blank line.
                                     assert!(all_stops || row == 3, "{context}");
                                 } else if next + 4 > picked
                                     || (next + 4 == picked && position == AT)
                                 {
                                     let near = near.get_or_insert_with(|| Drawn::of(&view));
-                                    for (_, name) in
-                                        &stops[picked.saturating_sub(4).max(since)..=picked]
+                                    let first = picked.saturating_sub(4).max(since);
+                                    let last = (picked + 3).min(stops.len() - 1);
+                                    for (stop, (_, name)) in
+                                        stops.iter().enumerate().take(last + 1).skip(first)
                                     {
+                                        // How many stops the train has left for, from the
+                                        // rider's to this one.
+                                        let moved = stop.min(next).saturating_sub(picked);
                                         assert_eq!(
-                                            drawn.row(name),
-                                            near.row(name),
+                                            drawn.row(name).unwrap(),
+                                            near.row(name).unwrap() + moved,
                                             "{context} {name}"
                                         );
-                                        assert!(drawn.row(name).is_some(), "{context} {name}");
                                     }
                                 } else if !all_stops && next > since {
                                     assert_eq!(*far.get_or_insert(row), row, "{context}");
@@ -2357,6 +2400,7 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
             (
                 "Left 14 St-Union Sq just now, at 8:25 PM · at 33 St".to_owned(),
                 vec![
+                    "  ○   14 St-Union Sq".to_owned(),
                     "  ○   14 St-Union Sq                       your stop · left 8:25 PM"
                         .to_owned()
                 ]

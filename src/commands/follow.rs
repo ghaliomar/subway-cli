@@ -1297,7 +1297,7 @@ mod tests {
     /// The recording's uptown 1 `025200_1..N03R`, picked at 34 St-Penn Station, over these
     /// snapshots: on its way there, then stopped there, then gone on. The headline and the
     /// train's row say each. As it arrives, nothing else moves: every stop is on its row.
-    /// Once it has left, the rider's stop stays, on top, with when.
+    /// Once it has left, the rider's stop stays on that row too, with when.
     #[test]
     fn arrives_at_the_stop_and_leaves() {
         let station = complex_for_stop("128").unwrap();
@@ -1346,7 +1346,7 @@ mod tests {
             "Left 34 St-Penn Station just now, at 4:30 AM · next Times Sq-42 St"
         );
         assert_eq!(
-            gone[3..6],
+            gone[stop..stop + 3],
             [
                 "  ○   34 St-Penn Station                    your stop · left 4:30 AM",
                 "  1   on its way",

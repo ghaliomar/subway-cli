@@ -27,7 +27,10 @@
 //! Which rows there are ([`Track::rows`]) is decided apart from how each is drawn, and
 //! so that they hold still: a rider glances back at a view in watch mode, and should find
 //! the train further down the same track, not a new one. So a piece of track, a fold and
-//! the train between two stops take one row each, and one takes another's place.
+//! the train between two stops take one row each, and one takes another's place, and from
+//! a few stops before the rider's to a few past it, the rows are fixed ([`Track::near`]).
+
+use std::ops::RangeInclusive;
 
 use super::{Span, Style, Text, display_width};
 
@@ -36,7 +39,8 @@ use super::{Span, Style, Text, display_width};
 const NEAR: usize = 4;
 
 /// How many stops are shown after the rider's, or after those around the train, before
-/// the rest are folded.
+/// the rest are folded. The rows stay fixed until the train has left the last of those
+/// after the rider's.
 const AFTER: usize = 3;
 
 /// The columns names keep on a terminal too narrow for the row, below about 40.
@@ -192,15 +196,28 @@ impl Track {
         self.picked.into_iter().chain(shown).find(numbered)
     }
 
+    /// The stops from [`NEAR`] before the rider's to [`AFTER`] past it, if the train is at
+    /// one of them or between two, and so the rows are fixed. On its way to the first, it's
+    /// still farther away; on its way from the last, it's past them.
+    pub(super) fn near(&self) -> Option<RangeInclusive<usize>> {
+        let picked = self.picked?;
+        let near = picked.saturating_sub(NEAR)..=picked + AFTER;
+        let farther = self.next == *near.start() && picked >= NEAR && !self.place.at_stop();
+        (near.contains(&self.next) && !farther).then_some(near)
+    }
+
     /// Which rows there are.
     ///
-    /// On the way to the rider's stop, once the train is within [`NEAR`] stops of it,
-    /// every stop from [`NEAR`] before it. Farther away, the last stop left, the next
-    /// two, a fold and the rider's stop. Once it has left the rider's stop, that one, a
-    /// fold, the last stop left and the next two. Without a rider's stop, the last two
-    /// left and the next two. Then in each case [`AFTER`] more, a fold and the trip's
-    /// last stop. The track is drawn around the train and up to the rider's stop; the
-    /// stops beyond are packed.
+    /// While the train is [near](Track::near) the rider's stop, every stop from [`NEAR`]
+    /// before it. Farther away, the last stop left, the next two, a fold and the rider's
+    /// stop. Once it's past the rider's stop and [`AFTER`] more, the rider's stop, a fold,
+    /// the last stop left and the next two. Without a rider's stop, the last two left and
+    /// the next two. Then in each case [`AFTER`] more, a fold and the trip's last stop.
+    ///
+    /// The track is drawn around the train, up to the rider's stop, and as far past it as
+    /// the train has gone; the stops beyond are packed. So as the train leaves the rider's
+    /// stop, the moment that matters most, everything down to that stop stays where it is,
+    /// and what's below moves down by the one row the train takes.
     ///
     /// A fold always stands for two stops or more: one alone is shown in its place,
     /// taking the same row. Stops left before the first shown aren't counted.
@@ -220,21 +237,19 @@ impl Track {
             }
         };
         let mut end = next + 1;
-        match self.picked {
-            Some(picked) if picked >= next => {
-                let first = picked.saturating_sub(NEAR);
-                // On its way to the first of them, it's still more than NEAR away.
-                if picked < NEAR || next > first || (next == first && !before) {
-                    mark(&mut shown, first, picked);
-                    mark(&mut joined, first + 1, picked);
-                } else {
-                    mark(&mut shown, next.saturating_sub(1), next + 1);
-                    mark(&mut shown, picked, picked);
-                    mark(&mut joined, next, picked);
-                }
+        match (self.near(), self.picked) {
+            (Some(near), Some(picked)) => {
+                mark(&mut shown, *near.start(), picked);
+                mark(&mut joined, near.start() + 1, picked.max(next));
                 end = picked;
             }
-            Some(picked) => {
+            (None, Some(picked)) if picked >= next => {
+                mark(&mut shown, next.saturating_sub(1), next + 1);
+                mark(&mut shown, picked, picked);
+                mark(&mut joined, next, picked);
+                end = picked;
+            }
+            (None, Some(picked)) => {
                 mark(&mut shown, picked, picked);
                 let left = next.saturating_sub(1).max(picked);
                 mark(&mut shown, left, next + 1);
@@ -243,7 +258,7 @@ impl Track {
                 let from = if left == picked + 1 { left } else { next };
                 mark(&mut joined, from, next + 1);
             }
-            None => {
+            (_, None) => {
                 mark(&mut shown, next.saturating_sub(2), next + 1);
                 mark(&mut joined, next.saturating_sub(1), next + 1);
             }
