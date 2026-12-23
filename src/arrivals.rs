@@ -1001,7 +1001,8 @@ struct Place {
 /// - Without a train, nothing else is known: the vehicle is the schedule's (see [One
 ///   trip](self#one-trip)).
 /// - A train on its way to the first stop listed, or stopped there, is just that.
-/// - A train stopped at a stop the trip no longer lists has just left it. That's how the
+/// - A train stopped at a stop the trip no longer lists has just left it, whether riders
+///   know that stop or it's only a point on the track ([`is_platform`]). That's how the
 ///   lettered lines but the L report every train between two stops: in a 24-hour
 ///   recording of the A C E, no train that had started was reported any other way.
 /// - A train stopped at a stop further down the list has passed those before.
@@ -1070,7 +1071,9 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>, assigned: Option<
                 },
             }
         }
-        (VehicleStopStatus::StoppedAt, None) if same_direction(stop_id, first.stop_id) => {
+        (VehicleStopStatus::StoppedAt, None)
+            if is_platform(stop_id) && same_direction(stop_id, first.stop_id) =>
+        {
             let stops: Vec<PassedStop> = headsigns::known_stop(stop_id)
                 .map(|(stop_id, name)| PassedStop::unseen(stop_id, name))
                 .into_iter()
@@ -1123,6 +1126,16 @@ fn stops_before(trip: &TripUpdate, vehicle: &VehiclePosition) -> usize {
         .map_or(0, |place| place.saturating_sub(u32::from(first)))
         .try_into()
         .unwrap_or(usize::MAX)
+}
+
+/// Whether `stop_id` looks like a platform's: a letter or digit for the line, two digits
+/// and a direction, as all of the bundled stops' do, and those of the points on the track
+/// that the feeds list beside them, such as `A39N`.
+fn is_platform(stop_id: &str) -> bool {
+    let [line, tens, ones, b'N' | b'S'] = stop_id.as_bytes() else {
+        return false;
+    };
+    line.is_ascii_alphanumeric() && tens.is_ascii_digit() && ones.is_ascii_digit()
 }
 
 /// Whether two platform stop IDs are in the same direction, by their last letters.
@@ -1841,6 +1854,9 @@ mod tests {
             (InTransitTo, "630S", Some(4), None, all, &[], 0),
             (StoppedAt, "630N", Some(4), None, all, &[], 0),
             (StoppedAt, "", Some(4), None, all, &[], 0),
+            (StoppedAt, "garbageS", Some(4), None, all, &[], 0),
+            (StoppedAt, "6S", Some(4), None, all, &[], 0),
+            (StoppedAt, "\u{e9}9S", Some(4), None, all, &[], 0),
         ] {
             let case = format!("{status:?} {stop_id} {sequence:?}");
             let listed = feed(vec![trip(
