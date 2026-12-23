@@ -636,7 +636,7 @@ pub struct Trip {
     /// Where the train is, if the feed says; `None` if it doesn't. If no train is
     /// assigned to the trip ([`Trip::assigned`]), it's [`Position::NotStarted`] until
     /// the trip leaves its first stop by its schedule, and then `None`: no train is
-    /// known to be anywhere.
+    /// known to be anywhere. (A [followed](crate::trips::Followed) trip stays there.)
     pub position: Option<Position>,
     /// Whether a train is assigned to the trip, as the MTA's extension says
     /// ([`is_assigned`](crate::gtfs_rt::TripDescriptor::is_assigned)): `Some(false)`

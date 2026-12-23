@@ -58,17 +58,22 @@
 //! more than [`LEFT_AT_ONCE`] stops further on: it can't have made them since the last
 //! refresh, so its position was behind before.
 //!
-//! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though its
-//! list can lose them too: that's its schedule going on without a train. Once a train is
-//! assigned, the stops left are worked out as for a trip just found.
+//! # A trip without a train
+//!
+//! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though on
+//! the lettered lines its list loses them too: that's its schedule going on without a
+//! train, which then often comes, late, and makes them. So the stops that go stay on the
+//! followed trip's list, with the times they had, and a trip that hasn't started still
+//! hasn't ([`Followed::next`]). Once a train is assigned, the feed's list is taken as it
+//! is, and the stops left are worked out as for a trip just found.
 
 use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
-    PassedStop, Position, Trip, TripStop, already_left, base_trip_id, feed_clock, feed_trips,
-    trip_ids, trip_stops, trip_with_base,
+    PassedStop, Position, Trip, TripStop, UNASSIGNED_GHOST_AFTER, already_left, base_trip_id,
+    feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 
@@ -141,7 +146,8 @@ pub struct Successor {
 /// A trip being followed, as of the latest snapshot of its feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Followed {
-    /// The trip as last seen, with its stops then.
+    /// The trip as last seen, with its stops then. While no train is assigned to it, also
+    /// with those that its schedule has gone past since it was found, ahead of the others.
     pub trip: Trip,
     /// The time of the snapshot it was last seen in ([`feed_clock`]).
     pub seen_at: Timestamp,
@@ -196,13 +202,14 @@ impl Followed {
     /// continues this one as `successor_of` says.
     fn seen(
         &self,
-        trip: Trip,
+        mut trip: Trip,
         snapshot: &FeedMessage,
         now: Timestamp,
         successor_of: Option<Successor>,
     ) -> Followed {
         let seen_at = feed_clock(snapshot, now);
         let passed = if trip.assigned == Some(false) {
+            self.keep_stops(&mut trip, seen_at);
             Vec::new()
         } else if self.trip.assigned == Some(false) {
             // The list so far was the schedule's.
@@ -216,6 +223,36 @@ impl Followed {
             successor_of,
             ..Followed::new(trip, seen_at)
         }
+    }
+
+    /// Puts back the stops gone from the top of the list of `trip`, which no train is
+    /// assigned to, as of `at`: no train has made them. If there are any, the trip is
+    /// where it was, at its first stop if it hadn't started.
+    ///
+    /// Only the stops that were due by then: its schedule drops each half a minute or more
+    /// after that, in two recordings of the feeds. One that goes earlier isn't on the
+    /// schedule any more, as when a trip is changed to start further on.
+    fn keep_stops(&self, trip: &mut Trip, at: Timestamp) {
+        let old = &self.trip.stops;
+        let gone = start_on(old, &trip.stops).unwrap_or(0);
+        let mut stops: Vec<TripStop> = old[..gone]
+            .iter()
+            .filter(|stop| stop.time <= at)
+            .cloned()
+            .collect();
+        let Some(first) = stops.first() else {
+            return;
+        };
+        // The board's rule for a trip still at its first stop, without a train.
+        trip.at_first_stop = self.trip.at_first_stop;
+        trip.likely_ghost =
+            trip.at_first_stop && at.duration_since(first.time) >= UNASSIGNED_GHOST_AFTER;
+        trip.position = self
+            .trip
+            .position
+            .filter(|position| *position == Position::NotStarted);
+        stops.append(&mut trip.stops);
+        trip.stops = stops;
     }
 
     /// The stops the train has left ([`Followed::passed`]), as of `snapshot`, of time
@@ -234,23 +271,15 @@ impl Followed {
         let ahead = &trip.stops;
         let old = &self.trip.stops;
         let listed: HashSet<&str> = ahead.iter().map(|stop| stop.stop_id).collect();
-        // Where the new list starts on the old one. Usually, it's the end of it; if a
-        // stop is on it twice, that tells which of the two is next.
-        let start = match old.len().checked_sub(ahead.len()) {
-            Some(gone) if same_stops(&old[gone..], ahead) => gone,
-            _ => old
-                .iter()
-                .position(|stop| ahead.first().is_some_and(|next| same_stop(stop, next)))
-                .unwrap_or_else(|| {
-                    let there = self.trip.position == Some(Position::AtStop);
-                    let left = there
-                        && !self.trip.at_first_stop
-                        && old
-                            .first()
-                            .is_some_and(|stop| !listed.contains(stop.stop_id));
-                    usize::from(left)
-                }),
-        };
+        let start = start_on(old, ahead).unwrap_or_else(|| {
+            let there = self.trip.position == Some(Position::AtStop);
+            let left = there
+                && !self.trip.at_first_stop
+                && old
+                    .first()
+                    .is_some_and(|stop| !listed.contains(stop.stop_id));
+            usize::from(left)
+        });
         let gone = match already_left(snapshot, &trip.trip_id).stops.last() {
             Some(last) => match old[..start]
                 .iter()
@@ -366,14 +395,21 @@ impl Followed {
     /// That one counts only if it was due within [`MISSING_FOR`] of when the trip was last
     /// seen, as otherwise the trip was lost first. So whether it ended or was lost doesn't
     /// depend on how often the feed is read.
+    ///
+    /// Without a train, the stops to go are those its schedule had yet to get to: the list
+    /// has the others too.
     fn at_its_end(&self, at: Timestamp) -> bool {
         let stops = &self.trip.stops;
         let Some(last) = stops.last() else {
             return true;
         };
+        let to_go = if self.trip.assigned == Some(false) {
+            stops.iter().filter(|stop| stop.time > self.seen_at).count()
+        } else {
+            stops.len()
+        };
         let due_in = last.time.duration_since(self.seen_at);
-        due_in <= ENDS_WITHIN
-            || (stops.len() <= NEAR_END && due_in <= MISSING_FOR && last.time <= at)
+        due_in <= ENDS_WITHIN || (to_go <= NEAR_END && due_in <= MISSING_FOR && last.time <= at)
     }
 
     /// Of `trips`, the one that continues the trip ([`Match::Continuity`]): on the same
@@ -467,6 +503,18 @@ fn each_once(mut stops: Vec<PassedStop>) -> Vec<PassedStop> {
     stops.retain(|stop| seen.insert(stop.stop_id));
     stops.reverse();
     stops
+}
+
+/// Where the list `new` starts on the `old` one, if its first stop is on it. Usually, it's
+/// the end of it; if a stop is on it twice, that tells which of the two is next.
+fn start_on(old: &[TripStop], new: &[TripStop]) -> Option<usize> {
+    match old.len().checked_sub(new.len()) {
+        Some(gone) if same_stops(&old[gone..], new) => Some(gone),
+        _ => {
+            let next = new.first()?;
+            old.iter().position(|stop| same_stop(stop, next))
+        }
+    }
 }
 
 /// Whether `a` and `b` are the same stops, in the same order.
@@ -775,6 +823,12 @@ mod tests {
     ///   four seconds after the second.
     /// - `skipping/`: uptown As on December 23 at 01:06:58, 01:07:28 and 01:08:28, as
     ///   `141800_A..N04R`, gone from 125 St, changes to run express past 135 St.
+    /// - `waiting/`: downtown Rs on December 23 at 04:55:25, 05:00:56 and 05:02:56.
+    ///   `029500_R..S27R` has no train at Whitehall St, its first stop, in the first; its
+    ///   schedule is past three stops in the second; and it has one, at Jay St, in the third.
+    /// - `unrun/`: Franklin Av shuttles to Prospect Park on December 23 at 01:40:20,
+    ///   01:42:51, 01:43:51 and 01:46:51. `010000_FS.S01R` never has a train: its schedule
+    ///   starts, goes past two of its four stops, and is gone from the last two.
     fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
         let feed = FeedMessage::decode(bytes).unwrap();
         let clock = feed_clock(&feed, Timestamp::MAX);
@@ -833,50 +887,192 @@ mod tests {
         assert_eq!(ended.passed, seen.passed);
     }
 
-    /// A trip without a train has left no stops, though its schedule goes on past them;
-    /// once a train is assigned, the stops left are that train's, from then on, even if
-    /// the trip now lists fewer stops than before.
-    #[test]
-    fn stops_left_without_a_train() {
-        use VehicleStopStatus::StoppedAt;
-        let id = "1_Q..N";
-        let all = ["D43N", "D42N", "D41N", "D40N", "D39N"];
-        let refresh = |offset, assigned: Option<bool>, stops: &[&str], at_stop, sequence| {
-            let mut trip = through(id, "Q", stops);
-            let nyct = NyctTripDescriptor {
-                is_assigned: assigned,
-            };
-            trip.trip.nyct = Some(nyct.encode_to_vec());
-            let mut feed = snapshot(offset, vec![trip]);
-            feed.entity.push(vehicle(id, StoppedAt, at_stop, sequence));
-            feed
+    /// The Q `1_Q..N` through `stops`, two minutes apart, with a train or not as `assigned`
+    /// says, as its schedule plays it from START + 60: `offset` seconds after [`START`],
+    /// without the first `gone` of them. The feed has a position for it even without a
+    /// train.
+    fn played(offset: i64, assigned: Option<bool>, stops: &[&str], gone: usize) -> FeedMessage {
+        let mut trip = through("1_Q..N", "Q", stops);
+        trip.stop_time_update.drain(..gone);
+        let nyct = NyctTripDescriptor {
+            is_assigned: assigned,
         };
-        let start = found(&refresh(0, None, &all, "D43N", 0), id);
-        assert_eq!(start.trip.position, Some(Position::NotStarted));
-        let played = start.next(&refresh(30, None, &all[1..], "D43N", 0), at(30));
-        assert_eq!((played.trip.position, passed(&played)), (None, vec![]));
-        let played = played.next(&refresh(60, None, &all[2..], "D42N", 1), at(60));
-        assert_eq!((played.trip.position, passed(&played)), (None, vec![]));
+        trip.trip.nyct = Some(nyct.encode_to_vec());
+        let mut feed = snapshot(offset, vec![trip]);
+        let sequence = gone.saturating_sub(1);
+        let there = stops[sequence];
+        feed.entity.push(vehicle(
+            "1_Q..N",
+            VehicleStopStatus::StoppedAt,
+            there,
+            u32::try_from(sequence).unwrap(),
+        ));
+        feed
+    }
+
+    /// The stops of the trip played by [`played`]: the first ones of the uptown Q.
+    const Q: [&str; 5] = ["D43N", "D42N", "D41N", "D40N", "D39N"];
+
+    /// While no train is assigned, a trip that waits at its first stop goes on doing so:
+    /// the stops its schedule goes past stay, with the times they had, and none is left.
+    #[test]
+    fn stops_stay_without_a_train() {
+        let start = found(&played(0, None, &Q, 0), "1_Q..N");
+        let mut now = start.clone();
+        for (offset, gone) in [(30, 0), (90, 1), (210, 2), (220, 2), (450, 4)] {
+            now = now.next(&played(offset, None, &Q, gone), at(offset));
+            assert_eq!(now.status, Status::Running);
+            assert_eq!(now.trip, start.trip, "{offset}");
+            assert_eq!((now.seen_at, passed(&now)), (at(offset), vec![]));
+        }
+        // All at once, as after a gap.
+        let missing = start.next(&snapshot(60, Vec::new()), at(60));
+        let back = missing.next(&played(450, None, &Q, 4), at(450));
+        assert_eq!(back.trip, start.trip);
+
+        // A trip found on its way, by its schedule, is nowhere known, and stays so.
+        let start = found(&played(90, None, &Q, 1), "1_Q..N");
+        assert_eq!(start.trip.position, None);
+        let next = start.next(&played(210, None, &Q, 2), at(210));
+        assert_eq!(next.trip, start.trip);
+
+        // The times of the stops still listed are the feed's.
+        let mut late = played(210, None, &Q, 2);
+        let list = late.entity[0].trip_update.as_mut().unwrap();
+        list.stop_time_update[0] = stop("D41N", 400);
+        let next = start.next(&late, at(210));
+        assert_eq!(stop_ids(&next), Q[1..]);
+        let times: Vec<_> = next.trip.stops.iter().map(|stop| stop.time).collect();
+        assert_eq!(times, [at(180), at(400), at(420), at(540)]);
+    }
+
+    /// Only the stops that were due stay: one gone before is one the trip isn't to make any
+    /// more, as when it's changed to start or end elsewhere.
+    #[test]
+    fn stops_off_the_schedule_go() {
+        let start = found(&played(0, None, &Q, 0), "1_Q..N");
+        let changed = start.next(&played(59, None, &Q, 1), at(59));
+        assert_eq!(stop_ids(&changed), Q[1..]);
+        assert_eq!(changed.trip.position, None);
+        let due = start.next(&played(60, None, &Q, 1), at(60));
+        assert_eq!(stop_ids(&due), Q);
+        let shorter = start.next(&played(60, None, &Q[..3], 1), at(60));
+        assert_eq!(stop_ids(&shorter), Q[..3]);
+        // Now by another way altogether.
+        let elsewhere = start.next(&played(90, None, &["R42N", "R41N"], 0), at(90));
+        assert_eq!(stop_ids(&elsewhere), ["R42N", "R41N"]);
+    }
+
+    /// Once a train is assigned, the trip is where that train is: its stops are the feed's,
+    /// and those left are that train's, from then on. Taken off again, it leaves only the
+    /// schedule.
+    #[test]
+    fn a_train_is_assigned() {
+        let start = found(&played(0, None, &Q, 0), "1_Q..N");
+        let waited = start.next(&played(330, None, &Q, 3), at(330));
+        assert_eq!(stop_ids(&waited), Q);
 
         // Its train is behind the schedule, or ahead of it.
-        let train = refresh(90, Some(true), &all[1..], "D43N", 0);
-        let behind = played.next(&train, at(90));
+        let behind = waited.next(&played(360, Some(true), &Q, 1), at(360));
         assert_eq!(behind.trip.position, Some(Position::OnTheWay));
+        assert_eq!(stop_ids(&behind), Q[1..]);
         assert_eq!(passed(&behind), [("D43N", None)]);
-        let later = refresh(120, Some(true), &all[2..], "D42N", 1);
-        let later = behind.next(&later, at(120));
-        assert_eq!(passed(&later), [("D43N", None), ("D42N", Some(120))]);
-        let ahead = played.next(&refresh(90, Some(true), &all[4..], "D39N", 4), at(90));
-        assert_eq!(ahead.trip.position, Some(Position::AtStop));
-        assert_eq!(passed(&ahead), []);
+        let later = behind.next(&played(390, Some(true), &Q, 2), at(390));
+        assert_eq!(passed(&later), [("D43N", None), ("D42N", Some(390))]);
+        let ahead = waited.next(&played(360, Some(true), &Q, 4), at(360));
+        assert_eq!(stop_ids(&ahead), ["D39N"]);
+        assert_eq!(passed(&ahead), [("D40N", None)]);
 
-        // A train taken off the trip leaves only the schedule.
-        let gone = later.next(&refresh(150, None, &all[3..], "D41N", 2), at(150));
+        // What the schedule goes past from then on stays, but the train isn't anywhere.
+        let gone = later.next(&played(420, None, &Q, 3), at(420));
         assert_eq!((gone.trip.position, passed(&gone)), (None, vec![]));
+        assert_eq!(stop_ids(&gone), Q[2..]);
+    }
+
+    /// A trip that takes over from one without a train, by its ID or by where and when it
+    /// stops, keeps the stops that no train has made as long as it has no train either; and
+    /// it can be matched at one of those, as a late train is.
+    #[test]
+    fn continued_without_a_train() {
+        let id = |mut feed: FeedMessage, new: &str| {
+            let trip = feed.entity[0].trip_update.as_mut().unwrap();
+            trip.trip.trip_id = Some(new.to_owned());
+            feed.entity.truncate(1);
+            feed
+        };
+        let start = found(&id(played(0, None, &Q, 0), "1_Q..N01R"), "1_Q..N01R");
+        let waited = start.next(&id(played(210, None, &Q, 2), "1_Q..N01R"), at(210));
+        assert_eq!(stop_ids(&waited), Q);
+        for (new, by) in [("1_Q..N", Match::BaseId), ("2_Q..N", Match::Continuity)] {
+            let plan = waited.next(&id(played(240, None, &Q, 2), new), at(240));
+            assert_eq!(plan.trip.trip_id, new);
+            assert_eq!(plan.successor_of.as_ref().unwrap().by, by);
+            assert_eq!(stop_ids(&plan), Q);
+            assert_eq!(passed(&plan), []);
+        }
+        // Due at the second stop two minutes after the schedule was, with a train.
+        let mut late = played(240, Some(true), &Q, 1);
+        for stop in &mut late.entity[0]
+            .trip_update
+            .as_mut()
+            .unwrap()
+            .stop_time_update
+        {
+            let arrival = stop.arrival.as_mut().unwrap();
+            arrival.time = arrival.time.map(|time| time + 120);
+        }
+        let late = waited.next(&id(late, "2_Q..N"), at(240));
+        assert_eq!(late.successor_of.as_ref().unwrap().by, Match::Continuity);
+        assert_eq!(stop_ids(&late), Q[1..]);
+    }
+
+    /// Whether a trip without a train has ended goes by the stops its schedule had yet to
+    /// get to, though the ones before are still on its list; with a train, by those it lists.
+    #[test]
+    fn ended_without_a_train() {
+        let start = found(&played(0, None, &Q, 0), "1_Q..N");
+        // The last stop, due at START + 540, is over two minutes off.
+        for (offset, gone, ends) in [(410, 3, true), (300, 3, true), (290, 2, false)] {
+            let seen = start.next(&played(offset, None, &Q, gone), at(offset));
+            assert_eq!(stop_ids(&seen), Q);
+            let missing = seen.next(&snapshot(539, Vec::new()), at(539));
+            assert_eq!(missing.status, Status::Missing, "{offset}");
+            let over = missing.next(&snapshot(540, Vec::new()), at(540));
+            assert_eq!(over.status == Status::Ended, ends, "{offset}");
+            assert_eq!(stop_ids(&over), Q);
+        }
+    }
+
+    /// A trip whose feed says that it's at its first stop, as the 1 to 7 does, is a likely
+    /// ghost by the board's rule, five minutes after it was due to leave, even once its
+    /// schedule has gone past that stop.
+    #[test]
+    fn likely_ghost_without_a_train() {
+        let start = |feed: &mut FeedMessage| {
+            let trip = feed.entity[0].trip_update.as_mut().unwrap();
+            let first = &mut trip.stop_time_update[0];
+            first.departure = first.arrival.take();
+        };
+        let mut first = played(0, None, &Q, 0);
+        start(&mut first);
+        let first = found(&first, "1_Q..N");
+        assert!(first.trip.at_first_stop);
+        for (offset, ghost) in [(359, false), (360, true)] {
+            let next = first.next(&played(offset, None, &Q, 3), at(offset));
+            assert_eq!(stop_ids(&next), Q);
+            assert!(next.trip.at_first_stop);
+            assert_eq!(next.trip.likely_ghost, ghost, "{offset}");
+        }
+        // The lettered lines' feeds don't say so, and their trips aren't, as on a board.
+        let first = found(&played(0, None, &Q, 0), "1_Q..N");
+        let next = first.next(&played(450, None, &Q, 4), at(450));
+        assert_eq!(next.trip.position, Some(Position::NotStarted));
+        assert!(!next.trip.at_first_stop && !next.trip.likely_ghost);
     }
 
     /// A real Q whose schedule went on past five stops without a train: it was never at
-    /// any of them, and the train then assigned to it starts from Coney Island.
+    /// any of them, the one it then went past stayed, and the train then assigned to it
+    /// starts from Coney Island.
     #[test]
     fn real_trip_without_a_train() {
         let id = "007450_Q..N39X002";
@@ -915,7 +1111,7 @@ mod tests {
             states,
             [
                 state(false, None, "Neck Rd", ""),
-                state(false, None, "Avenue U", ""),
+                state(false, None, "Neck Rd", ""),
                 state(
                     true,
                     Some(Position::NotStarted),
@@ -926,6 +1122,83 @@ mod tests {
             ]
         );
         assert_eq!(seen[3].passed[0].left_at, Some(seen[3].seen_at));
+    }
+
+    /// A real R whose schedule went on past three stops without a train, from Whitehall St:
+    /// it stayed there, due at Jay St when it was before, and the train then assigned to it
+    /// comes to Jay St five minutes late.
+    #[test]
+    fn real_trip_waiting_for_a_train() {
+        let id = "029500_R..S27R";
+        let (first, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/waiting/1/gtfs-nqrw.pb"
+        ));
+        let (_, trip) = trip_stops([&first], id, now).unwrap();
+        let start = Followed::found(trip, &first, now);
+        assert_eq!(start.trip.position, Some(Position::NotStarted));
+        assert_eq!(stop_ids(&start)[..3], ["R27S", "R28S", "R29S"]);
+        let (later, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/waiting/2/gtfs-nqrw.pb"
+        ));
+        let (_, listed) = trip_stops([&later], id, now).unwrap();
+        assert_eq!(listed.stops[0].stop_id, "R30S");
+        let waiting = start.next(&later, now);
+        assert_eq!(waiting.trip, start.trip);
+        assert_eq!(passed(&waiting), []);
+        let (after, now) = recorded(include_bytes!(
+            "../tests/fixtures/follow/waiting/3/gtfs-nqrw.pb"
+        ));
+        let comes = waiting.next(&after, now);
+        assert_eq!(comes.trip.assigned, Some(true));
+        assert_eq!(comes.trip.position, Some(Position::AtStop));
+        assert_eq!(comes.trip.stops[0].stop_id, "R28S");
+        let late = comes.trip.stops[0]
+            .time
+            .duration_since(start.trip.stops[1].time);
+        assert_eq!(late.as_secs(), 291);
+    }
+
+    /// A real Franklin Av shuttle that never had a train, gone from its feed with two of its
+    /// four stops to go: it's missing until it's due at the last one, and has then ended.
+    #[test]
+    fn real_trip_never_run() {
+        let id = "010000_FS.S01R";
+        let mut followed: Option<Followed> = None;
+        for (bytes, listed, status) in [
+            (
+                &include_bytes!("../tests/fixtures/follow/unrun/1/gtfs-bdfm.pb")[..],
+                Some(4),
+                Status::Running,
+            ),
+            (
+                include_bytes!("../tests/fixtures/follow/unrun/2/gtfs-bdfm.pb"),
+                Some(2),
+                Status::Running,
+            ),
+            (
+                include_bytes!("../tests/fixtures/follow/unrun/3/gtfs-bdfm.pb"),
+                None,
+                Status::Missing,
+            ),
+            (
+                include_bytes!("../tests/fixtures/follow/unrun/4/gtfs-bdfm.pb"),
+                None,
+                Status::Ended,
+            ),
+        ] {
+            let (feed, now) = recorded(bytes);
+            let trip = trip_stops([&feed], id, now).map(|(_, trip)| trip);
+            assert_eq!(trip.as_ref().map(|trip| trip.stops.len()), listed);
+            let next = match (followed, trip) {
+                (Some(before), _) => before.next(&feed, now),
+                (None, Some(trip)) => Followed::found(trip, &feed, now),
+                (None, None) => panic!("{id} isn't in the first"),
+            };
+            assert_eq!(next.status, status);
+            assert_eq!(next.trip.position, Some(Position::NotStarted));
+            assert_eq!(stop_ids(&next), ["S01S", "S03S", "S04S", "D26S"]);
+            followed = Some(next);
+        }
     }
 
     /// Only a train that was watched has times for the stops it has left: not after more
