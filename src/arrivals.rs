@@ -629,9 +629,9 @@ pub struct Trip {
     /// passed them, and the list is behind.
     pub stops: Vec<TripStop>,
     /// Whether the trip hasn't left its first stop: the feed lists that stop with a
-    /// departure and no arrival, as it does a trip's origin until the train leaves.
-    /// Its first stop is then where the train is, however long ago it was due to
-    /// leave.
+    /// departure and no arrival, as it does a trip's origin until the train leaves, and
+    /// doesn't report the train further on in its run. Its first stop is then where the
+    /// train is, however long ago it was due to leave.
     pub at_first_stop: bool,
     /// Where the train is, if the feed says; `None` if it doesn't. If no train is
     /// assigned to the trip ([`Trip::assigned`]), it's [`Position::NotStarted`] until
@@ -887,6 +887,25 @@ fn at_first_stop(trip: &TripUpdate) -> bool {
     })
 }
 
+/// Whether the train of `trip` hasn't left its first stop ([`Trip::at_first_stop`]), by the
+/// stops it lists ([`at_first_stop`]) and its train's position, `vehicle`.
+///
+/// Now and then the 1 to 7's feed lists a stop on the way as it does an origin, as for a 6
+/// at Parkchester, 32nd on its run, so the train's place in its run decides, if it's past
+/// the first. Not without a train `assigned`: then the vehicle, if there's one, is that of
+/// another trip with the same ID, done with its run.
+fn is_at_first_stop(
+    trip: &TripUpdate,
+    vehicle: Option<&VehiclePosition>,
+    assigned: Option<bool>,
+) -> bool {
+    let further_on = assigned == Some(true)
+        && vehicle
+            .and_then(|vehicle| vehicle.current_stop_sequence)
+            .is_some_and(|place| place > 1);
+    at_first_stop(trip) && !further_on
+}
+
 /// A stop time update's predicted time, in Unix seconds: its arrival, or else its
 /// departure.
 fn stop_time(update: &StopTimeUpdate) -> Option<i64> {
@@ -913,7 +932,9 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         }
     });
     let assigned = assigned(trip, facts.reports_assignments);
-    let place = place(trip, facts.vehicles.get(trip_id), assigned);
+    let vehicle = facts.vehicles.get(trip_id);
+    let at_first_stop = is_at_first_stop(trip, vehicle, assigned);
+    let place = place(trip, vehicle, assigned);
     Trip {
         trip_id: trip_id.to_owned(),
         route: route.to_owned(),
@@ -921,10 +942,10 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         direction,
         headsign: headsigns::headsign(trip_id, last_stop),
         stops: place.ahead,
-        at_first_stop: at_first_stop(trip),
+        at_first_stop,
         position: place.position,
         assigned,
-        likely_ghost: likely_ghost(trip, facts.clock),
+        likely_ghost: at_first_stop && likely_ghost(trip, facts.clock),
     }
 }
 
@@ -996,7 +1017,7 @@ struct Place {
 /// ([`Trip::assigned`]).
 ///
 /// - A trip still at its first stop hasn't started, whatever its train: one whose feed
-///   says so ([`at_first_stop`]), or whose train is stopped at the first stop listed, or
+///   says so ([`is_at_first_stop`]), or whose train is stopped at the first stop listed, or
 ///   on its way there, without having made a stop before ([`has_started`]). The lettered
 ///   lines report a train "stopped at" its first stop for a moment before it leaves.
 /// - Without a train, nothing else is known: the vehicle is the schedule's (see [One
@@ -1024,7 +1045,7 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>, assigned: Option<
     let Some(first) = ahead.first() else {
         return unknown(ahead);
     };
-    if at_first_stop(trip) {
+    if is_at_first_stop(trip, vehicle, assigned) {
         // The first stop listed could be one riders don't know, left out of `ahead`.
         let there = updates[0].stop_id.as_deref() == Some(first.stop_id);
         return if there {
@@ -2125,6 +2146,45 @@ mod tests {
             assert_eq!(left_ids(&known), left, "{trip_id}");
             assert_eq!(known.at_most, at_most, "{trip_id}");
         }
+    }
+
+    /// A train that's further on in its run isn't at its first stop, though its trip lists
+    /// the next stop as the 1 to 7's do an origin, and it isn't a likely ghost either; a
+    /// real 6 at Parkchester was listed so. But the schedule's copy of a trip is at its
+    /// first stop, whatever the vehicle of a train that ran a trip of that ID.
+    #[test]
+    fn listed_as_an_origin_on_the_way() {
+        use VehicleStopStatus::StoppedAt;
+        for (sequence, assigned, waits) in [
+            (None, true, true),
+            (Some(1), true, true),
+            (Some(2), true, false),
+            (Some(38), false, true),
+        ] {
+            let feed = feed(vec![waiting(900, Some(assigned))]);
+            let first = feed.entity[0].trip_update.as_ref().unwrap();
+            let id = first.trip.trip_id().to_owned();
+            let stop_id = first.stop_time_update[0].stop_id().to_owned();
+            let feed = with_vehicle(feed, &id, StoppedAt, &stop_id, sequence);
+            let (_, trip) = trip_stops([&feed], &id, at(0)).unwrap();
+            let case = format!("{sequence:?} {assigned}");
+            assert_eq!(trip.at_first_stop, waits, "{case}");
+            assert_eq!(trip.likely_ghost, waits, "{case}");
+            let position = if waits {
+                Position::NotStarted
+            } else {
+                Position::AtStop
+            };
+            assert_eq!(trip.position, Some(position), "{case}");
+        }
+
+        // From December 18, 2026, at 21:02:06, cut to the trips of the uptown 6.
+        let bytes = include_bytes!("../tests/fixtures/follow/parkchester/1/gtfs.pb");
+        let feed = FeedMessage::decode(&bytes[..]).unwrap();
+        let (_, trip) = trip_stops([&feed], "121150_6..N", Timestamp::MAX).unwrap();
+        assert_eq!(trip.stops[0].name, "Parkchester");
+        assert!(!trip.at_first_stop);
+        assert_eq!(trip.position, Some(Position::AtStop));
     }
 
     /// A board doesn't take trains' positions into account: it's the same with and
