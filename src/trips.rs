@@ -13,7 +13,8 @@
 //!   becoming `105400_2..N`. A trip with the same base ID ([`base_trip_id`]) is the
 //!   same trip, so it's followed at once ([`Match::BaseId`]).
 //! - **It has ended**: its last stop was due, so the train got there and its trip left
-//!   the feed ([`Status::Ended`]).
+//!   the feed ([`Status::Ended`]). The A C E feed, among others, keeps most trips a few
+//!   minutes more, without any stops, so a trip without stops counts as gone from it.
 //! - **Something took over.** A trip on the same route, express or not alike, in the
 //!   same direction, whose next stop is one of the missing trip's, due there within
 //!   [`CONTINUITY`] of when the missing trip was, continues it ([`Match::Continuity`]):
@@ -174,19 +175,22 @@ impl Followed {
         }
         let at = feed_clock(snapshot, now);
         let trip_id = self.trip.trip_id.as_str();
-        if let Some((_, trip)) = trip_stops([snapshot], trip_id, now) {
+        // A trip that lists no more stops is as good as gone.
+        let goes_on = |trip: &Trip| !trip.stops.is_empty();
+        if let Some((_, trip)) =
+            trip_stops([snapshot], trip_id, now).filter(|(_, trip)| goes_on(trip))
+        {
             return Self::seen(trip, snapshot, now, self.successor_of.clone());
         }
         let new = |candidate: &str| candidate != trip_id && !self.neighbors.contains(candidate);
         // By its base ID, a new trip takes over; so does the bare base beside it, the
-        // MTA's usual rename, which can overlap the old ID briefly. (A trip that is the
-        // bare base was found under its own ID above.)
+        // MTA's usual rename, which can overlap the old ID briefly.
         let renamed = base_trip_id(trip_id).and_then(|base| {
             trip_with_base(snapshot, base, now, |candidate| {
-                !(new(candidate) || candidate == base)
+                !(new(candidate) || (candidate == base && candidate != trip_id))
             })
         });
-        if let Some(trip) = renamed {
+        if let Some(trip) = renamed.filter(goes_on) {
             return self.continued_by(trip, snapshot, now, Match::BaseId);
         }
         if self.ended_by(at) {
@@ -597,5 +601,50 @@ mod tests {
             (next.status, next.trip.trip_id.as_str()),
             (Status::Missing, "124450_6..N")
         );
+    }
+
+    /// `trip_id` on `route_id` through `stops`, two minutes apart from START + 60.
+    fn through(trip_id: &str, route_id: &str, stops: &[&str]) -> TripUpdate {
+        let times = (60..).step_by(120);
+        let stops = stops.iter().zip(times).map(|(id, time)| stop(id, time));
+        trip(trip_id, route_id, stops.collect())
+    }
+
+    /// The trip `trip_id`, just found in `snapshot` at [`START`].
+    fn found(snapshot: &FeedMessage, trip_id: &str) -> Followed {
+        let (_, trip) = trip_stops([snapshot], trip_id, at(0)).unwrap();
+        Followed::found(trip, snapshot, at(0))
+    }
+
+    /// A trip still in the feed that lists no stops any more is as good as gone: it has
+    /// ended if its last stop was due, with the stops and the train as last known. The
+    /// recording saw the A C E feed keep most trips so, and once a train went on under
+    /// its bare base ID, `112200_E..N66R` as `112200_E..N`.
+    #[test]
+    fn no_stops_left() {
+        let empty = || trip("112200_E..N66R", "E", Vec::new());
+        let first = snapshot(0, vec![through("112200_E..N66R", "E", &["F06N"])]);
+        let start = found(&first, "112200_E..N66R");
+        let ended = start.next(&snapshot(30, vec![empty()]), at(30));
+        assert_eq!(ended.status, Status::Ended);
+        assert_eq!(stop_ids(&ended), ["F06N"]);
+
+        let done = trip("112200_E..N", "E", Vec::new());
+        let ended = start.next(&snapshot(30, vec![empty(), done]), at(30));
+        assert_eq!(ended.status, Status::Ended);
+
+        let onward = through("112200_E..N", "E", &["F03N", "F01N"]);
+        let next = start.next(&snapshot(30, vec![empty(), onward]), at(30));
+        assert_eq!(next.status, Status::Running);
+        assert_eq!(next.trip.trip_id, "112200_E..N");
+
+        // Emptied well before its last stop was due: missing. Its own ID, the bare
+        // base, doesn't take over from it.
+        let long = snapshot(0, vec![six("1_6..S", 100)]);
+        let start = found(&long, "1_6..S");
+        let emptied = trip("1_6..S", "6", Vec::new());
+        let missing = start.next(&snapshot(30, vec![emptied]), at(30));
+        assert_eq!(missing.status, Status::Missing);
+        assert_eq!(missing.trip, start.trip);
     }
 }
