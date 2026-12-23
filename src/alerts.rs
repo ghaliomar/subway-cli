@@ -706,10 +706,14 @@ pub fn relevant<'a>(
 /// one thing: an alert that [affects service](Alert::affects_service) and is
 /// [active](Alert::active) on that route in that direction, but names no stop ahead, is
 /// **here** rather than **elsewhere** if it names a stop that the train doesn't make,
-/// unless that's known to be behind it. That's what the MTA says of trains running
-/// express or rerouted, "Coney Island-bound F skips 4 Av-9 St and 15 St-Prospect Park":
-/// the realtime feeds just leave the stops out of the train's list, so the alert is all
-/// there is to tell a rider bound for one of them.
+/// unless that's behind it. That's what the MTA says of trains running express or
+/// rerouted, "Coney Island-bound F skips 4 Av-9 St and 15 St-Prospect Park": the realtime
+/// feeds just leave the stops out of the train's list, so the alert is all there is to
+/// tell a rider bound for one of them.
+///
+/// Of the stops an alert names, some may be on lines that the trip shows nothing of, as
+/// those of the F's closure around York St are for an F in Queens. Such an alert is
+/// behind the train if any of its stops is known to be, and none is known not to be.
 ///
 /// No direction's flag means anything for one train, so none is set.
 #[must_use]
@@ -730,16 +734,17 @@ pub fn relevant_to_train<'a>(
     result.flagged_directions.clear();
     let interest = Interest::new(&routes, &ahead, direction);
     let passed_by = |alert: &&Alert| {
-        alert.affects_service()
-            && alert.active(now)
-            && alert.scopes.iter().any(|scope| {
-                interest.matches(scope)
-                    && scope.route.is_some()
-                    && scope
-                        .stop_id
-                        .as_deref()
-                        .is_some_and(|stop_id| along.is_behind(stop_id) != Some(true))
-            })
+        if !(alert.affects_service() && alert.active(now)) {
+            return false;
+        }
+        let stops: Vec<Option<bool>> = alert
+            .scopes
+            .iter()
+            .filter(|scope| scope.route.is_some() && interest.matches(scope))
+            .filter_map(|scope| scope.stop_id.as_deref())
+            .map(|stop_id| along.is_behind(stop_id))
+            .collect();
+        stops.contains(&Some(false)) || (stops.contains(&None) && !stops.contains(&Some(true)))
     };
     let (here, elsewhere): (Vec<_>, Vec<_>) = result.elsewhere.into_iter().partition(passed_by);
     result.here.extend(here);
@@ -2575,6 +2580,39 @@ mod tests {
                 behind,
                 "{stop_id}, ahead {ahead:?}, passed {passed:?}"
             );
+        }
+    }
+
+    /// An alert whose stops are behind the train, but for some on a line that the trip
+    /// shows nothing of, is behind it, as in the MTA's of December 23, 2026: the F's
+    /// closure around York St, for an F in Queens, on its way from Woodhaven Blvd. With a
+    /// stop skipped ahead or just now, it isn't; and with nothing but stops that can't be
+    /// told, it's shown, as it may be ahead.
+    #[test]
+    fn alerts_wholly_behind_a_train() {
+        let north = Some(Direction::North);
+        let ahead = ["G09", "G08", "F07", "F06", "F05", "F02", "F01"];
+        let york_st = ["A41", "F18", "F16", "F15", "F14", "D21", "D20"];
+        for (stops, passed, here) in [
+            (&york_st[..], &[][..], false),
+            (&york_st[..], &["F12", "F11", "G10"], false),
+            (&["A41", "D21"], &[], true),
+            (&["A41", "D21"], &["A41", "D21"], false),
+            (&["A41", "D21"], &["D21"], false),
+            // 169 St (`F03`), which this train skips.
+            (&["F18", "A41", "F03"], &[], true),
+            (&["F18", "F03"], &[], true),
+            (&["F18"], &[], false),
+        ] {
+            let scopes: Vec<Scope> = stops
+                .iter()
+                .map(|stop| scope(Some("F"), Some(stop), north))
+                .collect();
+            let alerts = [make("Planned - Reroute", "closure", &scopes)];
+            let rel = relevant_to_train(&alerts, now(), "F", north, &ahead, passed);
+            let case = format!("{stops:?}, passed {passed:?}");
+            assert_eq!(rel.here.len(), usize::from(here), "{case}");
+            assert_eq!(rel.elsewhere.len(), usize::from(!here), "{case}");
         }
     }
 
