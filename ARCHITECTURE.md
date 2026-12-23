@@ -22,7 +22,7 @@ which need no API key, and draws a board in the terminal:
    L   Canarsie-Rockaway Pkwy   now   4   9  13  18  22  27
 ```
 
-It also follows one train along its trip (`subway follow`), searches stations
+It also shows where one train is along its trip (`subway follow`), searches stations
 (`subway search`), lists alerts in full (`subway alerts`) and keeps favorites in a
 config file (`subway fav`).
 
@@ -64,11 +64,11 @@ src/
 ├── direction.rs      railroad directions, and parsing direction words (`up`, `s`, …)
 ├── feeds.rs          fetching the eight realtime trip feeds over HTTPS; error reasons
 ├── gtfs_rt.rs        the GTFS-realtime protobuf messages, declared by hand
-├── arrivals.rs       upcoming trains at a station, one trip's stops, route and line
-│                     names, trains that may not come, stale data
+├── arrivals.rs       upcoming trains at a station, one trip's stops and where its train
+│                     is, route and line names, trains that may not come, stale data
 ├── bell.rs           which trains watch mode rings the terminal bell for, once each
-├── trips.rs          following one trip from one refresh to the next: renamed,
-│                     missing, ended, continued or lost
+├── trips.rs          following one trip from one refresh to the next: the stops it has
+│                     left; renamed, missing, ended, continued or lost
 ├── headsigns.rs      where a train is going, from bundled static schedule tables
 ├── alerts.rs         service alerts: parsing, classification, relevance, what's coming
 │                     up, refresh cache
@@ -84,8 +84,9 @@ src/
     ├── wrap.rs       wrapping that never splits a badge; hanging indents
     ├── color.rs      color modes and the 256-color fallback
     ├── board.rs      the departure board
-    ├── trip.rs       one train's trip, for `subway follow`
-    └── alerts.rs     alert lines under the board, and the full alert lists
+    ├── trip.rs       one train, for `subway follow`: the headline and the warnings
+    ├── track.rs      its track, with the stops and the train on it
+    └── alerts.rs     alert lines under a board or a train, and the full alert lists
 data/                 stations.csv, direction-labels.tsv, headsigns.tsv, stops.tsv, compiled
                       into the binary
 tests/                integration and command-line tests, fixtures, insta snapshots
@@ -150,12 +151,16 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 or a favorite of one station found as for a board (`commands::target::find_target`),
 on one line in one direction, among those `arrivals::upcoming` finds, or takes the
 trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
-stops still ahead of it, and `render::TripView` draws it, or `json::Follow` gives it
-as JSON.
+stops still ahead of it and where the MTA reports the train
+(`arrivals::Trip::position`), and `trips::Followed` holds it with the stops it has
+left. `alerts::relevant_to_train` picks its alerts, fetched beside the feeds as for a
+board, and `render::TripView` draws it all, or `json::Follow` gives it as JSON. Every
+feed is fetched, but the text warns only about the one the train is in.
 
 Watch mode (`--watch`) repeats steps 3 to 6 every `--interval` seconds, redrawing the
 board in place (`term::Screen`). Alerts change slowly, so `alerts::AlertCache` fetches
-them at most every 2½ minutes and keeps the last good copy when a fetch fails. With
+them at most every 2½ minutes and keeps the last good copy when a fetch fails, for
+`subway follow` too. With
 `--bell`, `bell::should_ring` decides from each refresh's trains, a pure function of
 them, the time and the trains that have rung, whether a train has come within reach;
 the frame then rings the bell (`term::Screen::ring`), on a terminal only, and
@@ -267,10 +272,36 @@ route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/
 
 The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
 which no train runs, frozen at its first stop with stale predictions, as above.
-`arrivals::trip_stops` follows the copy
-that has left its first stop, or of two alike, the one predicted later at its last
-stop, which the stale copy never is; picking a train at a station counts such a trip
-once.
+`arrivals::trip_stops` follows the copy that has left its first stop, or of two alike,
+the one predicted later at its last stop, which the stale copy never is; picking a
+train at a station counts such a trip once.
+
+Where the train is comes from its vehicle position in the feed, not from its predicted
+times, which run ahead of a train that's held. `arrivals::place` reads it against the
+stops the trip lists, since the lines report it differently: the 1 to 7 and the L say a
+train is at the next stop or on its way there, while the other lines say one between
+two stops is still at the one it left, though the trip no longer lists that one. The
+result (`arrivals::Position`) is that it's at the first stop listed, on its way there,
+or hasn't started; or nothing, if the feed gives no position or one that fits none of
+these, and the view then says that it isn't known rather than guess.
+
+The feeds list only the stops ahead of a train, so `trips` works out those it has left
+(`trips::Followed::passed`). In watch mode, a stop gone from the top of the trip's list
+since the last refresh has been left, by about that refresh's time (`Followed::next`).
+On first sight there's nothing to compare with, so `Followed::found` infers them from
+the trains behind: those on the same route, in the same direction, whose lists end with
+all of this trip's. The stops the nearest of them still has before that are the ones
+this train has left, as far as every such train agrees and the vehicle position allows.
+In the recording, one or more were wrong 0.5% of the time on the 1 to 7, 0.3% on the L
+and 0.8% on the A C E. Any that aren't confirmed are left out, as showing no stop is
+better than showing a wrong one.
+
+`render/trip.rs` writes the view's words: the headline, which says when the train is at
+the rider's stop and where it is now, and the warnings. `render/track.rs` decides which
+stops have rows and draws them. It's apart so that one rule can hold for a whole trip:
+the rows hold still from one refresh to the next, once the train is near the rider's
+stop, and the train moves down them. The warnings about the data and the alerts come
+under the track, where one that comes or goes doesn't move it.
 
 With `--watch`, `subway follow` keeps following the trip by its ID, which the 24-hour
 recording found steady enough: a train picked from a board kept its ID until it
@@ -421,6 +452,9 @@ maintain and about a thousand undocumented lines for fields nobody reads.
 The board needs a handful of fields: the trip ID, the route ID, the stop time updates
 and the feed header's timestamp, and of the MTA's extensions, only `is_assigned`, for
 [trains that never leave their first stop](#trains-that-never-leave-their-first-stop).
+`subway follow` also reads the vehicle positions, entities of their own that say
+whether a train is stopped at a stop or moving to it, for
+[where its train is](#following-one-train).
 `gtfs_rt.rs` declares just those messages with `#[derive(prost::Message)]`, which is
 what the generator would emit for them, with field numbers from the official
 `gtfs-realtime.proto`. The decoder skips fields a message doesn't declare, so
@@ -433,8 +467,11 @@ ordinary field with its number, so `gtfs_rt::TripDescriptor` declares it as one,
 `nyct`, without any extension support from `prost`. It's declared as bytes and decoded
 only when `TripDescriptor::is_assigned` reads it, so an extension that doesn't decode,
 garbage or an `is_assigned` of the wrong type, counts as no extension rather than
-failing the whole feed, which would take every 1 to 7 train off the board. Of that
-message, only `is_assigned` is declared, not the train's ID, a string nothing reads.
+failing the whole feed, which would take every 1 to 7 train off the board. An entity's
+vehicle position (`gtfs_rt::FeedEntity::vehicle`) is kept as bytes too, for the same
+reason, and so that a board spends no time on it: `vehicle_position` decodes it, only
+when a trip is followed. Of the extension's message, only `is_assigned` is declared,
+not the train's ID, a string nothing reads.
 One case can't be tolerated without a hand-written decoder: a field 1001 that isn't
 length-delimited at all, such as a varint, fails the feed as bad data, as any declared
 field with the wrong wire type does in `prost`, where it was skipped before. Tests in

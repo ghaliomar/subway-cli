@@ -109,9 +109,12 @@ the files come from and what they show. Like the others, they're kept as recorde
 
 `tests/fixtures/follow/` holds five snapshots of the `1 2 3 4 5 6 7 S` feed from the
 same recording, a refresh each, for `subway follow --watch`: `1/`, `2/` and `3/`, in
-order, in which one trip is renamed and another leaves the feed and comes back, and
+order, in which one trip is renamed, another leaves the feed and comes back, and a
+train arrives at a stop and leaves it, and
 `4/` and `5/`, two consecutive refreshes in which a train gets a new trip altogether.
-`tests/follow.rs` says which files they are and what they show.
+`tests/follow.rs` says which files they are and what they show. Neither this set nor
+`ghosts/` has an `alerts.json`, so a test that runs `subway` on them leaves the alerts
+out with `--no-alerts`, unless it's about alerts that don't load.
 
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the

@@ -20,9 +20,9 @@
 //!   E feed of the snapshot in `tests/fixtures/ghosts/`. So every feed is fetched and
 //!   searched, as for a board.
 //!
-//! Either way, the train is then the trip of that ID ([`trip_stops`]), with the stops
-//! still ahead of it, drawn by [`TripView`]. A trip the feeds list twice is taken
-//! once, the copy that's running.
+//! Either way, the train is then the trip of that ID ([`trip_stops`]), with where it is,
+//! the stops it has left and those still ahead of it, drawn by [`TripView`]. A trip the
+//! feeds list twice is taken once, the copy that's running.
 //!
 //! The service alerts that concern it ([`relevant_to_train`]) come under it, as under a
 //! board: fetched beside the feeds and kept between refreshes the same way

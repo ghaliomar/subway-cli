@@ -122,14 +122,16 @@ Examples:
 
     /// Follow one train along its trip
     ///
-    /// Shows one train's line, where it's going and the stops still ahead of it, with
-    /// the minutes until it's due at each.
+    /// Shows how long until the train is at your station and where it is now, stopped at
+    /// a station or between two, as the MTA reports it, on the line of its stops: those
+    /// it has left, as far as they're known, and those ahead, with the minutes until
+    /// it's due at each. The service alerts for its line and direction come under it.
     ///
     /// Pick the train at a station, a name, a stop ID or a favorite of one station,
     /// with -l and -d for its line and direction, which can be left out where the
     /// station has only one, or the favorite saves them, unless -l or -d gives others:
-    /// the next one due there, or with --next, a later one. The station is marked on
-    /// its stop.
+    /// the next one due there, or with --next, a later one. The station is marked `your
+    /// stop`.
     ///
     /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
     /// or the `trip_id` of the board's JSON.
@@ -145,6 +147,7 @@ Examples:
                                            the favorite home saves
   subway follow --trip 068150_L..S         The train on that trip
   subway follow --trip 068150_L..S -w      Following it to the end of its trip
+  subway follow home --all-stops           Every stop, however far from the train
   subway follow --trip 068150_L..S --json  The same, as JSON"
     )]
     Follow(FollowArgs),
@@ -564,13 +567,13 @@ pub struct FollowArgs {
 
     /// Keep following the train until its trip ends, or Ctrl-C
     ///
-    /// Follows it past the station until the trip ends, then leaves the last view on
+    /// Follows it past your station until the trip ends, then leaves the last view on
     /// the screen. It refreshes every --interval seconds, or else as often as the
     /// config file's `interval` setting says, or else every 30. A trip the MTA renames,
     /// as it sometimes does, is followed under its new ID, as is a new train found to
-    /// continue it, or the trip in another line's feed. One that goes missing keeps its
-    /// last known stops up for up to 5 minutes, in case it comes back or a train takes
-    /// over, then watching ends.
+    /// continue it, or the trip in another line's feed. One that goes missing is shown
+    /// where it was last seen for up to 5 minutes, with when it was expected at your
+    /// station, in case it comes back or a train takes over, then watching ends.
     #[arg(short = 'w', long = "watch")]
     pub watch: bool,
 
@@ -581,10 +584,10 @@ pub struct FollowArgs {
     #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
     pub interval: Option<u64>,
 
-    /// Show every stop, rather than fold those far from the train
+    /// Show every stop, even those far from the train
     ///
-    /// Without this, the stops far from both the train and the station it was picked at
-    /// are folded into one line that says how many there are. With it, every stop ahead
+    /// Without this, stops far from both the train and the station it was picked at are
+    /// left out, with a line that says how many aren't shown. With it, every stop ahead
     /// of the train is shown, and every stop it's known to have left. The JSON always
     /// has them all.
     #[arg(long = "all-stops")]
