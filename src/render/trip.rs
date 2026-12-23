@@ -29,6 +29,7 @@
 
 use super::alerts::yellow;
 use super::{Span, Style, Text, badge, wrap, wrap_hanging};
+use crate::alerts::Relevant;
 use crate::arrivals::{Trip, TripStop};
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock, time_of_day};
@@ -73,6 +74,15 @@ pub struct TripView<'a> {
     /// The sources that couldn't be loaded, each as what it is and why, such as
     /// `L (timed out)`. Each gets a warning: "Couldn't load …".
     pub failures: &'a [String],
+    /// The service alerts for the train, to list under it as a board does; `None` if
+    /// they aren't shown.
+    pub alerts: Option<&'a Relevant<'a>>,
+    /// The command that lists all the alerts for its line, for the line that says how
+    /// many more there are, as [`Board::hint`](super::Board::hint).
+    pub hint: &'a str,
+    /// Whether to show every stop, rather than fold those far from the train and the
+    /// station.
+    pub all_stops: bool,
 }
 
 impl TripView<'_> {
@@ -333,6 +343,7 @@ mod tests {
                 stop("640S", 1250),
             ],
             at_first_stop: false,
+            position: None,
             assigned: Some(true),
             likely_ghost: false,
         }
@@ -352,6 +363,9 @@ mod tests {
             stale_minutes: None,
             retrying_every: None,
             failures: &[],
+            alerts: None,
+            hint: "",
+            all_stops: false,
         }
     }
 

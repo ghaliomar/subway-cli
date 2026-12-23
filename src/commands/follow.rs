@@ -591,6 +591,9 @@ impl Session {
             stale_minutes: stale_minutes(self.feeds.messages(), now),
             retrying_every: self.retrying_every,
             failures,
+            alerts: None,
+            hint: "",
+            all_stops: false,
         }
     }
 

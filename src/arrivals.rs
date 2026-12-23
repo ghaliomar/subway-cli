@@ -543,6 +543,38 @@ impl TripStop {
     }
 }
 
+/// Where a train is along its trip, as the feed reports it, rather than as its
+/// predicted times suggest: they can run ahead of a train that's held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    /// It's stopped at the first of its [stops](Trip::stops).
+    AtStop,
+    /// It has left the stop before the first of its [stops](Trip::stops), and is on its
+    /// way there.
+    OnTheWay,
+}
+
+/// A stop that a train has left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedStop {
+    /// The stop's ID, with its direction letter, such as `635S`, as the bundled stop
+    /// table has it ([`headsigns::known_stop`]).
+    pub stop_id: &'static str,
+    /// The stop's name, from the bundled stop table.
+    pub name: &'static str,
+    /// When the train was found to have left, by the feed's clock; `None` if it wasn't
+    /// seen to, and is only known to have by the stops of a train behind it.
+    pub left_at: Option<Timestamp>,
+}
+
+impl PassedStop {
+    /// The stop's platform, as [`TripStop::platform`] gives it.
+    #[must_use]
+    pub fn platform(&self) -> &'static str {
+        platform_of(self.stop_id)
+    }
+}
+
 /// One trip, with the stops still ahead of it: what [`trip_stops`] gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trip {
@@ -569,6 +601,9 @@ pub struct Trip {
     /// Its first stop is then where the train is, however long ago it was due to
     /// leave.
     pub at_first_stop: bool,
+    /// Where the train is, if the feed reports it; `None` if it doesn't, as before a
+    /// train is assigned.
+    pub position: Option<Position>,
     /// Whether a train is assigned to the trip, as the MTA's extension says
     /// ([`is_assigned`](crate::gtfs_rt::TripDescriptor::is_assigned)): `Some(false)`
     /// if it says not, or doesn't say for this trip while it does for others in the
@@ -831,6 +866,7 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         headsign: headsigns::headsign(trip_id, last_stop),
         stops,
         at_first_stop: at_first_stop(trip),
+        position: None,
         assigned: match trip.trip.is_assigned() {
             None if !facts.reports_assignments => None,
             assigned => Some(assigned == Some(true)),
@@ -1489,6 +1525,7 @@ mod tests {
                 direction: Some(Direction::South),
                 headsign: headsigns::headsign("063100_6..S01R", Some("640S")),
                 at_first_stop: false,
+                position: None,
                 assigned: None,
                 likely_ghost: false,
                 stops: vec![

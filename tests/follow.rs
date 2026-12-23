@@ -322,6 +322,9 @@ fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> V
         stale_minutes: None,
         retrying_every: None,
         failures: &[],
+        alerts: None,
+        hint: "",
+        all_stops: false,
     };
     view.draw(width)
 }

@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
-    Trip, base_trip_id, feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
+    PassedStop, Trip, base_trip_id, feed_clock, feed_trips, trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 
@@ -109,6 +109,9 @@ pub struct Followed {
     /// The trip IDs in the last snapshot that had the trip: other trains, which never
     /// take over from it.
     pub neighbors: HashSet<String>,
+    /// The stops the train has left, as far as they're known, in the order it left
+    /// them.
+    pub passed: Vec<PassedStop>,
 }
 
 impl Followed {
@@ -122,6 +125,7 @@ impl Followed {
             status: Status::Running,
             successor_of: None,
             neighbors: HashSet::new(),
+            passed: Vec::new(),
         }
     }
 
