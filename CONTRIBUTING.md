@@ -112,8 +112,8 @@ same recording, a refresh each, for `subway follow --watch`: `1/`, `2/` and `3/`
 order, in which one trip is renamed, another leaves the feed and comes back, and a train
 arrives at a stop and leaves it, and `4/` and `5/`, two consecutive refreshes in which a
 train gets a new trip altogether. `tests/follow.rs` says which files they are and what
-they show. Its folders with names, such as `unassigned/`, hold a few refreshes each of a
-lettered line's feed, cut to the trips on one route in one direction, each as recorded;
+they show. Its folders with names, such as `unassigned/`, hold a few refreshes each of one
+feed, cut to some of the trips on one route in one direction, each as recorded;
 the tests in `src/trips.rs` and `src/arrivals.rs` say what they show. Neither this set
 nor `ghosts/` has an `alerts.json`, so a test that runs `subway` on them leaves the
 alerts out with `--no-alerts`, unless it's about alerts that don't load.
