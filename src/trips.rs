@@ -52,6 +52,12 @@
 //! earlier list, but the trains behind it on its route still list the stops it has left
 //! ([`Followed::found`]).
 //!
+//! When the train left a stop is known only if it was watched: after more than
+//! [`WATCHED_WITHIN`] without the trip, as when a laptop sleeps or the feeds can't be
+//! reached, the stops it has left meanwhile have no time. Nor do those of a train found
+//! more than [`LEFT_AT_ONCE`] stops further on: it can't have made them since the last
+//! refresh, so its position was behind before.
+//!
 //! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though its
 //! list can lose them too: that's its schedule going on without a train. Once a train is
 //! assigned, the stops left are worked out as for a trip just found.
@@ -87,6 +93,15 @@ pub const ENDS_WITHIN: SignedDuration = SignedDuration::from_mins(2);
 /// recording, the L's feed dropped over half of its trips with two stops to go, two to
 /// five minutes before the last one was due.
 pub const NEAR_END: usize = 2;
+
+/// How long there can be between two snapshots with a trip for its train to count as
+/// watched in between, so that a stop it left has a time ([`PassedStop::left_at`]): the
+/// default refresh, 30 seconds, with one or two of them missed.
+pub const WATCHED_WITHIN: SignedDuration = SignedDuration::from_secs(90);
+
+/// How many stops a watched train can leave from one refresh to the next and have a time
+/// for them ([`WATCHED_WITHIN`]).
+pub const LEFT_AT_ONCE: usize = 2;
 
 /// What became of a followed trip, as of the latest snapshot of its feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +220,8 @@ impl Followed {
 
     /// The stops the train has left ([`Followed::passed`]), as of `snapshot`, of time
     /// `at`, in which the trip is `trip`: the ones known before, without any that came
-    /// back, and those now gone from the top of the trip's list.
+    /// back, and those now gone from the top of the trip's list, with that time if the
+    /// train was watched until then ([`WATCHED_WITHIN`], [`LEFT_AT_ONCE`]).
     ///
     /// A stop can also go from the list without the train having made it, as when a train
     /// starts to run express. So if the feed names the last stop it has left
@@ -246,8 +262,10 @@ impl Followed {
             },
             None => &old[..start],
         };
+        let watched =
+            at.duration_since(self.seen_at) <= WATCHED_WITHIN && gone.len() <= LEFT_AT_ONCE;
         let gone = gone.iter().map(|stop| PassedStop {
-            left_at: Some(at),
+            left_at: watched.then_some(at),
             ..PassedStop::unseen(stop.stop_id, stop.name)
         });
         let mut back = listed;
@@ -910,6 +928,38 @@ mod tests {
         assert_eq!(seen[3].passed[0].left_at, Some(seen[3].seen_at));
     }
 
+    /// Only a train that was watched has times for the stops it has left: not after more
+    /// than 90 seconds unseen, whether the feed was or not, nor when it's found more than
+    /// two stops further on.
+    #[test]
+    fn unwatched_stops_have_no_time() {
+        let id = "023950_6..S01R";
+        let list = |from: usize| {
+            let mut trip = six(id, 100);
+            trip.stop_time_update.drain(..from);
+            trip
+        };
+        let start = followed();
+        let left = |offset, from| start.next(&snapshot(offset, vec![list(from)]), at(offset));
+        assert_eq!(passed(&left(90, 1)), [("621S", Some(90))]);
+        assert_eq!(passed(&left(91, 1)), [("621S", None)]);
+        assert_eq!(
+            passed(&left(90, 2)),
+            [("621S", Some(90)), ("622S", Some(90))]
+        );
+        assert_eq!(
+            passed(&left(30, 3)),
+            [("621S", None), ("622S", None), ("623S", None)]
+        );
+        // Missing in between, it isn't watched either.
+        let missing = start.next(&snapshot(60, Vec::new()), at(60));
+        let back = missing.next(&snapshot(120, vec![list(1)]), at(120));
+        assert_eq!(passed(&back), [("621S", None)]);
+        // Watched again, the next one has a time, and the first still doesn't.
+        let next = back.next(&snapshot(150, vec![list(2)]), at(150));
+        assert_eq!(passed(&next), [("621S", None), ("622S", Some(150))]);
+    }
+
     /// A stop gone from the list while the train is still reported at the one before it,
     /// or just gone from there, hasn't been left: the train won't stop there.
     #[test]
@@ -1194,8 +1244,9 @@ mod tests {
             let trip = through("023950_6..S01R", "6", stops);
             followed.next(&snapshot(offset, vec![trip]), at(offset))
         };
-        let left = refresh(&followed(), 30, &["635S", "640S"]);
-        assert_eq!(passed(&left).len(), 3);
+        let first = refresh(&followed(), 30, &["623S", "635S", "640S"]);
+        let left = refresh(&first, 45, &["635S", "640S"]);
+        assert_eq!(passed(&left)[2], ("623S", Some(45)));
         let back = refresh(&left, 60, &["623S", "635S", "640S"]);
         assert_eq!(passed(&back), [("621S", Some(30)), ("622S", Some(30))]);
         let again = refresh(&back, 90, &["635S", "640S"]);
@@ -1225,9 +1276,9 @@ mod tests {
         // Its first stop there and the next, at once.
         let past = refresh(&start, 30, &["635S", "640S"]);
         assert_eq!(passed(&past), [("635S", Some(30)), ("636S", Some(30))]);
-        // All of them.
+        // All of them, too many at once to have times.
         let jump = refresh(&start, 30, &["640S"]);
-        assert_eq!(passed(&jump), [("636S", Some(30)), ("635S", Some(30))]);
+        assert_eq!(passed(&jump), [("636S", None), ("635S", None)]);
     }
 
     /// A list that changes otherwise keeps the stops left before, and adds those before

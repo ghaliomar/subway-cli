@@ -582,7 +582,8 @@ pub struct PassedStop {
     /// The stop's name, from the bundled stop table.
     pub name: &'static str,
     /// When the train was found to have left, by the feed's clock; `None` if it wasn't
-    /// seen to, and is only known to have by the stops of a train behind it.
+    /// seen to, and is only known to have: by the stops of a train behind it, or because
+    /// it has got further since it was last seen.
     pub left_at: Option<Timestamp>,
 }
 
