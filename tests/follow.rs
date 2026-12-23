@@ -693,7 +693,8 @@ fn json_at_a_station() {
 
 /// A trip longer than fits around the train, here a whole trip of the L, leaves out the
 /// stops far from it, with a line that says how many; `--all-stops` shows every one, each
-/// ahead of the train in order. The JSON has them all either way, so it's the same.
+/// ahead of the train in order, with the track between them. The JSON has them all either
+/// way, so it's the same.
 #[test]
 fn all_stops() {
     let run = |more: &[&str]| {
@@ -725,9 +726,17 @@ fn all_stops() {
     let shown = ahead(&folded);
     assert_eq!(shown.len(), 5, "{folded}");
     assert!(folded.contains("\n  ┊   17 stops not shown\n"), "{folded}");
-    // But for what's folded, it's the same view.
+    // But for what's folded, and the track between every two stops, it's the same view.
+    let stops = |text: &str| text.replace("  │\n", "");
     let (before, after) = folded.split_once("  ┊   17 stops not shown\n").unwrap();
-    assert!(all.starts_with(before) && all.ends_with(after), "{all}");
+    let every = stops(&all);
+    assert!(every.starts_with(&stops(before)), "{all}");
+    assert!(every.ends_with(&stops(after)), "{all}");
+    let lines: Vec<&str> = all.lines().collect();
+    for pair in lines.windows(2) {
+        let stop = |line: &str| line.starts_with("  ●") || line.starts_with("  ◉");
+        assert!(!(stop(pair[0]) && stop(pair[1])), "{pair:?}: {all}");
+    }
 }
 
 /// The alerts in `json`, each as its group and the first five words of its header.

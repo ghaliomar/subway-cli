@@ -1449,52 +1449,34 @@ left Bleecker St, next Astor Pl
         assert_eq!(last(49), "  ●   Parkchester               47");
     }
 
-    /// With `--all-stops`, every stop has a row, with no folds, and the track is drawn
-    /// around the train and up to the rider's stop only.
+    /// With `--all-stops`, every stop has a row, with no folds, and the track or the train is
+    /// between each two.
     #[test]
     fn all_stops() {
-        for (next, station, joined) in [
-            (
-                "Astor Pl",
-                Some("635"),
-                vec!["Spring St", "Bleecker St", "14 St-Union Sq"],
-            ),
-            (
-                "Canal St",
-                Some("635"),
-                vec!["Spring St", "Bleecker St", "Astor Pl", "14 St-Union Sq"],
-            ),
-            // Canal St, four stops back.
-            ("23 St-Baruch College", Some("639"), vec!["28 St"]),
-            (
-                "14 St-Union Sq",
-                None,
-                vec!["Astor Pl", "23 St-Baruch College"],
-            ),
-        ] {
-            let followed = six_near(next, ON_THE_WAY);
-            let rows = track_rows(
-                &TripView {
-                    station: station.and_then(complex_for_stop),
-                    all_stops: true,
-                    ..view(&followed)
-                },
-                80,
-            );
-            assert!(!rows.iter().any(|row| row.contains('┊')));
-            let names: Vec<_> = uptown().iter().map(|&(_, name)| name).collect();
-            let shown: Vec<_> = rows
-                .iter()
-                .filter(|row| row.contains(['○', '●', '◉']))
-                .map(|row| row[8..].split("  ").next().unwrap())
-                .collect();
-            assert_eq!(shown, names);
-            let after_track: Vec<_> = rows
-                .windows(2)
-                .filter(|pair| pair[0] == "  │")
-                .map(|pair| pair[1][8..].split("  ").next().unwrap())
-                .collect();
-            assert_eq!(after_track, joined, "{next} {station:?}");
+        for (next, position) in [("Astor Pl", ON_THE_WAY), ("51 St", AT)] {
+            for station in [Some("635"), Some("620"), None] {
+                let followed = six_near(next, position);
+                let rows = track_rows(
+                    &TripView {
+                        station: station.and_then(complex_for_stop),
+                        all_stops: true,
+                        ..view(&followed)
+                    },
+                    80,
+                );
+                let stops: Vec<_> = rows.iter().step_by(2).collect();
+                assert_eq!(stops.len(), uptown().len());
+                for (row, (_, name)) in stops.iter().zip(uptown()) {
+                    assert_eq!(row[6..].trim_start().split("  ").next(), Some(name));
+                }
+                for (index, row) in rows.iter().skip(1).step_by(2).enumerate() {
+                    if position == ON_THE_WAY && index + 1 == place_of(next) {
+                        assert_eq!(row, "  6   on its way");
+                    } else {
+                        assert_eq!(row, "  │");
+                    }
+                }
+            }
         }
     }
 
@@ -2260,7 +2242,7 @@ left Bleecker St, next Astor Pl
     /// to when it leaves the 3rd after, every stop from the 4th before to the rider's stays
     /// on its line of the screen, and the train moves down through them. Those after it
     /// move down one line each time the train leaves for the next, as it takes one itself,
-    /// so not as it arrives. Farther away, and once past, the rows change as it leaves a
+    /// so not as it arrives; with every stop shown, nothing ever moves. Farther away, and once past, the rows change as it leaves a
     /// stop but not as it arrives, and the rider's stays where it is.
     /// The headline takes as many lines throughout, so all this is true of a narrow terminal
     /// too, where it takes two.
@@ -2332,7 +2314,11 @@ left Bleecker St, next Astor Pl
                         {
                             // How many stops the train has left for, from the rider's to
                             // this one.
-                            let moved = stop.min(next).saturating_sub(picked);
+                            let moved = if all_stops {
+                                0
+                            } else {
+                                stop.min(next).saturating_sub(picked)
+                            };
                             assert_eq!(
                                 drawn.row(name).unwrap(),
                                 near.row(name).unwrap() + moved,

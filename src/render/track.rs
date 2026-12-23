@@ -217,7 +217,8 @@ impl Track {
     /// The track is drawn around the train, up to the rider's stop, and as far past it as
     /// the train has gone; the stops beyond are packed. So as the train leaves the rider's
     /// stop, the moment that matters most, everything down to that stop stays where it is,
-    /// and what's below moves down by the one row the train takes.
+    /// and what's below moves down by the one row the train takes. With every stop shown,
+    /// it's drawn between all of them: between some only, it reads as a longer way there.
     ///
     /// A fold always stands for two stops or more: one alone is shown in its place,
     /// taking the same row. Stops left before the first shown aren't counted.
@@ -228,7 +229,7 @@ impl Track {
         let mut shown = vec![self.all_stops; count];
         // Whether the piece of track before each stop is drawn, if the one before it is
         // shown too.
-        let mut joined = vec![false; count];
+        let mut joined = vec![self.all_stops; count];
         let mark = |marks: &mut [bool], from: usize, to: usize| {
             for index in from..=to.min(count.saturating_sub(1)) {
                 if let Some(mark) = marks.get_mut(index) {
