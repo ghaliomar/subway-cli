@@ -145,8 +145,10 @@ as `↑ Uptown & The Bronx`. `-d up` and `-d down` follow the arrows.
 
 Each row is one line and destination, soonest first, with the minutes until each train
 running across; `now` means it's due within the minute. `…` at the end of a row means
-more trains didn't fit the terminal's width. Trains that end their trip at the station
-aren't shown. A terminal 120 or more columns wide shows the two directions side by side.
+more trains didn't fit the terminal's width. The destination is the last stop the MTA's
+data lists for the train now, even if its trip normally goes elsewhere. Trains that end
+their trip at the station aren't shown. A terminal 120 or more columns wide shows the
+two directions side by side.
 
 **Walking time:** `--walk 6` says it takes you 6 minutes to reach the platform. The
 trains due sooner, which you can't walk to in time, stay on the board, in case you run
@@ -1243,7 +1245,8 @@ From a clone of this repository, you can build it with
   matched to the platform signs, since the dataset's labels are mostly generic
   ("Uptown", "Outbound").
 - **Destinations:** the MTA's static GTFS subway schedule, from which `subway` bundles
-  each trip pattern's destination and every stop's name.
+  each trip pattern's destination and every stop's name. A train sent elsewhere, or on
+  a pattern the schedule doesn't have, shows the last stop its live data lists.
 
 Arrival times are the MTA's predictions and can be wrong or change. This project
 isn't affiliated with or endorsed by the MTA.

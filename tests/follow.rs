@@ -202,6 +202,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 stop("640N", minute(1)),
                 stop("635N", minute(6)),
                 stop("631N", minute(10)),
+                stop("601N", minute(55)),
             ],
         ),
         // No train assigned, 6 minutes late leaving Brooklyn Bridge: a likely ghost.
@@ -213,6 +214,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 origin("640N", -360),
                 stop("635N", minute(4)),
                 stop("631N", minute(9)),
+                stop("608N", minute(34)),
             ],
         ),
         // No train assigned, 3 minutes late: not a likely ghost yet.
@@ -224,6 +226,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 origin("640N", -180),
                 stop("635N", minute(8)),
                 stop("631N", minute(13)),
+                stop("608N", minute(38)),
             ],
         ),
     ]);
@@ -1672,7 +1675,7 @@ fn trains_that_may_not_run() {
 
     let unassigned = follow(dir.path(), NOW, &["follow", "--trip", "130300_6..N03R"], 80);
     assert_eq!(warnings(&unassigned), [UNASSIGNED]);
-    assert!(unassigned.contains("maybe in 16+ min"), "{unassigned}");
+    assert!(unassigned.contains("maybe in 41+ min"), "{unassigned}");
     let assigned = follow(dir.path(), NOW, &["follow", "--trip", "130100_6..N01R"], 80);
     assert!(!assigned.contains('⚠'), "{assigned}");
 

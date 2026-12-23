@@ -541,7 +541,8 @@ fn first_stop_at<'t>(
 
 /// The place of the last stop of `trip` among those it lists: the last one, unless one
 /// listed without a time is the end of the line for trains that way
-/// ([`stations::is_line_end`]). `None` if it lists no stops.
+/// ([`stations::is_line_end`]). `None` if it lists no stops, or [too few to say where it
+/// goes](is_cut_short).
 ///
 /// At night, the L's feed lists 8 Av without a time, and first, or now and then in the
 /// middle, for every train to Manhattan. The last one listed is then 6 Av, where trains go
@@ -557,10 +558,27 @@ fn last_stop(trip: &TripUpdate) -> Option<usize> {
                     && stations::is_line_end(stop_id)
             })
     });
-    Some(line_end.unwrap_or(updates.len() - 1))
+    let last = line_end.unwrap_or(updates.len() - 1);
+    (!is_cut_short(trip, updates[last].stop_id.as_deref())).then_some(last)
 }
 
-/// The stop ID of the last stop of `trip` ([`last_stop`]), if it has one.
+/// How many stops a trip without a train lists at most for its list not to say where it goes
+/// ([`is_cut_short`]).
+const CUT_SHORT: usize = 2;
+
+/// Whether the list of `trip`, whose last stop is `last`, ends there only because the feed
+/// has cut it short: it has at most [`CUT_SHORT`] stops, no train is assigned to it, and its ID
+/// says it goes elsewhere. In the recordings, two D trips that hadn't left Norwood-205 St did
+/// so for up to 13 minutes, until all their 36 stops came back. A trip that runs elsewhere
+/// than its ID says has more stops than that until its train nears its end.
+fn is_cut_short(trip: &TripUpdate, last: Option<&str>) -> bool {
+    trip.stop_time_update.len() <= CUT_SHORT
+        && trip.trip.has_nyct()
+        && trip.trip.is_assigned() != Some(true)
+        && headsigns::rerouted_from(trip.trip.trip_id(), last).is_some()
+}
+
+/// The stop ID of the last stop of `trip` ([`last_stop`]), if that's known.
 fn last_stop_id(trip: &TripUpdate) -> Option<&str> {
     trip.stop_time_update[last_stop(trip)?].stop_id.as_deref()
 }
@@ -1153,7 +1171,7 @@ fn trip_of(trip: &TripUpdate, trip_id: &str, facts: &FeedFacts) -> Trip {
         express,
         direction,
         headsign: headsigns::headsign(trip_id, last_stop_id(trip)),
-        rerouted_from: None,
+        rerouted_from: headsigns::rerouted_from(trip_id, last_stop_id(trip)),
         stops: place.ahead,
         untimed: untimed_stops(&trip.stop_time_update),
         at_first_stop,
@@ -1605,6 +1623,39 @@ mod tests {
         ] {
             let trip = trip("1_L..N", "L", stops);
             assert_eq!(last_stop_id(&trip), last, "{:?}", trip.stop_time_update);
+        }
+    }
+
+    /// A list of one or two stops of a trip without a train doesn't say where it goes, unless
+    /// that's where its ID says it does, as for the shuttle, or its ID says nothing. A longer
+    /// one does, and so does that of a train, which may be near its end.
+    #[test]
+    fn last_stop_of_a_short_list() {
+        let lefferts = ["A63S", "A64S", "A65S"];
+        let shuttle = ["902S", "901S"];
+        for (trip_id, stops, train, known) in [
+            ("043250_A..S58R", &lefferts[1..], false, false),
+            ("043250_A..S58R", &lefferts[2..], false, false),
+            ("043250_A..S58R", &lefferts[..], false, true),
+            ("043250_A..S58R", &lefferts[1..], true, true),
+            ("043250_A..S", &lefferts[1..], false, true),
+            ("068400_GS.S01R", &shuttle[..], false, true),
+        ] {
+            let list = (60..).step_by(60).zip(stops);
+            let mut trip = trip(
+                trip_id,
+                "A",
+                list.map(|(time, stop_id)| stop(stop_id, time)).collect(),
+            );
+            let nyct = NyctTripDescriptor {
+                is_assigned: train.then_some(true),
+            };
+            trip.trip.nyct = Some(nyct.encode_to_vec());
+            assert_eq!(
+                last_stop(&trip).is_some(),
+                known,
+                "{trip_id} {stops:?} {train}"
+            );
         }
     }
 

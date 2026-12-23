@@ -136,6 +136,7 @@ fn synthetic_feed() -> FeedMessage {
                 origin("640N", -360),
                 stop("635N", minute(4)),
                 stop("631N", minute(9)),
+                stop("608N", minute(34)),
             ],
         ),
         // No train assigned, 3 minutes late: not yet.
@@ -147,6 +148,7 @@ fn synthetic_feed() -> FeedMessage {
                 origin("640N", -180),
                 stop("635N", minute(7)),
                 stop("631N", minute(12)),
+                stop("608N", minute(37)),
             ],
         ),
         // Assigned, 11 minutes late leaving Woodlawn: marked.
@@ -159,6 +161,7 @@ fn synthetic_feed() -> FeedMessage {
                 stop("631S", minute(6)),
                 stop("635S", minute(9)),
                 stop("640S", minute(13)),
+                stop("250S", minute(36)),
             ],
         ),
         // A real train held at Crown Hts-Utica Av for 7 minutes, assigned: not marked,
@@ -171,6 +174,7 @@ fn synthetic_feed() -> FeedMessage {
                 origin("250N", -420),
                 stop("635N", minute(15)),
                 stop("631N", minute(18)),
+                stop("401N", minute(56)),
             ],
         ),
         // On its way, its predictions late: not marked, however late.

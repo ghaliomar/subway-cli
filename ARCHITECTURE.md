@@ -234,10 +234,20 @@ Realtime trip updates don't say where a train is headed. Their trip IDs carry a
 *shape*, the route, direction and stopping pattern (`1..S03R` in `000600_1..S03R`),
 and the MTA's static schedule gives each shape a headsign ("South Ferry"). `subway`
 bundles two tables built from the static schedule: shape → headsign
-(`data/headsigns.tsv`) and stop → name (`data/stops.tsv`). A trip on a shape the
-schedule doesn't know, often one added in real time, shows the name of its last stop
-instead. The tables are regenerated with `cargo xtask refresh-data` (see
-CONTRIBUTING.md), not downloaded at run time.
+(`data/headsigns.tsv`) and stop → name (`data/stops.tsv`). The tables are regenerated
+with `cargo xtask refresh-data` (see CONTRIBUTING.md), not downloaded at run time.
+
+The ID isn't always right. When the MTA sends a train to another last stop, its trip
+keeps its ID and lists the stops it makes now: an A whose ID says Far Rockaway ran to
+Lefferts Blvd for its whole trip. So the board and `follow` show the name of the last
+stop listed (`headsigns::headsign`), and the ID's headsign only if that isn't known.
+Where the two differ, `arrivals::Trip::rerouted_from` has the ID's. Every headsign is a
+stop's name but one: the headsign Jamaica Center-Parsons/Archer is the stop Jamaica
+Center-York College. They're one place, and the stop is always shown by the headsign, as
+in the station list. A trip on a shape the schedule doesn't know, often one added in
+real time, has only its last stop to go by. And one with no train yet that lists one or
+two stops doesn't say where it goes: D trips at their first stop have had their list cut
+to two for 13 minutes.
 
 The last stop is the last one the trip lists (`arrivals::last_stop`), and a board leaves
 out the trains that end at its station. The L at night is the exception: its feed lists 8
