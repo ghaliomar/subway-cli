@@ -53,11 +53,11 @@ use crate::trips::Followed;
 /// [`find_target`]'s errors for the station or favorite;
 /// [`CliError::FavoriteOfSeveralStations`] for a favorite of several stations;
 /// [`CliError::PickOneTrain`] if the station, the favorite and the options don't settle
-/// one line and one direction, before anything is fetched; [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode,
-/// none has since watching began; [`CliError::NoTrainToFollow`] and
-/// [`CliError::NoTripId`] if there's no train to pick at the station;
-/// [`CliError::TripNotFound`] if no feed has the trip; [`CliError::Output`]; and in
-/// watch mode, [`CliError::Interrupt`].
+/// one line and one direction, before anything is fetched;
+/// [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode, none has
+/// since watching began; [`CliError::NoTrainToFollow`] and [`CliError::NoTripId`] if
+/// there's no train to pick at the station; [`CliError::TripNotFound`] if no feed has
+/// the trip; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
 pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
