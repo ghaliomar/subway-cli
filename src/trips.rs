@@ -226,7 +226,7 @@ impl Followed {
         successor_of: Option<Successor>,
     ) -> Followed {
         let seen_at = feed_clock(snapshot, now);
-        if self.is_still_there(&trip) {
+        if self.is_still_there(&trip, seen_at) {
             trip.position = Some(Position::AtStop);
         }
         let passed = if trip.assigned == Some(false) {
@@ -250,15 +250,19 @@ impl Followed {
         }
     }
 
-    /// Whether the train, now of `trip`, is still at the stop it was at, though it's reported
-    /// on its way there: it can't be, so it's leaving. The 1 to 7's feed says so for a refresh
-    /// before it drops the stop: in a 24-hour recording, for most 7 trains to Flushing at 46
-    /// St-Bliss St.
-    fn is_still_there(&self, trip: &Trip) -> bool {
-        let next = |trip: &Trip| trip.stops.first().map(|stop| stop.stop_id);
+    /// Whether the train, now of `trip`, is still at the stop it was at, though as of `at`
+    /// it's reported on its way there. The 1 to 7's feed says so for a refresh as the train
+    /// leaves, before it drops the stop: in a 24-hour recording, for most 7 trains to Flushing
+    /// at 46 St-Bliss St. The feed can also have had the train at the stop too soon, and
+    /// that's so if it isn't due there yet: it was up to 6 minutes away.
+    fn is_still_there(&self, trip: &Trip, at: Timestamp) -> bool {
+        let (Some(before), Some(next)) = (self.trip.stops.first(), trip.stops.first()) else {
+            return false;
+        };
         self.trip.position == Some(Position::AtStop)
             && trip.position == Some(Position::OnTheWay)
-            && next(&self.trip) == next(trip)
+            && before.stop_id == next.stop_id
+            && next.time <= at
     }
 
     /// Whether the trip, now `trip`, started before the first stop known now, with `passed`
@@ -1352,8 +1356,9 @@ mod tests {
         assert_eq!(stop_ids(&late), Q[1..]);
     }
 
-    /// A train at a stop that's then reported on its way there hasn't gone back: it's still
-    /// at it, until the feed drops the stop. One on its way to the next stop is.
+    /// A train at a stop that's then reported on its way there hasn't gone back, once it's due
+    /// there: it's still at it, until the feed drops the stop. One that isn't due there yet was
+    /// never there.
     #[test]
     fn never_back_on_the_way_to_its_stop() {
         use VehicleStopStatus::{InTransitTo, StoppedAt};
@@ -1363,17 +1368,24 @@ mod tests {
             feed.entity.push(vehicle("1_Q..N", status, stop, 3));
             feed
         };
+        let position = |followed: &Followed| followed.trip.position.unwrap();
         let there = found(&refresh(0, 2, StoppedAt, Q[2]), "1_Q..N");
-        assert_eq!(there.trip.position, Some(Position::AtStop));
-        let leaving = there.next(&refresh(30, 2, InTransitTo, Q[2]), at(30));
-        assert_eq!(leaving.trip.position, Some(Position::AtStop));
-        let again = leaving.next(&refresh(60, 2, InTransitTo, Q[2]), at(60));
-        assert_eq!(again.trip.position, Some(Position::AtStop));
-        let left = again.next(&refresh(90, 3, InTransitTo, Q[3]), at(90));
-        assert_eq!(left.trip.position, Some(Position::OnTheWay));
-        assert_eq!(passed(&left), [(Q[2], Some(90))]);
-        let found = found(&refresh(30, 2, InTransitTo, Q[2]), "1_Q..N");
-        assert_eq!(found.trip.position, Some(Position::OnTheWay));
+        let due = there.trip.stops[0].time.as_second() - START;
+        assert_eq!(position(&there), Position::AtStop);
+        for (offset, expected) in [
+            (due - 1, Position::OnTheWay),
+            (due, Position::AtStop),
+            (due + 30, Position::AtStop),
+        ] {
+            let next = there.next(&refresh(offset, 2, InTransitTo, Q[2]), at(offset));
+            assert_eq!(position(&next), expected, "{offset}");
+        }
+        let held = there.next(&refresh(due, 2, InTransitTo, Q[2]), at(due));
+        let left = held.next(&refresh(due + 30, 3, InTransitTo, Q[3]), at(due + 30));
+        assert_eq!(position(&left), Position::OnTheWay);
+        assert_eq!(passed(&left), [(Q[2], Some(due + 30))]);
+        let found = found(&refresh(due, 2, InTransitTo, Q[2]), "1_Q..N");
+        assert_eq!(position(&found), Position::OnTheWay);
     }
 
     /// A trip with no train doesn't continue one whose train was on its way, though it's due
