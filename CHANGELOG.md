@@ -101,7 +101,8 @@ versions may change the command-line interface.
   rerouted there can still be followed. `-l` and `-d` can be left out where the station
   has only one line, or trains leaving one way; otherwise leaving them out is a usage
   error (exit 2) that lists the station's lines and directions. Without a train to pick,
-  it's an error (exit 1) that says the MTA's data lists none, as it may list one later.
+  it's an error (exit 1) that says the MTA's data lists none, as it may list one later,
+  or that the line's trains end there, with a command that follows one on its way there.
   Or pick it by its trip ID, as `--trips` or the board's JSON gives it: `subway follow
   --trip 068150_L..S`; one that isn't in the MTA's feeds is an error (exit 1), and one
   that isn't a trip ID a usage error (exit 2). Where the MTA's data lists a trip twice,

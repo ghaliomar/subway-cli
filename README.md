@@ -377,7 +377,10 @@ There are two ways to pick the train:
 
   If there's no such train, the error (exit 1) says that the MTA's data lists none, not
   that none is due: the data can list a trip later that's due in the same three hours.
-  It also names any feed that couldn't be loaded, as the train may be in it.
+  It also names any feed that couldn't be loaded, as the train may be in it. Where the
+  line's trains end, going that way, there's none to catch, and the error says so, with a
+  command that follows one on its way there from an earlier stop, if the data has one:
+  `subway follow 8 av -l L -d up` suggests `subway follow L02 -l L -d up`, for 6 Av.
 
   The line also helps to tell which station you mean: `subway follow bergen st -l F`
   is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is

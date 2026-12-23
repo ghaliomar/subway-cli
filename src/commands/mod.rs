@@ -18,7 +18,9 @@ mod table;
 pub mod target;
 mod watch;
 
-pub use error::{CliError, EXIT_FAILURE, EXIT_USAGE, NoTrain, TrainChoices, report, report_usage};
+pub use error::{
+    CliError, EXIT_FAILURE, EXIT_USAGE, LineEnd, NoTrain, TrainChoices, report, report_usage,
+};
 pub use output::{Output, Sink};
 
 use crate::cli::{Cli, Command};

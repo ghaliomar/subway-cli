@@ -561,6 +561,42 @@ fn no_train_is_what_the_data_lists() {
     );
 }
 
+/// Where a line's trains end, there's none to catch, and the error (exit 1) says so,
+/// rather than that none is due, with a command that follows one on its way there: at 8 Av,
+/// where the L ends, and at Brooklyn Bridge, where the 6 does though the 4 goes on, by the
+/// name the 6's platform has.
+#[test]
+fn trains_that_end_at_the_station() {
+    // The time of the saved feeds, as in the board's tests.
+    let now = 1_794_673_435;
+    for (args, message, last) in [
+        (
+            &["follow", "8 av", "-l", "L", "-d", "up"][..],
+            "L trains going ↑ end at 8 Av, so there's none to catch there. To follow one on\n\
+             its way there, pick it at an earlier stop, as in `subway follow L02 -l L -d up`\n\
+             for 6 Av.\n",
+            "L01N",
+        ),
+        (
+            &["follow", "brooklyn", "bridge", "-l", "6", "-d", "down"],
+            "The 6 trains going ↓ in the MTA's data all end at Brooklyn Bridge-City Hall, so\n\
+             it lists none to catch there. To follow one on its way there, pick it at an\n\
+             earlier stop, as in `subway follow 639 -l 6 -d down` for Canal St.\n",
+            "640S",
+        ),
+    ] {
+        let error = run(&fixtures(""), now, args, 80);
+        assert_eq!((error.code, error.stdout.as_str()), (1, ""));
+        assert_eq!(error.stderr, message);
+        let command = suggested(&error.stderr);
+        let mut args: Vec<&str> = command.iter().map(String::as_str).collect();
+        args.push("--json");
+        let json = parse(&follow(&fixtures(""), now, &args, 80));
+        let stops = json["trip"]["stops"].as_array().unwrap();
+        assert_eq!(stops.last().unwrap()["stop_id"], last);
+    }
+}
+
 /// The trip IDs that `subway follow 635 -l 6 -d down` picks from `feed` with `--next` 1,
 /// 2 and so on, and its stderr once there's none.
 fn next_trips(feed: &FeedMessage) -> (Vec<String>, String) {

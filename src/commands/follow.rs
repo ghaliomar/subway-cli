@@ -47,16 +47,16 @@ use super::target::{
     station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
-use super::{CliError, NoTrain, Output, Sink, TrainChoices, source};
+use super::{CliError, LineEnd, NoTrain, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
 use crate::arrivals::{
-    Filter, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_trips, is_line, line_route,
-    stale_minutes, trip_stops, upcoming,
+    Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_route, feed_trips, is_line,
+    line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
-use crate::gtfs_rt::FeedMessage;
+use crate::gtfs_rt::{FeedMessage, StopTimeUpdate};
 use crate::json::{self, FailedFeed};
 use crate::render::{Text, TripView};
 use crate::stations::Complex;
@@ -73,8 +73,8 @@ use crate::trips::Followed;
 /// [`CliError::PickOneTrain`] if the station, the favorite and the options don't settle
 /// one line and one direction, before anything is fetched;
 /// [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode, none has
-/// since watching began; [`CliError::NoTrainToFollow`] and [`CliError::NoTripId`] if
-/// there's no train to pick at the station; [`CliError::TripNotFound`] if no feed has
+/// since watching began; [`CliError::NoTrainToFollow`], [`CliError::LineEndsThere`] and
+/// [`CliError::NoTripId`] if there's no train to pick at the station; [`CliError::TripNotFound`] if no feed has
 /// the trip; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
 pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
@@ -253,10 +253,9 @@ impl Pick {
     /// doesn't count ([`trips_at`]): the board lists it for [`GRACE`] after it was due,
     /// as it could still be there. One that's standing there does.
     ///
-    /// [`GRACE`]: crate::arrivals::GRACE
-    ///
     /// # Errors
     ///
+    /// [`CliError::LineEndsThere`] if there are none because they end at the station,
     /// [`CliError::NoTrainToFollow`] if there aren't as many trains as `next` asks
     /// for, and [`CliError::NoTripId`] if the one picked has no trip ID.
     fn trip_id(&self, feeds: &FeedSet, now: Timestamp) -> Result<String, CliError> {
@@ -287,6 +286,13 @@ impl Pick {
             .collect();
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
         let Some(train) = trains.get(index) else {
+            let end = trains
+                .is_empty()
+                .then(|| line_end(feeds, station, line, direction, now))
+                .flatten();
+            if let Some(end) = end {
+                return Err(CliError::LineEndsThere(Box::new(end)));
+            }
             let label = directions(station, Some(line))
                 .into_iter()
                 .find(|(way, _)| *way == direction)
@@ -332,6 +338,97 @@ fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashSet<Stri
         }
     }
     coming
+}
+
+/// The end of `line` at `station`, if that's why no train on it leaves there going
+/// `direction`: every trip on it that `feeds` list calling there, going that way, ends
+/// there, or if they list none, the platform signs have no word for that way, though the
+/// line stops there. The signs alone wouldn't do: the 6 ends at Brooklyn Bridge, where
+/// the 4 goes on under the same ones, and a line can end short, at night or for work.
+///
+/// The earlier stop suggested is where the next train to get there, at `now`, stops
+/// before it.
+fn line_end(
+    feeds: &FeedSet,
+    station: &'static Complex,
+    line: &str,
+    direction: Direction,
+    now: Timestamp,
+) -> Option<LineEnd> {
+    let platforms: Vec<&str> = station.stop_ids().collect();
+    let mut calling = HashSet::new();
+    let mut ends = false;
+    for trip in feeds
+        .messages()
+        .flat_map(|feed| &feed.entity)
+        .filter_map(|entity| entity.trip_update.as_ref())
+        .filter(|trip| {
+            feed_route(trip.trip.route_id.as_deref().unwrap_or(""))
+                .is_some_and(|(route, express)| line_matches(line, route, express))
+        })
+    {
+        let stops = &trip.stop_time_update;
+        let Some(index) = stops.iter().position(|stop| {
+            directed_stop(stop.stop_id.as_deref().unwrap_or(""))
+                .is_some_and(|(platform, way)| way == direction && platforms.contains(&platform))
+        }) else {
+            continue;
+        };
+        // At night, the L lists its last stop, 8 Av, first, without a time, so 6 Av
+        // looks like the last. Such a trip doesn't say where it ends.
+        if is_timed(&stops[index]) {
+            if index + 1 < stops.len() {
+                return None;
+            }
+            ends |= stops.iter().all(is_timed);
+        }
+        calling.extend(trip.trip.trip_id.as_deref());
+    }
+    let has_sign = leaves(station, line).contains(&direction);
+    if !ends && has_sign {
+        return None;
+    }
+    let earlier = feeds
+        .messages()
+        .flat_map(|feed| feed_trips(feed, now))
+        .filter(|trip| calling.contains(trip.trip_id.as_str()))
+        .filter_map(|trip| match trip.stops.as_slice() {
+            [.., before, _] => Some(before.clone()),
+            _ => None,
+        })
+        // As the trains picked at a station are.
+        .filter(|stop| (-GRACE..=NEXT_HORIZON).contains(&stop.time.duration_since(now)))
+        .min_by_key(|stop| stop.time)
+        .and_then(|stop| {
+            let at = station_by_stop_id(stop.platform())?;
+            let command = command_at(at, stop.platform(), line, direction);
+            Some((stop.name.to_owned(), command))
+        });
+    Some(LineEnd {
+        station: stop_name(station, &[line.to_owned()]).to_owned(),
+        line: line.to_owned(),
+        direction,
+        others_go_on: has_sign,
+        earlier,
+    })
+}
+
+/// Whether a trip's list has a time for `stop`.
+fn is_timed(stop: &StopTimeUpdate) -> bool {
+    [stop.arrival, stop.departure]
+        .into_iter()
+        .flatten()
+        .any(|event| event.time.is_some())
+}
+
+/// The platform and direction of a stop ID as a feed gives it: `635N` is platform 635,
+/// northbound.
+fn directed_stop(stop_id: &str) -> Option<(&str, Direction)> {
+    if let Some(platform) = stop_id.strip_suffix('N') {
+        return Some((platform, Direction::North));
+    }
+    let platform = stop_id.strip_suffix('S')?;
+    Some((platform, Direction::South))
 }
 
 /// The train at `station`, typed as `query`, as a command line would give it, on the
@@ -468,7 +565,7 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
 /// `stop_id` of `station`, with only the options the station doesn't settle.
 fn command_at(station: &Complex, stop_id: &str, line: &str, direction: Direction) -> String {
     let mut command = format!("subway follow {stop_id}");
-    if station.routes.len() != 1 {
+    if station.routes != [line] {
         command.push_str(" -l ");
         command.push_str(line);
     }
@@ -793,9 +890,7 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
     use crate::feeds::FEEDS;
-    use crate::gtfs_rt::{
-        FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
-    };
+    use crate::gtfs_rt::{FeedEntity, FeedHeader, StopTimeEvent, TripDescriptor, TripUpdate};
     use crate::stations::complex_for_stop;
     use crate::trips::Status;
 
@@ -1233,6 +1328,188 @@ mod tests {
             }
         }
         assert!(checked > 400, "{checked}");
+    }
+
+    /// The feeds saved in `tests/fixtures/`, or in its folder `folder`, and the time of the
+    /// newest.
+    fn saved(folder: &str) -> (FeedSet, Timestamp) {
+        let folder = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+            .join(folder);
+        let set = FeedSet::from_responses(FEEDS.iter().filter_map(|source| {
+            let bytes = std::fs::read(folder.join(format!("{}.pb", source.name))).ok()?;
+            Some((source, Ok(bytes)))
+        }));
+        let newest = set
+            .messages()
+            .filter_map(|feed| feed.header.timestamp)
+            .max()
+            .unwrap();
+        (set, Timestamp::from_second(newest.cast_signed()).unwrap())
+    }
+
+    /// Wherever the trains on a line end, going one way, in the saved feeds, the message
+    /// says so, and the command it suggests picks a train that ends there. No train leaves
+    /// a station a way its signs have no word for, so without a trip listed there, they
+    /// can be believed.
+    #[test]
+    fn line_ends_in_saved_feeds() {
+        let mut by_trips = Vec::new();
+        let mut by_signs = 0;
+        for folder in ["", "ghosts"] {
+            let (feeds, now) = saved(folder);
+            let carried: Vec<&str> = feeds
+                .feeds
+                .iter()
+                .flat_map(|feed| feed.source.lines.split(' '))
+                .collect();
+            for station in crate::stations::complexes() {
+                let lines = station
+                    .routes
+                    .iter()
+                    .filter(|line| carried.contains(&line.as_str()));
+                for (line, direction) in
+                    lines.flat_map(|line| [(line, Direction::North), (line, Direction::South)])
+                {
+                    let pick = Pick::AtStation {
+                        station,
+                        line: line.clone(),
+                        direction,
+                        next: 1,
+                    };
+                    let signed = leaves(station, line).contains(&direction);
+                    // Looking a train up is slow, and there's one for most.
+                    let platforms: Vec<&str> = station.stop_ids().collect();
+                    let filter = Filter {
+                        lines: vec![line.clone()],
+                        direction: Some(direction),
+                    };
+                    if !upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
+                        .is_empty()
+                    {
+                        assert!(signed, "{pick:?}");
+                        continue;
+                    }
+                    let end = match pick.trip_id(&feeds, now) {
+                        Err(CliError::LineEndsThere(end)) => end,
+                        other => {
+                            assert!(signed, "{pick:?}: {other:?}");
+                            continue;
+                        }
+                    };
+                    assert_eq!(end.others_go_on, signed, "{end:?}");
+                    let Some((_, command)) = &end.earlier else {
+                        by_signs += 1;
+                        continue;
+                    };
+                    let words: Vec<&str> = command.split(' ').skip(2).collect();
+                    let trip_id = super::tests::pick(&words)
+                        .unwrap()
+                        .trip_id(&feeds, now)
+                        .unwrap();
+                    let (_, trip) = trip_stops(feeds.messages(), &trip_id, now).unwrap();
+                    let last = trip.stops.last().unwrap().platform();
+                    assert!(station.has_stop(last), "{end:?}: {trip_id} to {last}");
+                    if signed {
+                        by_trips.push(format!("{line} {} {}", word(direction), end.station));
+                    }
+                }
+            }
+        }
+        assert!(by_signs > 0);
+        assert!(
+            by_trips.contains(&"6 down Brooklyn Bridge-City Hall".to_owned()),
+            "{by_trips:?}"
+        );
+    }
+
+    /// A line ends at a station only if every trip listed there does: one that goes on,
+    /// even too late to pick, means that it doesn't. Trips one way say nothing about the
+    /// other.
+    #[test]
+    fn a_line_that_ends_there_for_some() {
+        let now = Timestamp::from_second(1_797_648_452).unwrap();
+        let error = |stops: &[&[&str]], words: &[&str]| {
+            let feeds = FeedSet::from_responses(
+                stops
+                    .iter()
+                    .zip(&FEEDS)
+                    .map(|(stops, source)| (source, Ok(uptown_6(now, stops)))),
+            );
+            match pick(words).unwrap().trip_id(&feeds, now) {
+                Err(error) => error.message()[0].plain(),
+                Ok(trip_id) => trip_id,
+            }
+        };
+        let words = ["125 st lex", "-l", "6", "-d", "up"];
+        let short = ["623N", "622N", "621N"];
+        let ends = "The 6 trains going ↑ in the MTA's data all end at 125 St, so it lists none to \
+                    catch there. To follow one on its way there, pick it at an earlier stop, as in \
+                    `subway follow 622 -d up` for 116 St.";
+        assert_eq!(error(&[&short], &words), ends);
+        // Another goes on after 125 St, but only in over three hours.
+        let mut long = vec!["640N"; 200];
+        long.extend(["621N", "619N"]);
+        assert!(
+            error(&[&short, &long], &words).starts_with("The MTA's data lists no 6 train going ↑")
+        );
+        // The other way, none is listed.
+        let down = ["125 st lex", "-l", "6", "-d", "down"];
+        assert!(error(&[&short], &down).starts_with("The MTA's data lists no 6 train going ↓"));
+        // The next to end there is at its last stop already, or at the one before it only
+        // in over three hours: there's none to suggest.
+        assert!(error(&[&["621N"]], &words).ends_with(" pick it at an earlier stop."));
+        let mut far = vec!["640N"; 200];
+        far.extend(["622N", "621N"]);
+        assert!(error(&[&far], &words).ends_with(" pick it at an earlier stop."));
+    }
+
+    /// The command that picks a train on a line that doesn't normally stop at the station
+    /// has the line, even where only one does: the A stops at 163 St at night, but the
+    /// station's own line is the C.
+    #[test]
+    fn commands_keep_a_line_that_isnt_the_stations() {
+        let command = |line| {
+            let station = complex_for_stop("A10").unwrap();
+            command_at(station, "A10", line, Direction::North)
+        };
+        assert_eq!(command("C"), "subway follow A10 -d up");
+        assert_eq!(command("A"), "subway follow A10 -l A -d up");
+    }
+
+    /// At night, the L lists its last stop, 8 Av, first and without a time, as recorded:
+    /// that's still where it ends, by the signs, and a train can be followed there from a
+    /// stop that a board lists it at; and 6 Av, the last stop with a time, isn't its end.
+    #[test]
+    fn the_l_lists_its_last_stop_first() {
+        let now = Timestamp::from_second(1_798_006_678).unwrap();
+        let mut feed =
+            FeedMessage::decode(uptown_6(now, &["L05N", "L03N", "L02N"]).as_slice()).unwrap();
+        let trip = feed.entity[0].trip_update.as_mut().unwrap();
+        trip.trip.trip_id = Some("006300_L..N".to_owned());
+        trip.trip.route_id = Some("L".to_owned());
+        let untimed = StopTimeUpdate {
+            stop_id: Some("L01N".to_owned()),
+            arrival: None,
+            departure: Some(StopTimeEvent { time: None }),
+        };
+        trip.stop_time_update.insert(0, untimed);
+        let feeds = FeedSet::from_responses([(&FEEDS[6], Ok(feed.encode_to_vec()))]);
+        let message = |words: &[&str]| match pick(words).unwrap().trip_id(&feeds, now) {
+            Err(error) => error.message()[0].plain(),
+            Ok(trip_id) => trip_id,
+        };
+        assert_eq!(
+            message(&["8 av", "-l", "L", "-d", "up"]),
+            "L trains going ↑ end at 8 Av, so there's none to catch there. To follow one on its \
+             way there, pick it at an earlier stop, as in `subway follow L03 -l L -d up` for \
+             14 St-Union Sq."
+        );
+        assert_eq!(message(&["L03", "-l", "L", "-d", "up"]), "006300_L..N");
+        let sixth = message(&["6 av", "-l", "L", "-d", "up"]);
+        assert!(
+            sixth.starts_with("The MTA's data lists no L train going ↑"),
+            "{sixth}"
+        );
     }
 
     /// The recorded snapshot `n` in `tests/fixtures/follow/`, as the 1 to 7 feed of a

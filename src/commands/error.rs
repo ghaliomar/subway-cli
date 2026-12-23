@@ -185,6 +185,52 @@ impl NoTrain {
     }
 }
 
+/// A station where the trains on a line, going one way, end, for
+/// [`CliError::LineEndsThere`]: a train there can't be caught, only followed to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineEnd {
+    /// The station's name, as the line's platform has it.
+    pub station: String,
+    /// The line, as riders name it.
+    pub line: String,
+    /// The direction asked for.
+    pub direction: Direction,
+    /// Whether trains can go on from there, as the station's signs for that way say, but
+    /// none in the MTA's data does: another line's, or this one's at other times.
+    pub others_go_on: bool,
+    /// The stop that the next train to end there makes before it, and the command that
+    /// picks that train at it, if the MTA's data has one.
+    pub earlier: Option<(String, String)>,
+}
+
+impl LineEnd {
+    /// The message: that the trains end there, and how to follow one that's coming.
+    fn message(&self) -> Text {
+        let arrow = match self.direction {
+            Direction::North => '↑',
+            Direction::South => '↓',
+        };
+        let LineEnd { station, line, .. } = self;
+        let mut message = if self.others_go_on {
+            format!(
+                "The {line} trains going {arrow} in the MTA's data all end at {station}, so it \
+                 lists none to catch there."
+            )
+        } else {
+            format!("{line} trains going {arrow} end at {station}, so there's none to catch there.")
+        };
+        message.push_str(" To follow one on its way there, pick it at an earlier stop");
+        if let Some((name, command)) = &self.earlier {
+            message.push_str(", as in `");
+            message.push_str(command);
+            message.push_str("` for ");
+            message.push_str(name);
+        }
+        message.push('.');
+        Text::from(message)
+    }
+}
+
 /// Why a command failed.
 #[derive(Debug)]
 pub enum CliError {
@@ -379,6 +425,9 @@ pub enum CliError {
     /// `subway follow <station>` found no train, or fewer than `--next` asks for, on
     /// the line and in the direction asked for, in the next few hours.
     NoTrainToFollow(Box<NoTrain>),
+    /// `subway follow <station>` found no train because those on the line, in the
+    /// direction asked for, end at the station.
+    LineEndsThere(Box<LineEnd>),
     /// The train `subway follow <station>` picked has no trip ID in the feed, or one
     /// that isn't trusted ([`feed_trip_id`](crate::arrivals::feed_trip_id)), so it
     /// can't be told from other trains.
@@ -441,6 +490,7 @@ impl CliError {
             | CliError::DefaultGone { .. }
             | CliError::DefaultHidden { .. }
             | CliError::NoTrainToFollow(_)
+            | CliError::LineEndsThere(_)
             | CliError::NoTripId
             | CliError::TripNotFound { .. }
             | CliError::Config(_)
@@ -517,6 +567,7 @@ impl CliError {
             CliError::PickOneTrain(choices) => choices.message(),
             CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoTrainToFollow(_)
+            | CliError::LineEndsThere(_)
             | CliError::NoTripId
             | CliError::TripNotFound { .. } => self.follow_message(),
             CliError::Config(error) => vec![Text::from(error.to_string())],
@@ -829,6 +880,7 @@ impl CliError {
                 Text::from(format!("  Stations: {}", listed(stations))),
             ],
             CliError::NoTrainToFollow(none) => vec![none.message()],
+            CliError::LineEndsThere(end) => vec![end.message()],
             CliError::NoTripId => vec![Text::from(
                 "That train has no trip ID in the MTA's data that subway can use, so it \
                  can't be followed. Try another with --next.",
