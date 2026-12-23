@@ -77,12 +77,16 @@ pub(super) enum Place {
     /// Due at it, the trip's last stop, when the trip ended: all that's known is that it
     /// was due.
     Over,
+    /// Nowhere: the trip has ended, and no train was ever assigned to it. No stop was left,
+    /// and there's no badge on the track.
+    Nowhere,
 }
 
 impl Place {
-    /// Whether it's at the stop, rather than on the track before it, as far as is known.
+    /// Whether it's at the stop, rather than on the track before it, as far as is known. If
+    /// it's nowhere, there's nothing on the track before it either.
     pub(super) fn at_stop(self) -> bool {
-        matches!(self, Place::Waiting | Place::Stopped | Place::Over)
+        !matches!(self, Place::OnTheWay | Place::Unknown)
     }
 }
 
@@ -408,10 +412,10 @@ impl Track {
     }
 
     /// What the train is doing, in words, beside its badge. Of a trip that's over, that
-    /// it's at its last stop isn't known, so nothing.
+    /// it's at its last stop isn't known, so nothing; nor of one that no train ran.
     fn state(&self) -> &'static str {
         match self.place {
-            Place::Over => "",
+            Place::Over | Place::Nowhere => "",
             _ if self.seen == Seen::Never => NO_TRAIN_YET,
             Place::Unknown => "position unknown",
             _ if self.seen == Seen::Before => "last seen here",
@@ -433,7 +437,7 @@ impl Track {
         let stop = &self.stops[index];
         let (dim, bold) = (Style::new().dimmed(), Style::new().bold());
         let left = index < self.next;
-        let here = index == self.next && self.place.at_stop();
+        let here = index == self.next && self.place.at_stop() && self.place != Place::Nowhere;
         let picked = self.picked == Some(index);
 
         let mut tags: Vec<(String, Style)> = Vec::new();

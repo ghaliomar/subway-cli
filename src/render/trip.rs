@@ -35,7 +35,8 @@
 //! no train is assigned to the trip, nothing reads as if one were there. Once
 //! the train is no longer in the feed ([`Status`]), they say that instead, in yellow. Its
 //! track then has no minutes, as nothing updates them, and the train where it was last
-//! seen, or once its trip is over, at its last stop.
+//! seen, or once its trip is over, at its last stop; of a trip that no train ever ran, the
+//! track has the stops alone, none of them left.
 //!
 //! The warnings about the data come under the track, with the alerts, so that one that
 //! comes and goes doesn't move it.
@@ -205,6 +206,12 @@ impl TripView<'_> {
         self.trip().assigned == Some(false)
     }
 
+    /// Whether the trip is over without a train ever having been assigned to it: its schedule
+    /// has run out, and it made none of its stops.
+    fn never_ran(&self) -> bool {
+        self.followed.status == Status::Ended && self.no_train()
+    }
+
     /// Where the train is, or was when last seen. Without one, the trip is at its first stop
     /// or nowhere known: a feed can play a schedule through a position too.
     fn place(&self) -> Place {
@@ -352,7 +359,7 @@ impl TripView<'_> {
                     )
                 },
             ),
-            Status::Ended if self.no_train() => (
+            Status::Ended if self.never_ran() => (
                 "This trip is over".to_owned(),
                 " · no train was assigned to it".to_owned(),
             ),
@@ -585,7 +592,7 @@ impl TripView<'_> {
                 NO_TRAIN_YET.to_owned()
             }
             (Place::Unknown, _) if self.no_train() => format!("next scheduled at {next}"),
-            (Place::Unknown, _) => format!("next due at {next}"),
+            (Place::Unknown | Place::Nowhere, _) => format!("next due at {next}"),
         })
     }
 
@@ -631,7 +638,7 @@ impl TripView<'_> {
                 format!("last seen between {} and {next}", left.name)
             }
             (Place::OnTheWay, None) => format!("last seen on its way to {next}"),
-            (Place::Unknown, _) => format!("it was next due at {next}"),
+            (Place::Unknown | Place::Nowhere, _) => format!("it was next due at {next}"),
         })
     }
 
@@ -796,7 +803,8 @@ impl TripView<'_> {
 
     /// The train on its track. Once its trip is over, it's at its last stop, where it was
     /// due when it left the feed, with every other behind it: where it was last seen is on
-    /// the way there, which isn't where a trip ends.
+    /// the way there, which isn't where a trip ends. If no train ever ran it, there's none on
+    /// the track, and no stop is behind it.
     fn track(&self) -> Track {
         let trip = self.trip();
         let passed = self.followed.passed.len();
@@ -816,6 +824,7 @@ impl TripView<'_> {
         });
         let stops: Vec<Stop> = left.chain(ahead).collect();
         let (next, place) = match stops.len().checked_sub(1) {
+            _ if self.never_ran() => (passed, Place::Nowhere),
             Some(last) if self.followed.status == Status::Ended => (last, Place::Over),
             _ => (passed, self.place()),
         };
@@ -881,6 +890,7 @@ impl TripView<'_> {
             }
             Picked::Ahead(index, stop)
                 if self.over_before().is_some()
+                    || self.never_ran()
                     || (self.running()
                         && !(index == 0 && self.place().at_stop())
                         && self.number(index).is_none()
@@ -1840,6 +1850,73 @@ This train's trip is over · it was due at Parkchester, its last stop, at 8:26 P
                 rows("635", 40).last().unwrap(),
                 "  6   Parkchester              last stop"
             );
+        }
+    }
+
+    /// A trip that has ended without a train ever being assigned to it made no stop: none is
+    /// drawn as left, there's no train, at the last stop or anywhere, and the rider's stop has
+    /// the time it was due. One found once its schedule was past its origin has the track
+    /// before the first stop known.
+    #[test]
+    fn ended_without_a_train() {
+        for (position, above) in [(Some(Position::NotStarted), ""), (None, "\n  │")] {
+            let mut followed = six(0, position, 0);
+            // Due at the last stop a minute ago.
+            let last = i64::try_from(uptown().len()).unwrap() - 1;
+            late(&mut followed, 90 * last + 60);
+            unassigned(&mut followed);
+            followed.status = Status::Ended;
+            check(
+                &view(&followed),
+                80,
+                &format!(
+                    "
+ 6   Parkchester                                                updated 20:25:15
+This trip is over · no train was assigned to it
+{above}
+  ●   Brooklyn Bridge-City Hall
+  │
+  ●   Canal St
+  ┊   3 stops not shown
+  ◉   14 St-Union Sq                       your stop · was due 7:45 PM
+  ●   23 St-Baruch College
+  ●   28 St
+  ●   33 St
+  ┊   22 stops not shown
+  ●   Parkchester                          last stop
+"
+                ),
+            );
+            // Where the rows are fixed, the rider's stays on its line as the trip ends, but
+            // for the line its warning took.
+            let line = |status| {
+                let mut followed = followed.clone();
+                followed.status = status;
+                let near = TripView {
+                    station: complex_for_stop("637"),
+                    ..view(&followed)
+                };
+                let lines = plain(&near, 80);
+                lines.iter().position(|line| line.contains(YOUR)).unwrap()
+            };
+            assert_eq!(line(Status::Ended) + 1, line(Status::Running));
+            // The rider's stop is the last.
+            let last = TripView {
+                station: complex_for_stop("608"),
+                ..view(&followed)
+            };
+            assert_eq!(
+                track_rows(&last, 80).pop().unwrap(),
+                "  ◉   Parkchester                        your stop · was due 8:24 PM · last stop"
+            );
+            let every = TripView {
+                all_stops: true,
+                station: None,
+                ..view(&followed)
+            };
+            let text = track_rows(&every, 80).concat();
+            assert_eq!(text.matches('●').count(), uptown().len());
+            assert!(!text.contains('○') && !text.contains(" 6 "), "{text}");
         }
     }
 
