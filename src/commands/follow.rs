@@ -760,10 +760,14 @@ fn failures(failed: &[(&'static FeedSource, FetchError)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
+    use prost::Message as _;
 
     use super::*;
     use crate::cli::{Cli, Command};
     use crate::feeds::FEEDS;
+    use crate::gtfs_rt::{
+        FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+    };
     use crate::stations::complex_for_stop;
     use crate::trips::Status;
 
@@ -1361,11 +1365,11 @@ mod tests {
         let mut session = Session::start(&pick, first, at).unwrap();
         let before = drawn(&session, at);
         let later = at + jiff::SignedDuration::from_mins(5);
-        session.refresh(outage(), later, Duration::from_secs(30));
+        session.refresh(outage(), later, Duration::from_secs(45));
         assert_eq!(session.followed.status, Status::Running);
         let warnings = [
             "⚠ Data is 5 min old; times may be off",
-            "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+            "⚠ Couldn't reach the MTA's realtime feeds; retrying every 45 s",
         ];
         assert_eq!(warned(&session, later), warnings);
         // They're at the end, under the track, which is as it was, five minutes on.
@@ -1451,6 +1455,78 @@ mod tests {
             warned(&session, at + jiff::SignedDuration::from_secs(165)),
             ["⚠ Data is 2 min old; times may be off"]
         );
+    }
+
+    /// A feed at `now` with only the uptown 6 `023950_6..N`, due at each of `stops` a
+    /// minute apart from a minute from `now`.
+    fn uptown_6(now: Timestamp, stops: &[&str]) -> Vec<u8> {
+        let updates = stops
+            .iter()
+            .zip(1..)
+            .map(|(&stop_id, minutes)| StopTimeUpdate {
+                stop_id: Some(stop_id.to_owned()),
+                arrival: Some(StopTimeEvent {
+                    time: Some(now.as_second() + 60 * minutes),
+                }),
+                departure: None,
+            })
+            .collect();
+        FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some(now.as_second().unsigned_abs()),
+            },
+            entity: vec![FeedEntity {
+                id: "1".to_owned(),
+                trip_update: Some(TripUpdate {
+                    trip: TripDescriptor {
+                        trip_id: Some("023950_6..N".to_owned()),
+                        route_id: Some("6".to_owned()),
+                        nyct: None,
+                    },
+                    stop_time_update: updates,
+                }),
+                vehicle: None,
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    /// A trip that two feeds have at once, as when a train moves to another line's feed,
+    /// is followed in the one it was found in, whichever comes first. When it's picked, the first feed that has it counts, for whether it has left
+    /// the station too.
+    #[test]
+    fn a_trip_in_two_feeds() {
+        let (gtfs, ace) = (&FEEDS[0], &FEEDS[1]);
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let first = FeedSet::from_responses([(gtfs, Ok(uptown_6(now, &["635N", "631N"])))]);
+        let by_id = Pick::ByTrip("023950_6..N".to_owned());
+        let mut session = Session::start(&by_id, first, now).unwrap();
+        let next =
+            |session: &Session| (session.source.name, session.followed.trip.stops[0].stop_id);
+        assert_eq!(next(&session), ("gtfs", "635N"));
+
+        let at = now + jiff::SignedDuration::from_secs(30);
+        let both = || {
+            FeedSet::from_responses([
+                (ace, Ok(uptown_6(at, &["629N", "628N"]))),
+                (gtfs, Ok(uptown_6(at, &["634N", "631N"]))),
+            ])
+        };
+        session.refresh(both(), at, Duration::from_secs(30));
+        assert_eq!(next(&session), ("gtfs", "634N"));
+
+        // At 23 St, 634, the first feed's train, past it, is the one that counts,
+        // but at 59 St, 629, it's coming.
+        let at_stop = |stop_id| {
+            let pick = pick(&[stop_id, "-l", "6", "-d", "up"]).unwrap();
+            pick.trip_id(&both(), at)
+        };
+        assert_eq!(at_stop("629").unwrap(), "023950_6..N");
+        assert!(matches!(
+            at_stop("634"),
+            Err(CliError::NoTrainToFollow { found: 0, .. })
+        ));
     }
 
     /// The view has the alerts that concern the train, those at the stops ahead or that

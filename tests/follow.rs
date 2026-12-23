@@ -36,6 +36,8 @@
 
 use std::io::{BufRead as _, Read};
 use std::path::Path;
+use std::process::Child;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -320,21 +322,27 @@ fn run_configured(
     };
     let stdout = read(Box::new(child.stdout.take().unwrap()));
     let stderr = read(Box::new(child.stderr.take().unwrap()));
+    let code = exit_code(&mut child, args);
+    Run {
+        code,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+/// The exit code `child`, running `subway` with `args`, ends with. Fails the test if it
+/// takes longer than [`RUN_LIMIT`] from now, after killing it.
+fn exit_code(child: &mut Child, args: &[&str]) -> i32 {
     let deadline = Instant::now() + RUN_LIMIT;
-    let status = loop {
+    loop {
         if let Some(status) = child.try_wait().unwrap() {
-            break status;
+            return status.code().unwrap();
         }
         if Instant::now() > deadline {
             child.kill().unwrap();
             panic!("{args:?} didn't end within {RUN_LIMIT:?}");
         }
         std::thread::sleep(Duration::from_millis(50));
-    };
-    Run {
-        code: status.code().unwrap(),
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
     }
 }
 
@@ -898,36 +906,50 @@ fn an_express_f_has_the_alert_for_its_stops() {
 /// has them.
 #[test]
 fn watch_keeps_the_alerts() {
-    let dir = tempfile::tempdir().unwrap();
-    let copy = |from: &str, name: &str| {
-        std::fs::copy(fixtures(from), dir.path().join(name)).unwrap();
-    };
-    copy("follow/2/gtfs.pb", "gtfs.pb");
+    let dir = near_the_end();
     let alert = r#"{"entity": [{"id": "1", "alert": {
         "informed_entity": [{"route_id": "6"}],
         "header_text": {"translation": [{"text": "[6] trains are delayed", "language": "en"}]},
         "transit_realtime.mercury_alert": {"alert_type": "Delays"}
     }}]}"#;
     std::fs::write(dir.path().join("alerts.json"), alert).unwrap();
-    let end = RECORDED[1] + 1800;
-    let after = after_the_end(end);
+    let after = after_the_end();
     let config = tempfile::tempdir().unwrap();
+    let args = [
+        "follow",
+        "--trip",
+        "023950_6..S",
+        "-w",
+        "--interval",
+        "10",
+        "--json",
+    ];
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
-        .args(["follow", "--trip", "023950_6..S", "-w", "--interval", "10"])
-        .arg("--json")
+        .args(args)
         .env("XDG_CONFIG_HOME", config.path())
         .env("APPDATA", config.path())
         .env(
             "SUBWAY_FIXTURES",
             std::env::join_paths([dir.path(), after.path()]).unwrap(),
         )
-        .env("SUBWAY_NOW", format!("{},{end}", RECORDED[1]))
+        .env("SUBWAY_NOW", format!("{NEAR_END},{END}"))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    // Read on a thread of their own, so that a line that never comes fails the test.
+    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let _ = send.send(line.unwrap() + "\n");
+        }
+    });
     for status in ["running", "ended"] {
-        let json = parse(&(lines.next().unwrap().unwrap() + "\n"));
+        let Ok(line) = lines.recv_timeout(RUN_LIMIT) else {
+            let _ = child.kill();
+            panic!("no line saying it's {status} within {RUN_LIMIT:?}");
+        };
+        let json = parse(&line);
         assert_eq!(json["status"], status);
         assert_eq!(
             alert_groups(&json),
@@ -937,8 +959,8 @@ fn watch_keeps_the_alerts() {
         // Gone after the first line.
         let _ = std::fs::remove_file(dir.path().join("alerts.json"));
     }
-    assert!(lines.next().is_none());
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(exit_code(&mut child, &args), 0);
+    assert!(lines.recv().is_err(), "a line after the last");
 }
 
 /// Without one line and one direction to pick the train on, it's a usage error
@@ -1251,28 +1273,63 @@ fn recorded_train_waiting_to_leave() {
     });
 }
 
-/// A 1 to 7 feed generated at `time` without the trips followed here: the next
-/// refresh after the downtown 6 of `fixtures/follow/` reached Brooklyn Bridge, due
-/// there at 04:58:10.
-fn after_the_end(time: i64) -> TempDir {
+/// When the downtown 6 of `fixtures/follow/` was last on its way to its last stop, in
+/// Unix seconds, as the recording has it: 04:58:19 on December 19, 2026, half an hour
+/// after those snapshots.
+const NEAR_END: i64 = 1_797_674_299;
+
+/// The refresh after it reached its last stop, in Unix seconds: 04:59:19, a minute later.
+/// The recording's trip was gone by then, too.
+const END: i64 = NEAR_END + 60;
+
+/// A 1 to 7 feed generated at `time` with `entity`.
+fn feed_at(time: i64, entity: Vec<FeedEntity>) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let mut empty = feed(Vec::new());
-    empty.header.timestamp = Some(time.unsigned_abs());
-    std::fs::write(dir.path().join("gtfs.pb"), empty.encode_to_vec()).unwrap();
+    let mut feed = feed(entity);
+    feed.header.timestamp = Some(time.unsigned_abs());
+    std::fs::write(dir.path().join("gtfs.pb"), feed.encode_to_vec()).unwrap();
     dir
 }
 
+/// A 1 to 7 feed at [`NEAR_END`] with the downtown 6 of `fixtures/follow/` on its way to
+/// Brooklyn Bridge, due there 67 seconds later, as the recording has it in
+/// `gtfs-1797674303.pb`.
+fn near_the_end() -> TempDir {
+    let trip_id = "023950_6..S";
+    feed_at(
+        NEAR_END,
+        vec![
+            trip(
+                trip_id,
+                "6",
+                Some(true),
+                vec![stop("640S", NEAR_END + 67 - NOW)],
+            ),
+            vehicle(trip_id, VehicleStopStatus::IncomingAt, "640S", 38),
+        ],
+    )
+}
+
+/// A 1 to 7 feed at [`END`] without the trips followed here.
+fn after_the_end() -> TempDir {
+    feed_at(END, Vec::new())
+}
+
 /// Watch mode follows the train picked at 86 St over the recorded snapshots, one line
-/// of JSON per refresh: as picked, then renamed to its base ID, with the ID it had,
-/// then, gone from the feed when its last stop was due, ended; and it ends there,
-/// exit 0, without Ctrl-C.
+/// of JSON per refresh: as picked, then renamed to its base ID, with the ID it had, then
+/// near its last stop, then, gone from the feed when its last stop was due, ended; and it
+/// ends there, exit 0, without Ctrl-C.
 #[test]
 fn watch_follows_a_train_to_the_end() {
-    let end = RECORDED[0] + 1800;
-    let after = after_the_end(end);
+    let (near, after) = (near_the_end(), after_the_end());
     let run = run_sequence(
-        &[&fixtures("follow/1"), &fixtures("follow/2"), after.path()],
-        &[RECORDED[0], RECORDED[1], end],
+        &[
+            &fixtures("follow/1"),
+            &fixtures("follow/2"),
+            near.path(),
+            after.path(),
+        ],
+        &[RECORDED[0], RECORDED[1], NEAR_END, END],
         &[
             "follow",
             "86 st lex",
@@ -1310,13 +1367,14 @@ fn watch_follows_a_train_to_the_end() {
         [
             ("023950_6..S01R", "running", &serde_json::Value::Null),
             ("023950_6..S", "running", &renamed),
+            ("023950_6..S", "running", &renamed),
             ("023950_6..S", "ended", &renamed),
         ]
     );
     assert_eq!(lines[0]["updated"], "2026-12-19T04:28:34-05:00");
     assert_eq!(lines[1]["updated"], "2026-12-19T04:29:04-05:00");
-    assert_eq!(lines[2]["missing_since"], "2026-12-19T04:29:04-05:00");
-    assert_eq!(lines[2]["updated"], "2026-12-19T04:58:34-05:00");
+    assert_eq!(lines[3]["missing_since"], "2026-12-19T04:58:19-05:00");
+    assert_eq!(lines[3]["updated"], "2026-12-19T04:59:19-05:00");
     assert_eq!(lines[0]["station"]["name"], "86 St");
 }
 
@@ -1325,12 +1383,11 @@ fn watch_follows_a_train_to_the_end() {
 /// columns.
 #[test]
 fn watch_ends_with_the_trip() {
-    let end = RECORDED[1] + 1800;
-    let after = after_the_end(end);
-    for width in [80, 40] {
-        let run = run_sequence(
-            &[&fixtures("follow/2"), after.path()],
-            &[RECORDED[1], end],
+    let (recorded, near, after) = (fixtures("follow/2"), near_the_end(), after_the_end());
+    let watch = |width| {
+        run_sequence(
+            &[&recorded, near.path(), after.path()],
+            &[RECORDED[1], NEAR_END, END],
             &[
                 "follow",
                 "--trip",
@@ -1341,24 +1398,32 @@ fn watch_ends_with_the_trip() {
                 "--no-alerts",
             ],
             width,
-        );
+        )
+    };
+    // At once, as each takes two refreshes.
+    let runs = std::thread::scope(|scope| {
+        [80, 40]
+            .map(|width| (width, scope.spawn(move || watch(width))))
+            .map(|(width, run)| (width, run.join().unwrap()))
+    });
+    for (width, run) in runs {
         assert_eq!((run.code, run.stderr.as_str()), (0, ""));
         let views = frames(&run.stdout);
-        assert_eq!(views.len(), 2, "{}", run.stdout);
+        assert_eq!(views.len(), 3, "{}", run.stdout);
         assert!(views[0].contains("\n  6   on its way\n"), "{}", views[0]);
         assert!(
-            views[1].contains("\nThis train's trip is over "),
+            views[2].contains("\nThis train's trip is over "),
             "{}",
-            views[1]
+            views[2]
         );
-        let last = views[1].lines().last().unwrap();
+        let last = views[2].lines().last().unwrap();
         assert!(last.starts_with("  6   Brooklyn Bridge"), "{last}");
         assert!(last.ends_with("  last stop"), "{last}");
         insta::with_settings!({
             description => format!("subway follow --trip 023950_6..S --watch, ended, at {width} columns"),
             omit_expression => true,
         }, {
-            insta::assert_snapshot!(format!("recorded_watch_ended_{width}"), views[1]);
+            insta::assert_snapshot!(format!("recorded_watch_ended_{width}"), views[2]);
         });
     }
 }
@@ -1424,13 +1489,12 @@ fn recorded_twin_never_takes_over() {
 /// command hides.
 #[test]
 fn watch_honors_the_interval_setting() {
-    let end = RECORDED[1] + 1800;
-    let after = after_the_end(end);
+    let (near, after) = (near_the_end(), after_the_end());
     let config = "[settings]\ninterval = 10\nwindw = 5\n\n[favorites.follow]\nstation = \"L08\"\n";
     let started = Instant::now();
     let run = run_configured(
-        &[&fixtures("follow/2"), after.path()],
-        &[RECORDED[1], end],
+        &[near.path(), after.path()],
+        &[NEAR_END, END],
         &["follow", "--trip", "023950_6..S", "-w", "--json"],
         80,
         Some(config),

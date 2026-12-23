@@ -1621,6 +1621,19 @@ mod tests {
         assert!(changed > 200, "{changed}");
     }
 
+    /// STN-8: a preferred station counts though the search has more results than it gives
+    /// that fit as well: `blv` starts a word in many names, and the first ten leave out
+    /// the only one on the E.
+    #[test]
+    fn preferred_in_a_long_tie() {
+        assert_eq!(ambiguous_count("blv"), MAX_RESULTS);
+        let on_the_e = resolve_preferring("blv", |complex| complex.has_route("E"));
+        assert_eq!(
+            on_the_e,
+            Resolution::Found(complex_for_stop("G06").unwrap())
+        );
+    }
+
     /// STN-8: no search results means no match.
     #[test]
     fn no_match() {
