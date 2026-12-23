@@ -1810,6 +1810,40 @@ fn options_with_a_favorite() {
     assert_eq!(conflict.code, 2);
 }
 
+/// A line picks a station that the words didn't find only if they begin a part of its
+/// name, as `tremont av` does of West Farms Sq-E Tremont Av. `116 st -l A` isn't Rockaway
+/// Park-Beach 116 St, the only one the station list gives the A, which also stops at the
+/// B and C's late at night: the stations of that name are listed, or the one there is
+/// stays, with a word that the line doesn't normally stop there.
+#[test]
+fn a_line_picks_by_the_beginning_of_a_part() {
+    let tremont = with_config("", &["follow", "tremont av", "-l", "2"]);
+    assert_eq!(tremont.code, 2);
+    assert!(
+        tremont.stderr.starts_with("West Farms Sq-E Tremont Av has"),
+        "{}",
+        tremont.stderr
+    );
+    for line in ["A", "S"] {
+        let several = with_config("", &["follow", "116 st", "-l", line]);
+        assert_eq!(several.code, 2);
+        let said = several.stderr.split_whitespace().collect::<Vec<_>>();
+        let said = said.join(" ");
+        assert!(
+            said.starts_with(&format!(
+                "116 st matches several stations, and the {line} doesn't normally stop at any \
+                 of them: A16 "
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("Beach"), "{said}");
+    }
+    let one = with_config("", &["follow", "25 st", "-l", "A"]);
+    assert_eq!(one.code, 2);
+    let start = "The A doesn't normally stop at 25 St; the R does";
+    assert!(one.stderr.starts_with(start), "{}", one.stderr);
+}
+
 /// A favorite written by hand can name its station by a name that others share: its
 /// saved line tells which, or the line given with `-l`, for `follow` only. The board, with
 /// the same line, still goes by the name.

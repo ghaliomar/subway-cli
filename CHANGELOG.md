@@ -111,9 +111,12 @@ versions may change the command-line interface.
   one station, with its line and direction: the next one due there that hasn't already
   left, or `--next 2` for the one after it. The line also tells which station a name
   means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
-  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line
-  stops at none of the stations a name could mean, the error says so, with the lines
-  that do stop there, but a train rerouted there can still be followed. `-l` and `-d`
+  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, as Lexington Av/53 St does for `53 st`, so `116 st -l A` isn't Rockaway
+  Park-Beach 116 St. If a line stops at none of the stations a name could mean, the
+  error says so, with the lines that do stop there, but a train rerouted there can
+  still be followed. `-l` and `-d`
   can be left out where the station has only one line, or trains leaving one way;
   otherwise leaving them out is a usage error (exit 2) that lists the station's lines
   and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
