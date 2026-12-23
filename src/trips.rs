@@ -62,6 +62,11 @@
 //! more than [`LEFT_AT_ONCE`] stops further on: it can't have made them since the last
 //! refresh, so its position was behind before.
 //!
+//! The first stop known, left or ahead, is the trip's origin if the train was still there
+//! when it was found, as [`Position::NotStarted`] says. A train found further on has come
+//! from stops that aren't known, unless trains behind it told some of them, as then the
+//! first of those can be its origin or not ([`Followed::started_earlier`]).
+//!
 //! # A trip without a train
 //!
 //! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though on
@@ -168,14 +173,20 @@ pub struct Followed {
     /// however long a trip is followed, it's no longer than the bundled stop table.
     /// Empty while no train is assigned to the trip.
     pub passed: Vec<PassedStop>,
+    /// Whether the trip is known to have started before the first of its stops that are
+    /// known, those in [`passed`](Followed::passed) or else in [`trip`](Followed::trip), as
+    /// that of a train found further on. Not if it was found at its origin, which that stop
+    /// then is, or if that can't be told, as when the stops left were worked out.
+    pub started_earlier: bool,
 }
 
 impl Followed {
     /// The trip `trip`, just found in a snapshot of time `seen_at`, with no trips
-    /// known beside it.
+    /// known beside it, nor any stop it has left.
     #[must_use]
     pub fn new(trip: Trip, seen_at: Timestamp) -> Self {
         Followed {
+            started_earlier: has_left_origin(&trip),
             trip,
             seen_at,
             status: Status::Running,
@@ -196,9 +207,11 @@ impl Followed {
     /// it's left out, as showing no stop is better than showing a wrong one.
     #[must_use]
     pub fn found(trip: Trip, snapshot: &FeedMessage, now: Timestamp) -> Self {
+        let passed = each_once(left_before(&trip, snapshot, now));
         Followed {
             neighbors: trip_ids(snapshot),
-            passed: each_once(left_before(&trip, snapshot, now)),
+            started_earlier: passed.is_empty() && has_left_origin(&trip),
+            passed,
             ..Followed::new(trip, feed_clock(snapshot, now))
         }
     }
@@ -227,9 +240,30 @@ impl Followed {
         }
         Followed {
             neighbors: trip_ids(snapshot),
+            started_earlier: self.has_started_earlier(&trip, &passed),
             passed,
             successor_of,
             ..Followed::new(trip, seen_at)
+        }
+    }
+
+    /// Whether the trip, now `trip`, started before the first stop known now, with `passed`
+    /// the stops left ([`Followed::started_earlier`]).
+    ///
+    /// Most often, that's the same stop as before, and so is the answer: a trip found at its
+    /// origin has started there, whatever becomes of it, a new ID or a late train included. If
+    /// it's one further on, the stops before it are no longer known, as when a train is
+    /// assigned to a trip and which ones it made can't be told. If it's a new one, it's as
+    /// for a trip just found.
+    fn has_started_earlier(&self, trip: &Trip, passed: &[PassedStop]) -> bool {
+        if passed.is_empty() && !has_left_origin(trip) {
+            return false;
+        }
+        let first = stops_known(passed, trip).next();
+        match stops_known(&self.passed, &self.trip).position(|stop| Some(stop) == first) {
+            Some(0) => self.started_earlier,
+            Some(_) => true,
+            None => passed.is_empty(),
         }
     }
 
@@ -468,6 +502,18 @@ impl Followed {
             .min_by_key(|(apart, _)| *apart)
             .map(|(_, trip)| trip)
     }
+}
+
+/// Whether `trip` has left its origin, as far as its feed says.
+fn has_left_origin(trip: &Trip) -> bool {
+    trip.position != Some(Position::NotStarted)
+}
+
+/// The IDs of the stops known of `trip`, in order: those in `passed`, which it has left, and
+/// those ahead.
+fn stops_known<'a>(passed: &'a [PassedStop], trip: &'a Trip) -> impl Iterator<Item = &'a str> {
+    let ahead = trip.stops.iter().map(|stop| stop.stop_id);
+    passed.iter().map(|stop| stop.stop_id).chain(ahead)
 }
 
 /// Whether two trips are on the same route, express or not alike, in the same direction.
@@ -1143,6 +1189,109 @@ mod tests {
         assert_eq!(stop_ids(&gone), Q[2..]);
     }
 
+    /// A trip found at its origin has started there from then on: as its train leaves, while
+    /// it's missing, under a new ID, and with a train that comes late, unless the first stop
+    /// known to be left is one further on.
+    #[test]
+    fn found_at_its_origin() {
+        let train = found(&played(0, Some(true), &Q, 0), "1_Q..N");
+        let plan = found(&played(0, None, &Q, 0), "1_Q..N");
+        for start in [&train, &plan] {
+            assert_eq!(start.trip.position, Some(Position::NotStarted));
+            assert!(!start.started_earlier);
+        }
+        let left = train.next(&played(90, Some(true), &Q, 1), at(90));
+        assert_eq!(passed(&left), [("D43N", Some(90))]);
+        let missing = left.next(&snapshot(120, Vec::new()), at(120));
+        assert_eq!(missing.status, Status::Missing);
+        let back = missing.next(&played(210, Some(true), &Q, 3), at(210));
+        assert_eq!(passed(&back).len(), 3);
+        // Taken back, as a feed does now and then, or in the feed without its position.
+        let returned = left.next(&played(120, Some(true), &Q, 0), at(120));
+        assert_eq!(passed(&returned), []);
+        let mut unknown = played(120, Some(true), &Q, 0);
+        unknown.entity.truncate(1);
+        let unknown = left.next(&unknown, at(120));
+        assert_eq!((unknown.trip.position, passed(&unknown)), (None, vec![]));
+        for followed in [&left, &missing, &back, &returned, &unknown] {
+            assert!(!followed.started_earlier);
+        }
+        for new in ["1_Q..N01R", "2_Q..N"] {
+            let mut feed = played(90, Some(true), &Q, 1);
+            feed.entity.truncate(1);
+            let trip = feed.entity[0].trip_update.as_mut().unwrap();
+            trip.trip.trip_id = Some(new.to_owned());
+            for start in [&left, &missing] {
+                let next = start.next(&feed, at(120));
+                assert_eq!(next.trip.trip_id, new);
+                assert_eq!(passed(&next), [("D43N", Some(90))]);
+                assert!(!next.started_earlier, "{new}");
+            }
+        }
+
+        let waited = plan.next(&played(330, None, &Q, 3), at(330));
+        assert!(!waited.started_earlier);
+        let late = waited.next(&played(360, Some(true), &Q, 1), at(360));
+        assert_eq!(
+            (inferred(&late), late.started_earlier),
+            (vec!["D43N"], false)
+        );
+        let ahead = waited.next(&played(360, Some(true), &Q, 4), at(360));
+        assert_eq!(
+            (inferred(&ahead), ahead.started_earlier),
+            (vec!["D40N"], true)
+        );
+    }
+
+    /// A trip found further on has started earlier, and so it has once the stop it was then
+    /// on its way to is left; unless it's then at an origin after all. If trains behind it
+    /// tell some of the stops it has left, whether the first is its origin isn't known.
+    #[test]
+    fn found_past_its_origin() {
+        let start = followed();
+        assert_eq!((start.trip.position, passed(&start)), (None, vec![]));
+        assert!(start.started_earlier);
+        let mut list = six("023950_6..S", 100);
+        list.stop_time_update.remove(0);
+        let left = start.next(&snapshot(30, vec![list]), at(30));
+        assert_eq!(left.successor_of.as_ref().unwrap().by, Match::BaseId);
+        assert_eq!(passed(&left), [("621S", Some(30))]);
+        assert!(left.started_earlier);
+        assert!(!found(&played(0, Some(true), &Q, 2), "1_Q..N").started_earlier);
+        // Its trip goes on as a new one, which starts at the next stop.
+        let mut turned = six("030000_6..S", 190);
+        turned.stop_time_update.drain(..1);
+        let next = &mut turned.stop_time_update[0];
+        next.departure = next.arrival.take();
+        let turned = left.next(&snapshot(60, vec![turned]), at(60));
+        assert_eq!(turned.trip.position, Some(Position::NotStarted));
+        assert_eq!(passed(&turned), [("621S", Some(30))]);
+        assert!(turned.started_earlier);
+
+        let schedule = found(&played(90, None, &Q, 1), "1_Q..N");
+        assert!(schedule.started_earlier);
+        let waits = schedule.next(&played(120, Some(true), &Q, 0), at(120));
+        assert_eq!(waits.trip.position, Some(Position::NotStarted));
+        assert!(!waits.started_earlier);
+        let late = schedule.next(&played(120, Some(true), &Q, 1), at(120));
+        assert_eq!(
+            (inferred(&late), late.started_earlier),
+            (vec!["D43N"], false)
+        );
+        // Sent another way, it's found again.
+        let waiting = found(&played(0, None, &Q, 0), "1_Q..N");
+        let elsewhere = waiting.next(&played(90, None, &["R42N", "R41N"], 0), at(90));
+        assert!(!elsewhere.started_earlier);
+        let mut elsewhere = played(90, Some(true), &["R42N", "R41N"], 0);
+        elsewhere.entity.truncate(1);
+        let elsewhere = waiting.next(&elsewhere, at(90));
+        assert_eq!(
+            (elsewhere.trip.position, passed(&elsewhere)),
+            (None, vec![])
+        );
+        assert!(elsewhere.started_earlier);
+    }
+
     /// A trip that takes over from one without a train, by its ID or by where and when it
     /// stops, keeps the stops that no train has made as long as it has no train either; and
     /// it can be matched at one of those, as a late train is.
@@ -1258,6 +1407,8 @@ mod tests {
                 )
             })
             .collect();
+        let earlier: Vec<bool> = seen.iter().map(|seen| seen.started_earlier).collect();
+        assert_eq!(earlier, [true, true, false, false]);
         let state = |assigned, position, next, left: &str| {
             (Some(assigned), position, next, left.to_owned())
         };
@@ -1310,6 +1461,10 @@ mod tests {
             .time
             .duration_since(start.trip.stops[1].time);
         assert_eq!(late.as_secs(), 291);
+        assert_eq!(
+            (inferred(&comes), comes.started_earlier),
+            (vec!["R27S"], false)
+        );
     }
 
     /// A real Franklin Av shuttle that never had a train, gone from its feed with two of its
