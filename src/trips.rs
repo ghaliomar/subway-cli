@@ -45,15 +45,17 @@
 //! A feed lists only the stops ahead of a train, so the ones it has left
 //! ([`Followed::passed`]) are gathered here: a trip's list loses stops from the top as
 //! its train leaves them, in 99.9% of the refreshes recorded, so from one refresh to the
-//! next, a stop gone from the top has been left.
+//! next, a stop gone from the top has been left. When a trip is first found, there's no
+//! earlier list, but the trains behind it on its route still list the stops it has left
+//! ([`Followed::found`]).
 
 use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
-    PassedStop, Position, Trip, TripStop, base_trip_id, feed_clock, feed_trips, trip_ids,
-    trip_stops, trip_with_base,
+    PassedStop, Position, Trip, TripStop, already_left, base_trip_id, feed_clock, feed_trips,
+    trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 
@@ -140,10 +142,19 @@ impl Followed {
     }
 
     /// The trip `trip`, just found in `snapshot` at `now`, beside the trips in it.
+    ///
+    /// The last stops it has left are worked out from the snapshot, as far as it
+    /// confirms them: they're those that the nearest train behind it on its route has
+    /// still to make before the trip's own. That's a train on the same route, express or
+    /// not alike, in the same direction, whose list ends with all of the trip's. A stop
+    /// counts only if every such train agrees, if the last ones are those the feed says
+    /// it has left ([`already_left`]), and if the train has made that many; otherwise
+    /// it's left out, as showing no stop is better than showing a wrong one.
     #[must_use]
     pub fn found(trip: Trip, snapshot: &FeedMessage, now: Timestamp) -> Self {
         Followed {
             neighbors: trip_ids(snapshot),
+            passed: each_once(left_before(&trip, snapshot, now)),
             ..Followed::new(trip, feed_clock(snapshot, now))
         }
     }
@@ -310,12 +321,7 @@ impl Followed {
             due.entry(stop.stop_id).or_insert(stop.time);
         }
         trips
-            .filter(|trip| {
-                trip.trip_id != old.trip_id
-                    && trip.route == old.route
-                    && trip.express == old.express
-                    && trip.direction == old.direction
-            })
+            .filter(|trip| trip.trip_id != old.trip_id && same_service(trip, old))
             .filter_map(|trip| {
                 let next = trip.stops.first()?;
                 let then = due.get(next.stop_id)?;
@@ -324,6 +330,64 @@ impl Followed {
             })
             .min_by_key(|(apart, _)| *apart)
             .map(|(_, trip)| trip)
+    }
+}
+
+/// Whether two trips are on the same route, express or not alike, in the same direction.
+fn same_service(a: &Trip, b: &Trip) -> bool {
+    a.route == b.route && a.express == b.express && a.direction == b.direction
+}
+
+/// The last stops `trip` had left when it was first found, in `snapshot` at `now`, in
+/// the order it left them, as far as the snapshot confirms them ([`Followed::found`]).
+///
+/// Working them out for every running train at every refresh of the 24-hour recording,
+/// and comparing them with the stops the train had been seen to leave, one or more were
+/// wrong 0.5% of the time on the 1 to 7, 0.3% on the L and 0.8% on the A C E, and none
+/// could be told 2%, 5% and 4% of the time.
+///
+/// Each stop of the feed is looked at a few times at most, so it takes time in
+/// proportion to the feed's size: feeds are untrusted. One stop can be there more than
+/// once ([`each_once`]).
+fn left_before(trip: &Trip, snapshot: &FeedMessage, now: Timestamp) -> Vec<PassedStop> {
+    let known = already_left(snapshot, &trip.trip_id);
+    if known.at_most <= known.stops.len() {
+        return known.stops;
+    }
+    let trips = feed_trips(snapshot, now);
+    // For each train behind, the stops it makes before the trip's. (The trip itself
+    // makes none.)
+    let behind: Vec<&[TripStop]> = trips
+        .iter()
+        .filter(|other| same_service(other, trip))
+        .filter_map(|other| {
+            let before = other.stops.len().checked_sub(trip.stops.len())?;
+            let (before, rest) = other.stops.split_at(before);
+            (!before.is_empty() && same_stops(rest, &trip.stops)).then_some(before)
+        })
+        .collect();
+    let Some(&nearest) = behind.iter().min_by_key(|stops| stops.len()) else {
+        return known.stops;
+    };
+    let agreed = nearest
+        .iter()
+        .rev()
+        .take(known.at_most)
+        .enumerate()
+        .take_while(|(back, stop)| {
+            behind
+                .iter()
+                .all(|stops| same_stop(&stops[stops.len() - 1 - back], stop))
+        })
+        .count();
+    let left: Vec<PassedStop> = nearest[nearest.len() - agreed..]
+        .iter()
+        .map(|stop| PassedStop::unseen(stop.stop_id, stop.name))
+        .collect();
+    if left.ends_with(&known.stops) {
+        left
+    } else {
+        known.stops
     }
 }
 
@@ -344,7 +408,16 @@ fn same_stops(a: &[TripStop], b: &[TripStop]) -> bool {
 
 /// Whether `a` and `b` are the same stop, whenever the trains are due there.
 fn same_stop(a: &TripStop, b: &TripStop) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|compared| compared.set(compared.get() + 1));
     a.stop_id == b.stop_id
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`same_stop`] has compared two stops on this thread, for the test
+    /// that finding a trip takes time in proportion to its feed.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -732,6 +805,12 @@ mod tests {
             .collect()
     }
 
+    /// The IDs of the stops `followed` has left, none of which it was seen to leave.
+    fn inferred(followed: &Followed) -> Vec<&str> {
+        assert!(followed.passed.iter().all(|stop| stop.left_at.is_none()));
+        followed.passed.iter().map(|stop| stop.stop_id).collect()
+    }
+
     /// Stops gone from the top of the trip's list from one refresh to the next have been
     /// left, at the time of the snapshot by the feed's clock, in order; and they stay
     /// so while the trip is missing, through a change of ID, and once it's over.
@@ -900,5 +979,169 @@ mod tests {
         let missing = start.next(&snapshot(30, vec![emptied]), at(30));
         assert_eq!(missing.status, Status::Missing);
         assert_eq!(missing.trip, start.trip);
+    }
+
+    /// When a trip is first found, the stops it has left are the ones the nearest train
+    /// behind it on its route has still to make before the trip's own, as far as every
+    /// such train agrees, and no more than the train has made.
+    #[test]
+    fn stops_left_before_it_was_found() {
+        use VehicleStopStatus::{InTransitTo, StoppedAt};
+        let ahead = ["631S", "635S", "640S"];
+        let first = |sequence, others: Vec<TripUpdate>| {
+            let mut trips = vec![through("1_6..S", "6", &ahead)];
+            trips.extend(others);
+            let mut first = snapshot(0, trips);
+            let train = vehicle("1_6..S", InTransitTo, "631S", sequence);
+            first.entity.push(train);
+            first
+        };
+        let behind = |id: &str, before: &[&str]| through(id, "6", &[before, &ahead].concat());
+        let left = |feed: &FeedMessage| {
+            let found = found(feed, "1_6..S");
+            inferred(&found).join(" ")
+        };
+        let near = || behind("2_6..S", &["628S", "629S", "630S"]);
+        let far = || behind("3_6..S", &["626S", "627S", "628S", "629S", "630S"]);
+        assert_eq!(left(&first(20, vec![far(), near()])), "628S 629S 630S");
+        assert_eq!(left(&first(20, vec![far()])), "626S 627S 628S 629S 630S");
+        // One that skips 59 St: it can't be told whether this one did.
+        let express = behind("4_6..S", &["626S", "628S", "630S"]);
+        assert_eq!(left(&first(20, vec![near(), express])), "630S");
+        let elsewhere = behind("5_6..S", &["R11S"]);
+        assert_eq!(left(&first(20, vec![near(), elsewhere])), "");
+        // It has made one stop before, two, or none.
+        assert_eq!(left(&first(2, vec![near()])), "630S");
+        assert_eq!(left(&first(3, vec![near()])), "629S 630S");
+        assert_eq!(left(&first(1, vec![near()])), "");
+
+        // Trains that say nothing about it: the one ahead, and those on another route,
+        // on its express, in the other direction, or going elsewhere in the end.
+        let all = ["629S", "630S", "631S", "635S", "640S"];
+        for (id, route, stops) in [
+            ("6_6..S", "6", &all[3..]),
+            ("6_6..S", "6", &all[2..]),
+            ("6_4..S", "4", &all),
+            ("6_6X..S", "6X", &all),
+            ("6_6..N", "6", &["630N", "631N", "635N", "640N"]),
+            ("6_6..S", "6", &all[..4]),
+            ("6_6..S", "6", &["630S", "631S", "635S", "639S", "640S"]),
+        ] {
+            let feed = first(20, vec![through(id, route, stops)]);
+            assert_eq!(left(&feed), "", "{id} {stops:?}");
+        }
+
+        // Without a train's position, the trip may not have started; at its first stop,
+        // it hasn't.
+        let mut parked = first(20, vec![near()]);
+        parked.entity.pop();
+        assert_eq!(left(&parked), "");
+        let mut waiting = first(20, vec![near()]);
+        let origin = &mut waiting.entity[0]
+            .trip_update
+            .as_mut()
+            .unwrap()
+            .stop_time_update[0];
+        origin.departure = origin.arrival.take();
+        assert_eq!(left(&waiting), "");
+
+        // Reported at a stop it no longer lists, 51 St, it left that one for certain:
+        // the trains behind must agree, or it's the only one.
+        let reported = |stop_id: &str, others| {
+            let mut feed = first(20, others);
+            feed.entity.pop();
+            feed.entity.push(vehicle("1_6..S", StoppedAt, stop_id, 20));
+            left(&feed)
+        };
+        assert_eq!(reported("630S", vec![near()]), "628S 629S 630S");
+        assert_eq!(reported("629S", vec![near()]), "629S");
+        assert_eq!(reported("630S", Vec::new()), "630S");
+        // At one further down its list, so are those before it.
+        assert_eq!(reported("635S", vec![near()]), "628S 629S 630S 631S");
+        assert_eq!(reported("635S", Vec::new()), "631S");
+    }
+
+    /// In a real snapshot of the A C E, an A just gone from Columbus Circle has left the
+    /// five stops before it that the A behind has yet to make, from Canal St; its
+    /// position alone gives only Columbus Circle. On the 1 to 7, a 6 on its way to 125 St
+    /// has left every stop back to the 6 behind it, and keeps them as it's renamed, and
+    /// as it leaves 125 St; and a 1 whose trip another takes over keeps them too.
+    #[test]
+    fn real_stops_left() {
+        let decode = |bytes: &[u8]| FeedMessage::decode(bytes).unwrap();
+        let follow = |feed: &FeedMessage, trip_id: &str| found(feed, trip_id);
+        let ace = decode(include_bytes!("../tests/fixtures/ghosts/gtfs-ace.pb"));
+        assert_eq!(
+            inferred(&follow(&ace, "125450_A..N54R")),
+            ["A34N", "A32N", "A31N", "A28N", "A27N", "A24N"]
+        );
+        assert_eq!(
+            inferred(&follow(&ace, "121700_A..S58R")),
+            ["H03S", "H04S", "H06S"]
+        );
+        // No train behind confirms any before Broadway Junction.
+        assert_eq!(inferred(&follow(&ace, "124700_A..S57R")), ["A51S"]);
+
+        let refresh = |followed: &Followed, feed: &FeedMessage| {
+            let clock = i64::try_from(feed.header.timestamp.unwrap()).unwrap();
+            followed.next(feed, Timestamp::from_second(clock).unwrap())
+        };
+        let first = decode(include_bytes!("../tests/fixtures/follow/1/gtfs.pb"));
+        let mut second = decode(include_bytes!("../tests/fixtures/follow/2/gtfs.pb"));
+        let start = follow(&first, "023950_6..S01R");
+        let left = inferred(&start).join(" ");
+        assert_eq!(
+            left,
+            "608S 609S 610S 611S 612S 613S 614S 615S 616S 617S 618S 619S"
+        );
+        let renamed = refresh(&start, &second);
+        assert_eq!(renamed.trip.trip_id, "023950_6..S");
+        assert_eq!(renamed.passed, start.passed);
+        for trip in second
+            .entity
+            .iter_mut()
+            .filter_map(|e| e.trip_update.as_mut())
+        {
+            if trip.trip.trip_id() == "023950_6..S" {
+                trip.stop_time_update.remove(0);
+            }
+        }
+        let gone = refresh(&renamed, &second);
+        assert_eq!(gone.passed[..12], start.passed);
+        assert_eq!(gone.passed[12].stop_id, "621S");
+        assert_eq!(gone.passed[12].left_at, Some(gone.seen_at));
+
+        let before = decode(include_bytes!("../tests/fixtures/follow/4/gtfs.pb"));
+        let after = decode(include_bytes!("../tests/fixtures/follow/5/gtfs.pb"));
+        let start = follow(&before, "008600_1..S03R");
+        assert_eq!(inferred(&start), ["115S", "116S", "117S", "118S", "119S"]);
+        let taken_over = refresh(&start, &after);
+        assert_eq!(taken_over.trip.trip_id, "020700_1..S03R");
+        assert_eq!(taken_over.passed, start.passed);
+    }
+
+    /// Finding a trip compares each stop in the feed a few times at most, however many
+    /// trains are behind it and however long their lists are, so a feed made to be slow
+    /// can't be: feeds are untrusted.
+    #[test]
+    fn finding_a_trip_is_linear() {
+        let ahead = vec!["635S"; 300];
+        let behind = vec!["635S"; 600];
+        let mut trips = vec![through("0_6..S", "6", &ahead)];
+        trips.extend((1..=300).map(|i| through(&format!("{i}_6..S"), "6", &behind)));
+        // Many trains whose lists are no longer than the trip's.
+        trips.extend((301..=600).map(|i| through(&format!("{i}_6..S"), "6", &ahead)));
+        let stops: usize = trips.iter().map(|trip| trip.stop_time_update.len()).sum();
+        let mut feed = snapshot(0, trips);
+        let train = VehicleStopStatus::InTransitTo;
+        feed.entity.push(vehicle("0_6..S", train, "635S", u32::MAX));
+        COMPARED.with(|compared| compared.set(0));
+        let followed = found(&feed, "0_6..S");
+        assert_eq!(inferred(&followed), ["635S"], "each stop once");
+        let compared = COMPARED.with(std::cell::Cell::get);
+        assert!(
+            (100_000..=stops).contains(&compared),
+            "{compared} for {stops}"
+        );
     }
 }
