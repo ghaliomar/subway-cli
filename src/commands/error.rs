@@ -13,6 +13,7 @@
 use std::io::{self, Write as _};
 use std::process::ExitCode;
 
+use super::fav::refused_name;
 use super::output::shell_word;
 use super::target::any_stops_at;
 use super::{Output, Sink};
@@ -708,11 +709,8 @@ impl CliError {
                 (
                     &format!(
                         ", which has {stations} stations, each with its own walking time. \
-                         Leave it out, or change a station's with `subway fav add {} \
-                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
-                         replaces that station's entry, so give its lines and direction \
-                         again.",
-                        shell_word(name)
+                         Leave it out, or change a station's {}.",
+                        change_station(name, "direction")
                     ),
                     plain,
                 ),
@@ -783,12 +781,9 @@ impl CliError {
                 (
                     &format!(
                         " shows trains both ways at {}. Pick one for all of them with -d up \
-                         or -d down, or save one for a station with `subway fav add {} \
-                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
-                         replaces that station's entry, so give its lines and walking time \
-                         again.",
+                         or -d down, or save one for a station {}.",
                         listed(stations),
-                        shell_word(name)
+                        change_station(name, "walking time")
                     ),
                     plain,
                 ),
@@ -937,6 +932,20 @@ impl CliError {
     }
 }
 
+/// How to change one of the several stations of the favorite `name`: with `subway fav
+/// add --append`, giving its lines and its `other` setting again, or in the config file
+/// for a name `fav add` refuses ([`refused_name`]).
+fn change_station(name: &str, other: &str) -> String {
+    if refused_name(name).is_some() {
+        return "in the config file (`subway fav list` shows where)".to_owned();
+    }
+    format!(
+        "with `subway fav add {} <station> -l <lines> -d <direction> --walk <minutes> \
+         --append`, which replaces that station's entry, so give its lines and {other} again",
+        shell_word(name)
+    )
+}
+
 /// What hides the favorite `name`, for [`CliError::HiddenFavorite`] and
 /// [`CliError::DefaultHidden`]: the command of that name, or if it's the stop ID of a
 /// `station`, the stop ID, which always means its station.
@@ -954,17 +963,22 @@ fn hider(name: &str, station: Option<&str>) -> String {
 /// and which of them this one has, `found`, by code point, since they don't show as
 /// themselves, or would make the message misleading.
 fn hidden_characters(found: &[char]) -> Text {
-    let codes: Vec<String> = found
-        .iter()
-        .map(|&c| format!("U+{:04X}", u32::from(c)))
-        .collect();
     let them = if found.len() == 1 { "it" } else { "them" };
     Text::from(format!(
         "A favorite's name can't have control characters, line breaks, bidi controls, \
          invisible characters or spaces other than the plain one, which let names that look \
          the same differ; this one has {}. Type the name again without {them}.",
-        listed(&codes)
+        code_points(found)
     ))
+}
+
+/// The characters `found` in a name, listed by code point, as in `U+200B and U+00AD`.
+pub(super) fn code_points(found: &[char]) -> String {
+    let codes: Vec<String> = found
+        .iter()
+        .map(|&c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    listed(&codes)
 }
 
 /// The message for [`CliError::DirectionWithoutTarget`]: what `-d` needs, and an

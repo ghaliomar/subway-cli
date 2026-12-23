@@ -63,6 +63,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 
+use super::fav::refused_name;
 use super::output::{note, shell_word, shell_words};
 use super::target::{StationBy, Stop, Target, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
@@ -212,7 +213,9 @@ fn bell_directions(
     }
     let name = query.to_lowercase();
     let example = match target.stops.as_slice() {
-        [stop] if favorite => Some(save_with_direction(&name, stop)),
+        [stop] if favorite && refused_name(&name).is_none() => {
+            Some(save_with_direction(&name, stop))
+        }
         _ => None,
     };
     Err(CliError::BellBothWays {

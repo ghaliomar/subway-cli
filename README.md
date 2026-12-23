@@ -772,6 +772,10 @@ fav list`. So is an entry of the list without a `station`, which is left out. A
 favorite whose `stations` has no station at all, such as `stations = []`, is skipped,
 with a warning when its name is used and in `subway fav list`.
 
+Each of these warnings says how to fix the favorite: in the file, or by saving it again
+with `subway fav add`. If `subway fav add` refuses its name, as it does a command's or a
+stop ID, the warning says to rename it in the file instead, and why.
+
 `walk` belongs to the station: it's how long it takes you to get to that station's
 platform. `subway fav list` shows it next to the station, and its JSON in the
 station's object. For a favorite of several stations, `subway fav list` lists each

@@ -29,7 +29,7 @@ use crate::direction::Direction;
 use crate::render::{Span, Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
-use super::fav::SavedBoard;
+use super::fav::{SavedBoard, refused_name};
 use super::output::{note, note_message, shell_word};
 use super::{CliError, Sink};
 
@@ -430,7 +430,11 @@ pub(crate) fn favorite_notes(
     // several, or with an entry that's left out, is fixed in the file, or one station
     // at a time.
     let several = favorite.stations.len() > 1 || problems.skipped_stations > 0;
-    let whole = if several { Fix::File } else { Fix::Favorite };
+    let whole = if several {
+        Fix::File
+    } else {
+        Fix::favorite(name)
+    };
     let mut notes: Vec<Text> = ignored_note(name, &problems.ignored, path, &whole)
         .into_iter()
         .chain(skipped_stations_note(
@@ -458,17 +462,16 @@ pub(crate) fn favorite_notes(
         let at = several.then(|| station_label(stop));
         // The same for each of the station's notes: a command that left out one's
         // problem would drop what the file has for it.
-        let fix = if several {
-            fix_station(
+        let mut fix = Fix::favorite(name);
+        if several && fix == Fix::Favorite {
+            fix = fix_station(
                 name,
                 stop,
                 replaceable[index],
                 direction.is_some(),
                 walk.is_some(),
-            )
-        } else {
-            Fix::Favorite
-        };
+            );
+        }
         if used.lines {
             notes.extend(unknown_lines_note(name, stop, at, path, &fix));
         }
@@ -749,7 +752,7 @@ pub(crate) fn stationless_note(key: &str, path: PathShown) -> Text {
     let mut text = note(&format!(
         "Favorite \"{key}\" has no station in stations, so it's skipped."
     ));
-    push_fix_favorite(&mut text, path, &Fix::Favorite);
+    push_fix_favorite(&mut text, path, &Fix::favorite(key));
     text
 }
 
@@ -767,10 +770,21 @@ enum Fix {
         /// can't be read; empty for nothing.
         adding: &'static str,
     },
+    /// Rename it too, for a favorite whose name `subway fav add` refuses, and why it
+    /// does ([`refused_name`]): it can't be saved again under that name.
+    Rename(String),
     /// Nothing: for a favorite of several stations, which `subway fav add` can't fix
     /// whole without making it one station, or one of its stations that it can't
     /// replace.
     File,
+}
+
+impl Fix {
+    /// How to fix the favorite `name` as a whole, for one of one station: by saving it
+    /// again, or if `subway fav add` refuses its name, by renaming it.
+    fn favorite(name: &str) -> Self {
+        refused_name(name).map_or(Fix::Favorite, Fix::Rename)
+    }
 }
 
 /// Ends a [note] about a favorite with how to fix it, in the config file whose path is
@@ -780,7 +794,15 @@ enum Fix {
 /// fits on one, so it can be copied whole.
 fn push_fix_favorite(text: &mut Text, path: PathShown, fix: &Fix) {
     let (plain, bold) = (Style::new(), Style::new().bold());
-    text.push(" Fix the favorite in the config file", plain);
+    let rename = if matches!(fix, Fix::Rename(_)) {
+        " and rename it"
+    } else {
+        ""
+    };
+    text.push(
+        format!(" Fix the favorite{rename} in the config file"),
+        plain,
+    );
     match path {
         PathShown::Elsewhere => {
             text.push(" (", plain)
@@ -804,6 +826,9 @@ fn push_fix_favorite(text: &mut Text, path: PathShown, fix: &Fix) {
             text.push(", or save the station again with ", plain)
                 .push_span(Span::atomic(command.as_str(), bold))
                 .push(format!("{adding}."), plain);
+        }
+        Fix::Rename(why) => {
+            text.push(format!(", since {why}."), plain);
         }
         Fix::File => {
             text.push(".", plain);
@@ -2300,7 +2325,7 @@ mod tests {
     /// and then once each, however many notes there are: by name, a station is compared
     /// with every station's, so a favorite of many would keep every command that uses it
     /// waiting. So a favorite with nothing wrong, or nothing wrong in what's used of it,
-    /// looks none up.
+    /// looks none up, nor does one whose name `subway fav add` refuses.
     #[test]
     fn notes_look_stations_up_once() {
         let names = [
@@ -2340,22 +2365,23 @@ mod tests {
             direction: false,
             walk: false,
         };
-        for (lines, problems, used, notes, looked_up) in [
-            ("L", &clean, every_part, 0, 0),
-            ("ZZ", &wrong, no_part, 0, 0),
-            ("ZZ", &clean, every_part, 48, 48),
-            ("ZZ", &wrong, every_part, 3 * 48, 48),
+        for (name, lines, problems, used, notes, looked_up) in [
+            ("commute", "L", &clean, every_part, 0, 0),
+            ("commute", "ZZ", &wrong, no_part, 0, 0),
+            ("commute", "ZZ", &clean, every_part, 48, 48),
+            ("commute", "ZZ", &wrong, every_part, 3 * 48, 48),
+            ("635", "ZZ", &wrong, every_part, 3 * 48, 0),
         ] {
             LOOKED_UP.set(0);
             let found = favorite_notes(
-                "commute",
+                name,
                 &favorite(&[lines]),
                 problems,
                 PathShown::Elsewhere,
                 used,
             );
-            assert_eq!(found.len(), notes, "{lines}");
-            assert_eq!(LOOKED_UP.get(), looked_up, "{lines} {notes}");
+            assert_eq!(found.len(), notes, "{name} {lines}");
+            assert_eq!(LOOKED_UP.get(), looked_up, "{name} {lines} {notes}");
         }
     }
 

@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::error::code_points;
 use super::output::{note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
@@ -728,6 +729,30 @@ fn check_name(name: &str) -> Result<String, CliError> {
         });
     }
     Ok(key)
+}
+
+/// Why `fav add` wouldn't save a favorite under `name`, as the config file has it, if
+/// it wouldn't ([`check_name`]), to follow "since" in a message that says to rename it:
+/// a favorite written by hand can have such a name, and suggesting `fav add` for it
+/// would only lead to an error. One with spaces around it would be saved without them,
+/// as another favorite.
+pub(super) fn refused_name(name: &str) -> Option<String> {
+    match check_name(name) {
+        Ok(saved) if saved == name.to_lowercase() => None,
+        Ok(_) => Some("a name can't have spaces around it".to_owned()),
+        Err(CliError::EmptyName) => Some("a favorite needs a name".to_owned()),
+        Err(CliError::ReservedName { name }) => Some(format!("{name} is a subway command")),
+        Err(CliError::StopIdName { stop_id, .. }) => Some(format!(
+            "{stop_id} is a stop ID, which always means its station"
+        )),
+        Err(CliError::HiddenCharacters { found }) => {
+            let codes = code_points(&found);
+            Some(format!(
+                "a name can't have characters that don't show as themselves ({codes})"
+            ))
+        }
+        Err(_) => Some("a name can't start with -".to_owned()),
+    }
 }
 
 /// The characters in a favorite's `name` that don't show as themselves, each once, in

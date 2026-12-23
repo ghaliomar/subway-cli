@@ -32,7 +32,9 @@ versions may change the command-line interface.
   a list and a station in its own table, the list wins, and an entry of the list
   without a `station` is left out, each with a note on stderr, and in the JSON's
   notes; a favorite whose list has no station, such as `stations = []`, is skipped,
-  with a note when its name is used and in `subway fav list`. `subway fav add` and
+  with a note when its name is used and in `subway fav list`. A note about a favorite
+  whose name `subway fav add` refuses, such as `635`, written by hand, says to rename
+  it, not to save it again. `subway fav add` and
   `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
   they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
   didn't know now reads it.
