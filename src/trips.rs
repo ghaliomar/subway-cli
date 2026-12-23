@@ -226,6 +226,9 @@ impl Followed {
         successor_of: Option<Successor>,
     ) -> Followed {
         let seen_at = feed_clock(snapshot, now);
+        if self.is_still_there(&trip) {
+            trip.position = Some(Position::AtStop);
+        }
         let passed = if trip.assigned == Some(false) {
             self.keep_stops(&mut trip, seen_at);
             Vec::new()
@@ -245,6 +248,17 @@ impl Followed {
             successor_of,
             ..Followed::new(trip, seen_at)
         }
+    }
+
+    /// Whether the train, now of `trip`, is still at the stop it was at, though it's reported
+    /// on its way there: it can't be, so it's leaving. The 1 to 7's feed says so for a refresh
+    /// before it drops the stop: in a 24-hour recording, for most 7 trains to Flushing at 46
+    /// St-Bliss St.
+    fn is_still_there(&self, trip: &Trip) -> bool {
+        let next = |trip: &Trip| trip.stops.first().map(|stop| stop.stop_id);
+        self.trip.position == Some(Position::AtStop)
+            && trip.position == Some(Position::OnTheWay)
+            && next(&self.trip) == next(trip)
     }
 
     /// Whether the trip, now `trip`, started before the first stop known now, with `passed`
@@ -432,11 +446,15 @@ impl Followed {
     /// own. The 1 to 7's feed can list a trip twice, for its train and as its schedule's
     /// copy, and keep only the copy: in a 24-hour recording, for 16 trains.
     fn is_only_scheduled(&self, trip: &Trip) -> bool {
-        let old = &self.trip;
-        let had_left = old.assigned == Some(true)
-            && !old.at_first_stop
-            && old.position != Some(Position::NotStarted);
-        had_left && trip.assigned == Some(false) && trip.at_first_stop
+        self.has_a_train_on_its_way() && trip.assigned == Some(false) && trip.at_first_stop
+    }
+
+    /// Whether the trip has a train, and it had left its first stop.
+    fn has_a_train_on_its_way(&self) -> bool {
+        let trip = &self.trip;
+        trip.assigned == Some(true)
+            && !trip.at_first_stop
+            && trip.position != Some(Position::NotStarted)
     }
 
     /// The trip followed from now on: `trip`, found in `snapshot` at `now` to continue
@@ -483,6 +501,10 @@ impl Followed {
     /// route, express or not alike, in the same direction, its first stop one of the
     /// trip's, due there within [`CONTINUITY`] of the trip's time there; the closest in
     /// time if several are.
+    ///
+    /// If the trip's train was on its way, only one with a train does. The MTA can give a
+    /// running train a new ID and assign the train to it only a minute or two later, as for
+    /// 6 of 13 D trains in a morning: until then, the trip is missing.
     fn continuation(&self, trips: impl Iterator<Item = Trip>) -> Option<Trip> {
         let old = &self.trip;
         old.direction?;
@@ -493,6 +515,7 @@ impl Followed {
         }
         trips
             .filter(|trip| trip.trip_id != old.trip_id && same_service(trip, old))
+            .filter(|trip| trip.assigned != Some(false) || !self.has_a_train_on_its_way())
             .filter_map(|trip| {
                 let next = trip.stops.first()?;
                 let then = due.get(next.stop_id)?;
@@ -1327,6 +1350,62 @@ mod tests {
         let late = waited.next(&id(late, "2_Q..N"), at(240));
         assert_eq!(late.successor_of.as_ref().unwrap().by, Match::Continuity);
         assert_eq!(stop_ids(&late), Q[1..]);
+    }
+
+    /// A train at a stop that's then reported on its way there hasn't gone back: it's still
+    /// at it, until the feed drops the stop. One on its way to the next stop is.
+    #[test]
+    fn never_back_on_the_way_to_its_stop() {
+        use VehicleStopStatus::{InTransitTo, StoppedAt};
+        let refresh = |offset, gone: usize, status, stop: &str| {
+            let mut feed = played(offset, Some(true), &Q, gone);
+            feed.entity.pop();
+            feed.entity.push(vehicle("1_Q..N", status, stop, 3));
+            feed
+        };
+        let there = found(&refresh(0, 2, StoppedAt, Q[2]), "1_Q..N");
+        assert_eq!(there.trip.position, Some(Position::AtStop));
+        let leaving = there.next(&refresh(30, 2, InTransitTo, Q[2]), at(30));
+        assert_eq!(leaving.trip.position, Some(Position::AtStop));
+        let again = leaving.next(&refresh(60, 2, InTransitTo, Q[2]), at(60));
+        assert_eq!(again.trip.position, Some(Position::AtStop));
+        let left = again.next(&refresh(90, 3, InTransitTo, Q[3]), at(90));
+        assert_eq!(left.trip.position, Some(Position::OnTheWay));
+        assert_eq!(passed(&left), [(Q[2], Some(90))]);
+        let found = found(&refresh(30, 2, InTransitTo, Q[2]), "1_Q..N");
+        assert_eq!(found.trip.position, Some(Position::OnTheWay));
+    }
+
+    /// A trip with no train doesn't continue one whose train was on its way, though it's due
+    /// at the same stop at the same time: once a train is assigned to it, it does. One that
+    /// hadn't left, or never had a train, can be continued by it.
+    #[test]
+    fn only_a_train_continues_a_train() {
+        let new = |offset, assigned| {
+            let mut feed = played(offset, assigned, &Q, 2);
+            for entity in &mut feed.entity {
+                if let Some(trip) = &mut entity.trip_update {
+                    trip.trip.trip_id = Some("2_Q..N".to_owned());
+                }
+            }
+            feed.entity.pop();
+            feed
+        };
+        let train = found(&played(0, Some(true), &Q, 2), "1_Q..N");
+        let missing = train.next(&new(30, None), at(30));
+        assert_eq!(missing.status, Status::Missing);
+        let on = missing.next(&new(60, Some(true)), at(60));
+        assert_eq!(
+            (on.status, on.trip.trip_id.as_str()),
+            (Status::Running, "2_Q..N")
+        );
+
+        let schedule = found(&played(0, None, &Q, 2), "1_Q..N");
+        let on = schedule.next(&new(30, None), at(30));
+        assert_eq!(
+            (on.status, on.trip.trip_id.as_str()),
+            (Status::Running, "2_Q..N")
+        );
     }
 
     /// Whether a trip without a train has ended goes by the stops its schedule had yet to
