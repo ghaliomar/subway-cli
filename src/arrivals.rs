@@ -969,11 +969,11 @@ struct Place {
 /// Where the train of `trip` is, by the stops the trip lists and the train's position,
 /// `vehicle`, if the feed gives it.
 ///
-/// - A trip still at its first stop ([`at_first_stop`]) hasn't started, whatever its
-///   train.
-/// - A train on its way to the first stop listed, or stopped there, is just that. But
-///   one on its way there without a stop sequence hasn't started
-///   ([`VehiclePosition::current_stop_sequence`]).
+/// - A trip still at its first stop hasn't started, whatever its train: one whose feed
+///   says so ([`at_first_stop`]), or whose train is stopped at the first stop listed, or
+///   on its way there, without having made a stop before ([`has_started`]). The lettered
+///   lines report a train "stopped at" its first stop for a moment before it leaves.
+/// - A train on its way to the first stop listed, or stopped there, is just that.
 /// - A train stopped at a stop the trip no longer lists has just left it. That's how the
 ///   lettered lines but the L report every train between two stops: in a 24-hour
 ///   recording of the A C E, no train that had started was reported any other way.
@@ -987,6 +987,10 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>) -> Place {
         position: None,
         left: AlreadyLeft::default(),
     };
+    let not_started = |ahead| Place {
+        position: Some(Position::NotStarted),
+        ..unknown(ahead)
+    };
     let ahead = known_stops(updates);
     let Some(first) = ahead.first() else {
         return unknown(ahead);
@@ -994,9 +998,10 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>) -> Place {
     if at_first_stop(trip) {
         // The first stop listed could be one riders don't know, left out of `ahead`.
         let there = updates[0].stop_id.as_deref() == Some(first.stop_id);
-        return Place {
-            position: there.then_some(Position::NotStarted),
-            ..unknown(ahead)
+        return if there {
+            not_started(ahead)
+        } else {
+            unknown(ahead)
         };
     }
     let Some((vehicle, stop_id)) =
@@ -1004,21 +1009,16 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>) -> Place {
     else {
         return unknown(ahead);
     };
-    let started = vehicle.current_stop_sequence.is_some();
+    let started = has_started(vehicle);
+    if !started && first.stop_id == stop_id {
+        return not_started(ahead);
+    }
     let listed = updates
         .iter()
         .position(|update| update.stop_id.as_deref() == Some(stop_id));
     // The stops before the one the vehicle names.
     let before = stops_before(trip, vehicle);
     match (vehicle.current_status(), listed) {
-        (VehicleStopStatus::IncomingAt | VehicleStopStatus::InTransitTo, Some(0))
-            if !started && first.stop_id == stop_id =>
-        {
-            Place {
-                position: Some(Position::NotStarted),
-                ..unknown(ahead)
-            }
-        }
         (VehicleStopStatus::StoppedAt, Some(index)) => {
             let passed: Vec<PassedStop> = known_stops(&updates[..index])
                 .into_iter()
@@ -1068,6 +1068,14 @@ fn place(trip: &TripUpdate, vehicle: Option<&VehiclePosition>) -> Place {
         }
         _ => unknown(ahead),
     }
+}
+
+/// Whether the train of `vehicle` has left its first stop, by its place in its run
+/// ([`VehiclePosition::current_stop_sequence`]): at its first stop, it has none, or 0 on
+/// the L. (On the 1 to 7 it's 1, but their trips say themselves that they're still there,
+/// see [`at_first_stop`].)
+fn has_started(vehicle: &VehiclePosition) -> bool {
+    vehicle.current_stop_sequence.is_some_and(|place| place > 0)
 }
 
 /// How many stops the train of `trip` can have made before the one `vehicle` names, by
@@ -1793,7 +1801,9 @@ mod tests {
             (InTransitTo, "631S", None, Some(NotStarted), all, &[], 0),
             (IncomingAt, "631S", None, Some(NotStarted), all, &[], 0),
             (InTransitTo, "635S", None, None, all, &[], 0),
-            (StoppedAt, "631S", None, Some(AtStop), all, &[], 0),
+            (StoppedAt, "631S", None, Some(NotStarted), all, &[], 0),
+            (StoppedAt, "631S", Some(0), Some(NotStarted), all, &[], 0),
+            (InTransitTo, "631S", Some(0), Some(NotStarted), all, &[], 0),
             // But it can have just left its first stop.
             (StoppedAt, "630S", None, Some(OnTheWay), all, &["630S"], 1),
             // Not a position that says anything.
@@ -1865,6 +1875,23 @@ mod tests {
         assert_eq!(position(&empty), (None, 0, nothing));
     }
 
+    /// Of two vehicles for one trip, the first counts, for where the train is and for the
+    /// stops it has left alike.
+    #[test]
+    fn the_first_of_two_vehicles() {
+        use VehicleStopStatus::StoppedAt;
+        let stops = vec![stop("631S", 0), stop("635S", 300), stop("640S", 900)];
+        let mut feed = feed(vec![trip("1_6..S", "6", stops)]);
+        for (stop_id, sequence) in [("635S", 6), ("640S", 7)] {
+            feed = with_vehicle(feed, "1_6..S", StoppedAt, stop_id, Some(sequence));
+        }
+        let (_, trip) = trip_stops([&feed], "1_6..S", at(0)).unwrap();
+        assert_eq!(trip.position, Some(Position::AtStop));
+        assert_eq!(trip.stops[0].stop_id, "635S");
+        let left = already_left(&feed, "1_6..S");
+        assert_eq!((left_ids(&left), left.at_most), (vec!["631S"], 5));
+    }
+
     /// A train at a point on the track, which riders don't know as a stop, such as
     /// `A39N` between High St (`A40N`) and Fulton St (`A38N`), or on its way to one, is
     /// on its way to the next stop, and the lettered lines count stops from 0.
@@ -1912,6 +1939,7 @@ mod tests {
             ),
             // Not started.
             (&["A39N", "A38N"], StoppedAt, None, None, 1, &[], 0),
+            (&["A39N", "A38N"], IncomingAt, None, None, 1, &[], 0),
         ] {
             let case = format!("{listed:?} {status:?} {sequence:?}");
             let stops = listed.iter().map(|id| stop(id, 60)).collect();
@@ -1930,14 +1958,22 @@ mod tests {
     /// `tests/follow.rs` say where the snapshots are from): on the 1 to 7 and the L, at
     /// the next stop or on the way there; on the A C E, also at the stop just left
     /// (an A gone from Broadway Junction), or at one further down the list (an A at
-    /// Beach 60 St that still lists Beach 67 St); and one that hasn't started, "on its
-    /// way" to its first stop.
+    /// Beach 60 St that still lists Beach 67 St); one that hasn't started, "on its way" to
+    /// its first stop or, just before it leaves, "stopped" there.
+    ///
+    /// The snapshots in `tests/fixtures/follow/leaving/` are from December 18, 2026, at
+    /// 18:58:00, 18:58:30 and 18:59:01, cut to the trips of the downtown C, each as the
+    /// feed had it.
     #[test]
     fn real_positions() {
         let ace = include_bytes!("../tests/fixtures/ghosts/gtfs-ace.pb");
         let l = include_bytes!("../tests/fixtures/ghosts/gtfs-l.pb");
         let numbered = include_bytes!("../tests/fixtures/follow/1/gtfs.pb");
         let later = include_bytes!("../tests/fixtures/follow/3/gtfs.pb");
+        let waiting = include_bytes!("../tests/fixtures/follow/leaving/1/gtfs-ace.pb");
+        let leaving = include_bytes!("../tests/fixtures/follow/leaving/2/gtfs-ace.pb");
+        let left_it = include_bytes!("../tests/fixtures/follow/leaving/3/gtfs-ace.pb");
+        let not_started = Some(Position::NotStarted);
         for (bytes, trip_id, position, next, left, at_most) in [
             (
                 &numbered[..],
@@ -1981,13 +2017,17 @@ mod tests {
                 31,
             ),
             // At its terminal, Ozone Park-Lefferts Blvd.
+            (ace, "132400_A..N54R", not_started, "A65N", &[], 0),
+            // 168 St, then 163 St-Amsterdam Av.
+            (waiting, "113950_C..S04R", not_started, "A09S", &[], 0),
+            (leaving, "113950_C..S04R", not_started, "A09S", &[], 0),
             (
-                ace,
-                "132400_A..N54R",
-                Some(Position::NotStarted),
-                "A65N",
+                left_it,
+                "113950_C..S04R",
+                Some(Position::AtStop),
+                "A10S",
                 &[],
-                0,
+                1,
             ),
         ] {
             let feed = FeedMessage::decode(bytes).unwrap();
