@@ -5,8 +5,9 @@
 //! always means its station ([`station_by_stop_id`]), even if a favorite has that
 //! name, since it's the one way of naming a station that can't be mistaken for
 //! another, which suggested commands rely on. A station name can fit several stations
-//! (there are six 86 Sts); then the user is asked to choose, rather than shown the
-//! wrong one (CLI-10).
+//! (there are six 86 Sts); then the lines given with `-l` choose among them, if they
+//! stop at some ([`resolve_station_on`]), or for a favorite's, its own lines, and if that
+//! leaves several, the user is asked to choose, rather than shown the wrong one (CLI-10).
 //!
 //! The favorites come from the config file, which `show` also reads its settings from
 //! ([`read_config`]). A config file that can't be read doesn't stop `show` or
@@ -30,6 +31,7 @@ use crate::direction::Direction;
 use crate::render::{Span, Style, Text};
 use crate::stations::{self, Complex, Resolution};
 
+use super::error::UnclearFavorite;
 use super::fav::{SavedBoard, refused_name};
 use super::output::{note, note_message, shell_word};
 use super::{CliError, Sink};
@@ -316,12 +318,10 @@ pub enum Walk {
 /// names its own station either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StationBy {
-    /// The words alone, for a board or alerts, whose lines only narrow down what's
-    /// shown at a station ([`resolve_station`]).
+    /// The words alone ([`resolve_station`]).
     Words,
-    /// The words, and the lines given with `-l` or else the favorite's: for a train,
-    /// which is on one of them, so the station is one they stop at
-    /// ([`resolve_station_on`]).
+    /// The words, and the lines given with `-l`, or for a favorite's, the lines saved with
+    /// them, so the station is one they stop at, if there is one ([`resolve_station_on`]).
     WordsAndLines,
 }
 
@@ -404,6 +404,16 @@ pub fn find_target(
         Err(CliError::NoStation {
             favorites_skipped, ..
         }) => *favorites_skipped = skipped || favorites_unreadable,
+        // Saving it again would drop what the file has that can't be read.
+        Err(CliError::AmbiguousStation {
+            favorite: Some(unclear),
+            ..
+        }) if favorite_problems
+            .get(&key)
+            .is_some_and(|problems| !problems.is_empty()) =>
+        {
+            unclear.save_again = None;
+        }
         Err(_) => {}
     }
     result
@@ -701,9 +711,16 @@ fn replaceable_stations(favorite: &Favorite) -> Vec<Option<&'static str>> {
 /// `stop_id`, again, as its board shows it. `subway fav add --append` replaces the entry with the same
 /// lines, whole, so it gives those, without which it would add another entry, and the
 /// direction and walking time, which would be dropped: `subway fav add commute L08 -l
-/// L -d up --walk 6 --append`. The station is named by its stop ID, and the favorite's
-/// name quoted for the shell where it isn't a plain word ([`shell_word`]).
+/// L -d up --walk 6 --append` ([`save_as`]).
 fn save_again(name: &str, stop_id: &str, stop: &config::Stop) -> String {
+    save_as(name, stop_id, stop) + " --append"
+}
+
+/// The command that saves the favorite `name` as the station `stop` alone, whose stop ID is
+/// `stop_id`, with its lines, direction and walking time: `subway fav add home L08 -l L
+/// -d up --walk 6`. The name is quoted for the shell where it isn't a plain word
+/// ([`shell_word`]).
+fn save_as(name: &str, stop_id: &str, stop: &config::Stop) -> String {
     let mut command = format!("subway fav add {} {stop_id}", shell_word(name));
     let lines = stop.known_lines();
     if !lines.is_empty() {
@@ -719,7 +736,6 @@ fn save_again(name: &str, stop_id: &str, stop: &config::Stop) -> String {
         command.push_str(" --walk ");
         command.push_str(&walk.to_string());
     }
-    command.push_str(" --append");
     command
 }
 
@@ -1068,12 +1084,13 @@ pub fn resolve_station(query: &str) -> Result<&'static Complex, CliError> {
             query: query.to_owned(),
             stations,
             lines: Vec::new(),
+            favorite: None,
         }),
     }
 }
 
-/// The station `query` names, by stop ID or by name, for a train on one of `lines`: of
-/// the stations a name could mean, one that they stop at
+/// The station `query` names, by stop ID or by name, for someone who asks for `lines`:
+/// of the stations a name could mean, one that any of them stops at
 /// ([`stations::resolve_preferring`]). If they stop at none of those, or there are no
 /// `lines`, it's [`resolve_station`]'s, as a train can be rerouted through a station.
 ///
@@ -1089,6 +1106,7 @@ pub fn resolve_station_on(query: &str, lines: &[String]) -> Result<&'static Comp
             query: query.to_owned(),
             stations,
             lines: lines.to_vec(),
+            favorite: None,
         }),
     }
 }
@@ -1109,14 +1127,15 @@ pub fn any_stops_at(lines: &[String], station: &Complex) -> bool {
 /// direction unless `-d` gave one; `-d both` overrides a saved direction. So does its
 /// walking time, for a command that uses one, unless `--walk` gave one; `--walk 0`
 /// turns it off. Otherwise `query` is [resolved as a station](resolve_station), with
-/// the options as given. With [`StationBy::WordsAndLines`], the lines that apply also
-/// choose among the stations a name could mean ([`resolve_station_on`]), a favorite's
-/// saved name included.
+/// the options as given. With [`StationBy::WordsAndLines`], the lines given also choose
+/// among the stations a name could mean ([`resolve_station_on`]). For a favorite's saved
+/// name, those are always its own saved lines: a favorite means one station, whatever
+/// `-l` asks to see there.
 ///
 /// # Errors
 ///
 /// [`resolve_station`]'s, for `query` or for a favorite's saved station. For a
-/// favorite, [`CliError::NoStation`] names it, so the user knows which favorite to
+/// favorite, they name it, so the user knows which favorite to
 /// fix. [`CliError::WalkForSeveral`] if `--walk` is given for a favorite of several
 /// stations, each of which has its own walking time.
 pub fn resolve_target(
@@ -1162,22 +1181,41 @@ pub fn resolve_target(
         .stations
         .iter()
         .map(|saved| {
-            let lines = if lines.is_empty() {
-                saved.known_lines()
-            } else {
-                lines.clone()
-            };
-            let station = resolve(&saved.station, &lines).map_err(|error| match error {
+            let saved_lines = saved.known_lines();
+            let station = resolve(&saved.station, &saved_lines).map_err(|error| match error {
                 CliError::NoStation { query, .. } => CliError::NoStation {
                     query,
                     favorite: Some(key.clone()),
                     favorites_skipped: false,
                 },
+                CliError::AmbiguousStation {
+                    query,
+                    stations,
+                    lines,
+                    ..
+                } => {
+                    let whole = favorite.stations.len() == 1 && refused_name(&key).is_none();
+                    let save_again =
+                        whole.then(|| save_as(&key, stations[0].first_stop_id(), saved));
+                    CliError::AmbiguousStation {
+                        query,
+                        stations,
+                        lines,
+                        favorite: Some(UnclearFavorite {
+                            name: key.clone(),
+                            save_again,
+                        }),
+                    }
+                }
                 error => error,
             })?;
             Ok(Stop {
                 station,
-                lines,
+                lines: if lines.is_empty() {
+                    saved_lines
+                } else {
+                    lines.clone()
+                },
                 direction: direction.unwrap_or(saved.direction),
                 walk: match walk {
                     Walk::Unused => None,
@@ -2789,6 +2827,7 @@ mod tests {
             query,
             stations,
             lines,
+            favorite: None,
         } = resolve_station("86 st").unwrap_err()
         else {
             panic!("not ambiguous");

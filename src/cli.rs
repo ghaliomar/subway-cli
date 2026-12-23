@@ -64,7 +64,9 @@ pub enum Command {
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
     /// them. The station can be a name, a stop ID from `subway search`, or a favorite,
-    /// whose name comes before a station's; a stop ID always means its station.
+    /// whose name comes before a station's; a stop ID always means its station. Where a
+    /// name fits several stations, -l picks the one its lines stop at, as in `subway
+    /// bergen st -l F`; if they stop at several, those are listed.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
     /// --walk is given. A favorite of several stations shows a board for each, one
     /// above the other, with their alerts under the last; -l and -d apply to all of
@@ -78,6 +80,7 @@ pub enum Command {
 Examples:
   subway union sq                 Both directions, all lines
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
+  subway bergen st -l F           The F at its Bergen St, not the 2 and 3's
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
   subway bedford av --walk 6      Dim the trains due in under 6 minutes
   subway home -d up -w --bell 5   Ring the bell when a train is 5 minutes away
@@ -94,8 +97,9 @@ Examples:
     /// For a station or favorite: the alerts that affect its lines, grouped into those
     /// at the station, those along whole lines, and those elsewhere on its lines. -l
     /// and -d narrow them to some lines and one direction; a favorite's saved lines and
-    /// direction apply unless -l or -d is given. For a favorite of several stations,
-    /// the alerts of all of them, each once.
+    /// direction apply unless -l or -d is given. Where a name fits several stations, -l
+    /// picks the one its lines stop at, as on the board. For a favorite of several
+    /// stations, the alerts of all of them, each once.
     ///
     /// For lines given with -l alone: the alerts for those lines, line-wide ones first,
     /// then planned work and station changes.

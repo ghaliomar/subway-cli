@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use assert_cmd::assert::Assert;
 use predicates::prelude::*;
-use predicates::str::contains;
+use predicates::str::{contains, starts_with};
 use tempfile::TempDir;
 
 /// The saved feeds and alerts.
@@ -433,23 +433,256 @@ fn walk_out_of_range() {
     subway(&["union sq", "--walk", "-1"]).code(2).stdout("");
 }
 
-/// On a board and in the alerts, `-l` doesn't choose the station, as it does in `follow`:
-/// `atlantic av` is the L's Atlantic Av even with `-l Q`, which stops at Atlantic
-/// Av-Barclays Ctr.
+/// What `args` print as JSON, in `sandbox`, without a word on stderr.
+#[cfg(feature = "test-hooks")]
+fn json_in(sandbox: &Sandbox, args: &[&str]) -> serde_json::Value {
+    let run = sandbox.run(&[args, &["--json"]].concat());
+    let run = run.success().stderr("");
+    serde_json::from_slice(&run.get_output().stdout).unwrap()
+}
+
+/// On a board and in the alerts, `-l` chooses among the stations a name could mean, as
+/// in `follow`: one the line stops at, even where the name is all of another's and only
+/// a part of its own. It reads `6X` and the shuttles as the lines they are, any of
+/// several lines will do, and a station the line stops at stays as the name alone has
+/// it. A line that stops at none of them changes nothing, and nor does any for a stop ID.
 #[cfg(feature = "test-hooks")]
 #[test]
-fn a_line_doesnt_choose_the_station() {
+fn a_line_chooses_the_station() {
     let sandbox = Sandbox::new();
+    for (station, lines, stop_id) in [
+        ("bergen st", "F", "F20"),
+        ("bergen st", "FX", "F20"),
+        ("bergen st", "2", "236"),
+        ("Bergen Street", "L,3", "236"),
+        ("atlantic av", "Q", "R31"),
+        ("atlantic av", "L", "L24"),
+        ("atlantic av", "Q,L", "L24"),
+        ("33 st", "7X", "716"),
+        ("53 st", "6", "F11"),
+        ("tremont av", "2", "214"),
+        ("park pl", "S", "S03"),
+        ("park pl", "FS", "S03"),
+        // No name on Staten Island is another station's too, so the SIR can only leave
+        // them as they are.
+        ("atlantic av", "SIR", "L24"),
+        ("atlantic av", "G", "L24"),
+        // Court Sq-23 St, on the G, only looks like it, and Beach 25 St, on the A, only
+        // ends in it.
+        ("court st", "G", "R28"),
+        ("25 st", "A", "R35"),
+        ("236", "F", "236"),
+        ("l24", "Q", "L24"),
+        // Columbus Circle's stop ID, not 125 St.
+        ("125", "4", "A24"),
+    ] {
+        for command in [&["show"][..], &["alerts"], &["alerts", "--upcoming"]] {
+            let args = [command, &[station, "-l", lines]].concat();
+            let json = json_in(&sandbox, &args);
+            let stop_ids = json["station"]["stop_ids"].as_array().unwrap();
+            assert_eq!(stop_ids[0], stop_id, "{args:?}");
+        }
+    }
+    // The board and the list themselves, too, are those of the station's stop ID.
+    for command in [&["show", "--no-alerts"][..], &["alerts"]] {
+        let printed = |station| {
+            let run = sandbox.run(&[command, &[station, "-l", "F"]].concat());
+            let run = run.success().stderr("");
+            text(&run.get_output().stdout)
+        };
+        assert_eq!(printed("bergen st"), printed("F20"), "{command:?}");
+    }
+}
+
+/// CLI-10: where the lines stop at several of the stations a name could mean, only those
+/// are listed, and where they stop at none, all of them, as without `-l`; either way, the
+/// list says so, on the board and in the alerts, and it's a usage error.
+#[test]
+fn lines_that_leave_several_stations() {
+    let several = "\
+bay pkwy matches several stations on the N and D:
+   B21  Bay Pkwy [D] — West End, Brooklyn
+   N07  Bay Pkwy [N] — Sea Beach, Brooklyn
+Use the stop ID on the left, or add the line's name after the station's (e.g.
+bay pkwy west end).
+";
+    let none = "\
+bay pkwy matches several stations, and the 7 doesn't normally stop at any of
+them:
+   B21  Bay Pkwy [D] — West End, Brooklyn
+   N07  Bay Pkwy [N] — Sea Beach, Brooklyn
+   F32  Bay Pkwy [F] — 6th Av - Culver, Brooklyn
+Use the stop ID on the left, or add the line's name after the station's (e.g.
+bay pkwy west end).
+";
+    // Rockaway Park-Beach 116 St, the only one the station list gives the A, is only
+    // pointed at.
+    let not_the_beach = "\
+116 st matches several stations, and the A doesn't normally stop at any of them:
+   A16  116 St [C B] — 8th Av - Fulton St, Manhattan
+   622  116 St [6] — Lexington Av, Manhattan
+   226  116 St [2 3] — Lenox - White Plains Rd, Manhattan
+The A stops at Rockaway Park-Beach 116 St (H15).
+Use the stop ID on the left, or add the line's name after the station's (e.g.
+116 st fulton st).
+";
+    // A station that the list has no room for is named, though it's never chosen.
+    let left_out = "The E stops at Sutphin Blvd-Archer Av-JFK Airport (G06).\n";
+    subway(&["blv", "-l", "E"])
+        .code(2)
+        .stdout("")
+        .stderr(starts_with(
+            "blv matches several stations, and the E doesn't normally stop at any of them:\n",
+        ))
+        .stderr(contains(left_out));
     for command in ["show", "alerts"] {
-        let run = sandbox
-            .run(&[command, "atlantic av", "-l", "Q", "--json"])
-            .success();
+        for (station, lines, expected) in [
+            ("bay pkwy", "N,D", several),
+            ("bay pkwy", "7", none),
+            ("116 st", "A", not_the_beach),
+        ] {
+            for json in [&[][..], &["--json"]] {
+                let args = [&[command, station, "-l", lines], json].concat();
+                subway(&args).code(2).stdout("").stderr(expected);
+            }
+        }
+    }
+}
+
+/// CLI-10: the longer name that a list suggests, with the same lines, shows one of the
+/// stations it lists: the N's 86 St for the N and Q, not Lexington Av's.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_longer_name_suggested_shows_a_station_listed() {
+    let sandbox = Sandbox::new();
+    for (station, lines, example, stop_id) in [
+        ("86 st", "N,Q", "86 st sea beach", "N10"),
+        ("53 st", "E", "53 st lexington av", "F11"),
+        ("bergen st", "L", "bergen st culver", "F20"),
+        ("Jamaica", "7", "Jamaica 179 st", "F01"),
+    ] {
+        let run = sandbox.run(&[station, "-l", lines]).code(2);
+        let said = text(&run.get_output().stderr).replace('\n', " ");
+        assert!(said.ends_with(&format!(" (e.g. {example}). ")), "{said}");
+        let run = sandbox.run(&[example, "-l", lines, "--json"]).success();
         let json: serde_json::Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
-        assert_eq!(
-            json["station"]["stop_ids"],
-            serde_json::json!(["L24"]),
-            "{command}"
+        assert_eq!(json["station"]["stop_ids"][0], stop_id, "{example}");
+    }
+}
+
+/// CLI-8: a favorite written by hand with a station's name means the station that its own
+/// lines choose, whatever `-l` says, which only chooses the trains shown there.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_line_doesnt_move_a_favorite() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.home]\nstation = \"86 st\"\nlines = [\"Q\"]\n\n\
+         [favorites.bk]\nstation = \"atlantic av\"\nlines = [\"L\"]\n",
+    );
+    for (favorite, line, stop_id) in [("home", "1", "Q04"), ("bk", "Q", "L24")] {
+        for command in ["show", "alerts"] {
+            for lines in [&[][..], &["-l", line]] {
+                let args = [&[command, favorite], lines].concat();
+                let json = json_in(&sandbox, &args);
+                assert_eq!(json["station"]["stop_ids"][0], stop_id, "{args:?}");
+            }
+        }
+    }
+    // No Q stops there.
+    let run = sandbox.run(&["bk", "-l", "Q", "--no-alerts"]).success();
+    let board = text(&run.get_output().stdout);
+    assert!(board.starts_with("Atlantic Av   Q  "), "{board}");
+    assert!(board.contains("No trains"), "{board}");
+}
+
+/// CLI-10: a favorite written by hand whose station's name fits several stations, even
+/// with its lines, is named in the list, with the command that saves it again by stop ID,
+/// which works; the config file is where to fix one that the command would drop
+/// something of.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_favorite_that_could_mean_several_stations() {
+    let sandbox = Sandbox::new();
+    let many = "[favorites.\"my way\"]\nstation = \"bay pkwy\"\nlines = [\"N\", \"D\"]\n\
+                direction = \"S\"\nwalk = 6\n";
+    sandbox.write_config(many);
+    let said = "\
+bay pkwy (favorite `my way`) matches several stations on the N and D:
+   B21  Bay Pkwy [D] — West End, Brooklyn
+   N07  Bay Pkwy [N] — Sea Beach, Brooklyn
+Save the favorite again with the stop ID of the one you mean, on the left, as in
+subway fav add 'my way' B21 -l N,D -d down --walk 6.
+";
+    for args in [
+        &["my way"][..],
+        &["my way", "-l", "F"],
+        &["alerts", "my way"],
+        &["follow", "my way"],
+    ] {
+        sandbox.run(args).code(2).stdout("").stderr(said);
+    }
+    sandbox
+        .run(&[
+            "fav", "add", "my way", "B21", "-l", "N,D", "-d", "down", "--walk", "6",
+        ])
+        .success();
+    let json = json_in(&sandbox, &["my way", "--no-alerts"]);
+    assert_eq!(json["station"]["stop_ids"][0], "B21");
+    assert_eq!(json["walk"], 6);
+
+    let two = "[[favorites.\"my way\".stations]]\nstation = \"bay pkwy\"\n\n\
+               [[favorites.\"my way\".stations]]\nstation = \"L08\"\n";
+    let misread = many.replace("walk = 6", "walk = 90");
+    let hidden = many.replace("\"my way\"", "search");
+    for (config, name) in [(two, "my way"), (&misread, "my way"), (&hidden, "search")] {
+        sandbox.write_config(config);
+        let run = sandbox.run(&["show", name]).code(2).stdout("");
+        let said = text(&run.get_output().stderr);
+        assert!(
+            said.contains(&format!("bay pkwy (favorite `{name}`) matches several"))
+                && said.ends_with(
+                    "\nGive it the stop ID of the one you mean, on the left, as its station in \
+                     the\nconfig file (subway fav list shows where).\n"
+                ),
+            "{said}"
         );
+    }
+}
+
+/// CLI-12: the command under the board lists the alerts of the station the board shows,
+/// with the lines that chose it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_alerts_command_keeps_the_station() {
+    let sandbox = Sandbox::new();
+    let args = ["atlantic av", "-l", "4"];
+    let run = sandbox.run(&args).success();
+    let board = text(&run.get_output().stdout);
+    let (_, command) = board
+        .split_once("subway alerts ")
+        .unwrap_or_else(|| panic!("{board}"));
+    assert_eq!(command.trim_end(), "atlantic av -l 4");
+    let words: Vec<&str> = ["alerts"]
+        .into_iter()
+        .chain(command.split_whitespace())
+        .collect();
+    assert_eq!(
+        json_in(&sandbox, &words)["station"],
+        json_in(&sandbox, &args)["station"]
+    );
+}
+
+/// CLI-8: a favorite's name comes before a station's, whatever `-l` says: a favorite
+/// called `bergen st`, at Bedford Av, is that.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_line_doesnt_pass_over_a_favorite() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[favorites.\"bergen st\"]\nstation = \"L08\"\n");
+    for command in ["show", "alerts"] {
+        let json = json_in(&sandbox, &[command, "bergen st", "-l", "F"]);
+        assert_eq!(json["station"]["name"], "Bedford Av", "{command}");
     }
 }
 

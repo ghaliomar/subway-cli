@@ -116,7 +116,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         &args.filters,
         walk,
         config,
-        StationBy::Words,
+        StationBy::WordsAndLines,
         &mut output.stderr,
     )?;
     let mut sources = Sources::new(args, &settings);

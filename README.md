@@ -80,6 +80,7 @@ it, and `cargo uninstall subway-cli` to remove it.
 subway union sq                  # the next trains at a station; no quotes needed
 subway union sq -l L             # only some lines (-l 4,5,6 or -l 4 -l 5)
 subway jay st -l FX              # only the F express (6X and 7X work the same way)
+subway bergen st -l F            # the F's Bergen St, not the 2 and 3's
 subway union sq -d up            # one direction: N/up or S/down (also uptown/downtown)
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av -d up -w --bell 5  # ...and ring the bell when a train is 5 minutes away
@@ -134,6 +135,19 @@ $ subway 86 st
 Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop
 ID on the left.
 ```
+
+`-l` helps to tell which station you mean, on the board, in `subway alerts` and in
+`subway follow`: `subway bergen st -l F` is the F's Bergen St, not the 2 and 3's, and
+`subway atlantic av -l Q` is Atlantic Av-Barclays Ctr, not the L's Atlantic Av. A
+station that the name alone doesn't find has to have a name, or a part of one, that
+begins with it, as Lexington Av/53 St does for `53 st`: `116 st -l A` isn't Rockaway
+Park-Beach 116 St. With several lines, a station that any of them stops at counts. If
+they stop at several stations the name could mean, only those are listed. If they stop
+at none, it's as without `-l`, since a train can be rerouted there, or stop there only
+at night; if that lists several, it also names a station where they do stop whose name
+has the same words. A stop ID still means its own station, whatever `-l` says, and so
+does a [favorite](#favorites). `subway fav add` goes by the name alone, so save such a
+station by its stop ID.
 
 ### Reading the board
 
@@ -401,24 +415,19 @@ There are two ways to pick the train:
   command that follows one on its way there from an earlier stop, if the data has one:
   `subway follow 8 av -l L -d up` suggests `subway follow L02 -l L -d up`, for 6 Av.
 
-  The line also helps to tell which station you mean: `subway follow bergen st -l F`
-  is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
-  Atlantic Av-Barclays Ctr, not the L's Atlantic Av. A station that the name alone
-  doesn't find has to have a name, or a part of one, that begins with it, as Lexington
-  Av/53 St does for `53 st`: `116 st -l A` isn't Rockaway Park-Beach 116 St. If the
-  line stops at several stations of that name, `subway` lists only those. If it stops
-  at none, the error says that it doesn't normally stop there, and which lines do; its
-  train can still be followed, with a direction, when it stops there after all, at
-  night or rerouted. A stop ID always means its own station. This is only for
-  `follow`: on a [board](#reading-the-board), `-l` narrows down the trains at the
-  station the name alone finds.
+  The line also helps to tell which station you mean, [as on a board](#usage): `subway
+  follow bergen st -l F` is the F's Bergen St, not the 2 and 3's. If the line stops at
+  none of the stations the name could mean, the error says that it doesn't normally
+  stop there, and which lines do; its train can still be followed, with a direction,
+  when it stops there after all, at night or rerouted.
 
   `subway follow home` follows the next train on the line and in the direction the
-  favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
-  walking time doesn't count. A favorite's name wins over a station's, as for a
-  board, and a stop ID over both. A favorite of several stations is an error (exit 2)
-  that lists them, with a command that follows a train at the first. `subway follow`
-  alone doesn't follow the default favorite: it prints its help.
+  favorite `home` saves, as its board shows them; `-l` and `-d` give others, at the
+  same station. Its walking time doesn't count. A favorite's name wins over a
+  station's, as for a board, and a stop ID over both. A favorite of several stations
+  is an error (exit 2) that lists them, with a command that follows a train at the
+  first. `subway follow` alone doesn't follow the default favorite: it prints its
+  help.
 - **By its trip ID**, with `--trip`, exactly as [`--trips`](#reading-the-board) shows
   it on a board, or as the board's [JSON](#json-output) gives it in `trip_id`:
   `subway follow --trip 068150_L..S`. No stop is marked as yours, as no station is
@@ -552,6 +561,7 @@ $ subway 86 st lex
 
 ```sh
 subway alerts 86 st lex          # for a station: at the station, line-wide, elsewhere on its lines
+subway alerts bergen st -l F     # -l helps to tell which station, as on the board
 subway alerts home               # favorites work too, with their saved lines and direction
 subway alerts commute            # a favorite of several stations: the alerts for all of them
 subway alerts -l 7               # for some lines
@@ -698,7 +708,9 @@ more that show blank.
 | Windows | `%APPDATA%\subway\config.toml` |
 
 macOS uses `~/.config` too, not `~/Library`. The file is TOML, and editing it by hand
-is fine; `station` can be a stop ID or a station name:
+is fine; `station` can be a stop ID or a station name, and where several stations could
+have the name, the favorite's own `lines` tell which, as [`-l` does](#usage) for a name
+you type. `-l` with a favorite never changes its station, only the trains shown there:
 
 ```toml
 [favorites.home]

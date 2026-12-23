@@ -1836,7 +1836,12 @@ fn a_line_picks_by_the_beginning_of_a_part() {
             )),
             "{said}"
         );
-        assert!(!said.contains("Beach"), "{said}");
+        assert!(
+            said.contains(&format!(
+                " The {line} stops at Rockaway Park-Beach 116 St (H15). "
+            )),
+            "{said}"
+        );
     }
     let one = with_config("", &["follow", "25 st", "-l", "A"]);
     assert_eq!(one.code, 2);
@@ -1845,8 +1850,8 @@ fn a_line_picks_by_the_beginning_of_a_part() {
 }
 
 /// A favorite written by hand can name its station by a name that others share: its
-/// saved line tells which, or the line given with `-l`, for `follow` only. The board, with
-/// the same line, still goes by the name.
+/// saved line tells which, for `follow`, the board and the alerts alike. `-l` doesn't
+/// change that: it only picks a train there.
 #[test]
 fn a_favorites_line_picks_its_station() {
     let config = "[favorites.barclays]\nstation = \"Atlantic Av\"\nlines = [\"Q\"]\n\
@@ -1859,10 +1864,23 @@ fn a_favorites_line_picks_its_station() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(station(&["follow", "barclays"]), "Atlantic Av-Barclays Ctr");
-    assert_eq!(station(&["follow", "barclays", "-l", "L"]), "Atlantic Av");
-    assert_eq!(station(&["barclays"]), "Atlantic Av");
-    assert_eq!(station(&["Atlantic Av", "-l", "Q"]), "Atlantic Av");
+    for command in ["follow", "show", "alerts"] {
+        assert_eq!(station(&[command, "barclays"]), "Atlantic Av-Barclays Ctr");
+        assert_eq!(
+            station(&[command, "barclays", "-l", "2"]),
+            "Atlantic Av-Barclays Ctr"
+        );
+    }
+    // The L, which stops at the station that the words mean by themselves.
+    let elsewhere = with_config(config, &["follow", "barclays", "-l", "L"]);
+    assert_eq!(elsewhere.code, 1);
+    assert!(
+        elsewhere
+            .stderr
+            .starts_with("The L doesn't normally stop at Atlantic Av-Barclays Ctr;"),
+        "{}",
+        elsewhere.stderr
+    );
 }
 
 /// A favorite saved without lines at a station of several, or a favorite of several

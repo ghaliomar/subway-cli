@@ -66,7 +66,7 @@ pub fn run(args: &AlertsArgs, output: &mut Output) -> Result<(), CliError> {
                 &args.filters,
                 Walk::Unused,
                 config,
-                StationBy::Words,
+                StationBy::WordsAndLines,
                 &mut output.stderr,
             )?)
         }

@@ -191,6 +191,25 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `-l` now helps to tell which station a name means, on the board and in `subway
+  alerts`, as in `subway follow`: `subway bergen st -l F` is the F's Bergen St, where
+  it used to list that and the 2 and 3's, and `subway atlantic av -l Q` is Atlantic
+  Av-Barclays Ctr, where it used to show no trains at the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, so `116 st -l A` still lists the three 116 Sts, rather than show Rockaway
+  Park-Beach 116 St. With several lines, as in `-l N -l Q`, a station that any of them
+  stops at counts. If they stop at several stations the name could mean, only those
+  are listed; if at none, it's as before, as a train can be rerouted there, though a
+  list of stations now says that the lines don't normally stop at them, and names a
+  station where they do whose name has the same words: the A stops at Rockaway
+  Park-Beach 116 St. The longer name it suggests typing, such as `86 st sea beach`, is
+  one of a station it lists. A station the lines stop at is never changed for another,
+  a favorite's name still comes before a station's, and a stop ID always means its own
+  station. A favorite written by hand with a name for its `station` rather than a stop
+  ID, as `subway fav add` saves, goes by its own `lines` the same way; `-l` only
+  chooses the trains shown there. If they leave several stations, the list names the
+  favorite, with the command that saves it again by stop ID. `subway fav add` itself
+  still goes by the name alone.
 - `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
   command's name, such as `subway fav add search …`. That's a usage error, as are the
   other names it refuses. The messages are the same, and nothing is saved, as before.

@@ -32,7 +32,7 @@
 //!   Otherwise the best search results are either one clear match, or several
 //!   near-equal ones for the user to choose between ([`Resolution`]).
 //!   [`resolve_preferring`] does it for someone who has also said which line they
-//!   mean, which tells same-named stations apart.
+//!   mean, as with `-l`, which tells same-named stations apart.
 //!
 //! Scores are computed in a fixed order, down to the last bit
 //! ([`fuzzy::ratio`](crate::fuzzy::ratio) and a compensated sum), because results
@@ -524,8 +524,8 @@ pub fn resolve(query: &str) -> Resolution {
     resolution(tied(&results, best))
 }
 
-/// [`resolve`] for a query that comes with more to tell stations apart, such as the line
-/// of the train: of the stations it could mean, those that `prefer` prefers. If it could
+/// [`resolve`] for a query that comes with more to tell stations apart, such as the lines
+/// asked for: of the stations it could mean, those that `prefer` prefers. If it could
 /// mean none of those, it's as [`resolve`] has it.
 ///
 /// A stop ID still names its own station, preferred or not. Otherwise, the query could
@@ -587,6 +587,15 @@ pub fn resolve_preferring(query: &str, prefer: impl Fn(&Complex) -> bool) -> Res
         return resolution(offered);
     }
     resolution(named.iter().map(|m| m.complex).collect())
+}
+
+/// The stations that `keep` keeps, of all that a name could mean as well as any: those
+/// that [`resolve`] would choose or ask about, and those as good that it has no room to
+/// list, as of `st`. Best first, and at most [`MAX_RESULTS`].
+#[must_use]
+pub fn best_where(query: &str, keep: impl Fn(&Complex) -> bool) -> Vec<&'static Complex> {
+    let best = search(query).first().map_or(MIN_SCORE, |m| m.score);
+    tied(&search_where(query, keep), best)
 }
 
 /// Whether `words`, [normalized](normalize), begin the stop name `name` or a part of it,

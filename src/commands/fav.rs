@@ -994,6 +994,7 @@ fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Co
             query,
             stations,
             lines,
+            ..
         }) => {
             let saved: Vec<&'static Complex> = stations
                 .iter()
@@ -1013,6 +1014,7 @@ fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Co
                     query,
                     stations,
                     lines,
+                    favorite: None,
                 }),
             }
         }
