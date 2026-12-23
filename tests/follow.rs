@@ -525,6 +525,89 @@ fn next_trains() {
     );
 }
 
+/// The trip IDs that `subway follow 635 -l 6 -d down` picks from `feed` with `--next` 1,
+/// 2 and so on, and its stderr once there's none.
+fn next_trips(feed: &FeedMessage) -> (Vec<String>, String) {
+    let dir = synthetic_fixtures();
+    std::fs::write(dir.path().join("gtfs.pb"), feed.encode_to_vec()).unwrap();
+    let mut picked = Vec::new();
+    for next in 1..=10 {
+        let next = next.to_string();
+        let args = ["follow", "635", "-l", "6", "-d", "down", "--next", &next];
+        let run = run(dir.path(), NOW, &[&args[..], &["--json"]].concat(), 80);
+        if run.code != 0 {
+            return (picked, run.stderr.replace('\n', " "));
+        }
+        let json = parse(&run.stdout);
+        picked.push(json["trip"]["trip_id"].as_str().unwrap().to_owned());
+    }
+    panic!("never ends: {picked:?}");
+}
+
+/// The next train is the next one that hasn't left the station, by where the feed says it
+/// is: not one that has gone on to the next stop, though it was due 5 seconds ago and its
+/// trip still lists the station, nor one far past it that's still due there; but one
+/// that's standing there, due as long ago, is. `--next 2` counts from it.
+#[test]
+fn a_train_that_has_left_isnt_the_next() {
+    let stops = |first: i64| {
+        vec![
+            stop("635S", first),
+            stop("636S", first + 60),
+            stop("640S", first + 600),
+        ]
+    };
+    let left = || {
+        vec![
+            trip("130000_6..S01R", "6", Some(true), stops(-5)),
+            vehicle("130000_6..S01R", VehicleStopStatus::StoppedAt, "636S", 29),
+            trip("130100_6..S01R", "6", Some(true), stops(90)),
+            vehicle("130100_6..S01R", VehicleStopStatus::StoppedAt, "640S", 33),
+        ]
+    };
+    let later = [
+        trip("130400_6..S01R", "6", Some(true), stops(240)),
+        vehicle("130400_6..S01R", VehicleStopStatus::InTransitTo, "635S", 28),
+        // The feed doesn't say where this one is.
+        trip("130800_6..S01R", "6", Some(true), stops(480)),
+    ];
+    let standing = [
+        trip("129900_6..S01R", "6", Some(true), stops(-5)),
+        vehicle("129900_6..S01R", VehicleStopStatus::StoppedAt, "635S", 28),
+    ];
+
+    let (picked, none) = next_trips(&feed([&left()[..], &later].concat()));
+    assert_eq!(picked, ["130400_6..S01R", "130800_6..S01R"]);
+    assert!(none.starts_with("Only 2 6 trains going"), "{none}");
+
+    let (picked, _) = next_trips(&feed([&left()[..], &later, &standing].concat()));
+    assert_eq!(
+        picked,
+        ["129900_6..S01R", "130400_6..S01R", "130800_6..S01R"]
+    );
+
+    let (picked, none) = next_trips(&feed(left()));
+    assert_eq!(picked, [""; 0]);
+    assert!(none.starts_with("No 6 train going"), "{none}");
+}
+
+/// The recorded snapshot in `fixtures/ghosts/` has an uptown C, `126350_C..N04X006`, due
+/// at Times Sq 9 seconds ago that's already at 50 St: the board still lists it, but the
+/// next C to follow is the one after it.
+#[test]
+fn recorded_train_that_has_left() {
+    let ghosts = fixtures("ghosts");
+    let at = ["times sq", "-l", "C", "-d", "up", "--no-alerts"];
+    let board = follow(&ghosts, NOW, &[&at[..], &["--trips"]].concat(), 80);
+    assert!(board.contains("126350_C..N04X006"), "{board}");
+    let picked = |next| {
+        let args = [&["follow"], &at[..], &["--json", "--next", next]].concat();
+        parse(&follow(&ghosts, NOW, &args, 80))["trip"]["trip_id"].clone()
+    };
+    assert_eq!(picked("1"), "127450_C..N");
+    assert_eq!(picked("2"), "128650_C..N");
+}
+
 /// By its trip ID, the same train as picked at the station, without a stop that's the
 /// rider's: its headline is about its next stop and its last; and its JSON, which has
 /// what the text shows.

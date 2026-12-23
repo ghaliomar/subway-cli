@@ -548,7 +548,7 @@ pub struct FollowArgs {
     /// Which train to follow, counting from the next one due (1 to 10; default 1)
     ///
     /// --next 2 is the one after the next, among the trains on that line and in that
-    /// direction due at the station in the next three hours.
+    /// direction due at the station in the next three hours that haven't left it yet.
     #[arg(
         long = "next",
         value_name = "N",

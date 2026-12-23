@@ -91,8 +91,8 @@ versions may change the command-line interface.
   from yours aren't shown, but counted, as in `22 stops not shown`, unless
   `--all-stops` asks for them all.
 - Pick the train for `subway follow` at a station, a name, a stop ID or a favorite of
-  one station, with its line and direction: the next one due there, or `--next 2` for
-  the one after it. The line also tells which station a name means: `subway follow
+  one station, with its line and direction: the next one due there that hasn't already
+  left, or `--next 2` for the one after it. The line also tells which station a name means: `subway follow
   bergen st -l F` is the F's Bergen St, and `subway follow atlantic av -l Q` Atlantic
   Av-Barclays Ctr rather than the L's Atlantic Av. If a line stops at none of the
   stations a name could mean, the error says so, but a train rerouted there can still

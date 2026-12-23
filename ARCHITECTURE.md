@@ -150,7 +150,7 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 `subway follow` takes the same steps for one train. It picks the train at a station,
 or a favorite of one station found as for a board (`commands::target::find_target`),
 but with the line given choosing among the stations a name could mean
-(`stations::resolve_preferring`), on one line in one direction, among those `arrivals::upcoming` finds, or takes the
+(`stations::resolve_preferring`), on one line in one direction, among those `arrivals::upcoming` finds that have yet to leave the station, or takes the
 trip ID given; `arrivals::trip_stops` then finds that trip in the feeds, with the
 stops still ahead of it and where the MTA reports the train
 (`arrivals::Trip::position`), and `trips::Followed` holds it with the stops it has

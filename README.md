@@ -351,7 +351,8 @@ There are two ways to pick the train:
 - **At a station**, a name, a stop ID or a [favorite](#favorites) of one station,
   with its line (`-l`) and direction (`-d`): the next train due there on that line
   going that way, or with `--next 2` the one after it, up to `--next 10`, among those
-  due in the next three hours. `-l` and `-d` can be left out where the station settles
+  due in the next three hours. A train that has already left the station isn't the
+  next one, though a board can still list it for a few seconds. `-l` and `-d` can be left out where the station settles
   them: `subway follow bedford av -d up` needs no `-l`, since only the L stops there,
   and at a terminal, where trains leave one way, no `-d`. Otherwise, leaving them out
   is an error (exit 2) that lists the station's lines and directions, with a command

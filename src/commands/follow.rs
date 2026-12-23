@@ -26,7 +26,9 @@
 //!
 //! Either way, the train is then the trip of that ID ([`trip_stops`]), with where it is,
 //! the stops it has left and those still ahead of it, drawn by [`TripView`]. A trip the
-//! feeds list twice is taken once, the copy that's running.
+//! feeds list twice is taken once, the copy that's running. The next train at a station is
+//! the next one that has yet to leave it, by where it is, not by its time there: one that
+//! has just left can still be due.
 //!
 //! The service alerts that concern it ([`relevant_to_train`]) come under it, as under a
 //! board: fetched beside the feeds and kept between refreshes the same way
@@ -48,8 +50,8 @@ use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, relevant_to_train};
 use crate::arrivals::{
-    Filter, NEXT_HORIZON, PassedStop, Trip, TripStop, is_line, line_route, stale_minutes,
-    trip_stops, upcoming,
+    Filter, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_trips, is_line, line_route,
+    stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
@@ -247,7 +249,11 @@ impl Pick {
     ///
     /// At a station, the trains are those due there on the line and in the direction
     /// within [`NEXT_HORIZON`], soonest first, as the board would list them, but a trip
-    /// the feeds list twice counts once.
+    /// the feeds list twice counts once, and a train that has already left the station
+    /// doesn't count ([`trips_at`]): the board lists it for [`GRACE`] after it was due,
+    /// as it could still be there. One that's standing there does.
+    ///
+    /// [`GRACE`]: crate::arrivals::GRACE
     ///
     /// # Errors
     ///
@@ -268,6 +274,7 @@ impl Pick {
             lines: vec![line.clone()],
             direction: Some(direction),
         };
+        let coming = trips_at(feeds, &platforms, now);
         let mut seen = HashSet::new();
         let trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
             .into_iter()
@@ -275,7 +282,7 @@ impl Pick {
                 train
                     .trip_id
                     .as_ref()
-                    .is_none_or(|trip_id| seen.insert(trip_id.clone()))
+                    .is_none_or(|trip_id| coming.contains(trip_id) && seen.insert(trip_id.clone()))
             })
             .collect();
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
@@ -299,6 +306,31 @@ impl Pick {
         };
         train.trip_id.clone().ok_or(CliError::NoTripId)
     }
+}
+
+/// The IDs of the trips in `feeds` at `now` whose trains have still to leave one of
+/// `platforms`, by where they are rather than by their times: those that [`trip_stops`]
+/// would give with a stop there among the [stops ahead](Trip::stops), which leave out
+/// those a train has passed though its trip still lists them. In the 24-hour recording,
+/// 1.6% of the next trains on the A, C and E had.
+///
+/// All of them at once, since looking a trip up reads its whole feed, and an untrusted
+/// one can list any number of trips due at the station.
+fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut coming = HashSet::new();
+    for trip in feeds.messages().flat_map(|feed| feed_trips(feed, now)) {
+        // The first feed that has a trip counts.
+        if found.insert(trip.trip_id.clone())
+            && trip
+                .stops
+                .iter()
+                .any(|stop| platforms.contains(&stop.platform()))
+        {
+            coming.insert(trip.trip_id);
+        }
+    }
+    coming
 }
 
 /// The train at `station`, typed as `query`, as a command line would give it, on the
