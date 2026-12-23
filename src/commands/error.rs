@@ -14,6 +14,7 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use super::output::shell_word;
+use super::target::any_stops_at;
 use super::{Output, Sink};
 use crate::config::ConfigError;
 use crate::direction::Direction;
@@ -60,11 +61,14 @@ pub struct TrainChoices {
     /// The direction given with `-d`, as `up` or `down`, if no train on the lines
     /// leaves the station that way, so the example leaves it out.
     pub impossible_direction: Option<String>,
+    /// The lines given with `-l`, or a favorite's, if none of them normally stops at the
+    /// station; empty if one does, or none was given.
+    pub not_stopping: Vec<String>,
 }
 
 impl TrainChoices {
-    /// The message: what the station has, what picks the train, and an example, then
-    /// its lines and its directions.
+    /// The message: what the station has, or that the lines given don't normally stop
+    /// there, what picks the train, and an example, then its lines and its directions.
     fn message(&self) -> Vec<Text> {
         let what = match (self.line_settled, self.direction_settled) {
             (false, false) => "several lines, both ways",
@@ -89,13 +93,19 @@ impl TrainChoices {
                 Direction::South => format!("down (↓ {label})"),
             })
             .collect();
+        let (before, after) = if self.not_stopping.is_empty() {
+            (String::new(), format!(" has {what}; {pick}"))
+        } else {
+            (
+                format!("The {} normally stop at ", dont(&self.not_stopping)),
+                format!("; for a train rerouted there, {pick}"),
+            )
+        };
         vec![
             line(&[
+                (&before, Style::new()),
                 (&self.station, Style::new().bold()),
-                (
-                    &format!(" has {what}; {pick}, as in `{}`.", self.example),
-                    Style::new(),
-                ),
+                (&format!("{after}, as in `{}`.", self.example), Style::new()),
                 (
                     &self
                         .impossible_direction
@@ -134,6 +144,11 @@ pub enum CliError {
         query: String,
         /// The stations that match, best first.
         stations: Vec<&'static Complex>,
+        /// The lines given for a train to follow: they stop at each of the stations, or
+        /// at none of them, as the stations where they don't are left out otherwise.
+        /// Empty if none was given, and for a command whose lines don't help to choose
+        /// the station.
+        lines: Vec<String>,
     },
     /// `subway search` found nothing (CLI-15).
     NoSearchResults {
@@ -312,6 +327,8 @@ pub enum CliError {
         found: usize,
         /// Which train was asked for, counting from 1 (`--next`).
         next: u32,
+        /// Whether the line normally stops at the station: if not, that's why.
+        line_stops: bool,
     },
     /// The train `subway follow <station>` picked has no trip ID in the feed, or one
     /// that isn't trusted ([`feed_trip_id`](crate::arrivals::feed_trip_id)), so it
@@ -410,31 +427,11 @@ impl CliError {
                 message.push(suggestion, plain);
                 vec![message]
             }
-            CliError::AmbiguousStation { query, stations } => {
-                let mut lines = vec![line(&[
-                    (query, bold),
-                    (" matches several stations:", plain),
-                ])];
-                for station in stations {
-                    let stop_id = format!("{:>4}", station.first_stop_id());
-                    let description = station.describe();
-                    lines.push(line(&[
-                        ("  ", plain),
-                        (&stop_id, bold),
-                        ("  ", plain),
-                        (&description, plain),
-                    ]));
-                }
-                lines.push(line(&[
-                    (
-                        "Add a line, route or borough to narrow it down (e.g. ",
-                        plain,
-                    ),
-                    ("86 st lex", bold),
-                    ("), or use the stop ID on the left.", plain),
-                ]));
-                lines
-            }
+            CliError::AmbiguousStation {
+                query,
+                stations,
+                lines,
+            } => ambiguous(query, stations, lines),
             CliError::NoSearchResults { accessible: false } => {
                 vec![Text::from("No matching stations.")]
             }
@@ -788,6 +785,7 @@ impl CliError {
                 direction,
                 found,
                 next,
+                line_stops,
             } => {
                 let horizon = "in the next 3 hours";
                 let message = if *found == 0 {
@@ -799,7 +797,12 @@ impl CliError {
                          {horizon}, so there's no train {next} to follow."
                     )
                 };
-                vec![Text::from(message)]
+                let reason = if *line_stops {
+                    String::new()
+                } else {
+                    format!(" The {route} doesn't normally stop there.")
+                };
+                vec![Text::from(message + &reason)]
             }
             CliError::NoTripId => vec![Text::from(
                 "That train has no trip ID in the MTA's data that subway can use, so it \
@@ -906,6 +909,59 @@ fn feeds_unavailable(failures: &[(&FeedSource, FetchError)]) -> Text {
         message.push_str(" Check your connection and try again.");
     }
     Text::from(message)
+}
+
+/// The message for [`CliError::AmbiguousStation`]: the `stations` that `query` matches,
+/// with their stop IDs, and how to pick one. With the `given` lines of a train to
+/// follow, it says whether they stop at the stations, and doesn't ask for a line.
+fn ambiguous(query: &str, stations: &[&Complex], given: &[String]) -> Vec<Text> {
+    let bold = Style::new().bold();
+    let plain = Style::new();
+    let several = if given.is_empty() {
+        " matches several stations:".to_owned()
+    } else if stations.iter().all(|station| any_stops_at(given, station)) {
+        format!(" matches several stations on the {}:", listed(given))
+    } else {
+        format!(
+            " matches several stations, and the {} normally stop at any of them:",
+            dont(given)
+        )
+    };
+    let mut lines = vec![line(&[(query, bold), (&several, plain)])];
+    for station in stations {
+        let stop_id = format!("{:>4}", station.first_stop_id());
+        let description = station.describe();
+        lines.push(line(&[
+            ("  ", plain),
+            (&stop_id, bold),
+            ("  ", plain),
+            (&description, plain),
+        ]));
+    }
+    let (before, after) = if given.is_empty() {
+        (
+            "Add a line, route or borough to narrow it down (e.g. ",
+            "), or use the stop ID on the left.",
+        )
+    } else {
+        (
+            "Use the stop ID on the left, or add a word that comes after the station's name \
+             (e.g. ",
+            ").",
+        )
+    };
+    lines.push(line(&[
+        (before, plain),
+        ("86 st lex", bold),
+        (after, plain),
+    ]));
+    lines
+}
+
+/// `lines` as the subject of what they don't do: `G doesn't`, `G and 7 don't`.
+fn dont(lines: &[String]) -> String {
+    let verb = if lines.len() == 1 { "doesn't" } else { "don't" };
+    format!("{} {verb}", listed(lines))
 }
 
 /// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past
@@ -1074,6 +1130,7 @@ mod tests {
         let error = CliError::AmbiguousStation {
             query: "86 st".to_owned(),
             stations: stations.to_vec(),
+            lines: Vec::new(),
         };
         assert_eq!(error.exit_code(), EXIT_USAGE);
         assert_eq!(
@@ -1083,6 +1140,42 @@ mod tests {
              \x20  Q04  86 St [Q] — Second Av, Manhattan\n\
              Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop\n\
              ID on the left.\n"
+        );
+    }
+
+    /// CLI-10: with the lines of a train to follow, an ambiguous name says that they stop
+    /// at every station listed, or at none, and doesn't ask for a line.
+    #[test]
+    fn ambiguous_station_with_lines() {
+        let first = |lines: &[&str]| {
+            let stations = ["F20", "236"].map(|id| crate::stations::complex_for_stop(id).unwrap());
+            let message = CliError::AmbiguousStation {
+                query: "bergen st".to_owned(),
+                stations: stations.to_vec(),
+                lines: lines.iter().map(|&line| line.to_owned()).collect(),
+            }
+            .message();
+            assert_eq!(
+                message.last().unwrap().plain(),
+                "Use the stop ID on the left, or add a word that comes after the station's \
+                 name (e.g. 86 st lex)."
+            );
+            assert_eq!(message.len(), 4);
+            message[0].plain()
+        };
+        assert_eq!(
+            first(&["F", "2"]),
+            "bergen st matches several stations on the F and 2:"
+        );
+        assert_eq!(
+            first(&["L"]),
+            "bergen st matches several stations, and the L doesn't normally stop at any of \
+             them:"
+        );
+        assert_eq!(
+            first(&["L", "7"]),
+            "bergen st matches several stations, and the L and 7 don't normally stop at any \
+             of them:"
         );
     }
 

@@ -355,9 +355,16 @@ There are two ways to pick the train:
   them: `subway follow bedford av -d up` needs no `-l`, since only the L stops there,
   and at a terminal, where trains leave one way, no `-d`. Otherwise, leaving them out
   is an error (exit 2) that lists the station's lines and directions, with a command
-  that would pick a train there. `-d both` doesn't pick a direction. A line that
-  doesn't stop at the station can still be given, with a direction, for a train
-  rerouted through it.
+  that would pick a train there. `-d both` doesn't pick a direction.
+
+  The line also helps to tell which station you mean: `subway follow bergen st -l F`
+  is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
+  Atlantic Av-Barclays Ctr, not the L's Atlantic Av. If the line stops at several
+  stations of that name, `subway` lists only those. If it stops at none, its train can
+  still be followed, with a direction, when it's rerouted through the station;
+  otherwise the error says that the line doesn't normally stop there. A stop ID always
+  means its own station. This is only for `follow`: on a [board](#reading-the-board),
+  `-l` narrows down the trains at the station the name alone finds.
 
   `subway follow home` follows the next train on the line and in the direction the
   favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its

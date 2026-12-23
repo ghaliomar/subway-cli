@@ -31,6 +31,8 @@
 //! - [`resolve`] decides what the user meant. A stop ID names its complex directly.
 //!   Otherwise the best search results are either one clear match, or several
 //!   near-equal ones for the user to choose between ([`Resolution`]).
+//!   [`resolve_preferring`] does it for someone who has also said which line they
+//!   mean, which tells same-named stations apart.
 //!
 //! Scores are computed in a fixed order, down to the last bit
 //! ([`fuzzy::ratio`](crate::fuzzy::ratio) and a compensated sum), because results
@@ -232,6 +234,12 @@ impl Complex {
     #[must_use]
     pub fn has_stop(&self, stop_id: &str) -> bool {
         self.stop_ids().any(|id| id == stop_id)
+    }
+
+    /// Whether `route`, as riders name it, normally stops at one of the platforms.
+    #[must_use]
+    pub fn has_route(&self, route: &str) -> bool {
+        self.routes.iter().any(|r| r == route)
     }
 
     /// A one-line description that tells same-named stations apart (STN-3): the name,
@@ -494,18 +502,78 @@ pub fn resolve(query: &str) -> Resolution {
         return Resolution::Found(complex);
     }
     let results = search(query);
-    let Some(best) = results.first().map(|m| m.score) else {
-        return Resolution::NotFound;
-    };
-    let mut candidates: Vec<&'static Complex> = results
+    let best = results.first().map_or(MIN_SCORE, |m| m.score);
+    resolution(tied(&results, best))
+}
+
+/// [`resolve`] for a query that comes with more to tell stations apart, such as the line
+/// of the train: of the stations it could mean, those that `prefer` prefers. If it could
+/// mean none of those, it's as [`resolve`] has it.
+///
+/// A stop ID still names its own station, preferred or not. Otherwise, the query could
+/// mean:
+///
+/// - any station that [`resolve`] would choose or ask about, which come first, so a
+///   station it would choose stays chosen if it's preferred; or failing those,
+/// - any with a stop name that has the query's words in it, side by side and in order.
+///   `atlantic av` names the L's Atlantic Av exactly, so that's all [`resolve`] finds,
+///   but Atlantic Av-Barclays Ctr is called that too. Words that are only somewhere in
+///   the name aren't enough: `court st` isn't Court Sq-23 St.
+///
+/// ```
+/// use subway::stations::{Resolution, resolve_preferring};
+///
+/// let on = |query, route| match resolve_preferring(query, |station| station.has_route(route)) {
+///     Resolution::Found(station) => station.first_stop_id(),
+///     other => panic!("{other:?}"),
+/// };
+/// assert_eq!(on("bergen st", "F"), "F20");
+/// assert_eq!(on("atlantic av", "L"), "L24");
+/// assert_eq!(on("atlantic av", "Q"), "R31");
+/// assert_eq!(on("L24", "Q"), "L24");
+/// ```
+#[must_use]
+pub fn resolve_preferring(query: &str, prefer: impl Fn(&Complex) -> bool) -> Resolution {
+    if let Some(complex) = complex_for_stop(query.trim()) {
+        return Resolution::Found(complex);
+    }
+    let results = search(query);
+    let best = results.first().map_or(MIN_SCORE, |m| m.score);
+    // Searched for among the preferred ones, rather than picked from `results`, which
+    // can leave some out of a long tie, as of `st`.
+    let preferred = tied(&search_where(query, &prefer), best);
+    if !preferred.is_empty() {
+        return resolution(preferred);
+    }
+    let words = format!(" {} ", normalize(query));
+    let named = search_where(query, |complex| {
+        prefer(complex)
+            && complex
+                .platforms
+                .iter()
+                .any(|platform| format!(" {} ", normalize(&platform.name)).contains(&words))
+    });
+    if named.is_empty() {
+        return resolution(tied(&results, best));
+    }
+    resolution(named.iter().map(|m| m.complex).collect())
+}
+
+/// The complexes of the `results` within [`TIE_MARGIN`] of the `best` score, best first.
+fn tied(results: &[Match], best: f64) -> Vec<&'static Complex> {
+    results
         .iter()
         .filter(|m| m.score >= best - TIE_MARGIN)
         .map(|m| m.complex)
-        .collect();
-    if candidates.len() == 1 {
-        Resolution::Found(candidates.remove(0))
-    } else {
-        Resolution::Ambiguous(candidates)
+        .collect()
+}
+
+/// What a query that fits `candidates` equally well names.
+fn resolution(candidates: Vec<&'static Complex>) -> Resolution {
+    match candidates[..] {
+        [] => Resolution::NotFound,
+        [complex] => Resolution::Found(complex),
+        _ => Resolution::Ambiguous(candidates),
     }
 }
 
@@ -1491,6 +1559,66 @@ mod tests {
         };
         let names: Vec<&str> = complexes.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["8 Av", "14 St"]);
+    }
+
+    /// STN-8: with a route to tell stations apart, for every name they share: the
+    /// station that the name alone finds is kept if the route stops there; otherwise,
+    /// whenever the route stops at any station of that name, or whose name has it in it,
+    /// those are found; and otherwise, it's as the name alone.
+    #[test]
+    fn a_route_tells_every_name_apart() {
+        let names: BTreeSet<&str> = complexes()
+            .iter()
+            .flat_map(|complex| complex.platforms.iter().map(|p| p.name.as_str()))
+            .collect();
+        let found = |resolution: Resolution| match resolution {
+            Resolution::NotFound => Vec::new(),
+            Resolution::Found(complex) => vec![complex],
+            Resolution::Ambiguous(complexes) => complexes,
+        };
+        let (mut changed, mut alone) = (0, 0);
+        for name in names {
+            let words = format!(" {} ", normalize(name));
+            let called: Vec<&Complex> = complexes()
+                .iter()
+                .filter(|complex| {
+                    complex
+                        .platforms
+                        .iter()
+                        .any(|p| format!(" {} ", normalize(&p.name)).contains(&words))
+                })
+                .collect();
+            // A name of one station only: a few of them do.
+            if called.len() == 1 {
+                alone += 1;
+                if alone > 20 {
+                    continue;
+                }
+            }
+            let plain = found(resolve(name));
+            // A route that stops at none of them is as good as another.
+            let (stopping, elsewhere): (Vec<&str>, Vec<&str>) = routes()
+                .iter()
+                .partition(|route| called.iter().any(|complex| complex.has_route(route)));
+            for route in stopping.into_iter().chain(elsewhere.into_iter().take(1)) {
+                let on = |complexes: &[&'static Complex]| -> Vec<&'static Complex> {
+                    let stops = complexes.iter().filter(|complex| complex.has_route(route));
+                    stops.copied().collect()
+                };
+                let with = found(resolve_preferring(name, |complex| complex.has_route(route)));
+                if called.iter().any(|complex| complex.has_route(route)) {
+                    assert!(!with.is_empty(), "{name} {route}");
+                    assert_eq!(on(&with), with, "{name} {route}");
+                } else if on(&plain).is_empty() {
+                    assert_eq!(with, plain, "{name} {route}");
+                }
+                if !on(&plain).is_empty() {
+                    assert_eq!(with, on(&plain), "{name} {route}");
+                }
+                changed += usize::from(with != plain);
+            }
+        }
+        assert!(changed > 200, "{changed}");
     }
 
     /// STN-8: no search results means no match.

@@ -520,7 +520,8 @@ fn next_trains() {
     assert_eq!(none.code, 1);
     assert_eq!(
         none.stderr,
-        "No G train going ↑ Northbound is due at Bedford Av in the next 3 hours.\n"
+        "No G train going ↑ Northbound is due at Bedford Av in the next 3 hours. The G\n\
+         doesn't normally stop there.\n"
     );
 }
 
@@ -1562,6 +1563,27 @@ fn options_with_a_favorite() {
     assert!(!first.stdout.contains("walk"), "{}", first.stdout);
     let conflict = with_config(FAVORITES, &["follow", "usq", "--trip", "065600_L..N"]);
     assert_eq!(conflict.code, 2);
+}
+
+/// A favorite written by hand can name its station by a name that others share: its
+/// saved line tells which, or the line given with `-l`, for `follow` only. The board, with
+/// the same line, still goes by the name.
+#[test]
+fn a_favorites_line_picks_its_station() {
+    let config = "[favorites.barclays]\nstation = \"Atlantic Av\"\nlines = [\"Q\"]\n\
+                  direction = \"N\"\n";
+    let station = |args: &[&str]| {
+        let run = with_config(config, &[args, &["--json"]].concat());
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{args:?}");
+        parse(&run.stdout)["station"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(station(&["follow", "barclays"]), "Atlantic Av-Barclays Ctr");
+    assert_eq!(station(&["follow", "barclays", "-l", "L"]), "Atlantic Av");
+    assert_eq!(station(&["barclays"]), "Atlantic Av");
+    assert_eq!(station(&["Atlantic Av", "-l", "Q"]), "Atlantic Av");
 }
 
 /// A favorite saved without lines at a station of several, or a favorite of several

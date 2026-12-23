@@ -520,8 +520,9 @@ pub struct FollowArgs {
 
     /// The train's line, such as L, or 6X for the 6 express
     ///
-    /// Needed where more than one line stops at the station. Lines are named as for
-    /// `subway <station> -l`.
+    /// Needed where more than one line stops at the station. It also tells stations of
+    /// the same name apart: `bergen st -l F` is the one where the F stops. Lines are
+    /// named as for `subway <station> -l`.
     #[arg(
         short = 'l',
         long = "line",
