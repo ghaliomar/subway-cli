@@ -1,0 +1,11 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 060250_D..S07R --no-alerts at 80 columns, two stops listed"
+---
+ D   Coney Island-Stillwell Av                                  updated 09:43:15
+Maybe leaves in 19 min from Norwood-205 St · last stop Coney Island-Stillwell Av
+⚠ No train is assigned to this trip yet, so it may not come
+
+  D   Norwood-205 St               no train yet
+  │
+  ●   Bedford Park Blvd   21? min

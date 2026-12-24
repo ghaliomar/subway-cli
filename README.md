@@ -159,8 +159,10 @@ as `↑ Uptown & The Bronx`. `-d up` and `-d down` follow the arrows.
 
 Each row is one line and destination, soonest first, with the minutes until each train
 running across; `now` means it's due within the minute. `…` at the end of a row means
-more trains didn't fit the terminal's width. Trains that end their trip at the station
-aren't shown. A terminal 120 or more columns wide shows the two directions side by side.
+more trains didn't fit the terminal's width. The destination is the last stop the MTA's
+data lists for the train now, even if its trip normally goes elsewhere. Trains that end
+their trip at the station aren't shown. A terminal 120 or more columns wide shows the
+two directions side by side.
 
 **Walking time:** `--walk 6` says it takes you 6 minutes to reach the platform. The
 trains due sooner, which you can't walk to in time, stay on the board, in case you run
@@ -389,6 +391,9 @@ where it is now.
 | `Was due at Bedford Av at 2:10 AM · no train yet` | The trip's time at your stop has passed by its schedule, and no train is assigned to it |
 | `At Jay St-MetroTech now` | The MTA reports it at your stop |
 | `Left Jay St-MetroTech 3 min ago, at 8:29 PM · next Bergen St` | It has left your stop |
+| `No longer due at Jay St-MetroTech · at 42 St-Bryant Pk` | The MTA's data no longer has it stop at yours: it was sent another way, or the data is wrong for a moment |
+| `No time yet for Jay St-MetroTech · at 42 St-Bryant Pk` | The MTA's data still has it stop at yours, but doesn't say when |
+| `Rerouted · this train won't stop at Jay St-MetroTech` | That has lasted 2 minutes, and the train can't have made your stop before it went |
 
 On a terminal too narrow for some of these, it always takes two lines, the second for
 where the train is, so that the track under it stays in place.
@@ -451,6 +456,16 @@ drops on the way stay on the track, yours too, as a train often comes late and m
 them. Once a train is assigned, the view shows where that train is, which can be back at
 the first stop.
 
+**A train that ends elsewhere** than its trip normally does gets a warning too, in the same
+place: `Goes to Ozone Park-Lefferts Blvd this time, not Far Rockaway-Mott Av`. It can have
+been rerouted, or just end sooner. The first is the last stop the MTA's data lists for it, as
+on the top line, and the second is where trains with its trip ID go, or if the ID doesn't tell,
+as on the 7, where it was going when `subway follow` found it. The warning goes away if the
+train gets its old last stop back.
+
+At night, the MTA's data has no time for the L's last stop in Manhattan, 8 Av. It's on the
+track all the same, `last stop`, without minutes.
+
 The MTA's data sometimes lists a trip twice: the train running it, and a copy of its
 schedule that no train runs, still at its first stop. `subway follow` follows the
 train: the copy that has left its first stop, or else the one predicted later. A trip
@@ -464,6 +479,15 @@ stop, and exits 0. Ctrl-C stops it sooner, as for a [board](#watch-mode). Once t
 train is close to your stop, the stops keep their places on the screen and the train
 moves along them, until it's past the third stop after yours; then your stop moves to
 the top.
+
+It also ends, and exits 0, when the MTA sends the train where it won't stop at your
+station: `Rerouted · this train won't stop at Jay St-MetroTech`. That's said once your
+stop has been gone from the train's list for 2 minutes, by the MTA's data, as a stop can
+go by mistake and come back. If the train still stops at your station, but on other
+tracks, it's followed as before, with a warning if that's another platform than its
+line's: `At W 4 St-Wash Sq it stops on the B D F M platform, not the A C E one`. That's
+by the lines that stop there in the daytime, so it's also said of a train that uses
+another platform at night, as the N and the Q have at Canal St.
 
 A train keeps its trip ID nearly all the way, but now and then the MTA's data drops it
 for a moment, or renames it:
@@ -1131,7 +1155,7 @@ as for the disruptions.
 
 ```
 $ subway follow union sq -l L -d up --json
-{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","position":"on_the_way","passed":[{"stop_id":"L08N","name":"Bedford Av","left_at":null},{"stop_id":"L06N","name":"1 Av","left_at":null}],"stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"picked":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"picked":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
+{"schema":1,"updated":"2026-11-14T11:23:55-05:00","station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"065150_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","rerouted_from":null,"position":"on_the_way","passed":[{"stop_id":"L08N","name":"Bedford Av","left_at":null},{"stop_id":"L06N","name":"1 Av","left_at":null}],"stops":[{"stop_id":"L05N","name":"3 Av","time":"2026-11-14T11:24:33-05:00","minutes":0,"picked":false},{"stop_id":"L03N","name":"14 St-Union Sq","time":"2026-11-14T11:26:33-05:00","minutes":2,"picked":true},{"stop_id":"L02N","name":"6 Av","time":"2026-11-14T11:28:03-05:00","minutes":4,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-11-14T11:30:33-05:00","minutes":6,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
 | Field | Meaning |
@@ -1144,11 +1168,12 @@ $ subway follow union sq -l L -d up --json
 | `trip.express` | Whether it runs as its line's express |
 | `trip.direction` | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
 | `trip.headsign` | Where it's going, or `null` if nothing says (`?` in the text) |
+| `trip.rerouted_from` | Where the trip normally goes, such as `"Far Rockaway-Mott Av"`, if the MTA has sent its train somewhere else, as the text warns; otherwise `null` |
 | `trip.position` | Where the train is, as the MTA reports it: `"at_stop"`, stopped at the first of `stops`; `"on_the_way"` to it; or `"not_started"`, if that's the trip's first stop and the train has yet to leave it. `null` when the MTA's data doesn't say, so nothing is claimed either way. A trip that no train is assigned to is only ever `"not_started"`, or `null` if its schedule had left the first stop when the trip was found: any position the data gives for it is the schedule's, not a train's. For a trip that isn't `"running"`, as last reported. |
 | `trip.passed` | The stops the train has left, as far as they're known, in the order it left them; may be empty. The MTA's data drops a stop once the train leaves it, so they're the ones `--watch` saw go, and those worked out, when the train was first found, from the trains behind it on the same line. Empty while no train is assigned to the trip. |
 | `trip.passed[].stop_id`, `trip.passed[].name` | As for `trip.stops` |
 | `trip.passed[].left_at` | When it left, by the MTA's data, to within a refresh, if `--watch` saw it go; `null` if not: if it was worked out from the trains behind, if the train hadn't been seen for more than 90 seconds, as after a laptop sleeps, the feeds can't be reached or with a longer `--interval`, or if more than two stops went at once |
-| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
+| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. One without a predicted time isn't there, as 8 Av on the L at night: `headsign` still says it. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
 | `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
 | `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
 | `trip.stops[].time` | When the train is predicted there, as the MTA's data has it, but for the last stop of a Staten Island Railway train that the data puts a whole run away, such as 42 minutes, however close it is: that's worked out from the stop before |
@@ -1156,7 +1181,7 @@ $ subway follow union sq -l L -d up --json
 | `trip.stops[].picked` | `true` for a stop at the station the train was picked at, the text's `your stop`; otherwise `false`. The train being there is `position`'s to say. |
 | `trip.assigned` | Whether a train is assigned to the trip, as the MTA's data says: `false` gets the text's warning that none is yet. `null` when nothing in the trip's feed says which trips have one. |
 | `trip.likely_ghost` | `true` when the train hasn't left its first stop on time, so it may not come, as for a board's [`likely_ghost`](#subway-show---json); otherwise `false` |
-| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; or `"lost"`, gone over 5 minutes without a train found to continue it. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"` or `"lost"`. |
+| `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; `"lost"`, gone over 5 minutes without a train found to continue it; or `"rerouted"`, in the MTA's data, but sent where it won't stop at `station` any more. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"`, `"lost"` or `"rerouted"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
 | `alerts` | The service alerts for the train's line and direction, each an [alert](#alerts) as in the board's JSON, all of them rather than the text's first four. `group` is `"here"` for one at a stop ahead of the train, or for a service change under way at a stop it passes by; `"line"` for one along the whole line; `"elsewhere"` for any other, such as one about stops behind it. `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`). |
@@ -1275,7 +1300,8 @@ From a clone of this repository, you can build it with
   matched to the platform signs, since the dataset's labels are mostly generic
   ("Uptown", "Outbound").
 - **Destinations:** the MTA's static GTFS subway schedule, from which `subway` bundles
-  each trip pattern's destination and every stop's name.
+  each trip pattern's destination and every stop's name. A train sent elsewhere, or on
+  a pattern the schedule doesn't have, shows the last stop its live data lists.
 
 Arrival times are the MTA's predictions and can be wrong or change. This project
 isn't affiliated with or endorsed by the MTA.

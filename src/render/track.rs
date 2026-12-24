@@ -128,6 +128,8 @@ pub(super) struct Track {
     /// How many it has left, and so the place in [`stops`](Track::stops) of the first
     /// ahead.
     pub(super) next: usize,
+    /// The place in [`stops`](Track::stops) of the trip's last stop, if it's there.
+    pub(super) end: Option<usize>,
     /// Whether its trip started before the first of [`stops`](Track::stops), at a stop that
     /// isn't known.
     pub(super) started_earlier: bool,
@@ -457,7 +459,7 @@ impl Track {
         // Where the train of a trip that's over is drawn needs explaining, however narrow
         // the terminal.
         let over = here && self.place == Place::Over;
-        if !left && index + 1 == self.stops.len() && (columns.whole || over) {
+        if !left && self.end == Some(index) && (columns.whole || over) {
             tags.push(("last stop".to_owned(), dim));
         }
         // What's said of the rider's stop or the train is never dropped altogether.

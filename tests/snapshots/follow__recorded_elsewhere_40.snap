@@ -1,0 +1,22 @@
+---
+source: tests/follow.rs
+description: "follow w 4 st -l A -d down --no-alerts at 40 columns, sent elsewhere"
+---
+ A   Ozone Park-Lefferts Blvd   07:11:09
+Maybe 34 min to W 4 St-Wash Sq
+scheduled to leave in 1 min
+⚠ No train is assigned to this trip yet,
+  so it may not come
+⚠ Goes to Ozone Park-Lefferts Blvd this
+  time, not Far Rockaway-Mott Av
+
+  A   Inwood-207 St         no train yet
+  │
+  ●   Dyckman St       3?
+  ┊   10 stops not shown
+  ◉   W 4 St-Wash Sq  34? min  your stop
+  ●   Canal St        37?
+  ●   Chambers St     39?
+  ●   Fulton St       40?
+  ┊   13 stops not shown
+  ●   Ozone Park-Le…  75?

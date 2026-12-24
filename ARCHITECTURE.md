@@ -236,10 +236,28 @@ Realtime trip updates don't say where a train is headed. Their trip IDs carry a
 *shape*, the route, direction and stopping pattern (`1..S03R` in `000600_1..S03R`),
 and the MTA's static schedule gives each shape a headsign ("South Ferry"). `subway`
 bundles two tables built from the static schedule: shape → headsign
-(`data/headsigns.tsv`) and stop → name (`data/stops.tsv`). A trip on a shape the
-schedule doesn't know, often one added in real time, shows the name of its last stop
-instead. The tables are regenerated with `cargo xtask refresh-data` (see
-CONTRIBUTING.md), not downloaded at run time.
+(`data/headsigns.tsv`) and stop → name (`data/stops.tsv`). The tables are regenerated
+with `cargo xtask refresh-data` (see CONTRIBUTING.md), not downloaded at run time.
+
+The ID isn't always right. When the MTA sends a train to another last stop, its trip
+keeps its ID and lists the stops it makes now: an A whose ID says Far Rockaway ran to
+Lefferts Blvd for its whole trip. So the board and `follow` show the name of the last
+stop listed (`headsigns::headsign`), and the ID's headsign only if that isn't known.
+Where the two differ, `arrivals::Trip::rerouted_from` has the ID's. Every headsign is a
+stop's name but one: the headsign Jamaica Center-Parsons/Archer is the stop Jamaica
+Center-York College. They're one place, and the stop is always shown by the headsign, as
+in the station list. A trip on a shape the schedule doesn't know, often one added in
+real time, has only its last stop to go by. And one with no train yet that lists one or
+two stops doesn't say where it goes: D trips at their first stop have had their list cut
+to two for 13 minutes.
+
+The last stop is the last one the trip lists (`arrivals::last_stop`), and a board leaves
+out the trains that end at its station. The L at night is the exception: its feed lists 8
+Av, where its trains to Manhattan end, without a time and first, or now and then in the
+middle, so 6 Av comes last. A stop without a time counts as the last if it's the end of
+the line that way, which its platform shows by having no sign for that direction
+(`stations::is_line_end`). In the recordings, only 8 Av was, and the few others listed
+without a time were for a refresh or two.
 
 ### Trains that never leave their first stop
 
@@ -285,9 +303,7 @@ station on that line, going that way, ends there, the line ends there and there'
 catch (`commands::follow::line_end`). The trips tell it, since the platform signs can't
 always: the 6 ends at Brooklyn Bridge, where the 4 goes on under the same signs, and
 lines end short at night. Without a trip listed there, the signs do, by having no word
-for that way; in the recordings, no train left a station a way it had none for. A trip
-with a stop that has no time doesn't count: at night, the L lists 8 Av, its last stop,
-first and without one, which makes 6 Av look like the end.
+for that way; in the recordings, no train left a station a way it had none for.
 
 Where the train is comes from its vehicle position in the feed, not from its predicted
 times, which run ahead of a train that's held. `arrivals::place` reads it against the
@@ -313,10 +329,15 @@ The feeds list only the stops ahead of a train, so `trips` works out those it ha
 (`trips::Followed::passed`). In watch mode, a stop gone from the top of the trip's list
 since the last refresh has been left, by about that refresh's time (`Followed::next`).
 Not so a stop listed after the one the vehicle position says the train has just left:
-that one goes because the train will skip it. And the time is given only if the train
-was watched: not if it was last seen more than 90 seconds before, as when a laptop
-sleeps, nor if more than two stops went at once, which no train makes in that time. The
-list starts over once a train is assigned to a trip that had none.
+that one goes because the train will skip it. Unless every stop that went was due, or
+they went together, each due in the next minute and within 10 seconds of the stop after
+it, with the rest of the list as it was: then the train made them, and its position is
+stuck, as it is on some D trains for a whole trip. Stops that go otherwise are kept
+(`Followed::dropped`); once the rider's has been one of them for 2 minutes, the train is
+said not to stop there. And the time is given only if the train was watched: not if it
+was last seen more than 90 seconds before, as when a laptop sleeps, nor if more than two
+stops went at once, which no train makes in that time. The list starts over once a train
+is assigned to a trip that had none.
 
 On first sight there's nothing to compare with, so `Followed::found` infers them from
 the trains behind: those on the same route, in the same direction, whose lists end with

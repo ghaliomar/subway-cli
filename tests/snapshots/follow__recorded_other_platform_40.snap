@@ -1,0 +1,19 @@
+---
+source: tests/follow.rs
+description: "follow w 4 st -l C -d down --no-alerts at 40 columns, sent down other tracks"
+---
+ C   Euclid Av          updated 06:05:35
+<1 min to W 4 St-Wash Sq
+at 14 St
+⚠ At W 4 St-Wash Sq it stops on the
+  B D F M platform, not the A C E one
+
+  │
+  C   14 St                train is here
+  │
+  ◉   W 4 St-Wash Sq   <1 min  your stop
+  ●   Broadway-Lafay…   3
+  ●   2 Av              4
+  ●   Delancey St-Es…   6
+  ┊   16 stops not shown
+  ●   Euclid Av        37

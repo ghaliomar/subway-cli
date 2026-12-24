@@ -202,6 +202,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 stop("640N", minute(1)),
                 stop("635N", minute(6)),
                 stop("631N", minute(10)),
+                stop("601N", minute(55)),
             ],
         ),
         // No train assigned, 6 minutes late leaving Brooklyn Bridge: a likely ghost.
@@ -213,6 +214,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 origin("640N", -360),
                 stop("635N", minute(4)),
                 stop("631N", minute(9)),
+                stop("608N", minute(34)),
             ],
         ),
         // No train assigned, 3 minutes late: not a likely ghost yet.
@@ -224,6 +226,7 @@ fn synthetic_feeds() -> Vec<(&'static str, FeedMessage)> {
                 origin("640N", -180),
                 stop("635N", minute(8)),
                 stop("631N", minute(13)),
+                stop("608N", minute(38)),
             ],
         ),
     ]);
@@ -397,11 +400,13 @@ fn truecolor(lines: &[Text]) -> String {
 }
 
 /// The views in `output`, from watch mode off a terminal, each after a blank line: a view
-/// has blank lines of its own, so they're split where each starts, at its header.
+/// has blank lines of its own, so they're split where each starts, at its header, the only
+/// line that ends with a time to the second.
 fn frames(output: &str) -> Vec<String> {
+    let is_time = |word: &str| word.len() == 8 && word.matches(':').count() == 2;
     let mut frames: Vec<String> = Vec::new();
     for line in output.lines() {
-        if line.contains(" updated ") {
+        if line.rsplit(' ').next().is_some_and(is_time) {
             // The blank line before it is between the two.
             if let Some(last) = frames.last_mut() {
                 assert_eq!(last.pop(), Some('\n'), "{output}");
@@ -1526,6 +1531,167 @@ fn watch_ends_with_the_trip() {
     }
 }
 
+/// The header times of the snapshots in `fixtures/follow/rerouted/`, in Unix seconds:
+/// 07:45:06, 07:45:40, 07:47:37 and 07:48:05 on December 23, 2026.
+const REROUTED: [i64; 4] = [1_798_029_906, 1_798_029_940, 1_798_030_057, 1_798_030_085];
+
+/// Watch mode follows an F to Jay St-MetroTech that the MTA cuts short at 2 Av between the
+/// first two snapshots. Two minutes after that, not before, it says that the train won't stop
+/// there, and ends, exit 0: with `--json`, as `"rerouted"`, still in the feed.
+#[test]
+fn watch_ends_when_the_train_is_sent_elsewhere() {
+    let dirs = ["1", "2", "3", "4"].map(|dir| fixtures("follow/rerouted").join(dir));
+    let dirs = dirs.each_ref().map(std::path::PathBuf::as_path);
+    let jay = ["jay st", "-l", "F", "-d", "down"];
+    let watch = |picked: &[&str], more: &[&str], width| {
+        let args = [
+            &["follow"],
+            picked,
+            &["--watch", "--interval", "10", "--no-alerts"],
+            more,
+        ];
+        run_sequence(&dirs, &REROUTED, &args.concat(), width)
+    };
+    let (json, texts) = std::thread::scope(|scope| {
+        let json = scope.spawn(|| watch(&jay, &["--json"], 80));
+        let texts = [80, 40].map(|width| (width, scope.spawn(move || watch(&jay, &[], width))));
+        (
+            json.join().unwrap(),
+            texts.map(|(width, run)| (width, run.join().unwrap())),
+        )
+    });
+    assert_eq!((json.code, json.stderr.as_str()), (0, ""));
+    let lines: Vec<serde_json::Value> = json
+        .stdout
+        .lines()
+        .map(|line| parse(&format!("{line}\n")))
+        .collect();
+    let statuses: Vec<&str> = lines
+        .iter()
+        .map(|json| json["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["running", "running", "running", "rerouted"]);
+    assert_eq!(lines[3]["missing_since"], serde_json::Value::Null);
+    for (width, run) in texts {
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+        let views = frames(&run.stdout);
+        assert_eq!(views.len(), 4, "{}", run.stdout);
+        assert!(views[0].contains("\n21 min to Jay St-MetroTech"));
+        for view in &views[1..3] {
+            assert!(view.contains("\nNo longer due at Jay St-MetroTech"));
+            assert!(view.contains("\n⚠ Goes to 2 Av this time, not Kings Hwy"));
+        }
+        insta::with_settings!({
+            description => format!("subway follow jay st -l F -d down --watch, sent elsewhere, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_watch_rerouted_{width}"), views[3]);
+        });
+    }
+}
+
+/// The A of `fixtures/follow/elsewhere/2`, which the MTA had just sent to Lefferts Blvd at
+/// 07:11:09 on December 23, 2026, goes there, with a warning that it doesn't go to Far
+/// Rockaway, on one line or two. The JSON has that too, but not of the refresh before.
+#[test]
+fn recorded_train_sent_to_another_last_stop() {
+    let feeds = |dir| fixtures("follow/elsewhere").join(dir);
+    let picked = ["follow", "w 4 st", "-l", "A", "-d", "down", "--no-alerts"];
+    for width in [80, 40] {
+        let text = follow(&feeds("2"), 1_798_027_869, &picked, width);
+        insta::with_settings!({
+            description => format!("{} at {width} columns, sent elsewhere", picked.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_elsewhere_{width}"), text);
+        });
+    }
+    let json = |dir, now| {
+        let args = [&picked[..], &["--json"]].concat();
+        let trip = parse(&follow(&feeds(dir), now, &args, 80))["trip"].clone();
+        (trip["headsign"].clone(), trip["rerouted_from"].clone())
+    };
+    let far_rockaway = "Far Rockaway-Mott Av";
+    let before = (far_rockaway.into(), serde_json::Value::Null);
+    assert_eq!(json("1", 1_798_027_839), before);
+    let after = ("Ozone Park-Lefferts Blvd".into(), far_rockaway.into());
+    assert_eq!(json("2", 1_798_027_869), after);
+}
+
+/// The C of `fixtures/follow/other-tracks/`, which the MTA sent down the F's tracks between
+/// 06:05:05 and 06:05:35 on December 23, 2026, still stops at W 4 St, but at the F's platform:
+/// a warning says so from then on, on one line or two.
+#[test]
+fn recorded_train_sent_to_another_platform() {
+    let feeds = |dir| fixtures("follow/other-tracks").join(dir);
+    let picked = ["follow", "w 4 st", "-l", "C", "-d", "down", "--no-alerts"];
+    let before = follow(&feeds("1"), 1_798_023_905, &picked, 80);
+    assert!(!before.contains('⚠'), "{before}");
+    for width in [80, 40] {
+        let text = follow(&feeds("2"), 1_798_023_935, &picked, width);
+        insta::with_settings!({
+            description => format!("{} at {width} columns, sent down other tracks", picked.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_other_platform_{width}"), text);
+        });
+    }
+}
+
+/// The D trip `060250_D..S07R` of `fixtures/last-stops/not-started/`, at 09:43:15 on December
+/// 23, 2026, has only two of its stops listed: it goes to Coney Island all the same, and the
+/// second of the two isn't its last, in the first line or on the track.
+#[test]
+fn recorded_list_cut_short() {
+    let args = ["follow", "--trip", "060250_D..S07R", "--no-alerts"];
+    for width in [80, 40] {
+        let text = follow(
+            &fixtures("last-stops/not-started"),
+            1_798_036_995,
+            &args,
+            width,
+        );
+        assert!(!text.contains("last stop Bedford"), "{text}");
+        insta::with_settings!({
+            description => format!("subway {} at {width} columns, two stops listed", args.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_list_cut_short_{width}"), text);
+        });
+    }
+}
+
+/// The L of `fixtures/follow/night/1`, at 01:43:29 on December 23, 2026, ends at 8 Av, which
+/// its feed lists without a time: that's its last stop, not 6 Av, in the text, with or
+/// without a station; the JSON has only the stops with a time.
+#[test]
+fn recorded_l_at_night() {
+    let feeds = fixtures("follow/night/1");
+    let trip = ["--trip", "006300_L..N"];
+    let sixth = ["6 av", "-l", "L", "-d", "up"];
+    let view = |picked: &[&str], more: &[&str], width| {
+        let args = [&["follow"], picked, &["--no-alerts"], more].concat();
+        follow(&feeds, 1_798_008_209, &args, width)
+    };
+    for (name, picked) in [("trip", &trip[..]), ("6_av", &sixth)] {
+        for width in [80, 40] {
+            insta::with_settings!({
+                description => format!("subway follow {} at {width} columns, at night", picked.join(" ")),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(
+                    format!("recorded_night_{name}_{width}"),
+                    view(picked, &[], width)
+                );
+            });
+        }
+    }
+    let json = parse(&view(&trip, &["--json"], 80));
+    assert_eq!(json["trip"]["headsign"], "8 Av");
+    let stops = json["trip"]["stops"].as_array().unwrap();
+    assert_eq!(stops.last().unwrap()["stop_id"], "L02N");
+}
+
 /// The feed in `fixtures/<path>`, parsed.
 fn recorded_feed(path: &str) -> FeedMessage {
     subway::feeds::parse(&std::fs::read(fixtures(path)).unwrap()).unwrap()
@@ -1672,7 +1838,7 @@ fn trains_that_may_not_run() {
 
     let unassigned = follow(dir.path(), NOW, &["follow", "--trip", "130300_6..N03R"], 80);
     assert_eq!(warnings(&unassigned), [UNASSIGNED]);
-    assert!(unassigned.contains("maybe in 16+ min"), "{unassigned}");
+    assert!(unassigned.contains("maybe in 41+ min"), "{unassigned}");
     let assigned = follow(dir.path(), NOW, &["follow", "--trip", "130100_6..N01R"], 80);
     assert!(!assigned.contains('⚠'), "{assigned}");
 

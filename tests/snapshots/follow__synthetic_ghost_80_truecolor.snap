@@ -9,4 +9,5 @@ description: "subway follow union sq -l 6 -d up --next 2 at 80 columns, a likely
  ␛[2m 6 ␛[0m  Brooklyn Bridge-City Hall            ␛[2mno train yet␛[0m
   ␛[38;2;0;147;60m│␛[0m
   ␛[1m␛[38;2;0;147;60m◉␛[0m   ␛[1m14 St-Union Sq␛[0m             ␛[2m 10? min␛[0m  ␛[1myour stop␛[0m
-  ␛[38;2;0;147;60m●␛[0m   Grand Central-42 St        ␛[2m 15?␛[0m      ␛[2mlast stop␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Grand Central-42 St        ␛[2m 15?␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Parkchester                ␛[2m 40?␛[0m      ␛[2mlast stop␛[0m

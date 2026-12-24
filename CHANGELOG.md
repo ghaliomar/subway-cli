@@ -159,6 +159,16 @@ versions may change the command-line interface.
   over, with how long ago that was and when it was expected at your station; then
   watching ends, saying not to count on it. A train that moves to another line's feed is
   followed there.
+- `subway follow` says when the MTA sends a train elsewhere. A train going to another
+  last stop than its trip normally does gets a warning under the headline, such as
+  `Goes to Ozone Park-Lefferts Blvd this time, not Far Rockaway-Mott Av`, and so does one
+  that stops at another platform of your station than its line's, such as `At W 4
+  St-Wash Sq it stops on the B D F M platform, not the A C E one`. Both are followed as
+  before. If a train won't stop at your station any more, the headline says
+  `No longer due at` your station, and once that has lasted 2 minutes, `Rerouted ·
+  this train won't stop at` it; `--watch` then ends, with exit 0. In the JSON,
+  `status` is then `"rerouted"`, and `trip.rerouted_from` says where the trip normally
+  goes.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;
@@ -310,6 +320,11 @@ versions may change the command-line interface.
 
 ### Fixed
 
+- A train the MTA sends to another last stop shows where it's really going, on the
+  board and in the JSON, rather than where its trip normally goes: an A sent to
+  Lefferts Blvd no longer says Far Rockaway. At night, L trains to Manhattan say `8 Av`
+  rather than `6 Av`, and the board at 6 Av lists them again. Every train to Jamaica
+  Center has the same name for it, so they share a row.
 - A command that `subway` suggests with a favorite's name in it now quotes the name
   for the shell when it isn't a plain word, so it can be pasted as it is: `subway fav
   rm 'my home'`, `subway alerts 'my home'` under the board, `subway follow 'a;b' -l L
