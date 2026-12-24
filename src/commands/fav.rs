@@ -124,8 +124,10 @@ pub fn list(args: &FavListArgs, output: &mut Output) -> Result<(), CliError> {
         return Ok(());
     }
     if favorites.is_empty() {
-        // The file has some, but they're all skipped, as the notes say.
-        let notes = if warnings.len() == 1 { "note" } else { "notes" };
+        // The file has some, but they're all skipped, as the notes say: those below,
+        // the default's included.
+        let count = hidden.len() + warnings.len() + usize::from(gone.is_some());
+        let notes = if count == 1 { "note" } else { "notes" };
         output.stdout.wrapped(&Text::from(format!(
             "No favorites to list; see the {notes} below."
         )))?;
