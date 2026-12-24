@@ -11,6 +11,25 @@ export PS1='\[\e[1;38;2;63;185;80m\]❯\[\e[0m\] '
 unset PROMPT_COMMAND
 HISTFILE=/dev/null
 
+# The follow scene replays three snapshots of the 1 to 7's feed recorded on December 19,
+# 2026, from 4:28 to 4:30 AM (tests/fixtures/follow/1 to 3), so a train is seen moving
+# along its line within seconds: a build with the test-hooks feature reads them instead
+# of the network, one per refresh. `replay` makes `subway` that build, `live` undoes it.
+cargo build --quiet --locked --features test-hooks || return
+demo_bin="${CARGO_TARGET_DIR:-$PWD/target}/debug/subway"
+for n in 1 2 3; do
+  mkdir -p "/tmp/subway-demo/replay/$n"
+  cp "tests/fixtures/follow/$n/gtfs.pb" "/tmp/subway-demo/replay/$n/"
+done
+printf '{"entity": []}' > /tmp/subway-demo/replay/1/alerts.json
+replay() {
+  subway() {
+    SUBWAY_FIXTURES=/tmp/subway-demo/replay/1:/tmp/subway-demo/replay/2:/tmp/subway-demo/replay/3 \
+      SUBWAY_NOW=1797672514,1797672544,1797672634 "$demo_bin" "$@"
+  }
+}
+live() { unset -f subway; }
+
 # A line badge in the official colors: badge <routes> <background r;g;b> <text r;g;b>
 badge() {
   local route
