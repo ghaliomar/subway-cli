@@ -564,7 +564,7 @@ pub(crate) fn last_stop(trip: &TripUpdate) -> Option<usize> {
 
 /// How many stops a trip without a train lists at most for its list not to say where it goes
 /// ([`is_cut_short`]).
-const CUT_SHORT: usize = 2;
+pub(crate) const CUT_SHORT: usize = 2;
 
 /// Whether the list of `trip`, whose last stop is `last`, ends there only because the feed
 /// has cut it short: it has at most [`CUT_SHORT`] stops, no train is assigned to it, and its ID

@@ -34,6 +34,7 @@ description: "subway follow --trip 130600_6..S01R --json, indented"
       }
     ],
     "position": "on_the_way",
+    "rerouted_from": null,
     "stops": [
       {
         "minutes": 0,

@@ -503,6 +503,9 @@ struct FollowedTrip<'a> {
     direction: Option<&'static str>,
     /// Where it's going, or `None` if nothing says (the text's `?`).
     headsign: Option<&'a str>,
+    /// Where it normally goes, if the MTA has sent its train somewhere else
+    /// ([`trips::Followed::rerouted_from`]).
+    rerouted_from: Option<&'static str>,
     /// Where it is relative to the first of [`stops`](FollowedTrip::stops)
     /// ([`arrivals::Position`]): `not_started`, `at_stop`, or `on_the_way` to it; `None` if
     /// the feed doesn't say, or if no train is assigned to the trip and it's past its first
@@ -584,6 +587,7 @@ impl<'a> Follow<'a> {
                 express: trip.express,
                 direction: trip.direction.map(Direction::letter),
                 headsign: Some(trip.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+                rerouted_from: followed.rerouted_from,
                 position: trip.position.map(|position| match position {
                     arrivals::Position::NotStarted => "not_started",
                     arrivals::Position::AtStop => "at_stop",

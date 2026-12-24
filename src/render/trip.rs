@@ -31,7 +31,8 @@
 //! reason in the headline: `late leaving 8 Av`.
 //!
 //! The first words are what a rider should act on, so they don't promise a train that may
-//! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. Where
+//! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. A train
+//! that isn't going where its trip normally does has one too, under that. Where
 //! no train is assigned to the trip, nothing reads as if one were there. Once
 //! the train is no longer in the feed ([`Status`]), they say that instead, in yellow. Its
 //! track then has no minutes, as nothing updates them, and the train where it was last
@@ -157,6 +158,9 @@ impl TripView<'_> {
         } else if let Some(doubt) = self.doubt() {
             lines.extend(warn(doubt, width));
         }
+        if let Some(elsewhere) = self.elsewhere() {
+            lines.extend(warn(&elsewhere, width));
+        }
         let alerts = self.alerts.map_or_else(Vec::new, |alerts| {
             alerts_block(alerts, self.now, self.hint, width)
         });
@@ -234,6 +238,17 @@ impl TripView<'_> {
     pub fn rerouted(&self) -> bool {
         self.station
             .is_some_and(|station| self.followed.skips(station))
+    }
+
+    /// The warning that the train is going somewhere else than its trip normally does
+    /// ([`Followed::rerouted_from`]). It says no more than that, as the train may only end
+    /// sooner, or on its line's other branch. Nothing once the trip is over, or [is for the
+    /// rider](Self::rerouted), or if where it's going isn't known.
+    fn elsewhere(&self) -> Option<String> {
+        let from = self.followed.rerouted_from?;
+        let to = self.trip().headsign;
+        (!self.followed.is_over() && !self.rerouted() && to != headsigns::UNKNOWN)
+            .then(|| format!("Goes to {to} this time, not {from}"))
     }
 
     /// The name of the trip's last stop, if the feed has no time for it
@@ -1095,6 +1110,7 @@ mod tests {
     use crate::direction::Direction;
     use crate::headsigns::known_stop;
     use crate::stations::complex_for_stop;
+    use crate::trips::REROUTED_AFTER;
 
     /// The tests' "now": 2026-12-22 20:25:15 in New York.
     fn now() -> Timestamp {
@@ -1898,6 +1914,58 @@ It isn't in the MTA's data, but may come back.
         };
         assert!(!any.rerouted() && any.doubt().is_some());
         assert!(headline(&any).starts_with("Next stop Astor Pl"));
+    }
+
+    /// A train sent to another last stop than its trip normally goes to: a warning under the
+    /// headline says so, under the one that it may not come, or the note that it's missing,
+    /// if there is one. Once the trip is over, or it won't stop at the rider's station,
+    /// that's all that's said. Nothing says so if where it's going isn't known.
+    #[test]
+    fn another_last_stop() {
+        let mut followed = six_near("Astor Pl", ON_THE_WAY);
+        followed.rerouted_from = Some("Pelham Bay Park");
+        let warned = |followed: &Followed, width| -> Vec<String> {
+            let lines = plain(&view(followed), width);
+            let under = lines.iter().skip(1);
+            let under = under.take_while(|line| !line.is_empty());
+            under.cloned().collect()
+        };
+        let elsewhere = "⚠ Goes to Parkchester this time, not Pelham Bay Park";
+        let first = "2 min to 14 St-Union Sq · left Bleecker St, next Astor Pl";
+        assert_eq!(warned(&followed, 80), [first, elsewhere]);
+        assert_eq!(
+            view(&followed).draw(80)[2].spans()[0].style(),
+            yellow(),
+            "as the other warnings"
+        );
+        assert_eq!(
+            warned(&followed, 40)[2..],
+            ["⚠ Goes to Parkchester this time, not", "  Pelham Bay Park"]
+        );
+
+        let mut doubtful = followed.clone();
+        ghost(&mut doubtful);
+        let ghost = format!("⚠ {GHOST_WARNING}");
+        assert_eq!(warned(&doubtful, 80)[1..], [ghost.as_str(), elsewhere]);
+        let mut gone = followed.clone();
+        missing(&mut gone);
+        assert_eq!(warned(&gone, 80)[1..], [MISSING_NOTE, elsewhere]);
+        for status in [Status::Ended, Status::Lost] {
+            gone.status = status;
+            assert_eq!(warned(&gone, 80).len(), 1, "{status:?}");
+        }
+        let mut unknown = followed.clone();
+        unknown.trip.headsign = headsigns::UNKNOWN;
+        assert_eq!(warned(&unknown, 80), [first]);
+        let union = followed.trip.stops.remove(1);
+        let ago = now() - REROUTED_AFTER;
+        followed.dropped.insert(union.stop_id, now());
+        assert_eq!(warned(&followed, 80)[1..], [elsewhere]);
+        followed.dropped.insert(union.stop_id, ago);
+        assert_eq!(
+            warned(&followed, 80),
+            ["⚠ Rerouted · this train won't stop at 14 St-Union Sq"]
+        );
     }
 
     /// Takes the time off the last stop, as the L's feed does with 8 Av at night.

@@ -77,6 +77,14 @@
 //! back; in two, they did within a minute, and in one, after six and a half. So a stop has
 //! to be gone for [`REROUTED_AFTER`] before the train is said not to come ([`Followed::skips`]).
 //!
+//! # Where it goes instead
+//!
+//! A trip's list ends where its train goes now ([`Trip::headsign`]), and its ID says where it
+//! goes normally ([`Trip::rerouted_from`]), but not on every line: the 7's IDs have no shape.
+//! So a trip that goes elsewhere than it did when it was found was rerouted too
+//! ([`Followed::rerouted_from`]). The last stop can also be one without a time, 8 Av for the
+//! L at night ([`Followed::untimed_end`]).
+//!
 //! # A trip without a train
 //!
 //! A trip that no train is assigned to ([`Trip::assigned`]) has left no stops, though on
@@ -91,8 +99,8 @@ use std::collections::{HashMap, HashSet};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::arrivals::{
-    PassedStop, Position, Trip, TripStop, UNASSIGNED_GHOST_AFTER, already_left, base_trip_id,
-    feed_clock, feed_trips, has_last_time, trip_ids, trip_stops, trip_with_base,
+    CUT_SHORT, PassedStop, Position, Trip, TripStop, UNASSIGNED_GHOST_AFTER, already_left,
+    base_trip_id, feed_clock, feed_trips, has_last_time, trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
 use crate::headsigns;
@@ -209,6 +217,12 @@ pub struct Followed {
     /// though the train can't have made them. One that comes back is no longer among them,
     /// so like [`passed`](Followed::passed), there are never more than bundled stops.
     pub dropped: HashMap<&'static str, Timestamp>,
+    /// Where the trip normally goes, as a [headsign](Trip::headsign): where the ID it was found
+    /// under says, or if that says nothing, where it was going then. `None` until that's known.
+    pub normally_to: Option<&'static str>,
+    /// Where the trip [normally goes](Followed::normally_to), if its train is going somewhere
+    /// else: the MTA rerouted it.
+    pub rerouted_from: Option<&'static str>,
     /// Whether the trip is known to have started before the first of its stops that are
     /// known, those in [`passed`](Followed::passed) or else in [`trip`](Followed::trip), as
     /// that of a train found further on. Not if it was found at its origin, which that stop
@@ -221,8 +235,11 @@ impl Followed {
     /// known beside it, nor any stop it has left.
     #[must_use]
     pub fn new(trip: Trip, seen_at: Timestamp) -> Self {
+        let (normally_to, rerouted_from) = rerouted(&trip, None, None);
         Followed {
             started_earlier: has_left_origin(&trip),
+            normally_to,
+            rerouted_from,
             trip,
             seen_at,
             newest: seen_at,
@@ -279,8 +296,11 @@ impl Followed {
         if !has_last_time(snapshot, &trip.trip_id, now) {
             self.keep_last_time(&mut trip);
         }
+        let (normally_to, rerouted_from) = rerouted(&trip, self.normally_to, self.rerouted_from);
         Followed {
             neighbors: trip_ids(snapshot),
+            normally_to,
+            rerouted_from,
             started_earlier: self.has_started_earlier(&trip, &passed),
             newest: self.newest.max(seen_at),
             dropped: self.dropped_by(&trip, &passed, seen_at),
@@ -674,6 +694,36 @@ impl Followed {
 /// Whether `trip` has left its origin, as far as its feed says.
 fn has_left_origin(trip: &Trip) -> bool {
     trip.position != Some(Position::NotStarted)
+}
+
+/// Where `trip` normally goes ([`Followed::normally_to`]), and that again if its train is going
+/// somewhere else ([`Followed::rerouted_from`]), from what they were before, if it was
+/// followed. The first doesn't change once it's known: a train can get the ID of a trip that
+/// goes elsewhere, and what the rider was told is where it was going.
+///
+/// A list with only one stop doesn't say where the train goes. In the recordings, 7 trips that
+/// ran as scheduled listed only the stop where the train was, for a refresh or two before they
+/// emptied, or for up to half an hour. Nor does one of [two](CUT_SHORT) without a train. So
+/// nothing changes with such a list, unless it's where the trip normally goes.
+fn rerouted(
+    trip: &Trip,
+    normally_to: Option<&'static str>,
+    rerouted_from: Option<&'static str>,
+) -> (Option<&'static str>, Option<&'static str>) {
+    let too_short = if trip.assigned == Some(false) {
+        CUT_SHORT
+    } else {
+        1
+    };
+    let goes_on = trip.stops.len() > too_short || untimed_end(trip).is_some();
+    let to = Some(trip.headsign).filter(|&to| goes_on && to != headsigns::UNKNOWN);
+    let normally_to = normally_to.or(trip.rerouted_from).or(to);
+    let from = if to.is_some() {
+        normally_to
+    } else {
+        rerouted_from
+    };
+    (normally_to, from.filter(|&from| from != trip.headsign))
 }
 
 /// The last stop of `trip`, as its ID and name, if the feed lists it without a time
@@ -1135,6 +1185,12 @@ mod tests {
     ///   08:51:02 and 08:52:02, which skips 3 Av and 1 Av from the second on.
     /// - `night/`: an L to 8 Av, `006300_L..N`, on December 23 at 01:43:27 and 01:43:57,
     ///   without a time there in the first and with one in the second.
+    /// - `elsewhere/`: an A, `043250_A..S58R`, on December 23 at 07:10:32 and 07:11:03, to
+    ///   Far Rockaway in the first and to Lefferts Blvd in the second.
+    /// - `shortened/`: a 7, `054600_7..N`, on December 23 at 09:05:07 and 09:06:07, to
+    ///   Flushing in the first and to 111 St in the second, beside its schedule's copy.
+    /// - `cut/`: a J to Broad St, `129900_J..S12R`, on December 23 at 00:20:22, at Marcy Av,
+    ///   the last stop it lists.
     fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
         let feed = FeedMessage::decode(bytes).unwrap();
         let clock = feed_clock(&feed, Timestamp::MAX);
@@ -2336,8 +2392,162 @@ mod tests {
         all
     }
 
-    /// A last stop without a time is one more stop to go for a trip gone from its feed, and the
-    /// train still stops at its station.
+    /// Where the trip normally goes is what its ID said when it was found, or where it went
+    /// then, and it's said once the train goes elsewhere, until it goes back. A list with one
+    /// stop says neither, but what was known stays.
+    #[test]
+    fn where_a_trip_normally_goes() {
+        // Where the trip goes, how many stops it lists, where its ID says it goes if that's
+        // elsewhere, and then where it normally goes and whether that's elsewhere.
+        type Refresh = (
+            &'static str,
+            usize,
+            Option<&'static str>,
+            Option<&'static str>,
+            bool,
+        );
+        let (far, lefferts) = ("Far Rockaway-Mott Av", "Ozone Park-Lefferts Blvd");
+        let w4 = "W 4 St-Washington Sq";
+        let cases: [&[Refresh]; 7] = [
+            // The ID says.
+            &[
+                (far, 3, None, Some(far), false),
+                (lefferts, 3, Some(far), Some(far), true),
+                (lefferts, 1, Some(far), Some(far), true),
+                (far, 2, None, Some(far), false),
+            ],
+            // It doesn't.
+            &[
+                (far, 3, None, Some(far), false),
+                (lefferts, 2, None, Some(far), true),
+                (w4, 1, None, Some(far), true),
+                (lefferts, 3, None, Some(far), true),
+                (far, 1, None, Some(far), false),
+            ],
+            // Found with the ID saying so.
+            &[(lefferts, 2, Some(far), Some(far), true)],
+            // Cut to the stop the train is at: when found, or for a refresh.
+            &[
+                (w4, 1, Some(far), Some(far), false),
+                (far, 2, None, Some(far), false),
+            ],
+            &[(w4, 1, None, None, false), (far, 2, None, Some(far), false)],
+            &[
+                (far, 3, None, Some(far), false),
+                (w4, 1, Some(far), Some(far), false),
+                (far, 2, None, Some(far), false),
+            ],
+            // Under another ID from the second on, and with a list of unknown stops.
+            &[
+                (far, 3, None, Some(far), false),
+                (lefferts, 3, None, Some(far), true),
+                (far, 3, Some(lefferts), Some(far), false),
+                (headsigns::UNKNOWN, 3, None, Some(far), false),
+            ],
+        ];
+        for case in cases {
+            let mut known = (None, None);
+            for (step, &(to, stops, id_says, normally_to, elsewhere)) in case.iter().enumerate() {
+                let mut trip = found(&a_train(0, "1_A..S", Some(true), &DOWN), "1_A..S").trip;
+                trip.stops.truncate(stops);
+                trip.headsign = to;
+                trip.rerouted_from = id_says;
+                known = rerouted(&trip, known.0, known.1);
+                let from = normally_to.filter(|_| elsewhere);
+                assert_eq!(known, (normally_to, from), "{case:?}, {step}");
+            }
+        }
+
+        // Without a train, one with two stops doesn't say either.
+        let trip = |train, stops: &[_]| found(&a_train(0, "1_A..S", train, stops), "1_A..S").trip;
+        let normally_to = |train, stops| rerouted(&trip(train, stops), None, None).0;
+        for (train, stops, known) in [
+            (None, 2, false),
+            (None, 3, true),
+            (Some(true), 1, false),
+            (Some(true), 2, true),
+        ] {
+            let to = normally_to(train, &DOWN[..stops]);
+            assert_eq!(to.is_some(), known, "{train:?} {stops}");
+        }
+    }
+
+    /// Real trains sent to another last stop than they were going to, or that seem to be:
+    ///
+    /// - an A to Far Rockaway, sent to Lefferts Blvd under the same ID;
+    /// - a 7 to Flushing, which ends at 111 St from then on. Its ID says nothing, and the
+    ///   schedule's copy of its trip, listed too, still goes to Flushing;
+    /// - an F that ends at 2 Av, and an R sent up the Q's tracks to 96 St, whose list was a
+    ///   normal R's for a refresh;
+    /// - a J listed only at the stops up to Marcy Av, where it was for half an hour, though it
+    ///   goes on to Broad St;
+    /// - an L at night, whose feed has 8 Av without a time and then with one.
+    #[test]
+    fn real_trains_that_end_elsewhere() {
+        let from = |id: &str, bytes: &[&[u8]]| -> Vec<_> {
+            let trains = followed_through(id, bytes);
+            trains.iter().map(|train| train.rerouted_from).collect()
+        };
+        let to_lefferts = from(
+            "043250_A..S58R",
+            &[
+                include_bytes!("../tests/fixtures/follow/elsewhere/1/gtfs-ace.pb"),
+                include_bytes!("../tests/fixtures/follow/elsewhere/2/gtfs-ace.pb"),
+            ],
+        );
+        assert_eq!(to_lefferts, [None, Some("Far Rockaway-Mott Av")]);
+        let to_111 = from(
+            "054600_7..N",
+            &[
+                include_bytes!("../tests/fixtures/follow/shortened/1/gtfs.pb"),
+                include_bytes!("../tests/fixtures/follow/shortened/2/gtfs.pb"),
+            ],
+        );
+        assert_eq!(to_111, [None, Some("Flushing-Main St")]);
+        let to_2_av = from(
+            "042100_F..S55R",
+            &[
+                include_bytes!("../tests/fixtures/follow/rerouted/1/gtfs-bdfm.pb"),
+                include_bytes!("../tests/fixtures/follow/rerouted/2/gtfs-bdfm.pb"),
+                include_bytes!("../tests/fixtures/follow/rerouted/4/gtfs-bdfm.pb"),
+            ],
+        );
+        assert_eq!(to_2_av, [None, Some("Kings Hwy"), Some("Kings Hwy")]);
+        let to_96 = from(
+            "043150_R..N93R",
+            &[
+                include_bytes!("../tests/fixtures/follow/garbled/1/gtfs-nqrw.pb"),
+                include_bytes!("../tests/fixtures/follow/garbled/2/gtfs-nqrw.pb"),
+                include_bytes!("../tests/fixtures/follow/garbled/3/gtfs-nqrw.pb"),
+                include_bytes!("../tests/fixtures/follow/garbled/4/gtfs-nqrw.pb"),
+            ],
+        );
+        let queens = Some("Forest Hills-71 Av");
+        assert_eq!(to_96, [queens, None, queens, queens]);
+        let cut = followed_through(
+            "129900_J..S12R",
+            &[include_bytes!("../tests/fixtures/follow/cut/gtfs-jz.pb")],
+        );
+        assert_eq!(cut[0].trip.rerouted_from, Some("Broad St"));
+        assert_eq!(
+            (stop_ids(&cut[0]), cut[0].rerouted_from),
+            (vec!["M16S"], None)
+        );
+        let night = followed_through(
+            "006300_L..N",
+            &[
+                include_bytes!("../tests/fixtures/follow/night/1/gtfs-l.pb"),
+                include_bytes!("../tests/fixtures/follow/night/2/gtfs-l.pb"),
+            ],
+        );
+        let ends: Vec<_> = night.iter().map(Followed::untimed_end).collect();
+        assert_eq!(ends, [Some(("L01N", "8 Av")), None]);
+        assert!(night.iter().all(|train| train.rerouted_from.is_none()));
+    }
+
+    /// A last stop without a time is one more stop to go for a trip gone from its feed, and
+    /// makes a list of one stop one that says where the train goes; and the train still stops
+    /// at its station.
     #[test]
     fn ending_at_a_stop_without_a_time() {
         let id = "1_L..N";
@@ -2360,19 +2570,10 @@ mod tests {
             assert_eq!(train.untimed_end().is_some(), stops[0] == end);
             assert_eq!(train.is_untimed_at(station("L01")), stops[0] == end);
             assert!(!train.is_untimed_at(station("L02")));
+            assert!(train.normally_to.is_some());
             let gone = train.next(&snapshot(90, Vec::new()), at(90));
             assert_eq!(gone.status, status, "{stops:?}");
         }
-        // A real one, whose feed has a time for it in the next snapshot.
-        let l = followed_through(
-            "006300_L..N",
-            &[
-                include_bytes!("../tests/fixtures/follow/night/1/gtfs-l.pb"),
-                include_bytes!("../tests/fixtures/follow/night/2/gtfs-l.pb"),
-            ],
-        );
-        let ends: Vec<_> = l.iter().map(Followed::untimed_end).collect();
-        assert_eq!(ends, [Some(("L01N", "8 Av")), None]);
         // Listed both ways, it's there once.
         let twice = found(
             &list(0, &[end, ("L02N", Some(60)), ("L01N", Some(120))]),

@@ -1577,6 +1577,7 @@ fn watch_ends_when_the_train_is_sent_elsewhere() {
         assert!(views[0].contains("\n21 min to Jay St-MetroTech"));
         for view in &views[1..3] {
             assert!(view.contains("\nNo longer due at Jay St-MetroTech"));
+            assert!(view.contains("\n⚠ Goes to 2 Av this time, not Kings Hwy"));
         }
         insta::with_settings!({
             description => format!("subway follow jay st -l F -d down --watch, sent elsewhere, at {width} columns"),
@@ -1585,6 +1586,34 @@ fn watch_ends_when_the_train_is_sent_elsewhere() {
             insta::assert_snapshot!(format!("recorded_watch_rerouted_{width}"), views[3]);
         });
     }
+}
+
+/// The A of `fixtures/follow/elsewhere/2`, which the MTA had just sent to Lefferts Blvd at
+/// 07:11:09 on December 23, 2026, goes there, with a warning that it doesn't go to Far
+/// Rockaway, on one line or two. The JSON has that too, but not of the refresh before.
+#[test]
+fn recorded_train_sent_to_another_last_stop() {
+    let feeds = |dir| fixtures("follow/elsewhere").join(dir);
+    let picked = ["follow", "w 4 st", "-l", "A", "-d", "down", "--no-alerts"];
+    for width in [80, 40] {
+        let text = follow(&feeds("2"), 1_798_027_869, &picked, width);
+        insta::with_settings!({
+            description => format!("{} at {width} columns, sent elsewhere", picked.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_elsewhere_{width}"), text);
+        });
+    }
+    let json = |dir, now| {
+        let args = [&picked[..], &["--json"]].concat();
+        let trip = parse(&follow(&feeds(dir), now, &args, 80))["trip"].clone();
+        (trip["headsign"].clone(), trip["rerouted_from"].clone())
+    };
+    let far_rockaway = "Far Rockaway-Mott Av";
+    let before = (far_rockaway.into(), serde_json::Value::Null);
+    assert_eq!(json("1", 1_798_027_839), before);
+    let after = ("Ozone Park-Lefferts Blvd".into(), far_rockaway.into());
+    assert_eq!(json("2", 1_798_027_869), after);
 }
 
 /// The D trip `060250_D..S07R` of `fixtures/last-stops/not-started/`, at 09:43:15 on December
