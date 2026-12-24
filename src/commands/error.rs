@@ -431,6 +431,9 @@ pub enum CliError {
         name: String,
         /// Whether there are any favorites, one of which could be the default instead.
         any_favorites: bool,
+        /// Whether the file has some that the reader skips for having no station, which
+        /// `subway fav list` says how to fix.
+        any_skipped: bool,
         /// Whether the favorites can't be read, because the config file's `favorites`
         /// isn't a table, so the default may well be among them: the note about the
         /// file then comes just before this error.
@@ -869,11 +872,17 @@ impl CliError {
             CliError::DefaultGone {
                 name,
                 any_favorites,
+                any_skipped,
                 favorites_unreadable: false,
             } => {
                 let fix = if *any_favorites {
                     "\" isn't one of your favorites. Make another one the default with \
                      `subway fav default <name>`, or clear it with \
+                     `subway fav default --clear`."
+                } else if *any_skipped {
+                    "\" isn't one of your favorites, and those in the config file are skipped \
+                     (`subway fav list` says why). Fix one, then make it the default with \
+                     `subway fav default <name>`, or clear the default with \
                      `subway fav default --clear`."
                 } else {
                     "\" isn't one of your favorites, and there are none yet. Save one with \
@@ -1719,12 +1728,19 @@ mod tests {
     /// set one, or to fix the config file if it was skipped, and exits 2 as a usage
     /// error. A default that's gone or hidden by a command says how to fix it, with
     /// the favorite's name in quotes, and exits 1, as `fav default` with a hidden
-    /// favorite does. With no favorites at all, it says to save one first, unless the
-    /// favorites can't be read, when it points to the note about the file instead.
+    /// favorite does. With no favorites at all, it says to save one first, or if
+    /// there are some but they're skipped, to fix one, unless the favorites can't be
+    /// read, when it points to the note about the file instead.
     #[test]
     fn default_favorite_errors() {
         let name = || "home".to_owned();
         let search = || "search".to_owned();
+        let gone = |any_favorites, any_skipped, favorites_unreadable| CliError::DefaultGone {
+            name: name(),
+            any_favorites,
+            any_skipped,
+            favorites_unreadable,
+        };
         for (error, code, expected) in [
             (
                 CliError::NoDefault {
@@ -1745,22 +1761,14 @@ mod tests {
                  `subway union sq -w`, or fix the file.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: true,
-                    favorites_unreadable: false,
-                },
+                gone(true, false, false),
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites. Make another one \
                  the default with `subway fav default <name>`, or clear it with \
                  `subway fav default --clear`.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: false,
-                    favorites_unreadable: false,
-                },
+                gone(false, false, false),
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites, and there are none \
                  yet. Save one with `subway fav add <name> <station>`, then make it the \
@@ -1768,11 +1776,15 @@ mod tests {
                  `subway fav default --clear`.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: false,
-                    favorites_unreadable: true,
-                },
+                gone(false, true, false),
+                EXIT_FAILURE,
+                "The default favorite \"home\" isn't one of your favorites, and those in the \
+                 config file are skipped (`subway fav list` says why). Fix one, then make it \
+                 the default with `subway fav default <name>`, or clear the default with \
+                 `subway fav default --clear`.",
+            ),
+            (
+                gone(false, false, true),
                 EXIT_FAILURE,
                 "The default favorite \"home\" can't be shown, since the favorites in the \
                  config file can't be read (see the note above). Name a station, as in \
@@ -1811,12 +1823,7 @@ mod tests {
             assert_eq!(lines[0].plain(), expected);
         }
         // The favorite's name is bold too, where the stream has colors.
-        let lines = CliError::DefaultGone {
-            name: name(),
-            any_favorites: true,
-            favorites_unreadable: false,
-        }
-        .message();
+        let lines = gone(true, false, false).message();
         assert!(
             lines[0]
                 .render(ColorMode::TrueColor)

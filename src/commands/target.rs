@@ -163,6 +163,7 @@ impl UserConfig {
             return Err(CliError::DefaultGone {
                 name: name.clone(),
                 any_favorites: !self.favorites.is_empty(),
+                any_skipped: !self.stationless.is_empty(),
                 favorites_unreadable: self.favorites_unreadable,
             });
         }
@@ -1880,6 +1881,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "gym".to_owned(),
                     any_favorites: true,
+                    any_skipped: false,
                     favorites_unreadable: false,
                 },
             ),
@@ -1888,6 +1890,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "gym".to_owned(),
                     any_favorites: false,
+                    any_skipped: false,
                     favorites_unreadable: false,
                 },
             ),
@@ -1899,6 +1902,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "gym".to_owned(),
                     any_favorites: false,
+                    any_skipped: false,
                     favorites_unreadable: true,
                 },
             ),
@@ -1907,6 +1911,7 @@ mod tests {
                 CliError::DefaultGone {
                     name: "search".to_owned(),
                     any_favorites: true,
+                    any_skipped: false,
                     favorites_unreadable: false,
                 },
             ),

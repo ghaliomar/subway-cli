@@ -4521,6 +4521,15 @@ fn default_favorite_gone() {
          `subway fav default <name>`, or clear the default with `subway fav default\n\
          --clear`.\n",
     );
+    // With some that are skipped, it doesn't say there are none.
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n");
+    sandbox.run(&[]).code(1).stdout("").stderr(
+        "The default favorite \"gone\" isn't one of your favorites, and those in the config\n\
+         file are skipped (`subway fav list` says why). Fix one, then make it the default\n\
+         with `subway fav default <name>`, or clear the default with `subway fav default\n\
+         --clear`.\n",
+    );
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n");
     let note = "the default favorite \"gone\" isn't one of your favorites; clear it with \
                 subway fav default --clear, or make one the default with subway fav default \
                 <name> once you've added it.";
