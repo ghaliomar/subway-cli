@@ -138,11 +138,12 @@ Examples:
     /// or won't stop there. A favorite's walking time counts for that one only.
     ///
     /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
-    /// or the `trip_id` of the board's JSON.
+    /// or the `trip_id` of the board's JSON, and with a station before it, mark that one as
+    /// your stop, as when the train is picked there.
     #[command(
         arg_required_else_help = true,
         override_usage = "subway follow <STATION>... [-l <LINE>] [-d <DIRECTION>] [OPTIONS]\n       \
-                          subway follow --trip <TRIP_ID> [OPTIONS]",
+                          subway follow [<STATION>...] --trip <TRIP_ID> [OPTIONS]",
         after_help = "\
 Examples:
   subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
@@ -150,6 +151,7 @@ Examples:
   subway follow home                       The next train on the line and direction
                                            the favorite home saves
   subway follow --trip 068150_L..S         The train on that trip
+  subway follow 1 av --trip 068150_L..S    The same, with 1 Av as your stop
   subway follow --trip 068150_L..S -w      Following it to the end of its trip
   subway follow home --all-stops           Every stop, however far from the train
   subway follow --trip 068150_L..S --json  The same, as JSON"
@@ -507,19 +509,16 @@ impl AlertsArgs {
 }
 
 /// The arguments of `follow`: a station, with the train's line and direction, or a
-/// trip ID.
+/// trip ID, with a station or not.
 #[derive(Debug, Clone, Args)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each is a flag of its own on the command line"
 )]
 pub struct FollowArgs {
-    /// Station name, stop ID, or favorite of one station, to pick the train at
-    #[arg(
-        value_name = "STATION",
-        required_unless_present = "trip",
-        conflicts_with = "trip"
-    )]
+    /// Station name, stop ID, or favorite of one station, to pick the train at, or with
+    /// --trip, to mark as your stop
+    #[arg(value_name = "STATION", required_unless_present = "trip")]
     pub station: Vec<String>,
 
     /// The train's line, such as L, or 6X for the 6 express
@@ -563,10 +562,12 @@ pub struct FollowArgs {
     )]
     pub next: u32,
 
-    /// Follow the train on this trip, without naming a station
+    /// Follow the train on this trip, rather than pick it at the station
     ///
     /// The MTA's ID for the trip, exactly as `subway <station> --trips` shows it, or
-    /// as the `trip_id` of the board's JSON.
+    /// as the `trip_id` of the board's JSON. With a station, as in `subway follow 635 --trip
+    /// 068150_L..S`, that station is your stop, as when the train is picked there, if the trip
+    /// stops there; -l, -d and --next don't go with it, as the trip says which train it is.
     #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
     pub trip: Option<String>,
 
@@ -624,7 +625,7 @@ pub struct FollowArgs {
 }
 
 impl FollowArgs {
-    /// The station words joined with single spaces (CLI-4), or `None` for a trip ID.
+    /// The station words joined with single spaces (CLI-4), or `None` for a trip ID alone.
     #[must_use]
     pub fn query(&self) -> Option<String> {
         (!self.station.is_empty()).then(|| self.station.join(" "))

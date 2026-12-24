@@ -86,7 +86,7 @@ use crate::trips::Followed;
 /// [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode, none has
 /// since watching began; [`CliError::NoTrainToFollow`], [`CliError::LineEndsThere`] and
 /// [`CliError::NoTripId`] if there's no train to pick at the station; [`CliError::TripNotFound`] if no feed has
-/// the trip; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
+/// the trip, and [`CliError::TripNotAtStation`] if it doesn't stop at the station given with it; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
 pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
@@ -188,10 +188,21 @@ enum Pick {
     },
     /// By its trip ID, already checked to be one a feed may give.
     ByTrip(String),
+    /// By its trip ID, with a station marked as the rider's, as if the train were picked
+    /// there.
+    TripAtStation {
+        /// The trip ID, already checked to be one a feed may give.
+        trip_id: String,
+        /// The station.
+        station: &'static Complex,
+        /// The favorite's walking time to the station, if it has one, for the next train.
+        walk: Option<u32>,
+    },
 }
 
 impl Pick {
-    /// How `args` pick the train: by `--trip`, or at the station or one-station
+    /// How `args` pick the train: by `--trip`, with the station their words name as the rider's
+    /// if they name one, or at the station or one-station
     /// favorite their words name, with the favorite's lines and direction unless `-l`
     /// or `-d` gives others, as for a board, then with what the station settles. A
     /// favorite's name wins over a station's but not over a stop ID, as for a board;
@@ -233,8 +244,20 @@ impl Pick {
             stderr,
         )?;
         let [stop] = target.stops.as_slice() else {
-            return Err(several_stations(&query, &target.stops));
+            return Err(several_stations(
+                &query,
+                &target.stops,
+                args.trip.as_deref(),
+            ));
         };
+        if let Some(trip_id) = &args.trip {
+            let pick = Pick::TripAtStation {
+                trip_id: trip_id.clone(),
+                station: stop.station,
+                walk: stop.walk,
+            };
+            return Ok((pick, target.notes));
+        }
         // The direction as typed, or as the favorite saves it.
         let typed = match &args.direction {
             Some(given) => given.direction.map(|_| given.typed.clone()),
@@ -257,7 +280,7 @@ impl Pick {
     /// The station the train is picked at, if it is.
     fn station(&self) -> Option<&'static Complex> {
         match self {
-            Pick::AtStation { station, .. } => Some(station),
+            Pick::AtStation { station, .. } | Pick::TripAtStation { station, .. } => Some(station),
             Pick::ByTrip(_) => None,
         }
     }
@@ -268,14 +291,14 @@ impl Pick {
             Pick::AtStation {
                 line, direction, ..
             } => Some((line.clone(), *direction)),
-            Pick::ByTrip(_) => None,
+            Pick::ByTrip(_) | Pick::TripAtStation { .. } => None,
         }
     }
 
     /// The walking time to the station, if the train is picked at one and there is one.
     fn walk(&self) -> Option<u32> {
         match self {
-            Pick::AtStation { walk, .. } => *walk,
+            Pick::AtStation { walk, .. } | Pick::TripAtStation { walk, .. } => *walk,
             Pick::ByTrip(_) => None,
         }
     }
@@ -290,7 +313,9 @@ impl Pick {
     /// for, and [`CliError::NoTripId`] if the one picked has no trip ID.
     fn trip_id(&self, feeds: &FeedSet, now: Timestamp) -> Result<String, CliError> {
         let (station, line, direction, next) = match self {
-            Pick::ByTrip(trip_id) => return Ok(trip_id.clone()),
+            Pick::ByTrip(trip_id) | Pick::TripAtStation { trip_id, .. } => {
+                return Ok(trip_id.clone());
+            }
             Pick::AtStation {
                 station,
                 line,
@@ -712,8 +737,10 @@ fn word(direction: Direction) -> &'static str {
 
 /// The error for `subway follow` with a favorite of several `stops`, typed as `query`:
 /// it lists them, with a command that picks a train at the first, by its stop ID, with
-/// its saved direction and those of its saved lines that stop there.
-fn several_stations(query: &str, stops: &[Stop]) -> CliError {
+/// its saved direction and those of its saved lines that stop there. With `--trip`, the
+/// command follows that trip at the first, `subway follow 635 --trip 063100_6..S01R`, if the
+/// trip ID can go in a command as it is ([`follow_command`]); otherwise there's none.
+fn several_stations(query: &str, stops: &[Stop], trip_id: Option<&str>) -> CliError {
     let stations = stops
         .iter()
         .map(|stop| {
@@ -728,6 +755,11 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
     let example = stops.first().map_or_else(String::new, |first| {
         let station = first.station;
         let stop_id = station.first_stop_id();
+        if let Some(trip_id) = trip_id {
+            return follow_command(trip_id).map_or_else(String::new, |_| {
+                format!("subway follow {stop_id} --trip {trip_id}")
+            });
+        }
         let typed = first.direction.map(word);
         // Its saved lines that stop there; one that doesn't would follow no train.
         let lines: Vec<String> = first
@@ -741,7 +773,9 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
                 line, direction, ..
             }) => command_at(station, stop_id, &line, direction),
             Err(CliError::PickOneTrain(choices)) => choices.example,
-            Ok(Pick::ByTrip(_)) | Err(_) => format!("subway follow {stop_id}"),
+            Ok(Pick::ByTrip(_) | Pick::TripAtStation { .. }) | Err(_) => {
+                format!("subway follow {stop_id}")
+            }
         }
     });
     CliError::FavoriteOfSeveralStations {
@@ -903,7 +937,7 @@ struct Session {
     /// JSON.
     notes: Vec<String>,
     /// The line and direction the train was picked on at the [station](Session::station),
-    /// if it was.
+    /// if it was, or picked by its trip ID with a station, the trip's own.
     line: Option<(String, Direction)>,
     /// The walking time to the station, in minutes, if the favorite it was picked at has one.
     walk: Option<u32>,
@@ -921,7 +955,8 @@ impl Session {
     /// # Errors
     ///
     /// [`CliError::FeedsUnavailable`] if no feed loaded, [`Pick::trip_id`]'s errors,
-    /// and [`CliError::TripNotFound`] if no feed has the trip.
+    /// [`CliError::TripNotFound`] if no feed has the trip, and [`CliError::TripNotAtStation`] if
+    /// it's given with a station it doesn't stop at.
     fn start(pick: &Pick, mut fetched: FeedSet, now: Timestamp) -> Result<Self, CliError> {
         if fetched.all_failed() {
             return Err(CliError::FeedsUnavailable(fetched.failures));
@@ -933,9 +968,26 @@ impl Session {
                 failures: failures(&fetched.failures),
             });
         };
+        // Picked by its trip ID, at a station, the train's own line and direction are those of
+        // the next train there.
+        let own = || Some((trip.route.clone(), trip.direction?));
+        let line = pick.line().or_else(|| pick.station().and_then(|_| own()));
         let followed = Followed::found(trip, &fetched.feeds[index].message, now);
+        // Given with a station, the trip has to stop there: one that doesn't would be followed
+        // with nothing to say of the rider's stop, and never end for it.
+        if let Pick::TripAtStation { station, .. } = pick {
+            let here = |platform: &str| station.has_stop(platform);
+            let stops = followed.trip.stops.iter().map(TripStop::platform);
+            let left = followed.passed.iter().map(PassedStop::platform);
+            if !(stops.chain(left).any(here) || followed.is_untimed_at(station)) {
+                return Err(CliError::TripNotAtStation {
+                    trip_id,
+                    station: station.name_for(&[&followed.trip.route]).to_owned(),
+                });
+            }
+        }
         let ids = HashSet::from([trip_id]);
-        let next = match (pick.station(), pick.line()) {
+        let next = match (pick.station(), line.clone()) {
             (Some(station), Some((line, way))) => next_train(
                 &followed,
                 station,
@@ -957,7 +1009,7 @@ impl Session {
             retrying_every: None,
             alerts: None,
             notes: Vec::new(),
-            line: pick.line(),
+            line,
             walk: pick.walk(),
             ids,
             next,
@@ -1181,6 +1233,14 @@ mod tests {
         assert_eq!(
             pick(&["--trip", "066150_L..S"]).unwrap(),
             Pick::ByTrip("066150_L..S".to_owned())
+        );
+        assert_eq!(
+            pick(&["union", "sq", "--trip", "066150_L..S"]).unwrap(),
+            Pick::TripAtStation {
+                trip_id: "066150_L..S".to_owned(),
+                station: union_sq,
+                walk: None,
+            }
         );
     }
 
@@ -2629,6 +2689,39 @@ mod tests {
             .due_at_station()
         });
         assert_eq!(due, Some(next.due));
+    }
+
+    /// Followed by its trip ID with a station, the train is followed as if picked there: when
+    /// the MTA cuts the F of `fixtures/follow/rerouted-next/` short, so that it won't stop at
+    /// Jay St-MetroTech, given with it, the view says so and watching ends, with the next F
+    /// there; its line and direction are the trip's.
+    #[test]
+    fn a_trip_at_a_station_that_it_wont_stop_at() {
+        let refresh = |bytes: &[u8]| {
+            let set = FeedSet::from_responses([(&FEEDS[2], Ok(bytes.to_vec()))]);
+            let time = set.feeds[0].message.header.timestamp.unwrap();
+            (set, Timestamp::from_second(time.cast_signed()).unwrap())
+        };
+        let refreshes: [&[u8]; 4] = [
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/1/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/2/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/3/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/4/gtfs-bdfm.pb"),
+        ];
+        let pick = pick(&["jay st", "--trip", "042100_F..S55R"]).unwrap();
+        let (first, at) = refresh(refreshes[0]);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.line, Some(("F".to_owned(), Direction::South)));
+        assert!(drawn(&session, at)[1].starts_with("21 min to Jay St-MetroTech"));
+        let mut at = at;
+        for bytes in &refreshes[1..] {
+            let (feeds, time) = refresh(bytes);
+            at = time;
+            assert!(!session.is_over());
+            session.refresh(feeds, at, Duration::from_secs(30));
+        }
+        assert!(session.is_over());
+        assert_eq!(next_of(&session, at), Some(("041250_F..S54R", 2)));
     }
 
     /// A train on the same trip base with another shape is another train, not a copy of the one

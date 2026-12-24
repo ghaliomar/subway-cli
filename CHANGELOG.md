@@ -111,8 +111,11 @@ versions may change the command-line interface.
   and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
   data lists none, as it may list one later, or that the line's trains end there, with a
   command that follows one on its way there. Or pick it by its trip ID, as `--trips` or
-  the board's JSON gives it: `subway follow --trip 068150_L..S`; one that isn't in the
-  MTA's feeds is an error (exit 1), and one that isn't a trip ID a usage error (exit 2).
+  the board's JSON gives it: `subway follow --trip 068150_L..S`, with a station before it
+  to mark as your stop, as if the train were picked there: `subway follow 1 av --trip
+  068150_L..S`; one that isn't in the MTA's feeds, or doesn't stop at the station given, is
+  an error (exit 1), and one that isn't a trip ID a usage error (exit 2), as are `-l`, `-d`
+  and `--next` with it.
   Where the MTA's data lists a trip twice, the train and its schedule's copy still at
   its first stop, it follows the train. A favorite's saved lines and direction apply
   unless `-l` or `-d` is given, as on its board; a favorite of several stations is a

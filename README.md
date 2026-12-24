@@ -455,7 +455,15 @@ There are two ways to pick the train:
   it on a board, or as the board's [JSON](#json-output) gives it in `trip_id`:
   `subway follow --trip 068150_L..S`. No stop is marked as yours, as no station is
   named, and the summary is about the next stop and the last: `Next stop 68 St-Hunter
-  College in 1 min · last stop Parkchester in 29 min`. A trip ID that isn't 1
+  College in 1 min · last stop Parkchester in 29 min`. With a station before it, as in
+  `subway follow 1 av --trip 068150_L..S`, that station is your stop, as if the train
+  were picked there: the summary counts to it, it's always on the track, the next train
+  there is said, and watching ends if the train won't stop there. The station is named as
+  when the train is picked there, a favorite's walking time counts for the next train, and a
+  favorite of several stations is a usage error (exit 2); `-l`, `-d` and `--next` don't go
+  with `--trip` (exit 2), as the trip says which train it is. A trip that doesn't stop
+  there, as far as the MTA's data has it when it's found, is an error (exit 1), as a trip
+  that isn't in the data is. A trip ID that isn't 1
   to 64 printable ASCII characters is a usage error (exit 2); one that isn't in the
   MTA's feeds is an error (exit 1) that says so, as when the trip has ended or hasn't
   started yet. Every feed is searched, so any train on any board can be followed.
@@ -1279,7 +1287,7 @@ From a clone of this repository, you can build it with
 | Code | Meaning |
 |---|---|
 | 0 | Success, including stopping `--watch` with Ctrl-C |
-| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command or a stop ID, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds |
+| 1 | No station matched, the MTA couldn't be reached, `subway fav` couldn't read or write the config file, `subway fav rm --station` was given a station the favorite doesn't have or its last one, the default favorite isn't there or is hidden by a command or a stop ID, `subway follow` found no train to follow at the station, or the trip given with `--trip` isn't in the MTA's feeds or doesn't stop at the station given with it |
 | 2 | A usage error, such as a line that doesn't exist, options without a station when there's no default favorite, a favorite's name that's empty, a command's name or a stop ID, starts with `-` or has a character that doesn't show as itself, `--walk` with a favorite of several stations, `--bell` without one direction at each station, `-d` in `subway alerts` without a station, a favorite or `-l`, `subway fav rm --station` with a station the favorite has more than once and no `-l` to pick one, `subway follow` at a station without `-l` or `-d` where it has several lines or trains both ways or with a favorite of several stations, a `--trip` that isn't a trip ID, or a station name that matches several stations; also `subway` alone without a default favorite, which prints the help |
 
 ## Data sources and attribution

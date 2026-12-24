@@ -287,7 +287,9 @@ hundredths of a minute after midnight, then its shape. `subway follow --trip` ta
 one as `subway <station> --trips` shows it, and looks in every feed for it, since the
 route in the ID doesn't say reliably which feed has it: the Rockaway Park shuttle's
 trips (`H`) are in the A C E feed, and a train can be in a feed that isn't its
-route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`.
+route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`. With a station, as `subway follow 635
+--trip …`, that station is the rider's, as if the train had been picked there, and the next
+train there is on the trip's own line and direction.
 
 The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
 which no train runs, frozen at its first stop with stale predictions, as above.

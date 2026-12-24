@@ -1156,9 +1156,55 @@ fn watch_keeps_the_alerts() {
     assert!(lines.recv().is_err(), "a line after the last");
 }
 
+/// With a station, `--trip` follows that trip with the station as the rider's, as if the
+/// train were picked there: here the second downtown 6 at Union Sq, drawn and printed as
+/// JSON exactly as `--next 2` there does, the next train there included. A station the trip
+/// doesn't stop at is an error (exit 1), as a trip that isn't there is; a favorite of several
+/// stations is the usage error it is without `--trip`, with a command that follows the trip
+/// at the first if its ID can go in one as it is.
+#[test]
+fn trip_at_a_station() {
+    let dir = synthetic_fixtures();
+    let picked = ["follow", "union sq", "-l", "6", "-d", "down", "--next", "2"];
+    let by_trip = ["follow", "union sq", "--trip", "130600_6..S01R"];
+    for width in [80, 40] {
+        let expected = follow(dir.path(), NOW, &picked, width);
+        assert!(expected.contains("  your stop\n"), "{expected}");
+        assert_eq!(follow(dir.path(), NOW, &by_trip, width), expected);
+    }
+    let json = |args: &[&str]| parse(&follow(dir.path(), NOW, &[args, &["--json"]].concat(), 80));
+    assert_eq!(json(&by_trip), json(&picked));
+    assert_eq!(json(&by_trip)["station"]["name"], "14 St-Union Sq");
+    let elsewhere = ["follow", "bedford av", "--trip", "130600_6..S01R"];
+    let elsewhere = run(dir.path(), NOW, &elsewhere, 80);
+    assert_eq!((elsewhere.code, elsewhere.stdout.as_str()), (1, ""));
+    assert_eq!(
+        elsewhere.stderr,
+        "Trip 130600_6..S01R doesn't stop at Bedford Av in the MTA's realtime feeds, so\n\
+         it can't be followed with that station as yours. `subway follow --trip` with the\n\
+         trip ID alone follows it.\n"
+    );
+    let several = "[[favorites.across.stations]]\nstation = \"635\"\n\n\
+                   [[favorites.across.stations]]\nstation = \"L08\"\n";
+    let run = with_config(several, &["follow", "across", "--trip", "065600_L..N"]);
+    assert_eq!((run.code, run.stdout.as_str()), (2, ""));
+    assert_eq!(
+        run.stderr,
+        "across has 2 stations; follow a train at one of them, as in `subway follow R20\n\
+         --trip 065600_L..N`.\n  Stations: 14 St-Union Sq and Bedford Av\n"
+    );
+    let run = with_config(several, &["follow", "across", "--trip", "065600_L..N;x"]);
+    assert_eq!((run.code, run.stdout.as_str()), (2, ""));
+    assert_eq!(
+        run.stderr,
+        "across has 2 stations; follow a train at one of them.\n  \
+         Stations: 14 St-Union Sq and Bedford Av\n"
+    );
+}
+
 /// Without one line and one direction to pick the train on, it's a usage error
 /// (exit 2) that lists the station's lines and directions, before anything is fetched;
-/// so is a trip ID a feed couldn't give, or `--trip` with a station.
+/// so is a trip ID a feed couldn't give, or `--trip` with `-l`, `-d` or `--next`.
 #[test]
 fn usage_errors() {
     let dir = synthetic_fixtures();
@@ -1194,8 +1240,23 @@ fn usage_errors() {
         &["follow", "--trip", ""],
         &["follow", "--trip", &"1".repeat(65)],
         &["follow", "--trip", "130600_6..S01R\u{1b}[2J"],
-        &["follow", "union sq", "--trip", "130600_6..S01R"],
         &["follow", "-l", "6", "--trip", "130600_6..S01R"],
+        &[
+            "follow",
+            "union sq",
+            "-d",
+            "down",
+            "--trip",
+            "130600_6..S01R",
+        ],
+        &[
+            "follow",
+            "union sq",
+            "--next",
+            "2",
+            "--trip",
+            "130600_6..S01R",
+        ],
         &["follow", "union sq", "-l", "6", "-d", "down", "--next", "0"],
         &[
             "follow", "union sq", "-l", "6", "-d", "down", "--next", "11",
@@ -1229,7 +1290,7 @@ fn usage_errors() {
     assert!(
         help.stdout.contains(
             "Usage: subway follow <STATION>... [-l <LINE>] [-d <DIRECTION>] [OPTIONS]\n       \
-             subway follow --trip <TRIP_ID> [OPTIONS]\n"
+             subway follow [<STATION>...] --trip <TRIP_ID> [OPTIONS]\n"
         ),
         "{}",
         help.stdout
@@ -1238,11 +1299,13 @@ fn usage_errors() {
     let conflict = run(
         dir.path(),
         NOW,
-        &["follow", "union sq", "--trip", "130600_6..S01R"],
+        &["follow", "union sq", "-l", "6", "--trip", "130600_6..S01R"],
         80,
     );
     assert!(
-        conflict.stderr.contains("subway follow --trip <TRIP_ID>"),
+        conflict
+            .stderr
+            .contains("subway follow [<STATION>...] --trip <TRIP_ID>"),
         "{}",
         conflict.stderr
     );
@@ -2371,7 +2434,8 @@ fn follow_a_favorite() {
 
 /// `-l` and `-d` on the command line win over a favorite's, as on its board, and
 /// `-d both` leaves the direction to pick; `--next` picks a later train; the
-/// favorite's walking time doesn't count, and nothing is said about it.
+/// favorite's walking time doesn't count for the train followed, and nothing is said about
+/// it. With `--trip`, the favorite is the station of that trip's train.
 #[test]
 fn options_with_a_favorite() {
     let overridden = with_config(FAVORITES, &["follow", "usq", "-l", "6", "-d", "up"]);
@@ -2390,8 +2454,14 @@ fn options_with_a_favorite() {
     assert_eq!(first.stderr, "");
     assert_ne!(first.stdout.lines().nth(1), second.stdout.lines().nth(1));
     assert!(!first.stdout.contains("walk"), "{}", first.stdout);
-    let conflict = with_config(FAVORITES, &["follow", "usq", "--trip", "065600_L..N"]);
-    assert_eq!(conflict.code, 2);
+    let by_trip = with_config(
+        FAVORITES,
+        &["follow", "usq", "--trip", "065600_L..N", "--json"],
+    );
+    assert_eq!((by_trip.code, by_trip.stderr.as_str()), (0, ""));
+    let json = parse(&by_trip.stdout);
+    assert_eq!(json["trip"]["trip_id"], "065600_L..N");
+    assert_eq!(json["station"]["name"], "14 St-Union Sq");
 }
 
 /// A favorite written by hand can name its station by a name that others share: its
@@ -2581,6 +2651,19 @@ fn walking_time_counts_for_the_next_train() {
         followed("walk = 11\n"),
         (next_in(18), first.clone(), String::new())
     );
+    // So it does with `--trip` and the favorite.
+    let config = "[favorites.usq]\nstation = \"635\"\nwalk = 11\n";
+    let by_trip = with_config(
+        config,
+        &[
+            "follow",
+            "usq",
+            "--trip",
+            "063250_6..S01X035",
+            "--no-alerts",
+        ],
+    );
+    assert_eq!(by_trip.stdout.lines().last(), Some(next_in(18).as_str()));
     let (next, trip_id, stderr) = followed("walk = \"abc\"\n");
     assert_eq!((next, trip_id), (next_in(10), first));
     assert!(
