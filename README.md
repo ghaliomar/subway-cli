@@ -378,6 +378,7 @@ where it is now.
 | `At Jay St-MetroTech now` | The MTA reports it at your stop |
 | `Left Jay St-MetroTech 3 min ago, at 8:29 PM · next Bergen St` | It has left your stop |
 | `No longer due at Jay St-MetroTech · at 42 St-Bryant Pk` | The MTA's data no longer has it stop at yours: it was sent another way, or the data is wrong for a moment |
+| `No time yet for Jay St-MetroTech · at 42 St-Bryant Pk` | The MTA's data still has it stop at yours, but doesn't say when |
 | `Rerouted · this train won't stop at Jay St-MetroTech` | That has lasted 2 minutes, and the train can't have made your stop before it went |
 
 On a terminal too narrow for some of these, it always takes two lines, the second for
@@ -443,6 +444,9 @@ train ever assigned, the view says so and shows no stop as left. The stops that 
 drops on the way stay on the track, yours too, as a train often comes late and makes
 them. Once a train is assigned, the view shows where that train is, which can be back at
 the first stop.
+
+At night, the MTA's data has no time for the L's last stop in Manhattan, 8 Av. It's on the
+track all the same, `last stop`, without minutes.
 
 The MTA's data sometimes lists a trip twice: the train running it, and a copy of its
 schedule that no train runs, still at its first stop. `subway follow` follows the
@@ -1126,7 +1130,7 @@ $ subway follow union sq -l L -d up --json
 | `trip.passed` | The stops the train has left, as far as they're known, in the order it left them; may be empty. The MTA's data drops a stop once the train leaves it, so they're the ones `--watch` saw go, and those worked out, when the train was first found, from the trains behind it on the same line. Empty while no train is assigned to the trip. |
 | `trip.passed[].stop_id`, `trip.passed[].name` | As for `trip.stops` |
 | `trip.passed[].left_at` | When it left, by the MTA's data, to within a refresh, if `--watch` saw it go; `null` if not: if it was worked out from the trains behind, if the train hadn't been seen for more than 90 seconds, as after a laptop sleeps, the feeds can't be reached or with a longer `--interval`, or if more than two stops went at once |
-| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
+| `trip.stops` | The stops still ahead of it, the one it's at included, in the order it reaches them, as the MTA's data lists them. One without a predicted time isn't there, as 8 Av on the L at night: `headsign` still says it. While no train is assigned to the trip, `--watch` keeps the stops the data drops from the top once their time has passed, with the times they had, as no train has made them |
 | `trip.stops[].stop_id` | The stop's ID with its direction, such as `"L08N"` |
 | `trip.stops[].name` | The stop's name. Points on the track that the MTA's data lists beside the stations, where trains don't stop for riders, are left out |
 | `trip.stops[].time` | When the train is predicted there, as the MTA's data has it, but for the last stop of a Staten Island Railway train that the data puts a whole run away, such as 42 minutes, however close it is: that's worked out from the stop before |

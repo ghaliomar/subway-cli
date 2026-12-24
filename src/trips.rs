@@ -95,6 +95,7 @@ use crate::arrivals::{
     feed_clock, feed_trips, has_last_time, trip_ids, trip_stops, trip_with_base,
 };
 use crate::gtfs_rt::FeedMessage;
+use crate::headsigns;
 use crate::stations::Complex;
 
 /// How long a trip can be missing from its feed before it's taken for gone, unless
@@ -482,17 +483,41 @@ impl Followed {
     #[must_use]
     pub fn skips(&self, station: &Complex) -> bool {
         let here = |stop_id: &str| station.has_stop(platform(stop_id));
-        let trip = &self.trip;
-        let untimed = trip.untimed.iter().copied();
-        let untimed = untimed.filter(|stop_id| !self.dropped.contains_key(stop_id));
-        let mut known = stops_known(&self.passed, trip).chain(untimed);
+        let mut known = stops_known(&self.passed, &self.trip);
         let gone = self.dropped.iter().filter(|(stop_id, _)| here(stop_id));
         self.status == Status::Running
             && !known.any(here)
+            && !self.is_untimed_at(station)
             && gone
                 .map(|(_, since)| *since)
                 .max()
                 .is_some_and(|since| self.seen_at.duration_since(since) >= REROUTED_AFTER)
+    }
+
+    /// Whether the train still makes a stop at `station` for which the feed has no time
+    /// ([`Trip::untimed`]), one that it hasn't [dropped](Followed::dropped).
+    #[must_use]
+    pub fn is_untimed_at(&self, station: &Complex) -> bool {
+        self.trip.untimed.iter().any(|stop_id| {
+            station.has_stop(platform(stop_id)) && !self.dropped.contains_key(stop_id)
+        })
+    }
+
+    /// The last stop of the trip, as its ID and name, if the feed has no time for it, so that
+    /// it isn't among its [stops](Trip::stops). At night, 8 Av is, on the L to Manhattan.
+    #[must_use]
+    pub fn untimed_end(&self) -> Option<(&'static str, &'static str)> {
+        untimed_end(&self.trip)
+    }
+
+    /// Whether the last of the trip's [stops](Trip::stops) is where it ends, by its
+    /// [headsign](Trip::headsign). Not if the feed has no time for its last stop
+    /// ([`Followed::untimed_end`]), if riders don't know that stop, or if the feed has cut the
+    /// list short, as it does for some trips that haven't left their first stop.
+    #[must_use]
+    pub fn ends_listed(&self) -> bool {
+        let last = self.trip.stops.last();
+        last.is_some_and(|stop| stop.name == self.trip.headsign)
     }
 
     /// Whether there's nothing more to follow: the trip has ended, or it's lost.
@@ -610,7 +635,7 @@ impl Followed {
         let to_go = if self.trip.assigned == Some(false) {
             stops.iter().filter(|stop| stop.time > self.seen_at).count()
         } else {
-            stops.len()
+            stops.len() + usize::from(self.untimed_end().is_some())
         };
         let due_in = last.time.duration_since(self.seen_at);
         to_go <= NEAR_END && (due_in <= ENDS_WITHIN || (due_in <= MISSING_FOR && last.time <= at))
@@ -651,6 +676,18 @@ fn has_left_origin(trip: &Trip) -> bool {
     trip.position != Some(Position::NotStarted)
 }
 
+/// The last stop of `trip`, as its ID and name, if the feed lists it without a time
+/// ([`Trip::untimed`]), and so it isn't among the stops ahead: 8 Av, for the L to Manhattan
+/// at night.
+fn untimed_end(trip: &Trip) -> Option<(&'static str, &'static str)> {
+    let ends_at = |stop_id| headsigns::headsign("", Some(stop_id)) == trip.headsign;
+    if trip.stops.last().is_some_and(|stop| ends_at(stop.stop_id)) {
+        return None;
+    }
+    let end = trip.untimed.iter().find(|stop_id| ends_at(stop_id))?;
+    headsigns::known_stop(end)
+}
+
 /// The IDs of the stops known of `trip`, in order: those in `passed`, which it has left, and
 /// those ahead.
 fn stops_known<'a>(passed: &'a [PassedStop], trip: &'a Trip) -> impl Iterator<Item = &'a str> {
@@ -659,7 +696,7 @@ fn stops_known<'a>(passed: &'a [PassedStop], trip: &'a Trip) -> impl Iterator<It
 }
 
 /// The platform of a stop ID, as a station's are named: `635`, of `635S`.
-fn platform(stop_id: &str) -> &str {
+pub(crate) fn platform(stop_id: &str) -> &str {
     stop_id.strip_suffix(['N', 'S']).unwrap_or(stop_id)
 }
 
@@ -1096,6 +1133,8 @@ mod tests {
     ///   07:51:35, 07:52:05 and 07:54:05. In the second, its list is a normal R's.
     /// - `passing/`: an L to Canarsie, `052200_L..S`, on December 23 at 08:49:32, 08:50:02,
     ///   08:51:02 and 08:52:02, which skips 3 Av and 1 Av from the second on.
+    /// - `night/`: an L to 8 Av, `006300_L..N`, on December 23 at 01:43:27 and 01:43:57,
+    ///   without a time there in the first and with one in the second.
     fn recorded(bytes: &[u8]) -> (FeedMessage, Timestamp) {
         let feed = FeedMessage::decode(bytes).unwrap();
         let clock = feed_clock(&feed, Timestamp::MAX);
@@ -2261,7 +2300,8 @@ mod tests {
         assert!(!refresh(&back, 230, &without).skips(w4));
         assert!(refresh(&back, 320, &without).skips(w4));
         let passing = [&[("A32S", None)], &without[..]].concat();
-        assert!(refresh(&still, 150, &passing).skips(w4));
+        let passing = refresh(&still, 150, &passing);
+        assert!(passing.skips(w4) && !passing.is_untimed_at(w4));
 
         // On the other platform, dropped too, but later.
         let lower = [DOWN[0], DOWN[1], ("D20S", Some(260)), DOWN[3], DOWN[4]];
@@ -2279,7 +2319,8 @@ mod tests {
         // Listed there, without a time.
         let mut untimed = lower;
         untimed[2].1 = None;
-        assert!(!refresh(&moved, 150, &untimed).skips(w4));
+        let untimed = refresh(&moved, 150, &untimed);
+        assert!(!untimed.skips(w4) && untimed.is_untimed_at(w4));
     }
 
     /// The followed train of `id` in each of the recorded snapshots `bytes`, in turn.
@@ -2293,6 +2334,51 @@ mod tests {
             });
         }
         all
+    }
+
+    /// A last stop without a time is one more stop to go for a trip gone from its feed, and the
+    /// train still stops at its station.
+    #[test]
+    fn ending_at_a_stop_without_a_time() {
+        let id = "1_L..N";
+        let list = |offset, stops: &[(&str, Option<i64>)]| {
+            let mut feed = a_train(offset, id, Some(true), stops);
+            feed.entity.truncate(1);
+            feed
+        };
+        let end = ("L01N", None);
+        let station = |stop_id| crate::stations::complex_for_stop(stop_id).unwrap();
+        for (stops, status) in [
+            (&[end, ("L02N", Some(60))][..], Status::Ended),
+            (&[("L03N", Some(0)), ("L02N", Some(60))], Status::Ended),
+            (
+                &[end, ("L03N", Some(0)), ("L02N", Some(60))],
+                Status::Missing,
+            ),
+        ] {
+            let train = found(&list(0, stops), id);
+            assert_eq!(train.untimed_end().is_some(), stops[0] == end);
+            assert_eq!(train.is_untimed_at(station("L01")), stops[0] == end);
+            assert!(!train.is_untimed_at(station("L02")));
+            let gone = train.next(&snapshot(90, Vec::new()), at(90));
+            assert_eq!(gone.status, status, "{stops:?}");
+        }
+        // A real one, whose feed has a time for it in the next snapshot.
+        let l = followed_through(
+            "006300_L..N",
+            &[
+                include_bytes!("../tests/fixtures/follow/night/1/gtfs-l.pb"),
+                include_bytes!("../tests/fixtures/follow/night/2/gtfs-l.pb"),
+            ],
+        );
+        let ends: Vec<_> = l.iter().map(Followed::untimed_end).collect();
+        assert_eq!(ends, [Some(("L01N", "8 Av")), None]);
+        // Listed both ways, it's there once.
+        let twice = found(
+            &list(0, &[end, ("L02N", Some(60)), ("L01N", Some(120))]),
+            id,
+        );
+        assert_eq!((stop_ids(&twice).len(), twice.untimed_end()), (2, None));
     }
 
     /// Real trains the MTA sent elsewhere:

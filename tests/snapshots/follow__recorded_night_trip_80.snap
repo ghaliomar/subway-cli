@@ -1,0 +1,13 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 006300_L..N at 80 columns, at night"
+---
+ L   8 Av                                                       updated 01:43:29
+At 3 Av · last stop 8 Av
+
+  │
+  L   3 Av                      train is here
+  │
+  ●   14 St-Union Sq    9 min
+  ●   6 Av             11
+  ●   8 Av                      last stop

@@ -1587,6 +1587,60 @@ fn watch_ends_when_the_train_is_sent_elsewhere() {
     }
 }
 
+/// The D trip `060250_D..S07R` of `fixtures/last-stops/not-started/`, at 09:43:15 on December
+/// 23, 2026, has only two of its stops listed: it goes to Coney Island all the same, and the
+/// second of the two isn't its last, in the first line or on the track.
+#[test]
+fn recorded_list_cut_short() {
+    let args = ["follow", "--trip", "060250_D..S07R", "--no-alerts"];
+    for width in [80, 40] {
+        let text = follow(
+            &fixtures("last-stops/not-started"),
+            1_798_036_995,
+            &args,
+            width,
+        );
+        assert!(!text.contains("last stop Bedford"), "{text}");
+        insta::with_settings!({
+            description => format!("subway {} at {width} columns, two stops listed", args.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_list_cut_short_{width}"), text);
+        });
+    }
+}
+
+/// The L of `fixtures/follow/night/1`, at 01:43:29 on December 23, 2026, ends at 8 Av, which
+/// its feed lists without a time: that's its last stop, not 6 Av, in the text, with or
+/// without a station; the JSON has only the stops with a time.
+#[test]
+fn recorded_l_at_night() {
+    let feeds = fixtures("follow/night/1");
+    let trip = ["--trip", "006300_L..N"];
+    let sixth = ["6 av", "-l", "L", "-d", "up"];
+    let view = |picked: &[&str], more: &[&str], width| {
+        let args = [&["follow"], picked, &["--no-alerts"], more].concat();
+        follow(&feeds, 1_798_008_209, &args, width)
+    };
+    for (name, picked) in [("trip", &trip[..]), ("6_av", &sixth)] {
+        for width in [80, 40] {
+            insta::with_settings!({
+                description => format!("subway follow {} at {width} columns, at night", picked.join(" ")),
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(
+                    format!("recorded_night_{name}_{width}"),
+                    view(picked, &[], width)
+                );
+            });
+        }
+    }
+    let json = parse(&view(&trip, &["--json"], 80));
+    assert_eq!(json["trip"]["headsign"], "8 Av");
+    let stops = json["trip"]["stops"].as_array().unwrap();
+    assert_eq!(stops.last().unwrap()["stop_id"], "L02N");
+}
+
 /// The feed in `fixtures/<path>`, parsed.
 fn recorded_feed(path: &str) -> FeedMessage {
     subway::feeds::parse(&std::fs::read(fixtures(path)).unwrap()).unwrap()
