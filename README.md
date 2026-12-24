@@ -7,7 +7,7 @@ platform signs, followed by the service alerts that affect them. It runs on macO
 Linux and Windows.
 
 <p align="center">
-  <img src="demo/demo.gif" width="800" alt="subway showing the next trains at 14 St-Union Sq, the six stations called 86 St, a favorite with only the 4, 5 and 6 trains, and the service alerts across the system">
+  <img src="demo/demo.gif" width="800" alt="subway showing the next trains at 14 St-Union Sq, the six stations called 86 St and the 6 picking one, subway follow tracking a 6 train toward 14 St-Union Sq with the next one after it, a favorite of two stations with a walking time, and the service alerts for the F">
 </p>
 
 ```
