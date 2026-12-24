@@ -150,9 +150,20 @@ pub struct NextTrain {
     /// Whether a train is assigned to its trip, as the feed says ([`Trip::assigned`]): with
     /// `Some(false)`, it may not come.
     pub assigned: Option<bool>,
-    /// The command that follows it, `subway follow --trip 063100_6..S01R`; `None` if its trip
-    /// ID, which comes from a feed, isn't one that every shell takes as it is.
-    pub command: Option<String>,
+    /// The command that follows it with the rider's station; `None` if it can't be printed so
+    /// that every shell takes it as it is.
+    pub command: Option<FollowCommand>,
+}
+
+/// The command that follows the [next train](NextTrain) with the rider's station marked:
+/// `subway follow 635 --trip 063100_6..S01R`, by the stop ID of the platform it's due at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowCommand {
+    /// The command, as typed.
+    pub full: String,
+    /// What it takes after `subway follow`, for where the command doesn't fit:
+    /// `635 --trip 063100_6..S01R`.
+    pub short: String,
 }
 
 impl NextTrain {
@@ -810,9 +821,9 @@ impl TripView<'_> {
     /// [next one](TripView::next) is due at the rider's stop, `Next 6 at your stop in 7 min`;
     /// once that's in the headline, the command that follows it, after what it's for, on the
     /// same line where that fits in `width` columns, or else on the line above. Where the
-    /// command doesn't fit, `--trip` and the trip ID, which `subway follow` takes; nothing if
-    /// even that doesn't fit, as a command cut short would follow nothing, or worse; nor if the
-    /// trip ID isn't one to print ([`NextTrain::command`]).
+    /// command doesn't fit, what it takes after `subway follow`, `635 --trip 063100_6..S01R`;
+    /// nothing if even that doesn't fit, as a command cut short would follow nothing, or worse;
+    /// nor if it can't be printed ([`NextTrain::command`]).
     fn under_track(&self, width: usize) -> Vec<Text> {
         let Some(next) = self.next.filter(|_| self.station.is_some()) else {
             return Vec::new();
@@ -822,16 +833,18 @@ impl TripView<'_> {
             let words = self.next_words(next, "Next", "at your stop");
             return vec![together(&words, dim)];
         }
-        let Some(command) = next.command.as_deref() else {
+        let Some(command) = &next.command else {
             return Vec::new();
         };
         let label = "To follow the next one:";
         let fits = |line: &str| display_width(line) <= width;
-        let one_line = format!("{label} {command}");
-        let trip = format!("--trip {}", next.trip_id);
+        let one_line = format!("{label} {}", command.full);
         let lines: Vec<&str> = if fits(&one_line) {
             vec![&one_line]
-        } else if let Some(line) = [command, trip.as_str()].into_iter().find(|line| fits(line)) {
+        } else if let Some(line) = [command.full.as_str(), command.short.as_str()]
+            .into_iter()
+            .find(|line| fits(line))
+        {
             if fits(label) {
                 vec![label, line]
             } else {
@@ -5109,7 +5122,10 @@ left Bleecker St, next Astor Pl
             overdue: None,
             likely_ghost: false,
             assigned: Some(true),
-            command: Some("subway follow --trip 122550_6..N01R".to_owned()),
+            command: Some(FollowCommand {
+                full: "subway follow 635 --trip 122550_6..N01R".to_owned(),
+                short: "635 --trip 122550_6..N01R".to_owned(),
+            }),
         }
     }
 
@@ -5430,7 +5446,7 @@ left Bleecker St, next Astor Pl
     #[test]
     fn command_to_follow_the_next_train() {
         let next = next_six(5 * 60 + 10);
-        let command = "subway follow --trip 122550_6..N01R";
+        let command = "subway follow 635 --trip 122550_6..N01R";
         let label = "To follow the next one:";
         let under_with = |followed: &Followed, next: &NextTrain, width: usize| {
             let shown = with_next(followed, next);
@@ -5466,9 +5482,9 @@ left Bleecker St, next Astor Pl
         let left = six_near("23 St-Baruch College", ON_THE_WAY);
         assert_eq!(under(&left, 80), [format!("{label} {command}")]);
         assert_eq!(under(&left, 40), [label, command]);
-        assert_eq!(under(&left, 30), [label, "--trip 122550_6..N01R"]);
-        assert_eq!(under(&left, 22), ["--trip 122550_6..N01R"]);
-        assert_eq!(under(&left, 20), [""; 0]);
+        assert_eq!(under(&left, 30), [label, "635 --trip 122550_6..N01R"]);
+        assert_eq!(under(&left, 25), [label, "635 --trip 122550_6..N01R"]);
+        assert_eq!(under(&left, 24), [""; 0]);
         let mut gone = six_near("Astor Pl", ON_THE_WAY);
         let union = gone.trip.stops.remove(1);
         gone.dropped.insert(union.stop_id, now() - REROUTED_AFTER);

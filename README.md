@@ -402,11 +402,13 @@ can walk to in time, due in that many minutes or more as `subway follow` shows i
 train counts from now, so it can be one that its board dims, by the MTA's time, though it
 can't be there that soon. The train followed is still the next due.
 
-Whenever the next train is in the summary, the command that follows it is under the track,
-dim: `To follow the next one: subway follow --trip 027200_1..N03R`, with what it's for on
-the line above where both don't fit on one, or on a narrow terminal, `--trip` and the trip
-ID alone. It's there only for a trip ID of letters, digits, `_` and `.`, as all of the MTA's
-are, which every shell takes as it is; the JSON has any other. `subway follow` never
+Whenever the next train is in the summary, the command that follows it, with your station
+marked, is under the track, dim: `To follow the next one: subway follow 128 --trip
+027200_1..N03R`, by the stop ID of the platform it's due at, which always means its station.
+What it's for goes on the line above where both don't fit on one, and on a narrow terminal,
+only what comes after `subway follow`: `128 --trip 027200_1..N03R`. It's there only for a
+trip ID of letters, digits, `_` and `.`, as all of the MTA's are, which every shell takes as
+it is, as it does stop IDs; the JSON has any other. `subway follow` never
 switches to another train by itself, not even with `--watch`. The next train is worked out
 again at each refresh, and when the MTA's data for the line can't be loaded, nothing is said
 rather than something old. Without a station, as with `--trip`, there's no next train to

@@ -173,9 +173,10 @@ versions may change the command-line interface.
   following it would show. With a favorite's walking time, it's the next one you can walk
   to in time, by those minutes, so a late one its board dims can be; the train followed is
   still the next due, and a `walk` that isn't valid gets the board's note. Whenever the next
-  train is in the summary, the command that follows it is under the track, as in `subway
-  follow --trip 027200_1..N03R`, or `--trip` and the ID alone on a narrow terminal, for a
-  trip ID that every shell takes as it is; also in the last view of `--watch`, which never
+  train is in the summary, the command that follows it with your station marked is under
+  the track, as in `subway follow 128 --trip 027200_1..N03R`, by the stop ID of the
+  platform it's due at, or `128 --trip 027200_1..N03R` on a narrow terminal, for a trip ID
+  that every shell takes as it is; also in the last view of `--watch`, which never
   switches trains by itself. Nothing is said when the line's feed couldn't be loaded,
   rather than something old. The JSON has it as `next_at_station`, with its `trip_id`,
   `time`, `minutes`, `likely_ghost` and `assigned`, or `null`, as with `--trip`.

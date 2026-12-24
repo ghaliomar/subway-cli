@@ -20,4 +20,4 @@ description: "subway follow jay st -l F -d down --next 3 --watch, rerouted, with
   ●   2 Av                        8
 
 To follow the next one:
-subway follow --trip 041250_F..S54R
+subway follow A41 --trip 041250_F..S54R

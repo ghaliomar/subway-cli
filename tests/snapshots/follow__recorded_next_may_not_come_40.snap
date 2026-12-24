@@ -20,4 +20,4 @@ next 6 there in 5 min
   ●   Parkchester     52?
 
 To follow the next one:
-subway follow --trip 130600_6..N
+subway follow 635 --trip 130600_6..N

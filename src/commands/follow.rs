@@ -68,7 +68,7 @@ use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::FeedMessage;
 use crate::json::{self, FailedFeed};
-use crate::render::{NextTrain, Text, TripView, late_known_until};
+use crate::render::{FollowCommand, NextTrain, Text, TripView, late_known_until};
 use crate::stations::Complex;
 use crate::time::Timestamp;
 use crate::trips::Followed;
@@ -500,23 +500,30 @@ pub fn next_train<S: BuildHasher>(
             overdue: trip.overdue,
             likely_ghost: trip.likely_ghost,
             assigned: trip.assigned,
-            command: follow_command(trip_id),
+            command: follow_command(&train.arrival.platform, trip_id),
         })
     })
 }
 
-/// The command that follows the trip `trip_id`: `subway follow --trip 063100_6..S01R`. The ID
-/// comes from a feed, so there's a command only for one of ASCII letters, digits, `_` and `.`
-/// that starts with a letter or a digit, as every recorded trip ID does: every shell takes it
-/// as it is, cmd.exe and PowerShell too, and it can't be taken for an option. `None` for any
-/// other, which is left to the JSON.
-fn follow_command(trip_id: &str) -> Option<String> {
-    let mut chars = trip_id.chars();
-    let plain = chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    plain.then(|| format!("subway follow --trip {trip_id}"))
+/// The command that follows the trip `trip_id` with the station of the platform `stop_id` as
+/// the rider's: `subway follow 635 --trip 063100_6..S01R`. A stop ID always means its station,
+/// so it needs no line, direction or quotes. The trip ID comes from a feed, so there's a
+/// command only if both are ASCII letters, digits, `_` and `.`, starting with a letter or a
+/// digit, as every stop ID and every recorded trip ID is: every shell takes them as they are,
+/// cmd.exe and PowerShell too, and neither can be taken for an option. `None` otherwise, which
+/// leaves the trip ID to the JSON.
+fn follow_command(stop_id: &str, trip_id: &str) -> Option<FollowCommand> {
+    let plain = |word: &str| {
+        let mut chars = word.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    };
+    (plain(stop_id) && plain(trip_id)).then(|| FollowCommand {
+        full: format!("subway follow {stop_id} --trip {trip_id}"),
+        short: format!("{stop_id} --trip {trip_id}"),
+    })
 }
 
 /// The trips in `feeds` at `now` whose trains have still to leave one of `platforms`, by
@@ -756,9 +763,8 @@ fn several_stations(query: &str, stops: &[Stop], trip_id: Option<&str>) -> CliEr
         let station = first.station;
         let stop_id = station.first_stop_id();
         if let Some(trip_id) = trip_id {
-            return follow_command(trip_id).map_or_else(String::new, |_| {
-                format!("subway follow {stop_id} --trip {trip_id}")
-            });
+            return follow_command(stop_id, trip_id)
+                .map_or_else(String::new, |command| command.full);
         }
         let typed = first.direction.map(word);
         // Its saved lines that stop there; one that doesn't would follow no train.
@@ -2059,7 +2065,7 @@ mod tests {
             gone[gone.len() - 2..],
             [
                 "",
-                "To follow the next one: subway follow --trip 027200_1..N03R"
+                "To follow the next one: subway follow 128 --trip 027200_1..N03R"
             ]
         );
         assert_eq!(
@@ -2889,23 +2895,28 @@ mod tests {
         assert_eq!(next_of(&session, later), Some(("120400_6..S", 6)));
     }
 
-    /// There's a command that follows the next train only for a trip ID that every shell takes
-    /// as it is, cmd.exe included, and `subway` takes as that trip ID, split at its spaces; any
-    /// other has none, rather than one quoted for some shells and not others.
+    /// There's a command that follows the next train, with the stop ID of the rider's station,
+    /// only for a stop ID and a trip ID that every shell takes as they are, cmd.exe included;
+    /// `subway` takes it as that station and that trip, split at its spaces. Any other has none,
+    /// rather than one quoted for some shells and not others.
     #[test]
     fn commands_that_follow_the_next_train() {
         for trip_id in ["063100_6..S01R", "049700_F..S78X002", "1", "a.b_c"] {
-            let command = follow_command(trip_id).unwrap();
-            assert_eq!(command, format!("subway follow --trip {trip_id}"));
-            let cli = Cli::try_parse_from(command.split(' ')).unwrap();
+            let command = follow_command("635", trip_id).unwrap();
+            assert_eq!(command.full, format!("subway follow 635 --trip {trip_id}"));
+            assert_eq!(command.short, format!("635 --trip {trip_id}"));
+            let cli = Cli::try_parse_from(command.full.split(' ')).unwrap();
             match cli.command {
                 Command::Follow(follow) => {
-                    assert_eq!(follow.trip.as_deref(), Some(trip_id), "{command}");
-                    assert!(!follow.json && !follow.watch, "{command}");
+                    assert_eq!(follow.station, ["635"], "{}", command.full);
+                    assert_eq!(follow.trip.as_deref(), Some(trip_id), "{}", command.full);
+                    assert!(!follow.json && !follow.watch, "{}", command.full);
                 }
-                other => panic!("{command}: {other:?}"),
+                other => panic!("{}: {other:?}", command.full),
             }
         }
+        assert_eq!(follow_command("6&35", "063100_6..S01R"), None);
+        assert_eq!(follow_command("", "063100_6..S01R"), None);
         for trip_id in [
             "1&calc",
             "a;b",
@@ -2926,7 +2937,7 @@ mod tests {
             "\"quoted\"",
             "",
         ] {
-            assert_eq!(follow_command(trip_id), None, "{trip_id}");
+            assert_eq!(follow_command("635", trip_id), None, "{trip_id}");
         }
     }
 

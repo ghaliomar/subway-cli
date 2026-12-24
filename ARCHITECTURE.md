@@ -433,9 +433,11 @@ though the trains are put in order by the feed's clock, as for the train picked.
 out again at each refresh, from the feeds just
 loaded, and when the line's feed doesn't load, nothing is said rather than something old.
 `follow` never switches to it: once the train followed has left the station, won't stop
-there, or may not come, the view prints the command that follows it. Only for a trip ID of
-letters, digits, `_` and `.`, which every shell takes as it is, cmd.exe included, as it comes
-from a feed: there's no quoting that's right for all of them.
+there, or may not come, the view prints the command that follows it, with the stop ID of the
+platform it's due at as the station: `subway follow 128 --trip 027200_1..N03R`. Only for a
+trip ID of letters, digits, `_` and `.`, which every shell takes as it is, cmd.exe included,
+as it comes from a feed: there's no quoting that's right for all of them. Stop IDs are
+letters and digits, and always mean their station.
 
 ### How alerts are grouped
 

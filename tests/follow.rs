@@ -1505,8 +1505,22 @@ fn watch_gives_the_command_once_the_train_has_left() {
     });
     for (width, views) in views {
         let gone = &views[2];
-        let command = "subway follow --trip 027200_1..N03R";
+        let command = "subway follow 128 --trip 027200_1..N03R";
         assert!(gone.ends_with(&format!("{command}\n")), "{gone}");
+        // As typed, it follows that train, with the same station marked as the rider's.
+        let args: Vec<&str> = command.split(' ').skip(1).chain(["--no-alerts"]).collect();
+        let next = run(&fixtures("follow/3"), RECORDED[2], &args, width);
+        assert_eq!((next.code, next.stderr.as_str()), (0, ""));
+        let json = [&args[..], &["--json"]].concat();
+        let json = parse(&run(&fixtures("follow/3"), RECORDED[2], &json, 80).stdout);
+        assert_eq!(json["trip"]["trip_id"], "027200_1..N03R");
+        assert_eq!(json["station"]["name"], "34 St-Penn Station");
+        insta::with_settings!({
+            description => format!("subway follow 128 --trip 027200_1..N03R, the command given once the train has left, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_follow_the_next_{width}"), next.stdout);
+        });
         assert!(gone.contains("\n  1   on its way\n"), "{gone}");
         for view in &views[..2] {
             assert!(!view.contains("subway follow"), "{view}");
@@ -1631,7 +1645,7 @@ fn watch_never_switches_trains() {
     for view in &views[1..] {
         assert!(
             view.ends_with(&format!(
-                "\nTo follow the next one: subway follow --trip {next}\n"
+                "\nTo follow the next one: subway follow 635 --trip {next}\n"
             )),
             "{view}"
         );
