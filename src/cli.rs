@@ -568,15 +568,16 @@ pub struct FollowArgs {
     #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
     pub trip: Option<String>,
 
-    /// Keep following the train until its trip ends, or Ctrl-C
+    /// Keep following until the trip ends or skips your stop, or Ctrl-C
     ///
-    /// Follows it past your station until the trip ends, then leaves the last view on
-    /// the screen. It refreshes every --interval seconds, or else as often as the
-    /// config file's `interval` setting says, or else every 30. A trip the MTA renames,
-    /// as it sometimes does, is followed under its new ID, as is a new train found to
-    /// continue it, or the trip in another line's feed. One that goes missing is shown
-    /// where it was last seen for up to 5 minutes, with when it was expected at your
-    /// station, in case it comes back or a train takes over, then watching ends.
+    /// Follows it past your station until the trip ends, or until the train is sent
+    /// where it won't stop at your station, then leaves the last view on the screen. It
+    /// refreshes every --interval seconds, or else as often as the config file's
+    /// `interval` setting says, or else every 30. A trip the MTA renames, as it sometimes
+    /// does, is followed under its new ID, as is a new train found to continue it, or the
+    /// trip in another line's feed. One that goes missing is shown where it was last seen
+    /// for up to 5 minutes, with when it was expected at your station, in case it comes
+    /// back or a train takes over, then watching ends.
     #[arg(short = 'w', long = "watch")]
     pub watch: bool,
 

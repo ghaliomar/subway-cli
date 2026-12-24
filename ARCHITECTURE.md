@@ -327,10 +327,15 @@ The feeds list only the stops ahead of a train, so `trips` works out those it ha
 (`trips::Followed::passed`). In watch mode, a stop gone from the top of the trip's list
 since the last refresh has been left, by about that refresh's time (`Followed::next`).
 Not so a stop listed after the one the vehicle position says the train has just left:
-that one goes because the train will skip it. And the time is given only if the train
-was watched: not if it was last seen more than 90 seconds before, as when a laptop
-sleeps, nor if more than two stops went at once, which no train makes in that time. The
-list starts over once a train is assigned to a trip that had none.
+that one goes because the train will skip it. Unless every stop that went was due, or
+they went together, each due in the next minute and within 10 seconds of the stop after
+it, with the rest of the list as it was: then the train made them, and its position is
+stuck, as it is on some D trains for a whole trip. Stops that go otherwise are kept
+(`Followed::dropped`); once the rider's has been one of them for 2 minutes, the train is
+said not to stop there. And the time is given only if the train was watched: not if it
+was last seen more than 90 seconds before, as when a laptop sleeps, nor if more than two
+stops went at once, which no train makes in that time. The list starts over once a train
+is assigned to a trip that had none.
 
 On first sight there's nothing to compare with, so `Followed::found` infers them from
 the trains behind: those on the same route, in the same direction, whose lists end with
