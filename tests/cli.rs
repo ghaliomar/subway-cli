@@ -4718,6 +4718,39 @@ fn default_favorite_without_a_station() {
     }
 }
 
+/// CFG-2, CFG-4: a line break in the name of a favorite written by hand can't pass for a
+/// note of its own: every note that shows the name shows it as a space, in the JSON too.
+#[test]
+fn line_breaks_in_names_dont_split_notes() {
+    let sandbox = Sandbox::new();
+    let fake = "\\nNote: fake\\u2028";
+    sandbox.write_config(&format!(
+        "[settings]\ndefault = \"gone{fake}\"\n\n[favorites.\"empty{fake}\"]\nstations = []\n\n\
+         [favorites.\"lines{fake}\"]\nstation = \"L08\"\nlines = [\"ZZ\"]\n\n\
+         [favorites.\"\\nsearch\"]\nstation = \"L08\"\nwalk = 90\n\n\
+         [favorites.\"L08\\n\"]\nstation = \"L08\"\n"
+    ));
+    let list = sandbox.run(&["fav", "list"]).success();
+    let stderr = text(&list.get_output().stderr);
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("Note:"))
+            .count(),
+        5,
+        "{stderr}"
+    );
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    let json: serde_json::Value =
+        serde_json::from_str(&json_line(&list.get_output().stdout)).unwrap();
+    let notes: Vec<String> = serde_json::from_value(json["warnings"]["notes"].clone()).unwrap();
+    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert!(
+        notes.iter().all(|note| !note.contains(['\n', '\u{2028}'])),
+        "{notes:?}"
+    );
+}
+
 /// CFG-2: where several skipped favorites have a name, in other cases, every command
 /// that's given it says of the same one why it's skipped.
 #[cfg(feature = "test-hooks")]

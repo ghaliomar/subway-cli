@@ -9,6 +9,7 @@
 
 use std::io::{self, Write};
 
+use crate::alerts::is_line_break;
 use crate::render::{ColorMode, Style, Text, wrap};
 use crate::term::{self, Stream};
 
@@ -99,9 +100,12 @@ pub(super) const YELLOW: anstyle::Color = anstyle::Color::Ansi(anstyle::AnsiColo
 
 /// A note for stderr: `message` after a yellow "Note:". A note is about something
 /// that's wrong, or looks wrong, but doesn't stop the command, which goes on as the
-/// note says.
+/// note says. It's one line, before wrapping: a line break in `message`, as in the name of
+/// a favorite written by hand, is shown as a space, so that no name can pass for another
+/// note.
 pub(super) fn note(message: &str) -> Text {
     let mut note = Text::styled("Note:", Style::new().fg_color(Some(YELLOW)));
+    let message = message.replace(is_line_break, " ");
     note.push(format!(" {message}"), Style::new());
     note
 }
@@ -265,6 +269,20 @@ mod tests {
         assert_eq!(text.plain(), "Note: Skipping favorites.");
         assert_eq!(note_message(&text), "Skipping favorites.");
         assert_eq!(note_message(&Text::from("Other text")), "Other text");
+    }
+
+    /// A note is one line, whatever is in the names it shows: any line break is shown as a
+    /// space.
+    #[test]
+    fn notes_have_no_line_breaks() {
+        for line_break in ["\n", "\r", "\u{b}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let text = note(&format!("Favorite \"a{line_break}Note: b\"."));
+            assert_eq!(
+                text.plain(),
+                "Note: Favorite \"a Note: b\".",
+                "{line_break:?}"
+            );
+        }
     }
 
     /// Words a command could need quoted, for the shells: a backslash, alone, at the

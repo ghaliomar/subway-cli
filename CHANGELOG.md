@@ -246,6 +246,8 @@ versions may change the command-line interface.
   array of tables, was shown from its `station` by 0.2.0, which didn't read
   `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
   name is used and in `subway fav list`, until it's fixed.
+- A line break in the name of a favorite written by hand is shown as a space in the notes
+  about it, so it can't start a line that looks like another note.
 - A favorite whose `station` isn't text in quotes, such as `station = 5` or `station =
   ["L08"]`, is still skipped, but now with a note on stderr, and in the JSON's notes,
   when its name is used and in `subway fav list`, saying what it has instead of a
