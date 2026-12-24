@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, a favorite's name that's empty, a command's name or a stop ID, that starts with `-` or that has a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name that's empty, a command's name or a stop ID, that starts with `-` or that has a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, words that could mean several of its stations, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -304,8 +304,7 @@ pub enum CliError {
         stations: Vec<&'static Complex>,
         /// The lines given with `-l`, or saved with the favorite: any of them stops at
         /// each of the stations, or none at any, as the stations where they don't are
-        /// left out otherwise. Empty if there are none, and for `fav`, whose lines don't
-        /// help to choose the station.
+        /// left out otherwise. Empty if there are none.
         lines: Vec<String>,
         /// The favorite whose saved station `query` is, if it's one.
         favorite: Option<UnclearFavorite>,
@@ -421,6 +420,22 @@ pub enum CliError {
         example: String,
         /// Whether one of them has no lines, which `-l ''` picks.
         lineless: bool,
+    },
+    /// `subway fav rm --station` was given words that could mean several of the favorite's
+    /// stations (CLI-17), as `atlantic av` is both the L's Atlantic Av and, for the Q,
+    /// Atlantic Av-Barclays Ctr.
+    SeveralNamed {
+        /// What was typed.
+        query: String,
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// The stations, each with its stop ID and the lines the favorite has there.
+        stations: Vec<String>,
+        /// Whether `-l` can pick each of them, as the example does the first.
+        by_lines: bool,
+        /// The command that removes the first of them, for the message; `None` for a
+        /// favorite whose name has characters that don't show as themselves.
+        example: Option<String>,
     },
     /// `subway fav rm --station` was given a favorite's only station (CLI-17): a
     /// favorite can't be left without one.
@@ -541,6 +556,7 @@ impl CliError {
             | CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoDefault { .. }
             | CliError::SeveralEntries { .. }
+            | CliError::SeveralNamed { .. }
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
             | CliError::EmptyName
@@ -623,6 +639,7 @@ impl CliError {
             | CliError::SkippedFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::SeveralEntries { .. }
+            | CliError::SeveralNamed { .. }
             | CliError::WalkForSeveral { .. } => vec![self.station_message()],
             CliError::BellBothWays { .. } => self.bell_message(),
             CliError::BellWithoutWatch => vec![Text::from(
@@ -723,6 +740,31 @@ impl CliError {
                     (name, bold),
                     (
                         &format!(" doesn't have {station}; {is} {}.", listed(stations)),
+                        plain,
+                    ),
+                ])
+            }
+            CliError::SeveralNamed {
+                query,
+                name,
+                stations,
+                by_lines,
+                example,
+            } => {
+                let how = if *by_lines {
+                    "with -l or by its stop ID"
+                } else {
+                    "by its stop ID"
+                };
+                let example = example
+                    .as_ref()
+                    .map_or_else(String::new, |command| format!(", as in `{command}`"));
+                line(&[
+                    (query, bold),
+                    (" could mean several stations of ", plain),
+                    (name, bold),
+                    (
+                        &format!(": {}. Pick one {how}{example}.", listed(stations)),
                         plain,
                     ),
                 ])
@@ -1312,7 +1354,7 @@ fn does(lines: &[String]) -> String {
 
 /// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past
 /// [`MAX_LISTED`] of them, the first that many and how many more there are.
-fn listed(items: &[String]) -> String {
+pub(super) fn listed(items: &[String]) -> String {
     if items.len() > MAX_LISTED {
         return format!(
             "{} and {} more",

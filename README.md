@@ -146,8 +146,8 @@ they stop at several stations the name could mean, only those are listed. If the
 at none, it's as without `-l`, since a train can be rerouted there, or stop there only
 at night; if that lists several, it also names a station where they do stop whose name
 has the same words. A stop ID still means its own station, whatever `-l` says, and so
-does a [favorite](#favorites). `subway fav add` goes by the name alone, so save such a
-station by its stop ID.
+does a [favorite](#favorites). `subway fav add` goes by `-l` the same way, so a
+favorite shows what `subway` shows for the same words.
 
 ### Reading the board
 
@@ -778,7 +778,11 @@ a favorite, which keeps the others; it won't remove a favorite's last station, s
 remove the favorite with `subway fav rm <name>` instead. If the favorite has the
 station more than once, with other lines, it lists them and asks which (exit 2): pick
 one with `-l`, as in `subway fav rm usq --station union sq -l L`, giving the lines in
-any order, as its board shows them, or `-l ''` for one without lines.
+any order, as its board shows them, or `-l ''` for one without lines. A station that
+its lines chose, such as Atlantic Av-Barclays Ctr, saved with `atlantic av -l Q`, is
+found by those words with or without `-l Q`, or by its stop ID. If the words could mean
+several of the favorite's stations, as when it has the L's Atlantic Av too, it lists
+those and asks which (exit 2).
 
 A favorite of one station is written in its own table, as above, and one that lists
 its stations keeps its list, even of one. If a favorite has both, a `stations` list and

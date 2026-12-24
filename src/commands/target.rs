@@ -2200,9 +2200,10 @@ mod tests {
 
     /// CFG-2, CLI-16: a note about one of a favorite's several stations gives the whole
     /// command that saves it again, with its lines that exist, direction and walking
-    /// time, and by its stop ID, however it's saved. Where `fav add` wouldn't replace
-    /// that entry alone, as its saved name fits no station or several, or the favorite
-    /// has the station twice with the same lines, it gives none. The command is bold,
+    /// time, and by the stop ID of the station its board shows, however it's saved. Where
+    /// `fav add` wouldn't replace that entry alone, as its saved name fits no station, or
+    /// several even with its lines, or the favorite has the station twice with the same
+    /// lines, it gives none. The command is bold,
     /// and isn't split where it fits on a line.
     #[test]
     fn stations_saved_again() {
@@ -2226,6 +2227,7 @@ mod tests {
                 stop("L03", &["L"]),
                 stop("union sq", &[]),
                 stop("86 st", &["1"]),
+                stop("86 st", &[]),
                 stop("xyzzy", &[]),
                 stop("G28", &["G", "QQ"]),
                 Stop {
@@ -2262,6 +2264,7 @@ mod tests {
                 Some("subway fav add 'my way' R20 -l 4,6X -d up --append"),
                 Some("subway fav add 'my way' R20 -l L --append"),
                 Some("subway fav add 'my way' R20 --append"),
+                Some("subway fav add 'my way' 121 -l 1 --append"),
                 None,
                 None,
                 None,

@@ -237,10 +237,11 @@ pub struct CompletionsArgs {
 pub struct Filters {
     /// Only these lines (repeat, or comma-separate: -l 4,5,6)
     ///
-    /// Lines are routes as riders name them, in any case: 4, L, S for the shuttles,
-    /// SIR for the Staten Island Railway. -l 6 includes the 6 express; -l 6X (also 7X,
-    /// FX) shows only the express. Alerts don't tell a route's express from its local,
-    /// so for alerts, -l 6X means the 6.
+    /// They also tell stations of the same name apart: `bergen st -l F` is the one
+    /// where the F stops. Lines are routes as riders name them, in any case: 4, L, S
+    /// for the shuttles, SIR for the Staten Island Railway. -l 6 includes the 6
+    /// express; -l 6X (also 7X, FX) shows only the express. Alerts don't tell a route's
+    /// express from its local, so for alerts, -l 6X means the 6.
     #[arg(
         short = 'l',
         long = "line",
@@ -714,8 +715,10 @@ pub enum FavCommand {
     /// Optionally with only some lines (-l), one direction (-d) and the minutes it
     /// takes you to walk to the platform (--walk), which then apply whenever the
     /// favorite is used. The station can be a name or a stop ID, but not another
-    /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
-    /// a direction or a walking time it had are dropped unless given again.
+    /// favorite; where a name fits several stations, -l picks the one its lines stop
+    /// at, as on the board. Saving under a name that's taken replaces that favorite
+    /// whole: lines, a direction or a walking time it had are dropped unless given
+    /// again.
     ///
     /// With --append, the station is added to the favorite instead, which then shows
     /// it after its other stations, each with its own lines, direction and walking
@@ -740,7 +743,9 @@ Examples:
     /// Remove a favorite, or one of its stations
     ///
     /// The name can be typed in any case. With --station, only that station is removed
-    /// from the favorite, which keeps its others.
+    /// from the favorite, which keeps its others. The words that saved the station find
+    /// it, with or without the lines it was saved with, and so does its stop ID; if they
+    /// could mean several of the favorite's stations, those are listed, to pick one.
     #[command(after_help = "\
 Examples:
   subway fav rm work

@@ -208,8 +208,17 @@ versions may change the command-line interface.
   station. A favorite written by hand with a name for its `station` rather than a stop
   ID, as `subway fav add` saves, goes by its own `lines` the same way; `-l` only
   chooses the trains shown there. If they leave several stations, the list names the
-  favorite, with the command that saves it again by stop ID. `subway fav add` itself
-  still goes by the name alone.
+  favorite, with the command that saves it again by stop ID.
+- `subway fav add` goes by `-l` the same way, so it saves the station the board shows
+  for the same words: `subway fav add work atlantic av -l Q` saves Atlantic
+  Av-Barclays Ctr, where it used to save the L's Atlantic Av, with a note that the Q
+  doesn't normally stop there, and `subway fav add home bergen st -l F` saves the F's
+  Bergen St rather than list both. `--append` and `subway fav rm --station` take a
+  station written by hand by its name for the one its board shows, and `subway fav rm
+  work --station atlantic av` finds Atlantic Av-Barclays Ctr if that's the one `work`
+  has, or asks which if it has the L's too (exit 2). `--append` doesn't replace what
+  0.2.0 saved with those words, the L's Atlantic Av with the Q, but a note says it's
+  still there, with the command that removes it.
 - `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
   command's name, such as `subway fav add search …`. That's a usage error, as are the
   other names it refuses. The messages are the same, and nothing is saved, as before.
