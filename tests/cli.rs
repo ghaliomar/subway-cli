@@ -5204,6 +5204,35 @@ fn default_favorite_gone() {
     assert_eq!(json["favorites"], serde_json::json!([]));
 }
 
+/// CLI-18, CFG-2: where every favorite is skipped, `fav list` says there are none to
+/// list and points to the notes below, as many as there are: one for a favorite
+/// skipped, and one more for a default that names none of the favorites.
+#[test]
+fn fav_list_counts_the_notes_when_all_are_skipped() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.config_path().display().to_string();
+    for (config, listed, notes) in [
+        ("[favorites.home]\nstations = []\n", "note", 1),
+        (
+            "[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n",
+            "notes",
+            2,
+        ),
+    ] {
+        sandbox.write_config(config);
+        let run = sandbox.run(&["fav", "list"]).success().stdout(format!(
+            "No favorites to list; see the {listed} below.\n{path}\n"
+        ));
+        assert_eq!(
+            String::from_utf8_lossy(&run.get_output().stderr)
+                .matches("Note: ")
+                .count(),
+            notes,
+            "{config}"
+        );
+    }
+}
+
 /// CLI-3, CLI-17, CFG-2, OUT-5: a default favorite that's skipped, as its `stations` has
 /// no station or its `station` isn't text, can't be shown: `subway` alone gives the
 /// note that says why, as its name does, then says so, exiting 1. `fav default` and
@@ -5230,7 +5259,11 @@ fn default_favorite_skipped() {
         let default = "the default favorite \"home\" is skipped, so subway alone can't show \
                        it. Fix it, or clear the default with subway fav default --clear.";
         for (others, listed) in [
-            ("", "No favorites to list; see the note below.\n".to_owned()),
+            // Two notes: why it's skipped, and that it's the default.
+            (
+                "",
+                "No favorites to list; see the notes below.\n".to_owned(),
+            ),
             (
                 "\n[favorites.work]\nstation = \"635\"\n",
                 "Name  Station  Lines  Direction\nwork  635      all    both\n".to_owned(),

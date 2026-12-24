@@ -425,8 +425,8 @@ trip ID of letters, digits, `_` and `.`, as all of the MTA's are, which every sh
 it is, as it does stop IDs; the JSON has any other. `subway follow` never
 switches to another train by itself, not even with `--watch`. The next train is worked out
 again at each refresh, and when the MTA's data for the line can't be loaded, nothing is said
-rather than something old. Without a station, as with `--trip`, there's no next train to
-say.
+rather than something old. Without a station, as with `--trip` alone, there's no next
+train to say.
 
 There are two ways to pick the train:
 
@@ -739,10 +739,10 @@ until it's renamed. Nor can a name be a stop ID, such as `L08` or `635`, in any 
 a stop ID always means its station, before any favorite, since it's the one way to
 name a station that can't be mistaken for another, and the commands `subway` suggests
 rely on it. `subway fav add l08 …` is a usage error (exit 2), and nothing is saved. A
-favorite named like a stop ID, written by hand, is hidden by it, with a note, as one
-named after a command is. Nor can a name start with `-`, as `subway -w` reads it as
-an option; a favorite with such a name, written by hand, is used after `--`, as in
-`subway -d up -- -w`.
+favorite named like a stop ID, written by hand or saved by 0.2.0, is hidden by it, with
+a note, as one named after a command is. Nor can a name start with `-`, as `subway -w`
+reads it as an option; a favorite with such a name, written by hand, is used after `--`,
+as in `subway -d up -- -w`.
 
 A favorite's name can be a station's, though, as in `subway fav add "union sq" union
 sq -l 4,5,6`, for your own Union Sq with your lines: names are looked up as favorites
@@ -1200,7 +1200,7 @@ $ subway follow union sq -l L -d up --json
 |---|---|
 | `schema` | `1` |
 | `updated` | The time the trip is for, which the minutes count from |
-| `station` | The [station](#stations) the train was picked at, or `null` for a trip given with `--trip` |
+| `station` | The [station](#stations) the train was picked at, or given before `--trip`; `null` for a trip given with `--trip` alone |
 | `trip.trip_id` | The MTA's ID for the trip, as `--trip` takes it |
 | `trip.line` | The line, as riders name it, or `null` if the MTA's data names a route that isn't one (`?` in the text) |
 | `trip.express` | Whether it runs as its line's express |
@@ -1222,7 +1222,7 @@ $ subway follow union sq -l L -d up --json
 | `status` | What became of the trip, as of `updated`: `"running"`, in the MTA's data; `"missing"`, not in it for now, so `trip` is as last seen; `"ended"`, gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes; `"lost"`, gone over 5 minutes without a train found to continue it; or `"rerouted"`, in the MTA's data, but sent where it won't stop at `station` any more. Only `--watch` finds a trip anything but `"running"`, and ends after `"ended"`, `"lost"` or `"rerouted"`. |
 | `missing_since` | When the trip was last in the MTA's data, unless it's `"running"`; then `null` |
 | `successor_of` | With `--watch`, when the trip followed was found under another ID than before: an object with that `trip_id`, and `matched_by`, `"base_id"` if it's the same trip renamed, or `"continuity"` if it's a train continuing it. Otherwise `null`. |
-| `next_at_station` | The next train due at `station` on the same line, going the same way, as the text says when it is (see [The next train](#following-a-train)), so that a script can follow it instead: an object with its `trip_id`, as `--trip` takes it; `time`, when it's due at the station, as the MTA's data has it; `minutes`, whole minutes until then, rounded down and never below `0`, as for `trip.stops`, while the text counts a train that's late from now, and so can say more; `likely_ghost`, as for a board's [`likely_ghost`](#subway-show---json); and `assigned`, as for `trip.assigned`: `false` is what the text's `?` says too, for a trip that no train is assigned to yet. `null` with `--trip`, which has no station, when the MTA's data lists none, or when the line's feed couldn't be loaded. It's worked out again at each refresh with `--watch`, which never follows it by itself. |
+| `next_at_station` | The next train due at `station` on the same line, going the same way, as the text says when it is (see [The next train](#following-a-train)), so that a script can follow it instead: an object with its `trip_id`, as `--trip` takes it; `time`, when it's due at the station, as the MTA's data has it; `minutes`, whole minutes until then, rounded down and never below `0`, as for `trip.stops`, while the text counts a train that's late from now, and so can say more; `likely_ghost`, as for a board's [`likely_ghost`](#subway-show---json); and `assigned`, as for `trip.assigned`: `false` is what the text's `?` says too, for a trip that no train is assigned to yet. `null` with `--trip` alone, which has no station, when the MTA's data lists none, or when the line's feed couldn't be loaded. It's worked out again at each refresh with `--watch`, which never follows it by itself. |
 | `alerts` | The service alerts for the train's line and direction, each an [alert](#alerts) as in the board's JSON, all of them rather than the text's first four. `group` is `"here"` for one at a stop ahead of the train, or for a service change under way at a stop it passes by; `"line"` for one along the whole line; `"elsewhere"` for any other, such as one about stops behind it. `null` with `--no-alerts` (or `alerts = false` in the [settings](#settings)), or when the alerts couldn't be loaded (see `failed_feeds`). |
 | `warnings.stale_minutes` | How many whole minutes old the MTA's data is in the feed the train is in, when that's over two minutes and the text warns about it; otherwise `null` |
 | `warnings.failed_feeds` | Every feed that couldn't be loaded, the alerts' included, as for [`subway show --json`](#subway-show---json), not just the one the train is in, as in the text; empty when all loaded |
@@ -1260,7 +1260,7 @@ $ subway fav list --json
 |---|---|
 | `schema` | `1` |
 | `config_file` | Where the config file is, as `subway fav list` shows it under the table, even before the file exists. In a path that isn't valid Unicode, what isn't is replaced by `�`. |
-| `favorites` | The favorites, sorted by name; empty when there are none yet, or none can be read because `favorites` isn't a table, which a note says |
+| `favorites` | The favorites, sorted by name; empty when there are none yet, when all of them are skipped or none can be read because `favorites` isn't a table, which the notes say |
 | `favorites[].name` | Its name, in lowercase, as in `subway home` |
 | `favorites[].station` | The station as the config file saves it, or for a favorite of several stations, the first. It isn't a [station](#stations) object like the others, since `subway fav list` doesn't look it up; `subway <favorite> --json` gives the full station, with its board. |
 | `favorites[].station.name` | The station's name, as saved with the favorite. For a favorite edited by hand without one, the name of the station its stop ID names, or when the file gives the station by name rather than by stop ID, that name as written, such as `"bedford av"`. |
