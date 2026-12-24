@@ -3973,6 +3973,24 @@ fn fav_rm_station_that_could_be_several_of_a_name_that_doesnt_show() {
     );
 }
 
+/// CLI-17, CLI-16: nor does one that has the same station more than once.
+#[test]
+fn fav_rm_station_listed_more_than_once_of_a_name_that_doesnt_show() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[[favorites.\"b\\u202e\".stations]]\nstation = \"R20\"\nlines = [\"4\"]\n\n\
+         [[favorites.\"b\\u202e\".stations]]\nstation = \"R20\"\n",
+    );
+    sandbox
+        .run(&["fav", "rm", "b\u{202e}", "--station", "union sq"])
+        .code(2)
+        .stdout("")
+        .stderr(
+            "b has 14 St-Union Sq more than once, with other lines: R20 (4) and R20. Pick one\n\
+             with -l; -l '' picks the one without lines.\n",
+        );
+}
+
 /// CLI-17: the command that a station listed more than once suggests removes one of its
 /// entries, by the words typed if they mean the station with each entry's lines, or
 /// else by its stop ID.

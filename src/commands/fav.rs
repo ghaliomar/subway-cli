@@ -550,12 +550,14 @@ fn remove_station(
         } else {
             station.first_stop_id().to_owned()
         };
+        let example = with_options(
+            "subway fav rm",
+            &name_argument(&key),
+            &format!(" --station {typed} -l {pick}"),
+        );
         return Err(CliError::SeveralEntries {
-            example: with_options(
-                "subway fav rm",
-                &name_argument(&key),
-                &format!(" --station {typed} -l {pick}"),
-            ),
+            // As in `station_to_remove`, it could name another favorite.
+            example: hidden_characters(&key).is_empty().then_some(example),
             lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
             name: key,
             station: station.name.clone(),

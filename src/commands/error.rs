@@ -416,8 +416,9 @@ pub enum CliError {
         station: String,
         /// The entries, as the config file names them, each with its lines.
         entries: Vec<String>,
-        /// The command that removes one of them, for the message.
-        example: String,
+        /// The command that removes one of them, for the message; `None` for a favorite
+        /// whose name has characters that don't show as themselves.
+        example: Option<String>,
         /// Whether one of them has no lines, which `-l ''` picks.
         lineless: bool,
     },
@@ -756,9 +757,7 @@ impl CliError {
                 } else {
                     "by its stop ID"
                 };
-                let example = example
-                    .as_ref()
-                    .map_or_else(String::new, |command| format!(", as in `{command}`"));
+                let example = as_in(example.as_deref());
                 line(&[
                     (query, bold),
                     (" could mean several stations of ", plain),
@@ -781,12 +780,13 @@ impl CliError {
                 } else {
                     ""
                 };
+                let example = as_in(example.as_deref());
                 line(&[
                     (name, bold),
                     (
                         &format!(
                             " has {station} more than once, with other lines: {}. Pick one \
-                             with -l, as in `{example}`{lineless}.",
+                             with -l{example}{lineless}.",
                             listed(entries)
                         ),
                         plain,
@@ -1352,6 +1352,11 @@ fn does(lines: &[String]) -> String {
     format!("{} {verb}", lines.join(" "))
 }
 
+/// The `example` command, if there's one, to end a sentence with.
+fn as_in(example: Option<&str>) -> String {
+    example.map_or_else(String::new, |command| format!(", as in `{command}`"))
+}
+
 /// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past
 /// [`MAX_LISTED`] of them, the first that many and how many more there are.
 pub(super) fn listed(items: &[String]) -> String {
@@ -1737,7 +1742,7 @@ mod tests {
                 name: "usq".to_owned(),
                 station: "14 St-Union Sq".to_owned(),
                 entries: stations(&["14 St-Union Sq (4 5 6)", "14 St-Union Sq (L)"]),
-                example: "subway fav rm usq --station union sq -l 4,5,6".to_owned(),
+                example: Some("subway fav rm usq --station union sq -l 4,5,6".to_owned()),
                 lineless,
             };
             assert_eq!(error.exit_code(), EXIT_USAGE);
