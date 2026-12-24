@@ -31,6 +31,11 @@
 //! the next one that has yet to leave it, by where it is, not by its time there: one that
 //! has just left can still be due.
 //!
+//! At a station, the view also says when the next train on the line, going the same way, is
+//! due there ([`next_train`]), by the same rules as the train picked, worked out again at each
+//! refresh. The train followed is never switched for it: once it has left the station, or
+//! won't stop there, the view gives the command that follows the next one instead.
+//!
 //! The service alerts that concern it ([`relevant_to_train`]) come under it, as under a
 //! board: fetched beside the feeds and kept between refreshes the same way
 //! ([`source::feeds_and_alerts`]), and left out by the same options and setting.
@@ -39,8 +44,12 @@
 //! one line, from the same data.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::io::{self, Write as _};
+use std::iter;
 use std::time::Duration;
+
+use jiff::SignedDuration;
 
 use super::output::{name_argument, word_arguments};
 use super::target::{
@@ -50,15 +59,16 @@ use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
-    Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route, feed_trips,
-    is_line, last_stop, line_matches, line_route, stale_minutes, trip_stops, upcoming,
+    Arrival, Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, base_trip_id, feed_clock,
+    feed_route, feed_trips, is_line, last_stop, line_matches, line_route, stale_minutes,
+    trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs, with_options};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::FeedMessage;
 use crate::json::{self, FailedFeed};
-use crate::render::{Text, TripView};
+use crate::render::{FollowCommand, NextTrain, Text, TripView, late_known_until};
 use crate::stations::Complex;
 use crate::time::Timestamp;
 use crate::trips::Followed;
@@ -76,7 +86,7 @@ use crate::trips::Followed;
 /// [`CliError::FeedsUnavailable`] if no trip feed loads, or in watch mode, none has
 /// since watching began; [`CliError::NoTrainToFollow`], [`CliError::LineEndsThere`] and
 /// [`CliError::NoTripId`] if there's no train to pick at the station; [`CliError::TripNotFound`] if no feed has
-/// the trip; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
+/// the trip, and [`CliError::TripNotAtStation`] if it doesn't stop at the station given with it; [`CliError::Output`]; and in watch mode, [`CliError::Interrupt`].
 pub fn run(args: &FollowArgs, output: &mut Output) -> Result<(), CliError> {
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
@@ -172,18 +182,32 @@ enum Pick {
         direction: Direction,
         /// Which train, counting from 1 (`--next`).
         next: u32,
+        /// The favorite's walking time to the station, if it has one: not for the train
+        /// picked, but for the next one, which must be one the rider can walk to in time.
+        walk: Option<u32>,
     },
     /// By its trip ID, already checked to be one a feed may give.
     ByTrip(String),
+    /// By its trip ID, with a station marked as the rider's, as if the train were picked
+    /// there.
+    TripAtStation {
+        /// The trip ID, already checked to be one a feed may give.
+        trip_id: String,
+        /// The station.
+        station: &'static Complex,
+        /// The favorite's walking time to the station, if it has one, for the next train.
+        walk: Option<u32>,
+    },
 }
 
 impl Pick {
-    /// How `args` pick the train: by `--trip`, or at the station or one-station
+    /// How `args` pick the train: by `--trip`, with the station their words name as the rider's
+    /// if they name one, or at the station or one-station
     /// favorite their words name, with the favorite's lines and direction unless `-l`
     /// or `-d` gives others, as for a board, then with what the station settles. A
     /// favorite's name wins over a station's but not over a stop ID, as for a board;
-    /// its walking time doesn't count. Gives the notes written to stderr about the
-    /// user's `config` and the favorite, for the JSON.
+    /// its walking time counts only for the next train. Gives the notes written to stderr
+    /// about the user's `config` and the favorite, for the JSON.
     ///
     /// # Errors
     ///
@@ -211,16 +235,28 @@ impl Pick {
         } else {
             word_arguments(&query)
         };
-        let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
+        let target = find_target(&query, &filters, Walk::Used(None), config, stderr)?;
         let [stop] = target.stops.as_slice() else {
-            return Err(several_stations(&query, &target.stops));
+            return Err(several_stations(
+                &query,
+                &target.stops,
+                args.trip.as_deref(),
+            ));
         };
+        if let Some(trip_id) = &args.trip {
+            let pick = Pick::TripAtStation {
+                trip_id: trip_id.clone(),
+                station: stop.station,
+                walk: stop.walk,
+            };
+            return Ok((pick, target.notes));
+        }
         // The direction as typed, or as the favorite saves it.
         let typed = match &args.direction {
             Some(given) => given.direction.map(|_| given.typed.clone()),
             None => stop.direction.map(|way| word(way).to_owned()),
         };
-        let pick = pick_at(
+        let mut pick = pick_at(
             &typed_query,
             stop.station,
             &stop.lines,
@@ -228,25 +264,40 @@ impl Pick {
             typed.as_deref(),
             args.next,
         )?;
+        if let Pick::AtStation { walk, .. } = &mut pick {
+            *walk = stop.walk;
+        }
         Ok((pick, target.notes))
     }
 
     /// The station the train is picked at, if it is.
     fn station(&self) -> Option<&'static Complex> {
         match self {
-            Pick::AtStation { station, .. } => Some(station),
+            Pick::AtStation { station, .. } | Pick::TripAtStation { station, .. } => Some(station),
             Pick::ByTrip(_) => None,
         }
     }
 
-    /// The trip ID of the train picked, in `feeds` at `now`.
-    ///
-    /// At a station, the trains are those due there on the line and in the direction
-    /// within [`NEXT_HORIZON`], soonest first, by the times the view shows, which can be
-    /// later than a board's for a late train or a trip that never left. A trip
-    /// the feeds list twice counts once, and a train that has already left the station
-    /// doesn't count ([`trips_at`]): the board lists it for [`GRACE`] after it was due,
-    /// as it could still be there. One that's standing there does.
+    /// The line and direction the train is picked on at the station, if it is.
+    fn line(&self) -> Option<(String, Direction)> {
+        match self {
+            Pick::AtStation {
+                line, direction, ..
+            } => Some((line.clone(), *direction)),
+            Pick::ByTrip(_) | Pick::TripAtStation { .. } => None,
+        }
+    }
+
+    /// The walking time to the station, if the train is picked at one and there is one.
+    fn walk(&self) -> Option<u32> {
+        match self {
+            Pick::AtStation { walk, .. } | Pick::TripAtStation { walk, .. } => *walk,
+            Pick::ByTrip(_) => None,
+        }
+    }
+
+    /// The trip ID of the train picked, in `feeds` at `now`: at a station, the `next`th of
+    /// those due there on the line and in the direction ([`trains_at`]).
     ///
     /// # Errors
     ///
@@ -255,37 +306,18 @@ impl Pick {
     /// for, and [`CliError::NoTripId`] if the one picked has no trip ID.
     fn trip_id(&self, feeds: &FeedSet, now: Timestamp) -> Result<String, CliError> {
         let (station, line, direction, next) = match self {
-            Pick::ByTrip(trip_id) => return Ok(trip_id.clone()),
+            Pick::ByTrip(trip_id) | Pick::TripAtStation { trip_id, .. } => {
+                return Ok(trip_id.clone());
+            }
             Pick::AtStation {
                 station,
                 line,
                 direction,
                 next,
+                ..
             } => (station, line, *direction, *next),
         };
-        let platforms: Vec<&str> = station.stop_ids().collect();
-        let filter = Filter {
-            lines: vec![line.clone()],
-            direction: Some(direction),
-        };
-        let coming = trips_at(feeds, &platforms, now);
-        let mut seen = HashSet::new();
-        let mut trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
-            .into_iter()
-            .filter(|train| {
-                train.trip_id.as_ref().is_none_or(|trip_id| {
-                    coming.contains_key(trip_id) && seen.insert(trip_id.clone())
-                })
-            })
-            .collect();
-        // A train that's late, or a trip that never left, can come after one the board has
-        // under it.
-        trains.sort_by_key(|train| {
-            let trip_id = train.trip_id.as_ref();
-            *trip_id
-                .and_then(|trip_id| coming.get(trip_id))
-                .unwrap_or(&train.time)
-        });
+        let trains = trains_at(feeds, station, line, direction, now);
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
         let Some(train) = trains.get(index) else {
             let end = trains
@@ -317,8 +349,174 @@ impl Pick {
                 failures: failures(&feeds.failures),
             })));
         };
-        train.trip_id.clone().ok_or(CliError::NoTripId)
+        train.arrival.trip_id.clone().ok_or(CliError::NoTripId)
     }
+}
+
+/// A train due at a station, as [`trains_at`] lists them.
+#[derive(Debug, Clone)]
+struct Train {
+    /// The train, as a board has it: of a trip listed twice, the copy due there first.
+    arrival: Arrival,
+    /// When it's due at the station, as the view shows it: later than
+    /// [`arrival`](Train::arrival) says if it's late for what it does next ([`Trip::due`]).
+    due: Timestamp,
+    /// Its trip, as followed, if it has a trip ID: of a trip listed twice, the copy a train
+    /// runs ([`trip_stops`]).
+    trip: Option<Coming>,
+}
+
+/// The trains due at `station` on `line`, going `direction`, in `feeds` at `now`, within
+/// [`NEXT_HORIZON`], soonest first, by the times the view shows, which can be later than a
+/// board's for a late train or a trip that never left. A trip the feeds list twice counts
+/// once, and a train that has already left the station doesn't count ([`trips_at`]): the
+/// board lists it for [`GRACE`] after it was due, as it could still be there. One that's
+/// standing there does.
+///
+/// Each feed is read once for all of them, as an untrusted one can list any number of trips.
+fn trains_at(
+    feeds: &FeedSet,
+    station: &Complex,
+    line: &str,
+    direction: Direction,
+    now: Timestamp,
+) -> Vec<Train> {
+    let platforms: Vec<&str> = station.stop_ids().collect();
+    let filter = Filter {
+        lines: vec![line.to_owned()],
+        direction: Some(direction),
+    };
+    let coming = trips_at(feeds, &platforms, now);
+    let mut seen = HashSet::new();
+    let mut trains: Vec<Train> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
+        .into_iter()
+        .filter(|train| {
+            train
+                .trip_id
+                .as_ref()
+                .is_none_or(|trip_id| coming.contains_key(trip_id) && seen.insert(trip_id.clone()))
+        })
+        .map(|arrival| {
+            let coming = arrival
+                .trip_id
+                .as_ref()
+                .and_then(|trip_id| coming.get(trip_id));
+            Train {
+                due: coming.map_or(arrival.time, |coming| coming.due),
+                trip: coming.copied(),
+                arrival,
+            }
+        })
+        .collect();
+    // A train that's late, or a trip that never left, can come after one the board has
+    // under it.
+    trains.sort_by_key(|train| train.due);
+    trains
+}
+
+/// The next train due at `station` on `line`, going `direction`, after the one `followed`, in
+/// `feeds` at `now`, for the view to say when it is ([`TripView::next`]): of the trains due
+/// there, by the same rules as the train picked, the first one due after the train followed
+/// while that's [coming](TripView::is_coming), or else the first due from now, as the train
+/// followed has left, won't stop there, is lost or may not come. Never the train followed,
+/// under any of the trip IDs it has had, `ids`, nor under the bare base of one of them, or with
+/// a bare one of them as its base ([`base_trip_id`]), as when it's renamed; a trip with the same
+/// base and another shape is another train. Only one with a trip ID, which the rider can follow.
+/// With a walking time to the station, `walk`, in minutes, only one the rider can walk to in
+/// time: due in that many minutes or more as the view shows it. That counts a late train from
+/// now, as following it would, so it can be one a board dims, by the MTA's time, though it
+/// can't be there that soon. `None` if there's none, or if the feed of the line failed, as
+/// what's said would be old.
+///
+/// It's worked out afresh at each refresh, as the trains due there change, and the train
+/// followed is never switched for it.
+#[must_use]
+pub fn next_train<S: BuildHasher>(
+    followed: &Followed,
+    station: &'static Complex,
+    (line, direction): (&str, Direction),
+    ids: &HashSet<String, S>,
+    walk: Option<u32>,
+    feeds: &FeedSet,
+    now: Timestamp,
+) -> Option<NextTrain> {
+    let route = line_route(line);
+    let carries = |source: &FeedSource| source.lines.split(' ').any(|carried| carried == route);
+    if feeds.all_failed() || feeds.failures.iter().any(|(source, _)| carries(source)) {
+        return None;
+    }
+    let view = TripView {
+        followed,
+        now,
+        station: Some(station),
+        stale_minutes: None,
+        retrying_every: None,
+        failures: &[],
+        alerts: None,
+        hint: "",
+        all_stops: false,
+        next: None,
+    };
+    // The same trip under another ID: the bare base of one it has had, or with a bare one it
+    // has had as its base, as when it's renamed ([`Followed::next`]). Another shape on the same
+    // base is another train, as `038250_F..N21R` and `038250_F..N54R` are, 8 minutes apart.
+    let bases: HashSet<&str> = ids.iter().filter_map(|id| base_trip_id(id)).collect();
+    let followed_by = |trip_id: &str| {
+        ids.contains(trip_id)
+            || bases.contains(trip_id)
+            || base_trip_id(trip_id).is_some_and(|base| ids.contains(base))
+    };
+    let trains = trains_at(feeds, station, line, direction, now);
+    let (after, not_before) = if view.is_coming() {
+        // After it in the list, and never before its time there as shown, which can be a few
+        // seconds later, as the view counts a late train from now and the list from the feed's
+        // clock. If it isn't in the list, as when it's late enough for its time there by the
+        // MTA's data to have gone, after that time alone.
+        let due = view.due_at_station()?;
+        let listed = trains
+            .iter()
+            .position(|train| train.arrival.trip_id.as_deref().is_some_and(followed_by));
+        (listed.map_or(0, |index| index + 1), Some(due))
+    } else {
+        (0, None)
+    };
+    let walk = i64::from(walk.unwrap_or(0));
+    let in_time = |due: Timestamp| due.duration_since(now).as_secs() / 60 >= walk;
+    trains[after..].iter().find_map(|train| {
+        let (trip_id, trip) = (train.arrival.trip_id.as_ref()?, train.trip?);
+        let after_it = not_before.is_none_or(|due| trip.shown >= due);
+        (!followed_by(trip_id) && in_time(trip.shown) && after_it).then(|| NextTrain {
+            trip_id: trip_id.clone(),
+            route: train.arrival.route.clone(),
+            time: trip.time,
+            due: trip.shown,
+            overdue: trip.overdue,
+            likely_ghost: trip.likely_ghost,
+            assigned: trip.assigned,
+            command: follow_command(&train.arrival.platform, trip_id),
+        })
+    })
+}
+
+/// The command that follows the trip `trip_id` with the station of the platform `stop_id` as
+/// the rider's: `subway follow 635 --trip 063100_6..S01R`. A stop ID always means its station,
+/// so it needs no line, direction or quotes. The trip ID comes from a feed, so there's a
+/// command only if both are ASCII letters, digits, `_` and `.`, starting with a letter or a
+/// digit, as every stop ID and every recorded trip ID is: every shell takes them as they are,
+/// cmd.exe and PowerShell too, and neither can be taken for an option. `None` otherwise, which
+/// leaves the trip ID to the JSON.
+fn follow_command(stop_id: &str, trip_id: &str) -> Option<FollowCommand> {
+    let plain = |word: &str| {
+        let mut chars = word.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    };
+    (plain(stop_id) && plain(trip_id)).then(|| FollowCommand {
+        full: format!("subway follow {stop_id} --trip {trip_id}"),
+        short: format!("{stop_id} --trip {trip_id}"),
+    })
 }
 
 /// The trips in `feeds` at `now` whose trains have still to leave one of `platforms`, by
@@ -326,11 +524,12 @@ impl Pick {
 /// stop there among the [stops ahead](Trip::stops), which leave out those a train has passed
 /// though its trip still lists them. In the 24-hour recording, 1.6% of the next trains on the
 /// A, C and E had. Each trip's ID comes with when the train is due there, as the view shows
-/// it: later than the feed says if it's late for what it does next ([`Trip::due`]).
+/// it: later than the feed says if it's late for what it does next ([`Trip::due`]), with how
+/// late, and whether it may not come.
 ///
 /// All of them at once, since looking a trip up reads its whole feed, and an untrusted
 /// one can list any number of trips due at the station.
-fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<String, Timestamp> {
+fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<String, Coming> {
     let mut found = HashSet::new();
     let mut coming = HashMap::new();
     for feed in feeds.messages() {
@@ -341,13 +540,45 @@ fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<Stri
                 continue;
             }
             let here = |stop: &TripStop| platforms.contains(&stop.platform());
-            let index = trip.stops.iter().position(here);
-            if let Some(time) = index.and_then(|index| trip.due(index, trip.overdue(clock))) {
-                coming.insert(trip.trip_id, time);
+            let Some(index) = trip.stops.iter().position(here) else {
+                continue;
+            };
+            let late = trip.overdue(clock);
+            let overdue = trip.overdue(late_known_until(clock, now));
+            if let (Some(due), Some(shown)) = (trip.due(index, late), trip.due(index, overdue)) {
+                let train = Coming {
+                    time: trip.stops[index].time,
+                    due,
+                    shown,
+                    overdue,
+                    assigned: trip.assigned,
+                    likely_ghost: trip.likely_ghost,
+                };
+                coming.insert(trip.trip_id, train);
             }
         }
     }
     coming
+}
+
+/// A trip whose train has still to leave a station, as [`trips_at`] finds it.
+#[derive(Debug, Clone, Copy)]
+struct Coming {
+    /// When it's due there, as the MTA's data has it.
+    time: Timestamp,
+    /// When it's due there, by the times the view shows, counting how late it is for what it
+    /// does next by the feed's clock ([`Trip::due`]): for the order of the trains, as the train
+    /// picked at the station has it.
+    due: Timestamp,
+    /// When it's due there as the view shows it once it's followed, which counts how late it is
+    /// up to now ([`late_known_until`]): for what's said of it, which may be seconds later.
+    shown: Timestamp,
+    /// How late it is so for what it does next, if it is ([`Trip::overdue`]).
+    overdue: Option<SignedDuration>,
+    /// Whether a train is assigned to it, as the feed says ([`Trip::assigned`]).
+    assigned: Option<bool>,
+    /// Whether it hasn't left its first stop on time ([`Trip::likely_ghost`]).
+    likely_ghost: bool,
 }
 
 /// The end of `line` at `station`, if that's why no train on it leaves there going
@@ -461,6 +692,7 @@ fn pick_at(
             line,
             direction,
             next,
+            walk: None,
         }),
         (line, settled) => {
             let none_stops = !given.is_empty() && !any_stops_at(given, station);
@@ -505,8 +737,10 @@ fn word(direction: Direction) -> &'static str {
 
 /// The error for `subway follow` with a favorite of several `stops`, typed as `query`:
 /// it lists them, with a command that picks a train at the first, by its stop ID, with
-/// its saved direction and those of its saved lines that stop there.
-fn several_stations(query: &str, stops: &[Stop]) -> CliError {
+/// its saved direction and those of its saved lines that stop there. With `--trip`, the
+/// command follows that trip at the first, `subway follow 635 --trip 063100_6..S01R`, if the
+/// trip ID can go in a command as it is ([`follow_command`]); otherwise there's none.
+fn several_stations(query: &str, stops: &[Stop], trip_id: Option<&str>) -> CliError {
     let stations = stops
         .iter()
         .map(|stop| {
@@ -521,6 +755,10 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
     let example = stops.first().map_or_else(String::new, |first| {
         let station = first.station;
         let stop_id = station.first_stop_id();
+        if let Some(trip_id) = trip_id {
+            return follow_command(stop_id, trip_id)
+                .map_or_else(String::new, |command| command.full);
+        }
         let typed = first.direction.map(word);
         // Its saved lines that stop there; one that doesn't would follow no train.
         let lines: Vec<String> = first
@@ -534,7 +772,9 @@ fn several_stations(query: &str, stops: &[Stop]) -> CliError {
                 line, direction, ..
             }) => command_at(station, stop_id, &line, direction),
             Err(CliError::PickOneTrain(choices)) => choices.example,
-            Ok(Pick::ByTrip(_)) | Err(_) => format!("subway follow {stop_id}"),
+            Ok(Pick::ByTrip(_) | Pick::TripAtStation { .. }) | Err(_) => {
+                format!("subway follow {stop_id}")
+            }
         }
     });
     CliError::FavoriteOfSeveralStations {
@@ -695,6 +935,16 @@ struct Session {
     /// The notes written to stderr, such as about the config file's settings, for the
     /// JSON.
     notes: Vec<String>,
+    /// The line and direction the train was picked on at the [station](Session::station),
+    /// if it was, or picked by its trip ID with a station, the trip's own.
+    line: Option<(String, Direction)>,
+    /// The walking time to the station, in minutes, if the favorite it was picked at has one.
+    walk: Option<u32>,
+    /// Every trip ID the train has had since it was picked, as trips are renamed or
+    /// continued: none of them is the next train.
+    ids: HashSet<String>,
+    /// The next train at the station, as of the latest refresh ([`next_train`]).
+    next: Option<NextTrain>,
 }
 
 impl Session {
@@ -704,7 +954,8 @@ impl Session {
     /// # Errors
     ///
     /// [`CliError::FeedsUnavailable`] if no feed loaded, [`Pick::trip_id`]'s errors,
-    /// and [`CliError::TripNotFound`] if no feed has the trip.
+    /// [`CliError::TripNotFound`] if no feed has the trip, and [`CliError::TripNotAtStation`] if
+    /// it's given with a station it doesn't stop at.
     fn start(pick: &Pick, mut fetched: FeedSet, now: Timestamp) -> Result<Self, CliError> {
         if fetched.all_failed() {
             return Err(CliError::FeedsUnavailable(fetched.failures));
@@ -716,17 +967,67 @@ impl Session {
                 failures: failures(&fetched.failures),
             });
         };
+        // Picked by its trip ID, at a station, the train's own line and direction are those of
+        // the next train there.
+        let own = || Some((trip.route.clone(), trip.direction?));
+        let line = pick.line().or_else(|| pick.station().and_then(|_| own()));
+        let followed = Followed::found(trip, &fetched.feeds[index].message, now);
+        // Given with a station, the trip has to stop there: one that doesn't would be followed
+        // with nothing to say of the rider's stop, and never end for it.
+        if let Pick::TripAtStation { station, .. } = pick {
+            let here = |platform: &str| station.has_stop(platform);
+            let stops = followed.trip.stops.iter().map(TripStop::platform);
+            let left = followed.passed.iter().map(PassedStop::platform);
+            if !(stops.chain(left).any(here) || followed.is_untimed_at(station)) {
+                return Err(CliError::TripNotAtStation {
+                    trip_id,
+                    station: station.name_for(&[&followed.trip.route]).to_owned(),
+                });
+            }
+        }
+        let ids = HashSet::from([trip_id]);
+        let next = match (pick.station(), line.clone()) {
+            (Some(station), Some((line, way))) => next_train(
+                &followed,
+                station,
+                (&line, way),
+                &ids,
+                pick.walk(),
+                &fetched,
+                now,
+            ),
+            _ => None,
+        };
         let feed = fetched.feeds.swap_remove(index);
         Ok(Session {
             station: pick.station(),
-            followed: Followed::found(trip, &feed.message, now),
+            followed,
             source: feed.source,
             feed: feed.message,
             failed: fetched.failures,
             retrying_every: None,
             alerts: None,
             notes: Vec::new(),
+            line,
+            walk: pick.walk(),
+            ids,
+            next,
         })
+    }
+
+    /// The next train at the station in the feeds just `fetched`, at `now` ([`next_train`]);
+    /// `None` without a station.
+    fn next_train(&self, fetched: &FeedSet, now: Timestamp) -> Option<NextTrain> {
+        let (line, direction) = self.line.as_ref()?;
+        next_train(
+            &self.followed,
+            self.station?,
+            (line, *direction),
+            &self.ids,
+            self.walk,
+            fetched,
+            now,
+        )
     }
 
     /// Follows the trip into the feeds just `fetched`, at `now` ([`Followed::next`]):
@@ -739,6 +1040,7 @@ impl Session {
         if fetched.all_failed() {
             self.failed = fetched.failures;
             self.retrying_every = Some(interval.as_secs());
+            self.next = None;
             return;
         }
         self.retrying_every = None;
@@ -760,6 +1062,15 @@ impl Session {
             (Some(own), _) => self.followed = self.followed.next(&own.message, now),
             (None, _) => {}
         }
+        let renamed = self
+            .followed
+            .successor_of
+            .as_ref()
+            .map(|from| &from.trip_id);
+        for trip_id in iter::once(&self.followed.trip.trip_id).chain(renamed) {
+            self.ids.insert(trip_id.clone());
+        }
+        self.next = self.next_train(&fetched, now);
         if let Some(feed) = fetched
             .feeds
             .into_iter()
@@ -812,6 +1123,7 @@ impl Session {
             alerts: relevant.as_ref(),
             hint: &alerts_command(&self.followed.trip),
             all_stops: false,
+            next: self.next.as_ref(),
         })
     }
 
@@ -914,11 +1226,20 @@ mod tests {
                 line: "L".to_owned(),
                 direction: Direction::South,
                 next: 2,
+                walk: None,
             }
         );
         assert_eq!(
             pick(&["--trip", "066150_L..S"]).unwrap(),
             Pick::ByTrip("066150_L..S".to_owned())
+        );
+        assert_eq!(
+            pick(&["union", "sq", "--trip", "066150_L..S"]).unwrap(),
+            Pick::TripAtStation {
+                trip_id: "066150_L..S".to_owned(),
+                station: union_sq,
+                walk: None,
+            }
         );
     }
 
@@ -933,6 +1254,7 @@ mod tests {
                 line: "L".to_owned(),
                 direction: Direction::North,
                 next: 1,
+                walk: None,
             }
         );
         assert_eq!(
@@ -942,6 +1264,7 @@ mod tests {
                 line: "L".to_owned(),
                 direction: Direction::North,
                 next: 1,
+                walk: None,
             }
         );
     }
@@ -1409,6 +1732,7 @@ mod tests {
                         line: line.clone(),
                         direction,
                         next: 1,
+                        walk: None,
                     };
                     let signed = leaves(station, line).contains(&direction);
                     // Looking a train up is slow, and there's one for most.
@@ -1674,7 +1998,9 @@ mod tests {
     /// The recording's uptown 1 `025200_1..N03R`, picked at 34 St-Penn Station, over these
     /// snapshots: on its way there, then stopped there, then gone on. The headline and the
     /// train's row say each. As it arrives, nothing else moves: every stop is on its row.
-    /// Once it has left, the rider's stop stays on that row too, with when.
+    /// Once it has left, the rider's stop stays on that row too, with when. Until then, the
+    /// next 1 there, which has no train yet, is under the track; then it's in the headline,
+    /// and the command that follows it is under the track.
     #[test]
     fn arrives_at_the_stop_and_leaves() {
         let station = complex_for_stop("128").unwrap();
@@ -1685,6 +2011,10 @@ mod tests {
         assert_eq!(session.followed.trip.trip_id, "025200_1..N03R");
         let coming = drawn(&session, at);
         assert_eq!(coming[1], "1 min to 34 St-Penn Station · left 28 St");
+        assert_eq!(
+            coming[coming.len() - 2..],
+            ["", "Next 1 at your stop, maybe in 19 min"]
+        );
         let row = |lines: &[String], text: &str| {
             let found = lines.iter().skip(2).position(|line| line.contains(text));
             found.unwrap_or_else(|| panic!("no {text}: {lines:?}")) + 2
@@ -1701,11 +2031,16 @@ mod tests {
         let there = drawn(&session, at);
         assert_eq!(there[1], "At 34 St-Penn Station now");
         assert_eq!(
+            there.last().unwrap(),
+            "Next 1 at your stop, maybe in 18 min"
+        );
+        assert_eq!(
             there[stop],
             "  1   34 St-Penn Station                    your stop · train is here"
         );
         assert_eq!(there.len(), coming.len());
-        for (index, (before, after)) in coming.iter().zip(&there).enumerate().skip(3) {
+        let track = coming.len() - 2;
+        for (index, (before, after)) in coming.iter().zip(&there).enumerate().take(track).skip(3) {
             if index != stop - 1 && index != stop {
                 let name = |line: &str| line.chars().take(32).collect::<String>();
                 assert_eq!(name(after), name(before));
@@ -1717,7 +2052,14 @@ mod tests {
         let gone = drawn(&session, at);
         assert_eq!(
             gone[1],
-            "Left 34 St-Penn Station just now, at 4:30 AM · next Times Sq-42 St"
+            "Left 34 St-Penn Station just now · next 1 there, maybe in 17 min"
+        );
+        assert_eq!(
+            gone[gone.len() - 2..],
+            [
+                "",
+                "To follow the next one: subway follow 128 --trip 027200_1..N03R"
+            ]
         );
         assert_eq!(
             gone[stop..stop + 3],
@@ -2019,6 +2361,577 @@ mod tests {
             Session::start(&unknown, first, at),
             Err(CliError::TripNotFound { failures, .. }) if failures.is_empty()
         ));
+    }
+
+    /// A 1 to 7 feed at `now` with downtown 6 trips, each a trip ID, the seconds until it's
+    /// due at 14 St-Union Sq, and whether a train is assigned to it: due at 23 St a minute
+    /// before, and at Astor Pl a minute after. One due there over a minute ago has left it:
+    /// it lists Astor Pl alone, due in 30 seconds.
+    fn downtown_6(now: Timestamp, trips: &[(&str, i64, bool)]) -> FeedSet {
+        let stop = |stop_id: &str, seconds: i64| StopTimeUpdate {
+            stop_id: Some(stop_id.to_owned()),
+            arrival: Some(StopTimeEvent {
+                time: Some(now.as_second() + seconds),
+            }),
+            departure: None,
+        };
+        let entity = trips
+            .iter()
+            .map(|&(trip_id, seconds, assigned)| FeedEntity {
+                id: trip_id.to_owned(),
+                trip_update: Some(TripUpdate {
+                    trip: TripDescriptor {
+                        trip_id: Some(trip_id.to_owned()),
+                        route_id: Some("6".to_owned()),
+                        nyct: Some(
+                            crate::gtfs_rt::NyctTripDescriptor {
+                                is_assigned: Some(assigned),
+                            }
+                            .encode_to_vec(),
+                        ),
+                    },
+                    stop_time_update: if seconds < -60 {
+                        vec![stop("636S", 30)]
+                    } else {
+                        vec![
+                            stop("634S", seconds - 60),
+                            stop("635S", seconds),
+                            stop("636S", seconds + 60),
+                        ]
+                    },
+                }),
+                vehicle: None,
+            })
+            .collect();
+        let feed = FeedMessage {
+            header: FeedHeader {
+                gtfs_realtime_version: "1.0".to_owned(),
+                timestamp: Some(now.as_second().unsigned_abs()),
+            },
+            entity,
+        };
+        FeedSet::from_responses([(&FEEDS[0], Ok(feed.encode_to_vec()))])
+    }
+
+    /// The trip ID of the next train a session has, and the minutes it's due in at `now`.
+    fn next_of(session: &Session, now: Timestamp) -> Option<(&str, i64)> {
+        let next = session.next.as_ref()?;
+        let minutes = next.due.duration_since(now).as_secs() / 60;
+        Some((next.trip_id.as_str(), minutes))
+    }
+
+    /// While the train followed is coming, the next train is the first one due after it, by
+    /// the same rules as the train picked: `--next 2` follows the second, and the next is the
+    /// third.
+    #[test]
+    fn the_next_train_comes_after_the_one_followed() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let trips = [
+            ("120000_6..S", 190, true),
+            ("120400_6..S", 370, true),
+            ("120800_6..S", 550, true),
+        ];
+        let at = |next| pick(&["635", "-l", "6", "-d", "down", "--next", next]).unwrap();
+        let first = Session::start(&at("1"), downtown_6(now, &trips), now).unwrap();
+        assert_eq!(next_of(&first, now), Some(("120400_6..S", 6)));
+        let second = Session::start(&at("2"), downtown_6(now, &trips), now).unwrap();
+        assert_eq!(second.followed.trip.trip_id, "120400_6..S");
+        assert_eq!(next_of(&second, now), Some(("120800_6..S", 9)));
+        let lines = drawn(&second, now);
+        assert_eq!(
+            lines[1],
+            "6 min to 14 St-Union Sq · next due at 23 St-Baruch College"
+        );
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["", "Next 6 at your stop in 9 min"]
+        );
+        let last = Session::start(&at("3"), downtown_6(now, &trips), now).unwrap();
+        assert_eq!(last.next, None);
+        assert!(!drawn(&last, now).join("\n").contains("Next 6"));
+        // By its trip ID, there's no station, so no next train there.
+        let by_trip = Pick::ByTrip("120400_6..S".to_owned());
+        let session = Session::start(&by_trip, downtown_6(now, &trips), now).unwrap();
+        assert_eq!(session.next, None);
+    }
+
+    /// The next train is never the one followed: not under an ID it had before, as a trip it
+    /// continued, with a base ID or not, nor its bare base, nor, if it has the bare base, one
+    /// with a suffix, which is its schedule's copy.
+    #[test]
+    fn the_next_train_is_another() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let trips = [
+            ("120400_6..S01R", 370, true),
+            ("120400_6..S", 400, false),
+            ("unnamed", 415, true),
+            ("118000_6..S", 430, true),
+            ("120800_6..S", 550, true),
+        ];
+        let feeds = downtown_6(now, &trips);
+        let (_, trip) = trip_stops(feeds.messages(), "120400_6..S01R", now).unwrap();
+        let followed = Followed::found(trip, &feeds.feeds[0].message, now);
+        let union_sq = complex_for_stop("635").unwrap();
+        let next = |ids: &[&str]| {
+            let ids: HashSet<String> = ids.iter().map(|&id| id.to_owned()).collect();
+            next_train(
+                &followed,
+                union_sq,
+                ("6", Direction::South),
+                &ids,
+                None,
+                &feeds,
+                now,
+            )
+            .map(|next| next.trip_id)
+        };
+        assert_eq!(next(&["120400_6..S01R"]).as_deref(), Some("unnamed"));
+        let continued = ["120400_6..S01R", "unnamed"];
+        assert_eq!(next(&continued).as_deref(), Some("118000_6..S"));
+        let continued = ["120400_6..S01R", "unnamed", "118000_6..S"];
+        assert_eq!(next(&continued).as_deref(), Some("120800_6..S"));
+        // Followed under its bare base, the trip with a suffix beside it is its schedule's copy.
+        let renamed = [
+            ("120400_6..S", 370, true),
+            ("120400_6..S01R", 400, false),
+            ("120800_6..S", 550, true),
+        ];
+        let feeds = downtown_6(now, &renamed);
+        let (_, trip) = trip_stops(feeds.messages(), "120400_6..S", now).unwrap();
+        let followed = Followed::found(trip, &feeds.feeds[0].message, now);
+        let ids = HashSet::from(["120400_6..S".to_owned()]);
+        let next = next_train(
+            &followed,
+            union_sq,
+            ("6", Direction::South),
+            &ids,
+            None,
+            &feeds,
+            now,
+        );
+        assert_eq!(next.unwrap().trip_id, "120800_6..S");
+    }
+
+    /// A train followed that's late enough for its time at the station by the MTA's data to
+    /// have gone isn't among the trains due there, but it's still coming, a minute from now
+    /// as shown: the next is the first due after that.
+    #[test]
+    fn the_next_train_after_one_running_late() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let trips = [("120400_6..S", -40, true), ("120800_6..S", 300, true)];
+        let feeds = downtown_6(now, &trips);
+        let (_, trip) = trip_stops(feeds.messages(), "120400_6..S", now).unwrap();
+        let followed = Followed::found(trip, &feeds.feeds[0].message, now);
+        let union_sq = complex_for_stop("635").unwrap();
+        let ids = HashSet::from(["120400_6..S".to_owned()]);
+        let next = next_train(
+            &followed,
+            union_sq,
+            ("6", Direction::South),
+            &ids,
+            None,
+            &feeds,
+            now,
+        );
+        assert_eq!(next.unwrap().trip_id, "120800_6..S");
+    }
+
+    /// `feeds` with the trip `trip_id` due at the stop `stop_id` at `time`, or without that stop
+    /// if `time` is `None`.
+    fn retimed(
+        mut feeds: FeedSet,
+        trip_id: &str,
+        stop_id: &str,
+        time: Option<Timestamp>,
+    ) -> FeedSet {
+        let feed = &mut feeds.feeds[0].message;
+        let entity = feed
+            .entity
+            .iter_mut()
+            .find(|entity| entity.id == trip_id)
+            .unwrap();
+        let stops = &mut entity.trip_update.as_mut().unwrap().stop_time_update;
+        let stop = stops
+            .iter()
+            .position(|stop| stop.stop_id.as_deref() == Some(stop_id))
+            .unwrap();
+        match time {
+            Some(time) => {
+                stops[stop].arrival = Some(StopTimeEvent {
+                    time: Some(time.as_second()),
+                });
+            }
+            None => {
+                stops.remove(stop);
+            }
+        }
+        feeds
+    }
+
+    /// The view counts a late train from now, and the list of trains due at the station from
+    /// the feed's clock, which can be seconds behind: the next train is never one due before
+    /// the train followed as the view shows it, though it comes after it in the list. Here the
+    /// train followed is a minute and nine seconds from Union Sq as shown, ten seconds late for
+    /// 23 St by the feed's clock; the one after it, due there in 55 seconds and on time, isn't
+    /// the next.
+    #[test]
+    fn the_next_train_is_never_due_sooner() {
+        let clock = Timestamp::from_second(1_797_672_514).unwrap();
+        let now = clock + jiff::SignedDuration::from_secs(9);
+        let trips = [
+            ("120400_6..S", 50, true),
+            ("120800_6..S", 64, true),
+            ("121200_6..S", 300, true),
+        ];
+        let pick = pick(&["635", "-l", "6", "-d", "down"]).unwrap();
+        let feeds = retimed(downtown_6(clock, &trips), "120800_6..S", "634S", None);
+        let session = Session::start(&pick, feeds, now).unwrap();
+        assert_eq!(session.followed.trip.trip_id, "120400_6..S");
+        let lines = drawn(&session, now);
+        assert!(lines[1].starts_with("1 min to 14 St-Union Sq"), "{lines:?}");
+        assert_eq!(next_of(&session, now), Some(("121200_6..S", 4)));
+    }
+
+    /// With the feed's clock a minute behind and both trains late, the next train is the one due
+    /// after the train followed as the view shows them both, not as the list of trains due
+    /// there has them: here the one followed is 10 seconds late for 23 St by the feed's clock,
+    /// and due at Union Sq in a minute as shown; the next is due 30 seconds after it by the
+    /// feed's clock, before it as shown, but late too, so in a minute and a half as shown.
+    #[test]
+    fn late_trains_count_as_shown() {
+        let clock = Timestamp::from_second(1_797_672_514).unwrap();
+        let now = clock + jiff::SignedDuration::from_mins(1);
+        let at = |seconds| clock + jiff::SignedDuration::from_secs(seconds);
+        let trips = [
+            ("120400_6..S", 50, true),
+            ("120800_6..S", 85, true),
+            ("121200_6..S", 400, true),
+        ];
+        let feeds = retimed(
+            downtown_6(clock, &trips),
+            "120800_6..S",
+            "634S",
+            Some(at(-5)),
+        );
+        let pick = pick(&["635", "-l", "6", "-d", "down"]).unwrap();
+        let session = Session::start(&pick, feeds, now).unwrap();
+        assert_eq!(session.followed.trip.trip_id, "120400_6..S");
+        let next = session.next.as_ref().unwrap();
+        assert_eq!((next.trip_id.as_str(), next.due), ("120800_6..S", at(150)));
+        // With a walk of a minute, it's in time as shown, though by the feed's clock it isn't.
+        let Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+            ..
+        } = pick
+        else {
+            unreachable!()
+        };
+        let walking = Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+            walk: Some(1),
+        };
+        let feeds = retimed(
+            downtown_6(clock, &trips),
+            "120800_6..S",
+            "634S",
+            Some(at(-5)),
+        );
+        let session = Session::start(&walking, feeds, now).unwrap();
+        assert_eq!(next_of(&session, now), Some(("120800_6..S", 1)));
+    }
+
+    /// The next train's minutes are those the view shows once it's followed, counting how late
+    /// it is up to now, not to the feed's clock, nine seconds behind: here it's 10 seconds late
+    /// for 23 St by the feed's clock, so due at Union Sq in 4 minutes 55 seconds by that, but
+    /// in 5 minutes 4 seconds as it's shown, `5 min`.
+    #[test]
+    fn the_next_train_is_late_as_shown() {
+        let clock = Timestamp::from_second(1_797_672_514).unwrap();
+        let now = clock + jiff::SignedDuration::from_secs(9);
+        let after = |seconds| clock + jiff::SignedDuration::from_secs(seconds);
+        let trips = [("120400_6..S", 200, true), ("120800_6..S", 294, true)];
+        let feeds = retimed(
+            downtown_6(clock, &trips),
+            "120800_6..S",
+            "634S",
+            Some(after(-10)),
+        );
+        let pick = pick(&["635", "-l", "6", "-d", "down"]).unwrap();
+        let session = Session::start(&pick, feeds, now).unwrap();
+        assert_eq!(session.followed.trip.trip_id, "120400_6..S");
+        let next = session.next.as_ref().unwrap();
+        assert_eq!(next.due, after(313));
+        assert_eq!(next.overdue, Some(jiff::SignedDuration::from_secs(19)));
+        assert_eq!(
+            drawn(&session, now).last().unwrap(),
+            "Next 6 at your stop in 5 min"
+        );
+        let by_trip = Pick::ByTrip("120800_6..S".to_owned());
+        let feeds = retimed(
+            downtown_6(clock, &trips),
+            "120800_6..S",
+            "634S",
+            Some(after(-10)),
+        );
+        let followed = Session::start(&by_trip, feeds, now).unwrap();
+        let due = followed.view(now, |view| {
+            TripView {
+                station: complex_for_stop("635"),
+                ..*view
+            }
+            .due_at_station()
+        });
+        assert_eq!(due, Some(next.due));
+    }
+
+    /// Followed by its trip ID with a station, the train is followed as if picked there: when
+    /// the MTA cuts the F of `fixtures/follow/rerouted-next/` short, so that it won't stop at
+    /// Jay St-MetroTech, given with it, the view says so and watching ends, with the next F
+    /// there; its line and direction are the trip's.
+    #[test]
+    fn a_trip_at_a_station_that_it_wont_stop_at() {
+        let refresh = |bytes: &[u8]| {
+            let set = FeedSet::from_responses([(&FEEDS[2], Ok(bytes.to_vec()))]);
+            let time = set.feeds[0].message.header.timestamp.unwrap();
+            (set, Timestamp::from_second(time.cast_signed()).unwrap())
+        };
+        let refreshes: [&[u8]; 4] = [
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/1/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/2/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/3/gtfs-bdfm.pb"),
+            include_bytes!("../../tests/fixtures/follow/rerouted-next/4/gtfs-bdfm.pb"),
+        ];
+        let pick = pick(&["jay st", "--trip", "042100_F..S55R"]).unwrap();
+        let (first, at) = refresh(refreshes[0]);
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.line, Some(("F".to_owned(), Direction::South)));
+        assert!(drawn(&session, at)[1].starts_with("21 min to Jay St-MetroTech"));
+        let mut at = at;
+        for bytes in &refreshes[1..] {
+            let (feeds, time) = refresh(bytes);
+            at = time;
+            assert!(!session.is_over());
+            session.refresh(feeds, at, Duration::from_secs(30));
+        }
+        assert!(session.is_over());
+        assert_eq!(next_of(&session, at), Some(("041250_F..S54R", 2)));
+    }
+
+    /// A train on the same trip base with another shape is another train, not a copy of the one
+    /// followed: in the recording, the F `038250_F..N21R` due at W 4 St in 6 minutes is followed
+    /// with `--next 2`, and the next is `038250_F..N54R`, due 8 minutes after it, as on the
+    /// board, both while it's coming and once it has left.
+    #[test]
+    fn a_train_on_the_same_base_is_another() {
+        let refresh = |dir: &str| {
+            let bytes =
+                match dir {
+                    "1" => include_bytes!("../../tests/fixtures/follow/same-base/1/gtfs-bdfm.pb")
+                        .to_vec(),
+                    _ => include_bytes!("../../tests/fixtures/follow/same-base/2/gtfs-bdfm.pb")
+                        .to_vec(),
+                };
+            let set = FeedSet::from_responses([(&FEEDS[2], Ok(bytes))]);
+            let time = set.feeds[0].message.header.timestamp.unwrap();
+            (set, Timestamp::from_second(time.cast_signed()).unwrap())
+        };
+        let pick = pick(&["w 4 st", "-l", "F", "-d", "up", "--next", "2"]).unwrap();
+        let (first, at) = refresh("1");
+        let mut session = Session::start(&pick, first, at).unwrap();
+        assert_eq!(session.followed.trip.trip_id, "038250_F..N21R");
+        assert_eq!(next_of(&session, at), Some(("038250_F..N54R", 14)));
+        let (second, at) = refresh("2");
+        session.refresh(second, at, Duration::from_secs(30));
+        assert!(drawn(&session, at)[1].starts_with("Left W 4 St-Wash Sq"));
+        assert_eq!(next_of(&session, at), Some(("038250_F..N54R", 2)));
+    }
+
+    /// A train given a new trip on the way, which continues the one followed, is still the one
+    /// followed, under either ID: neither is the next train. Each ID is kept once, however many
+    /// refreshes have it.
+    #[test]
+    fn a_continued_train_is_never_the_next() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let pick = pick(&["635", "-l", "6", "-d", "down"]).unwrap();
+        let before = [("120400_6..S01R", 260, true), ("120800_6..S", 600, true)];
+        let mut session = Session::start(&pick, downtown_6(now, &before), now).unwrap();
+        assert_eq!(next_of(&session, now), Some(("120800_6..S", 10)));
+        // Thirty seconds on, the train has another trip, at the same stops at the same times.
+        let mut at = now;
+        for _ in 0..3 {
+            at += jiff::SignedDuration::from_secs(30);
+            let after = [
+                ("999900_6..S", 260 - (at - now).as_secs(), true),
+                ("120800_6..S", 600 - (at - now).as_secs(), true),
+            ];
+            session.refresh(downtown_6(at, &after), at, Duration::from_secs(30));
+            assert_eq!(session.followed.trip.trip_id, "999900_6..S");
+            assert_eq!(
+                next_of(&session, at).map(|(trip_id, _)| trip_id),
+                Some("120800_6..S")
+            );
+        }
+        let mut ids: Vec<&String> = session.ids.iter().collect();
+        ids.sort();
+        assert_eq!(ids, ["120400_6..S01R", "999900_6..S"]);
+    }
+
+    /// With a walking time, the next train is one due in that many minutes or more as the view
+    /// shows it: one that's late counts from now, so it can be one a board dims by the MTA's
+    /// time. Here the train after the one followed is due at Union Sq in 4½ minutes by the
+    /// MTA's data, but a minute late for 23 St, so in 5½ as shown, and with a walk of 5 minutes
+    /// it's the next.
+    #[test]
+    fn walking_time_counts_by_the_minutes_shown() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let after = |seconds| now + jiff::SignedDuration::from_secs(seconds);
+        let trips = [
+            ("120400_6..S", 100, true),
+            ("120800_6..S", 270, true),
+            ("121200_6..S", 600, true),
+        ];
+        let feeds = retimed(
+            downtown_6(now, &trips),
+            "120800_6..S",
+            "634S",
+            Some(after(-60)),
+        );
+        let Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+            ..
+        } = pick(&["635", "-l", "6", "-d", "down"]).unwrap()
+        else {
+            unreachable!()
+        };
+        let walking = Pick::AtStation {
+            station,
+            line,
+            direction,
+            next,
+            walk: Some(5),
+        };
+        let session = Session::start(&walking, feeds, now).unwrap();
+        assert_eq!(session.followed.trip.trip_id, "120400_6..S");
+        assert_eq!(next_of(&session, now), Some(("120800_6..S", 5)));
+    }
+
+    /// Once the train has left the station, or while it may not come, the next train is the
+    /// first one due there from now, and the headline says when, in place of where the
+    /// train is: here, a train with a train assigned, due before the one followed, which has
+    /// none.
+    #[test]
+    fn the_next_train_from_now() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let at = |next| pick(&["635", "-l", "6", "-d", "down", "--next", next]).unwrap();
+        let trips = [
+            ("120000_6..S", 190, true),
+            ("120400_6..S", 370, false),
+            ("120800_6..S", 550, true),
+        ];
+        let doubtful = Session::start(&at("2"), downtown_6(now, &trips), now).unwrap();
+        assert_eq!(next_of(&doubtful, now), Some(("120000_6..S", 3)));
+        assert_eq!(
+            drawn(&doubtful, now)[1],
+            "Maybe 6 min to 14 St-Union Sq · next 6 there in 3 min"
+        );
+        // Seven minutes on, the one followed has left, and so has the one before it.
+        let assigned = trips.map(|(trip_id, seconds, _)| (trip_id, seconds, true));
+        let mut session = Session::start(&at("2"), downtown_6(now, &assigned), now).unwrap();
+        assert_eq!(next_of(&session, now), Some(("120800_6..S", 9)));
+        let later = now + jiff::SignedDuration::from_mins(7);
+        let trips = [
+            ("120400_6..S", -70, true),
+            ("120800_6..S", 130, true),
+            ("121200_6..S", 330, true),
+        ];
+        session.refresh(downtown_6(later, &trips), later, Duration::from_secs(30));
+        assert_eq!(next_of(&session, later), Some(("120800_6..S", 2)));
+        assert_eq!(
+            drawn(&session, later)[1],
+            "Left 14 St-Union Sq · next 6 there in 2 min"
+        );
+    }
+
+    /// What's said of the next train is never old: nothing, when no feed loads, or the line's
+    /// doesn't, though another does, even one with a train of the line in it; another line's
+    /// failing changes nothing.
+    #[test]
+    fn nothing_old_of_the_next_train() {
+        let now = Timestamp::from_second(1_797_672_514).unwrap();
+        let trips = [("120000_6..S", 190, true), ("120400_6..S", 370, true)];
+        let pick = pick(&["635", "-l", "6", "-d", "down"]).unwrap();
+        let mut session = Session::start(&pick, downtown_6(now, &trips), now).unwrap();
+        assert_eq!(next_of(&session, now), Some(("120400_6..S", 6)));
+        let later = now + jiff::SignedDuration::from_secs(30);
+        session.refresh(outage(), later, Duration::from_secs(30));
+        assert_eq!(session.next, None);
+        let in_ace = downtown_6(later, &trips).feeds[0].message.encode_to_vec();
+        let without_own = FeedSet::from_responses([
+            (&FEEDS[0], Err(FetchError::Http(503))),
+            (&FEEDS[1], Ok(in_ace)),
+        ]);
+        session.refresh(without_own, later, Duration::from_secs(30));
+        assert_eq!(session.followed.trip.trip_id, "120000_6..S");
+        assert_eq!(session.next, None);
+        let mut with_ace = downtown_6(later, &trips);
+        with_ace.failures.push((&FEEDS[1], FetchError::TimedOut));
+        session.refresh(with_ace, later, Duration::from_secs(30));
+        assert_eq!(next_of(&session, later), Some(("120400_6..S", 6)));
+    }
+
+    /// There's a command that follows the next train, with the stop ID of the rider's station,
+    /// only for a stop ID and a trip ID that every shell takes as they are, cmd.exe included;
+    /// `subway` takes it as that station and that trip, split at its spaces. Any other has none,
+    /// rather than one quoted for some shells and not others.
+    #[test]
+    fn commands_that_follow_the_next_train() {
+        for trip_id in ["063100_6..S01R", "049700_F..S78X002", "1", "a.b_c"] {
+            let command = follow_command("635", trip_id).unwrap();
+            assert_eq!(command.full, format!("subway follow 635 --trip {trip_id}"));
+            assert_eq!(command.short, format!("635 --trip {trip_id}"));
+            let cli = Cli::try_parse_from(command.full.split(' ')).unwrap();
+            match cli.command {
+                Command::Follow(follow) => {
+                    assert_eq!(follow.station, ["635"], "{}", command.full);
+                    assert_eq!(follow.trip.as_deref(), Some(trip_id), "{}", command.full);
+                    assert!(!follow.json && !follow.watch, "{}", command.full);
+                }
+                other => panic!("{}: {other:?}", command.full),
+            }
+        }
+        assert_eq!(follow_command("6&35", "063100_6..S01R"), None);
+        assert_eq!(follow_command("", "063100_6..S01R"), None);
+        for trip_id in [
+            "1&calc",
+            "a;b",
+            "it's",
+            r"back\slash",
+            "$(rm)`x`",
+            "%PATH%",
+            "^x",
+            "~home",
+            "=ls",
+            "-w",
+            "--json",
+            "_x",
+            ".x",
+            "a-b",
+            "a/b",
+            "#!*?[a]{b,c}&|<>",
+            "\"quoted\"",
+            "",
+        ] {
+            assert_eq!(follow_command("635", trip_id), None, "{trip_id}");
+        }
     }
 
     /// A feed generated at `time` with a D trip `trip_id` due at its stops from

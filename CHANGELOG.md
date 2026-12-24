@@ -122,8 +122,11 @@ versions may change the command-line interface.
   and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
   data lists none, as it may list one later, or that the line's trains end there, with a
   command that follows one on its way there. Or pick it by its trip ID, as `--trips` or
-  the board's JSON gives it: `subway follow --trip 068150_L..S`; one that isn't in the
-  MTA's feeds is an error (exit 1), and one that isn't a trip ID a usage error (exit 2).
+  the board's JSON gives it: `subway follow --trip 068150_L..S`, with a station before it
+  to mark as your stop, as if the train were picked there: `subway follow 1 av --trip
+  068150_L..S`; one that isn't in the MTA's feeds, or doesn't stop at the station given, is
+  an error (exit 1), and one that isn't a trip ID a usage error (exit 2), as are `-l`, `-d`
+  and `--next` with it.
   Where the MTA's data lists a trip twice, the train and its schedule's copy still at
   its first stop, it follows the train. A favorite's saved lines and direction apply
   unless `-l` or `-d` is given, as on its board; a favorite of several stations is a
@@ -169,6 +172,25 @@ versions may change the command-line interface.
   this train won't stop at` it; `--watch` then ends, with exit 0. In the JSON,
   `status` is then `"rerouted"`, and `trip.rerouted_from` says where the trip normally
   goes.
+- `subway follow` at a station says when the next train on the same line, going the same
+  way, is due there: while yours is coming, in a dim line under the track, `Next 6 at your
+  stop in 7 min`; once it has left, may not come, is missing or won't stop there, in the
+  summary, in place of where yours is, as in `Left 14 St-Union Sq 2 min ago · next 6 there
+  in 5 min`. It's the first due after yours, or once yours is no longer the answer, the
+  first due from now, by the same rules as `--next`, and never yours under another ID or
+  its schedule's copy, though another trip on the same base ID with another shape, as
+  `038250_F..N54R` beside `038250_F..N21R`, is. One that may not come is `maybe` so, as in
+  `next 6 there, maybe in 5 min`, and one that's late has a `+`, with the minutes that
+  following it would show. With a favorite's walking time, it's the next one you can walk
+  to in time, by those minutes, so a late one its board dims can be; the train followed is
+  still the next due, and a `walk` that isn't valid gets the board's note. Whenever the next
+  train is in the summary, the command that follows it with your station marked is under
+  the track, as in `subway follow 128 --trip 027200_1..N03R`, by the stop ID of the
+  platform it's due at, or `128 --trip 027200_1..N03R` on a narrow terminal, for a trip ID
+  that every shell takes as it is; also in the last view of `--watch`, which never
+  switches trains by itself. Nothing is said when the line's feed couldn't be loaded,
+  rather than something old. The JSON has it as `next_at_station`, with its `trip_id`,
+  `time`, `minutes`, `likely_ghost` and `assigned`, or `null`, as with `--trip`.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;

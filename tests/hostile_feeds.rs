@@ -677,6 +677,7 @@ fn colored_output_has_no_control_characters() {
             alerts: Some(&for_train),
             hint: "subway alerts -l 6 -d down",
             all_stops: false,
+            next: None,
         }
         .draw(width)
     };

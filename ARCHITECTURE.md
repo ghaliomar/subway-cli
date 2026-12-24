@@ -289,7 +289,9 @@ hundredths of a minute after midnight, then its shape. `subway follow --trip` ta
 one as `subway <station> --trips` shows it, and looks in every feed for it, since the
 route in the ID doesn't say reliably which feed has it: the Rockaway Park shuttle's
 trips (`H`) are in the A C E feed, and a train can be in a feed that isn't its
-route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`.
+route's, as a D was in the A C E feed of the snapshot in `tests/fixtures/ghosts/`. With a station, as `subway follow 635
+--trip …`, that station is the rider's, as if the train had been picked there, and the next
+train there is on the trip's own line and direction.
 
 The 1 to 7 feed can list a trip twice: the train running it, and its schedule's copy,
 which no train runs, frozen at its first stop with stale predictions, as above.
@@ -418,6 +420,26 @@ assigned to (`arrivals::Trip::assigned`), gets one line saying it may not come. 
 feeds but the L's say only that a trip has a train, never that it has none, so a trip
 that doesn't say has none, if any trip in its feed has the MTA's extension. A feed
 without it says nothing either way, rather than a warning about every trip.
+
+With a station, the view also says when the next train on the line, going the same way,
+is due there (`commands::follow::next_train`). It's taken from the same list of trains as
+the one picked (`trains_at`), by the same times and rules, so the two never disagree about
+which comes first: the first after the train followed, while that's still coming, or else
+the first due from now, as the train followed has left, may not come, isn't in the feed or
+won't stop there. Never the train followed under any of the IDs it has had, nor under the
+bare base of one of them, nor, while it has the bare base, a trip with a suffix on it: as
+`trips::Followed::next` takes renames. A trip on the same base with another shape is
+another train: `038250_F..N21R` and `038250_F..N54R` ran 8 minutes apart. Its minutes count
+how late it is up to now, as the view does once it's followed (`render::late_known_until`),
+though the trains are put in order by the feed's clock, as for the train picked. It's worked
+out again at each refresh, from the feeds just
+loaded, and when the line's feed doesn't load, nothing is said rather than something old.
+`follow` never switches to it: once the train followed has left the station, won't stop
+there, or may not come, the view prints the command that follows it, with the stop ID of the
+platform it's due at as the station: `subway follow 128 --trip 027200_1..N03R`. Only for a
+trip ID of letters, digits, `_` and `.`, which every shell takes as it is, cmd.exe included,
+as it comes from a feed: there's no quoting that's right for all of them. Stop IDs are
+letters and digits, and always mean their station.
 
 ### How alerts are grouped
 

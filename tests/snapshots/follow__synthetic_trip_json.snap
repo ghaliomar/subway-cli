@@ -5,6 +5,7 @@ description: "subway follow --trip 130600_6..S01R --json, indented"
 {
   "alerts": [],
   "missing_since": null,
+  "next_at_station": null,
   "schema": 1,
   "station": null,
   "status": "running",

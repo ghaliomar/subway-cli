@@ -1,0 +1,23 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d up --next 2 --no-alerts at 40 columns, a train that may not come"
+---
+ 6   Parkchester        updated 21:47:32
+Maybe 7+ min to 14 St-Union Sq
+next 6 there in 5 min
+⚠ It should have left by now, so it may
+  not come
+
+  6   Brooklyn Brid…        no train yet
+  │
+  ●   Canal St         2?
+  ┊   3 stops not shown
+  ◉   14 St-Union Sq   7? min  your stop
+  ●   23 St-Baruch …   9?
+  ●   28 St           10?
+  ●   33 St           11?
+  ┊   22 stops not shown
+  ●   Parkchester     52?
+
+To follow the next one:
+subway follow 635 --trip 130600_6..N

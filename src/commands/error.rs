@@ -501,7 +501,8 @@ pub enum CliError {
         /// Its stations, each with the lines saved for it, if any: "Bedford Av (L)".
         stations: Vec<String>,
         /// A command that picks a train at the first, with its saved lines and
-        /// direction.
+        /// direction, or with `--trip`, follows that trip there; empty if there's none to
+        /// give, as for a trip ID that can't go in a command as it is.
         example: String,
     },
     /// `subway follow <station>` wasn't given, and the station doesn't settle, one line
@@ -524,6 +525,14 @@ pub enum CliError {
         /// The trip feeds that couldn't be loaded, each as what it is and why, such as
         /// `L (timed out)`: the trip may be in one of them.
         failures: Vec<String>,
+    },
+    /// The trip `subway <station> --trip` was given has no stop at the station, ahead, left
+    /// or without a time, in the feed it's in.
+    TripNotAtStation {
+        /// The trip ID as given.
+        trip_id: String,
+        /// The station, as the trip's line names it.
+        station: String,
     },
     /// The config file couldn't be found, read, written or parsed (CFG-3). Only
     /// `subway fav` fails with it: `show` and `alerts` go on without favorites, after
@@ -581,6 +590,7 @@ impl CliError {
             | CliError::LineEndsThere(_)
             | CliError::NoTripId
             | CliError::TripNotFound { .. }
+            | CliError::TripNotAtStation { .. }
             | CliError::Config(_)
             | CliError::FeedsUnavailable(_)
             | CliError::AlertsUnavailable(_)
@@ -661,7 +671,8 @@ impl CliError {
             | CliError::NoTrainToFollow(_)
             | CliError::LineEndsThere(_)
             | CliError::NoTripId
-            | CliError::TripNotFound { .. } => self.follow_message(),
+            | CliError::TripNotFound { .. }
+            | CliError::TripNotAtStation { .. } => self.follow_message(),
             CliError::Config(error) => vec![Text::from(error.to_string())],
             CliError::FeedsUnavailable(failures) => vec![feeds_unavailable(failures)],
             CliError::AlertsUnavailable(reason) => vec![Text::from(format!(
@@ -1003,11 +1014,18 @@ impl CliError {
                 line(&[
                     (name, bold),
                     (
-                        &format!(
-                            " has {} stations; follow a train at one of them, as in \
-                             `{example}`.",
-                            stations.len()
-                        ),
+                        &if example.is_empty() {
+                            format!(
+                                " has {} stations; follow a train at one of them.",
+                                stations.len()
+                            )
+                        } else {
+                            format!(
+                                " has {} stations; follow a train at one of them, as in \
+                                 `{example}`.",
+                                stations.len()
+                            )
+                        },
                         plain,
                     ),
                 ]),
@@ -1039,6 +1057,17 @@ impl CliError {
                 );
                 vec![message]
             }
+            CliError::TripNotAtStation { trip_id, station } => vec![line(&[
+                ("Trip ", plain),
+                (trip_id, bold),
+                (" doesn't stop at ", plain),
+                (station, bold),
+                (
+                    " in the MTA's realtime feeds, so it can't be followed with that station \
+                     as yours. `subway follow --trip` with the trip ID alone follows it.",
+                    plain,
+                ),
+            ])],
             _ => Vec::new(),
         }
     }

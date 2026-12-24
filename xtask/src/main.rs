@@ -198,7 +198,7 @@ mod tests {
         );
         assert_eq!(usage[1], ".br");
         assert!(
-            usage[2].starts_with("\\fBsubway follow\\fR \\-\\-trip"),
+            usage[2].starts_with("\\fBsubway follow\\fR [<STATION>...] \\-\\-trip"),
             "{usage:?}"
         );
     }

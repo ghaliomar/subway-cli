@@ -1,0 +1,23 @@
+---
+source: tests/follow.rs
+description: "subway follow jay st -l F -d down --next 3 --watch, rerouted, with the next train, at 40 columns"
+---
+ F   2 Av               updated 07:48:05
+⚠ Won't stop at Jay St-MetroTech
+  next F there in 2 min
+
+  ○   5 Av/53 St
+  ○   47-50 Sts-Rockefeller Ctr
+  │
+  ○   42 St-Bryant Pk
+  │
+  F   34 St-Herald Sq      train is here
+  │
+  ●   23 St                       1 min
+  ●   14 St                       2
+  ●   W 4 St-Wash Sq              4
+  ●   Broadway-Lafayette St       6
+  ●   2 Av                        8
+
+To follow the next one:
+subway follow A41 --trip 041250_F..S54R
