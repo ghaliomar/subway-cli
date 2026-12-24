@@ -1,0 +1,23 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d down at 80 columns, the next train under the track"
+---
+ 6   Brooklyn Bridge-City Hall                                  updated 11:23:55
+1 min to 14 St-Union Sq · at 23 St-Baruch College
+
+  ○   Grand Central-42 St
+  │
+  ○   33 St
+  │
+  ○   28 St
+  │
+  6   23 St-Baruch College                 train is here
+  │
+  ◉   14 St-Union Sq               1 min   your stop
+  ●   Astor Pl                     2
+  ●   Bleecker St                  4
+  ●   Spring St                    5
+  ●   Canal St                     6
+  ●   Brooklyn Bridge-City Hall    8       last stop
+
+Next 6 at your stop in 10 min

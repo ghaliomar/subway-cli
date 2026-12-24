@@ -102,6 +102,26 @@ changing their line endings.
 The maintainer refreshes these files. A refresh changes many snapshots and golden
 files, so it's a deliberate change of its own.
 
+`tests/fixtures/ghosts/` holds one more set, a snapshot of the `1 2 3 4 5 6 7 S`, `L`
+and `A C E` feeds taken from a 24-hour recording because it shows trains that never
+leave their first stop, which the main fixtures don't. `tests/ghosts.rs` says where
+the files come from and what they show. Like the others, they're kept as recorded.
+
+`tests/fixtures/follow/` holds five snapshots of the `1 2 3 4 5 6 7 S` feed from the
+same recording, a refresh each, for `subway follow --watch`: `1/`, `2/` and `3/`, in
+order, in which one trip is renamed, another leaves the feed and comes back, and a train
+arrives at a stop and leaves it, and `4/` and `5/`, two consecutive refreshes in which a
+train gets a new trip altogether. `tests/follow.rs` says which files they are and what
+they show. Its folders with names, such as `unassigned/`, hold a few refreshes each of one
+feed, cut to some of the trips on one route in one direction, each as recorded;
+the tests in `src/trips.rs` and `src/arrivals.rs` say what they show. Neither this set
+nor `ghosts/` has an `alerts.json`, so a test that runs `subway` on them leaves the
+alerts out with `--no-alerts`, unless it's about alerts that don't load.
+
+`tests/fixtures/last-stops/` holds feeds from recordings, cut to a few trips, each as
+recorded, whose last stop isn't what their trip ID or the end of their list says.
+`tests/last_stops.rs` says which they are.
+
 `tests/fixtures/config/` holds config files `subway` must keep reading, since 0.1.0
 users have files like them. `tests/config_files.rs` checks that each reads as the
 favorites it was written for, and that `subway` writes exactly the same text for them,
@@ -171,6 +191,12 @@ the `test-hooks` Cargo feature, the binary reads two environment variables:
   `bad data`, and a missing `alerts.json` fails as `no connection`.
 - `SUBWAY_NOW=<unix seconds>`: freeze the clock.
 
+For watch mode, each can give a sequence: `SUBWAY_FIXTURES` several directories,
+separated as in `PATH` (`:`, or `;` on Windows), and `SUBWAY_NOW` several times,
+separated by commas. Each refresh reads the trip feeds from the next directory, with
+the clock at the time in the same place; past the end of either list, its last stays.
+The alerts always come from the first directory.
+
 `--all-features`, as in the commands above, turns the feature on. Without it, the tests
 that need it are skipped, and the rest still pass offline. The feature is for tests
 only: an optimized build with it fails to compile, so it can't reach a release. You
@@ -224,7 +250,8 @@ prints a summary of what changed. It also warns about any stop the label table i
 missing, which gets the MTA's label until you add it, and any it lists that the MTA
 no longer has, and about accessibility values that are outside the dataset's data
 dictionary or disagree with each other, or notes over 100 characters. A value with a
-control or bidi character is an error, and nothing is written. `--from <zip>` and
+control character, a line break, a bidi control or an invisible character such as a
+zero-width space is an error, and nothing is written. `--from <zip>` and
 `--stations-from <csv>` read copies you already have instead. The diff is readable:
 review it, run the tests (snapshots and golden files may change where names, routes
 or headsigns did), and commit it like any other change. Don't edit the generated files by hand.

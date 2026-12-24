@@ -1,0 +1,19 @@
+---
+source: tests/follow.rs
+description: "subway follow usq at 80 columns, usq saving 14 St-Union Sq's L going down"
+---
+ L   Canarsie-Rockaway Pkwy                                     updated 11:23:55
+<1 min to 14 St-Union Sq · left 6 Av
+
+  ○   8 Av
+  │
+  ○   6 Av
+  L   on its way
+  ◉   14 St-Union Sq            <1 min   your stop
+  ●   3 Av                       1
+  ●   1 Av                       2
+  ●   Bedford Av                 6
+  ┊   17 stops not shown
+  ●   Canarsie-Rockaway Pkwy    35       last stop
+
+Next L at your stop in 4 min

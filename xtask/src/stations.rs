@@ -31,7 +31,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, bail};
 use jiff::Timestamp;
-use subway::alerts::is_bidi_control;
+use subway::alerts::{is_bidi_control, is_invisible, is_line_break};
 use subway::stations::{LABEL_TABLE_COLUMNS, LabelTable, Labels, clean_label, parse_label_table};
 
 use crate::http::fetch;
@@ -169,10 +169,12 @@ pub fn load(from: Option<&Path>) -> anyhow::Result<Source> {
 /// An `ADA Notes` of `NaN`, which is how data.ny.gov writes a platform without notes,
 /// becomes empty.
 ///
-/// A value with a control character, a tab or line break included, or a bidi control
-/// is an error, so nothing is written: it has no place in station data, and `subway`
-/// would show it, as in its search table's notes, where it could reorder the text
-/// around it or act on the terminal.
+/// A value with a control character, a tab or line break included (Unicode's line and
+/// paragraph separators too, which alerts read as line breaks), a bidi control or an
+/// invisible character such as a zero-width space is an error, so nothing is written:
+/// it has no place in station data, and `subway` would show it, as in its search
+/// table's notes, where it could reorder the text around it, act on the terminal, or
+/// make two names that look the same differ.
 fn parse_published(csv: &str) -> anyhow::Result<Vec<Published>> {
     let mut reader = csv::Reader::from_reader(csv.as_bytes());
     let headers = reader.headers()?.clone();
@@ -199,10 +201,12 @@ fn parse_published(csv: &str) -> anyhow::Result<Vec<Published>> {
         }
         let stop_id = &row[STOP_ID];
         for (column, value) in COLUMNS.iter().zip(&row) {
-            if value.contains(|c: char| c.is_control() || is_bidi_control(c)) {
+            if value.contains(|c: char| {
+                c.is_control() || is_line_break(c) || is_bidi_control(c) || is_invisible(c)
+            }) {
                 bail!(
-                    "stop {stop_id:?}: {column} {value:?} has a control or bidi character; \
-                     nothing was written"
+                    "stop {stop_id:?}: {column} {value:?} has a control, line break, bidi or \
+                     invisible character; nothing was written"
                 );
             }
         }
@@ -1037,8 +1041,8 @@ mod tests {
         );
     }
 
-    /// DATA-2: a value with a control or bidi character, in any column, is an error
-    /// that shows it escaped, so the refresh writes nothing.
+    /// DATA-2: a value with a control, bidi or invisible character, or a line break,
+    /// in any column, is an error that shows it escaped, so the refresh writes nothing.
     #[test]
     fn control_characters_are_refused() {
         let error = |row: &str| {
@@ -1046,26 +1050,58 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
+        let refused = "has a control, line break, bidi or invisible character; nothing was \
+                       written";
         assert_eq!(
             error("A01,1,1,X,L,A St,M,false,A,S,,,2,1,0,Uptown\u{1b}[2J only"),
-            "stop \"A01\": ADA Notes \"Uptown\\u{1b}[2J only\" has a control or bidi \
-             character; nothing was written"
+            format!("stop \"A01\": ADA Notes \"Uptown\\u{{1b}}[2J only\" {refused}")
         );
         assert_eq!(
             error("A01,1,1,X,L,A \u{202e}St,M,false,A,S,,,0,0,0,NaN"),
-            "stop \"A01\": Stop Name \"A \\u{202e}St\" has a control or bidi character; \
-             nothing was written"
+            format!("stop \"A01\": Stop Name \"A \\u{{202e}}St\" {refused}")
         );
         assert_eq!(
             error("A01,1,1,X,L,A St,M,false,A,S,,\"Down\ttown\",0,0,0,NaN"),
-            "stop \"A01\": South Direction Label \"Down\\ttown\" has a control or bidi \
-             character; nothing was written"
+            format!("stop \"A01\": South Direction Label \"Down\\ttown\" {refused}")
         );
         assert_eq!(
             error("\"A\u{85}01\",1,1,X,L,A St,M,false,A,S,,,0,0,0,NaN"),
-            "stop \"A\\u{85}01\": GTFS Stop ID \"A\\u{85}01\" has a control or bidi \
-             character; nothing was written"
+            format!("stop \"A\\u{{85}}01\": GTFS Stop ID \"A\\u{{85}}01\" {refused}")
         );
+        // The invisible characters, and the line and paragraph separators, which
+        // alerts read as line breaks.
+        for c in [
+            '\u{200e}', '\u{200f}', '\u{61c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}',
+            '\u{feff}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{180e}', '\u{2028}',
+            '\u{2029}',
+        ] {
+            let code = u32::from(c);
+            assert_eq!(
+                error(&format!("A01,1,1,X,L,A{c}St,M,false,A,S,,,0,0,0,NaN")),
+                format!("stop \"A01\": Stop Name \"A\\u{{{code:x}}}St\" {refused}"),
+                "{c:?}"
+            );
+            assert!(
+                error(&format!(
+                    "A01,1,1,X,L,A St,M,false,A,S,Up{c}town,,0,0,0,NaN"
+                ))
+                .starts_with("stop \"A01\": North Direction Label"),
+                "{c:?}"
+            );
+        }
+    }
+
+    /// DATA-2: accents, other scripts and emoji are ordinary text, which station data
+    /// keeps as it is.
+    #[test]
+    fn ordinary_text_is_kept() {
+        let name = "Café Москва القطار 東京 🚇 👍🏽";
+        let platforms = parse_published(&format!(
+            "{HEADER}A01,1,1,X,L,{name},M,false,A,S,,,0,0,0,{name}\n"
+        ))
+        .unwrap();
+        assert_eq!(platforms[0].row[STOP_NAME], name);
+        assert_eq!(platforms[0].row[ADA_NOTES], name);
     }
 
     /// DATA-2: the snapshot of data.ny.gov's labels keeps them as published, sorted by

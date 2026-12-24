@@ -1,0 +1,15 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d up --next 2 at 80 columns, a likely ghost"
+---
+ 6   Parkchester                                                updated 21:47:32
+Maybe 10+ min to 14 St-Union Sq · next 6 there in 6 min
+⚠ It should have left by now, so it may not come
+
+  6   Brooklyn Bridge-City Hall            no train yet
+  │
+  ◉   14 St-Union Sq              10? min  your stop
+  ●   Grand Central-42 St         15?
+  ●   Parkchester                 40?      last stop
+
+To follow the next one: subway follow 635 --trip 130100_6..N01R

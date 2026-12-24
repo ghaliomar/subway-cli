@@ -6,11 +6,17 @@
 //! loaded and says what didn't. Only when no feed at all loads is there nothing to
 //! show (ARR-2).
 //!
+//! A favorite of several stations gets a board for each, one above the other
+//! ([`draw_boards`]), all from the same fetch. Each flags its own directions with ⚠,
+//! and the last ends with the warnings and the alerts of every station, each once
+//! ([`Relevant::merge`]), since they'd be the same under each.
+//!
 //! # Watch mode
 //!
 //! With `--watch`, the board is fetched and drawn again every `--interval` seconds
 //! until Ctrl-C (BRD-11). On a terminal each board replaces the last, with the cursor
-//! hidden; anywhere else, each follows the last after a blank line ([`Screen`]). The
+//! hidden; anywhere else, each follows the last after a blank line
+//! ([`Screen`](crate::term::Screen)). The
 //! alerts are kept between boards and fetched again only every few minutes, and if
 //! that fails, the last ones that loaded are still shown (ALR-8).
 //!
@@ -27,6 +33,13 @@
 //! and when it's continued with `fg`, the screen is cleared and the board drawn again
 //! from the top, since the shell's lines are where it would have moved back to.
 //!
+//! With `--bell`, a board that shows a train come within reach rings the terminal's
+//! bell, once for each train ([`should_ring`]), when stdout is a terminal. It needs one
+//! direction at every station, given or the only one the station shows
+//! ([`CliError::BellBothWays`]), and looks as far ahead as it needs, whatever the
+//! board's `--window`. On a terminal, the board's footer says where the bell stands
+//! ([`status`]): counting down, set, or rung, and for which train.
+//!
 //! A refresh where no feed loads doesn't end watching: the board is drawn again from
 //! the last feeds that loaded, with the minutes counted from the current time, so
 //! trains that have left drop off, and a warning says the feeds are being retried.
@@ -38,28 +51,34 @@
 //!
 //! With `--json`, the board is printed as [JSON](json::Board) instead: one object on
 //! one line, from the same data: the trains, the ⚠ on a direction, the alerts and the
-//! warnings, and the notes written to stderr too. It lists every alert in full, as
-//! `subway alerts` does, rather than the board's first four cut to two lines, and
-//! gives when they start as a time rather than as the board words it. With
+//! warnings, and the notes written to stderr too; for a favorite of several stations,
+//! each station's board. It lists every alert in full, as `subway alerts` does,
+//! rather than the board's first four cut to two lines, and gives when they start as
+//! a time rather than as the board words it. With
 //! `--watch`, each refresh prints one more line (JSON Lines), even on a terminal:
 //! nothing is redrawn in place. Errors are the same as without `--json`, on stderr.
 
-use std::io::{self, Write};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::io::Write as _;
+use std::time::Duration;
 
 use jiff::SignedDuration;
 
-use super::target::{Target, Uses, Walk, find_target, read_config};
-use super::{CliError, Output, Sink, source};
-use crate::alerts::{Alert, AlertCache, board_routes, relevant};
-use crate::arrivals::{first_after, stale_minutes, upcoming};
+use super::fav::refused_name;
+use super::output::{name_argument, note, shell_word, word_arguments};
+use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
+use super::watch::{Frame, watch, watch_json};
+use super::{CliError, Output, source};
+use crate::alerts::{Alert, AlertCache, Relevant, board_routes, relevant};
+use crate::arrivals::{
+    Arrival, Filter, first_after, line_names, line_route, stale_minutes, upcoming,
+};
+use crate::bell::{Rung, Status, Watched, should_ring, status};
 use crate::cli::ShowArgs;
 use crate::config::Settings;
+use crate::direction::Direction;
 use crate::feeds::{FeedSet, FeedSource, FetchError};
 use crate::json::{self, FailedFeed};
-use crate::render::{Board, ColorMode, Text};
-use crate::term::{Screen, Stream};
+use crate::render::{Board, Text, draw_boards};
 use crate::time::Timestamp;
 
 /// Shows the board for the station or favorite in `args`, or with `--json`, prints it
@@ -68,219 +87,216 @@ use crate::time::Timestamp;
 ///
 /// # Errors
 ///
-/// The station errors of [`find_target`], the default favorite's errors without a
-/// station, [`CliError::FeedsUnavailable`] if no trip feed loads, and
+/// [`CliError::BellWithoutWatch`] for `--bell` without `--watch`, the station errors of
+/// [`find_target`], the default favorite's errors without a station,
+/// [`CliError::BellBothWays`] for `--bell` where a station shows both directions,
+/// [`CliError::FeedsUnavailable`] if no trip feed loads, and
 /// [`CliError::Output`]. In watch mode, also [`CliError::Interrupt`]; it never ends
 /// with `Ok`, since Ctrl-C ends the process. A config file that can't be read isn't an
 /// error: the board is shown after a note on stderr (CFG-3). Neither is a setting
 /// that's left out, which gets a note too.
 pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
+    if args.bell.is_some() && !args.watch {
+        return Err(CliError::BellWithoutWatch);
+    }
     let mut config = read_config(Uses::FavoritesAndSettings, &mut output.stderr);
     let settings = config.settings(&mut output.stderr);
     let query = match args.query() {
         Some(query) => query,
-        None => config.default_favorite()?,
+        None => config.default_favorite(&mut output.stderr)?,
     };
+    let favorite = config.is_favorite(&query);
+    let terminal = output
+        .stdout
+        .stream()
+        .is_some_and(crate::term::Stream::is_terminal);
     let walk = Walk::Used(args.walk);
     let target = find_target(&query, &args.filters, walk, config, &mut output.stderr)?;
+    let mut sources = Sources::new(args, &settings);
+    if let Some(minutes) = args.bell {
+        let directions = bell_directions(&query, &target, favorite)?;
+        sources.bell = Some(Bell {
+            minutes,
+            directions,
+            rung: Rung::new(),
+            line: terminal,
+        });
+        if let Some(interval) = sources.interval
+            && let Some(warning) = slow_bell(minutes, interval)
+        {
+            // Off a terminal the bell never rings, so there's nothing to miss. Nothing
+            // more can be done if stderr is broken, and the board can still be shown.
+            if terminal {
+                let _ = output.stderr.wrapped(&warning);
+            }
+        }
+    }
+    // A favorite's name in the hint is quoted for the shell as one word where it
+    // isn't a plain word; a station's words each.
+    let typed_query = if favorite {
+        name_argument(&query)
+    } else {
+        word_arguments(&query)
+    };
     let request = Request {
         target: &target,
         window_minutes: args.window_minutes(&settings),
-        hint: &args.alerts_hint(&query),
+        hint: &args.alerts_hint(&typed_query),
+        trips: args.trips,
     };
-    let mut sources = Sources::new(args, &settings);
     if args.json {
         return match sources.interval {
-            Some(interval) => Err(watch_json(&request, interval, sources, &mut output.stdout)),
+            Some(interval) => watch_json(interval, &mut output.stdout, || {
+                Ok(Frame {
+                    content: request.json(&mut sources)?,
+                    last: false,
+                    bell: false,
+                })
+            }),
             None => Ok(output.stdout.write_all(&request.json(&mut sources)?)?),
         };
     }
     if let Some(interval) = sources.interval {
-        return Err(watch(&request, interval, sources, &mut output.stdout));
+        return watch(interval, &mut output.stdout, |width| {
+            request.board(&mut sources, width)
+        });
     }
-    for line in request.board(&mut sources, output.stdout.width())? {
+    for line in request.board(&mut sources, output.stdout.width())?.content {
         output.stdout.line(&line)?;
     }
     Ok(())
 }
 
-/// Draws the board on `stdout` every `interval` until Ctrl-C ends the process, or
-/// something fails, which it returns (BRD-11).
+/// The direction `--bell` rings for at each station of `target`, which `query` names,
+/// a `favorite` or not: the one given with `-d` or saved with the favorite, or else
+/// the only one the station shows ([`shown_direction`]), as at the end of a line. It
+/// rings for one platform's trains, since a bell for either would help no one. `None`
+/// for a station whose platforms serve none of the lines asked for, which shows no
+/// direction: whatever train comes there, rerouted, counts.
 ///
-/// On a terminal, the boards are drawn in place, laid out for the terminal's size at
-/// the time, and written straight to the process's stdout, so the control codes reach
-/// the terminal even when colors are off. Anywhere else, they're written to `stdout`
-/// one after the other, laid out for its width: so are they on a legacy Windows
-/// console, which can't be redrawn ([`Stream::redraws_in_place`]), but there the width
-/// is the console's at the time. On a Windows console, the boards are a column
-/// narrower than it ([`board_width`]).
-fn watch(request: &Request, interval: Duration, sources: Sources, stdout: &mut Sink) -> CliError {
-    let mode = stdout.mode();
-    let terminal = stdout.stream().filter(|stream| stream.is_terminal());
-    let console = cfg!(windows) && terminal.is_some();
-    let Some(stream) = terminal.filter(|stream| stream.redraws_in_place()) else {
-        if let Err(error) = ctrlc::set_handler(|| std::process::exit(0)) {
-            return CliError::Interrupt(error);
+/// # Errors
+///
+/// [`CliError::BellBothWays`] if a station shows both directions, naming each such
+/// station once, and the favorite if `query` is one.
+fn bell_directions(
+    query: &str,
+    target: &Target,
+    favorite: bool,
+) -> Result<Vec<Option<Direction>>, CliError> {
+    let mut both = Vec::new();
+    let directions = target
+        .stops
+        .iter()
+        .map(|stop| match stop.direction {
+            Some(direction) => Some(direction),
+            None => match shown_direction(stop) {
+                Shown::One(direction) => Some(direction),
+                Shown::Neither => None,
+                Shown::Both => {
+                    if !both.contains(&stop.station.name) {
+                        both.push(stop.station.name.clone());
+                    }
+                    None
+                }
+            },
+        })
+        .collect();
+    if both.is_empty() {
+        return Ok(directions);
+    }
+    let name = query.to_lowercase();
+    let example = match target.stops.as_slice() {
+        [stop] if favorite && refused_name(&name).is_none() => {
+            Some(save_with_direction(&name, stop))
         }
-        let width = stdout.width();
-        let size = move || (terminal.map_or(width, Stream::width), None);
-        let screen = Mutex::new(Screen::new(stdout, false));
-        return redraw(request, interval, sources, &screen, mode, size, console);
+        _ => None,
     };
-    let screen = Arc::new(Mutex::new(Screen::new(io::stdout(), true)));
-    let on_interrupt = Arc::clone(&screen);
-    if let Err(error) = ctrlc::set_handler(move || {
-        // The lock is held until the process exits, so the main loop can't start a
-        // frame after the last one. Nothing more can be done if the terminal can't be
-        // written to.
-        let mut screen = lock(&on_interrupt);
-        let _ = screen.finish();
-        std::process::exit(0);
-    }) {
-        return CliError::Interrupt(error);
-    }
-    #[cfg(unix)]
-    on_suspend(Arc::clone(&screen));
-    let size = || (stream.width(), stream.height());
-    let error = redraw(request, interval, sources, &screen, mode, size, console);
-    // Restore the cursor before the message about what went wrong.
-    let _ = lock(&screen).finish();
-    error
+    Err(CliError::BellBothWays {
+        favorite: favorite.then_some(name),
+        stations: both,
+        several: target.stops.len() > 1,
+        example,
+    })
 }
 
-/// Prints the board as JSON on `stdout` every `interval`, one line each (JSON Lines),
-/// until Ctrl-C ends the process, or something fails, which it returns (BRD-11).
-///
-/// Nothing is redrawn, even on a terminal: each line follows the last. Ctrl-C waits
-/// for a line being written to be finished, so a program reading the lines never gets
-/// half of one.
-fn watch_json(
-    request: &Request,
-    interval: Duration,
-    mut sources: Sources,
-    stdout: &mut Sink,
-) -> CliError {
-    let writing = Arc::new(Mutex::new(()));
-    let on_interrupt = Arc::clone(&writing);
-    if let Err(error) = ctrlc::set_handler(move || {
-        // Held until the process exits, so no line is started after it.
-        let _writing = lock(&on_interrupt);
-        std::process::exit(0);
-    }) {
-        return CliError::Interrupt(error);
+/// A command that saves the favorite `name`, of the one station `stop`, again with a
+/// direction, for [`CliError::BellBothWays`]: by the station's stop ID, with the stop's
+/// lines and walking time, so they're kept, as `subway fav add home L08 -l L -d up
+/// --walk 3`. `fav add` replaces the favorite whole, so they have to be given again.
+/// The name is quoted for the shell where it isn't a plain word ([`shell_word`]), as
+/// `subway fav add 'my home' L08 -d up`.
+fn save_with_direction(name: &str, stop: &Stop) -> String {
+    let mut command = format!(
+        "subway fav add {} {}",
+        shell_word(name),
+        stop.station.first_stop_id()
+    );
+    if !stop.lines.is_empty() {
+        command.push_str(" -l ");
+        command.push_str(&stop.lines.join(","));
     }
-    loop {
-        let started = Instant::now();
-        let line = match request.json(&mut sources) {
-            Ok(line) => line,
-            Err(error) => return error,
-        };
-        let written = {
-            let _writing = lock(&writing);
-            stdout.write_all(&line).and_then(|()| stdout.flush())
-        };
-        if let Err(error) = written {
-            return error.into();
-        }
-        std::thread::sleep(pause(interval, started.elapsed()));
+    command.push_str(" -d up");
+    if let Some(walk) = stop.walk.filter(|&walk| walk > 0) {
+        command.push_str(" --walk ");
+        command.push_str(&walk.to_string());
     }
+    command
 }
 
-/// Keeps the terminal usable when watching is suspended with Ctrl-Z (`SIGTSTP`), and
-/// the board whole when it continues (`SIGCONT`), on a thread of its own: the cursor
-/// is shown before the program stops, and when it continues, the screen is cleared and
-/// the board drawn again ([`Screen::suspend`], [`Screen::resume`]).
-///
-/// The screen stays locked while the program is stopped, so no board is drawn
-/// half-way through. If the signals can't be caught, which shouldn't happen, Ctrl-Z
-/// still stops the program, as it would without this, with the cursor hidden.
-#[cfg(unix)]
-fn on_suspend(screen: Arc<Mutex<Screen<io::Stdout>>>) {
-    use signal_hook::consts::{SIGCONT, SIGTSTP};
-    use signal_hook::iterator::Signals;
-    use signal_hook::low_level::emulate_default_handler;
+/// Which directions a board for `stop` without a direction shows headings for, as
+/// [`Board::sections`] does from the platforms' signs: those of the platforms that
+/// serve the stop's lines, or all of them without lines. A station at the end of a
+/// line has no sign for the onward direction, so it shows one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Both.
+    Both,
+    /// Only this one.
+    One(Direction),
+    /// Neither: no platform there serves the lines.
+    Neither,
+}
 
-    let Ok(mut signals) = Signals::new([SIGTSTP, SIGCONT]) else {
-        return;
+/// The directions a board for `stop` shows when no direction is asked for ([`Shown`]).
+fn shown_direction(stop: &Stop) -> Shown {
+    let lines = line_names(stop.lines.iter().map(String::as_str));
+    let routes: Vec<&str> = lines.iter().map(|line| line_route(line)).collect();
+    let signed = |direction| {
+        stop.station
+            .platforms
+            .iter()
+            .filter(|platform| {
+                routes.is_empty()
+                    || platform
+                        .routes
+                        .iter()
+                        .any(|route| routes.contains(&route.as_str()))
+            })
+            .any(|platform| !platform.label(direction).is_empty())
     };
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
-            let mut screen = lock(&screen);
-            // Nothing more can be done if the terminal can't be written to.
-            if signal == SIGTSTP {
-                let _ = screen.suspend();
-                // Stop, as Ctrl-Z would have without the handler.
-                let _ = emulate_default_handler(SIGTSTP);
-            } else {
-                let _ = screen.resume();
-            }
-        }
-    });
-}
-
-/// Draws the board on `screen` every `interval`, in color mode `mode`, at the `(width,
-/// height)` that `size` gives each time, until something fails, which it returns.
-/// On a Windows `console`, the boards are a column narrower ([`board_width`]).
-///
-/// The screen is locked while each board is drawn, so the Ctrl-C handler can wait for
-/// it to be finished. The interval counts from the start of each refresh, fetching
-/// included ([`pause`]).
-fn redraw<W: Write>(
-    request: &Request,
-    interval: Duration,
-    mut sources: Sources,
-    screen: &Mutex<Screen<W>>,
-    mode: ColorMode,
-    size: impl Fn() -> (usize, Option<usize>),
-    console: bool,
-) -> CliError {
-    loop {
-        let started = Instant::now();
-        let (width, height) = size();
-        let lines = match request.board(&mut sources, board_width(width, console)) {
-            Ok(lines) => lines,
-            Err(error) => return error,
-        };
-        if let Err(error) = lock(screen).frame(&lines, mode, width, height) {
-            return error.into();
-        }
-        std::thread::sleep(pause(interval, started.elapsed()));
+    match (signed(Direction::North), signed(Direction::South)) {
+        (true, true) => Shown::Both,
+        (true, false) => Shown::One(Direction::North),
+        (false, true) => Shown::One(Direction::South),
+        (false, false) => Shown::Neither,
     }
 }
 
-/// The width to lay out a board for in watch mode, on a terminal `width` columns wide:
-/// a column less on a Windows `console`, so no line fills a whole row.
-///
-/// Windows consoles move the cursor to the next row as soon as a character is written
-/// in the last column, unless `DISABLE_NEWLINE_AUTO_RETURN` is set in their mode,
-/// which nothing here sets: switching on ANSI codes sets only
-/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, and setting it here would take `unsafe` code.
-/// The newline after a line as wide as the console then adds a blank row, so the
-/// frame takes more rows than counted, and redrawing it in place drifts down the
-/// screen; printed one after another, the boards get blank lines. Elsewhere the
-/// cursor waits at the end of a full row, and the newline only moves it down.
-fn board_width(width: usize, console: bool) -> usize {
-    if console {
-        width.saturating_sub(1).max(1)
-    } else {
-        width
-    }
-}
-
-/// How long to wait before the next refresh, `interval` after the start of one that
-/// took `took` (BRD-11): fetching the feeds can take up to their 10 second timeout, so
-/// waiting the whole interval after it would space boards further apart than
-/// `--interval`, and make "retrying every 30 s" untrue. A refresh that took longer than
-/// the interval is followed by the next at once.
-fn pause(interval: Duration, took: Duration) -> Duration {
-    interval.saturating_sub(took)
-}
-
-/// Locks `screen`, or in JSON watch mode, the right to write a line, even if a thread
-/// panicked while holding it: writing is all it's locked for, the next frame redraws
-/// everything anyway, and Ctrl-C never cuts a line of JSON short.
-fn lock<T>(screen: &Mutex<T>) -> MutexGuard<'_, T> {
-    screen.lock().unwrap_or_else(PoisonError::into_inner)
+/// A note for when watch mode refreshes every `interval`, too seldom for `--bell` at
+/// `minutes`: a train stays within reach for about one minute more than that, as the
+/// minutes shown are rounded down, so one can come within reach and leave it between
+/// two refreshes without ringing. `None` if refreshes are often enough.
+fn slow_bell(minutes: u32, interval: Duration) -> Option<Text> {
+    let reach = u64::from(minutes) + 1;
+    let seconds = interval.as_secs();
+    (seconds > reach * 60).then(|| {
+        note(&format!(
+            "Refreshing every {seconds} s, a train can come within reach of --bell \
+             {minutes} and leave it between two refreshes, about {reach} minutes, without \
+             ringing. Use --interval {} or less, or give --bell more minutes.",
+            reach * 60
+        ))
+    })
 }
 
 /// What a board is asked to show: everything but the data, which is fetched anew for
@@ -292,6 +308,8 @@ struct Request<'a> {
     window_minutes: u32,
     /// The command that lists all the alerts for this board (CLI-12).
     hint: &'a str,
+    /// Whether to give each train's trip ID (`--trips`, [`Board::trips`]).
+    trips: bool,
 }
 
 /// What boards are drawn from, kept from one board to the next in watch mode.
@@ -303,12 +321,89 @@ struct Sources {
     feeds: Option<FeedSet>,
     /// How often watch mode refreshes the board; `None` for a single board.
     interval: Option<Duration>,
+    /// The bell of `--bell`, if it was given.
+    bell: Option<Bell>,
+}
+
+/// The bell of `--bell`, kept from one board to the next in watch mode.
+struct Bell {
+    /// How many minutes before the rider has to leave a train rings it.
+    minutes: u32,
+    /// The direction it rings for at each of the target's stations, in order
+    /// ([`bell_directions`]).
+    directions: Vec<Option<Direction>>,
+    /// The trains that have rung it.
+    rung: Rung,
+    /// Whether the board says where it stands ([`status`]): only when stdout is a
+    /// terminal, the only place it rings.
+    line: bool,
+}
+
+impl Bell {
+    /// The trains the bell can ring for at each of `stops` at `now`, from `feeds`: on
+    /// the stop's lines, in the direction it rings for there, due within the board's
+    /// window, `window_minutes`, or if it's further, within the stop's walking time
+    /// plus the bell's minutes, and a minute more, as the minutes shown are rounded
+    /// down. So a bell that counts from a long walk still sees the trains it rings for,
+    /// though the board doesn't show them.
+    fn candidates(
+        &self,
+        stops: &[Stop],
+        feeds: &FeedSet,
+        now: Timestamp,
+        window_minutes: u32,
+    ) -> Vec<Vec<Arrival>> {
+        stops
+            .iter()
+            .zip(&self.directions)
+            .map(|(stop, direction)| {
+                let reach = stop.walk.unwrap_or(0) + self.minutes + 1;
+                let window = SignedDuration::from_mins(window_minutes.max(reach).into());
+                let platforms: Vec<&str> = stop.station.stop_ids().collect();
+                let filter = Filter {
+                    lines: stop.lines.clone(),
+                    direction: *direction,
+                };
+                upcoming(feeds.messages(), &platforms, now, window, &filter)
+            })
+            .collect()
+    }
+
+    /// Whether the bell rings at `now`, with `candidates`, the trains it can ring for
+    /// at each of `stops` ([`Bell::candidates`]): whether one has come within reach,
+    /// counting each station's walking time ([`should_ring`]). Those that have are
+    /// remembered, so they don't ring again. With where it stands then, if the board
+    /// says so ([`status`]).
+    fn ring<'a>(
+        &mut self,
+        stops: &'a [Stop],
+        candidates: &'a [Vec<Arrival>],
+        now: Timestamp,
+    ) -> (bool, Option<Status<'a>>) {
+        let watched: Vec<Watched> = stops
+            .iter()
+            .zip(candidates)
+            .map(|(stop, arrivals)| Watched {
+                station: &stop.station.name,
+                arrivals,
+                walk: stop.walk,
+            })
+            .collect();
+        let (ringing, rung) =
+            should_ring(&watched, self.minutes, now, std::mem::take(&mut self.rung));
+        self.rung = rung;
+        let line = self
+            .line
+            .then(|| status(&watched, self.minutes, now, &self.rung));
+        (!ringing.is_empty(), line)
+    }
 }
 
 impl Sources {
     /// What the boards `args` ask for are drawn from, before anything is fetched:
     /// alerts unless `--no-alerts`, or `alerts = false` in `settings`, leaves them out,
     /// and with `--watch`, the interval from `--interval`, or else `settings` (CLI-11).
+    /// The bell of `--bell` is set once the target's directions are known.
     fn new(args: &ShowArgs, settings: &Settings) -> Self {
         Sources {
             alerts: args.show_alerts(settings).then(AlertCache::new),
@@ -316,20 +411,23 @@ impl Sources {
             interval: args
                 .watch
                 .then(|| Duration::from_secs(args.interval_seconds(settings))),
+            bell: None,
         }
     }
 }
 
 impl Request<'_> {
     /// Fetches the trip feeds and, if `sources` keeps alerts, the alerts, both at once,
-    /// and draws the board `width` columns wide (CLI-11).
+    /// and draws the boards `width` columns wide, one for each station (CLI-11), as a
+    /// frame that rings the bell if `sources` has one that a train rings
+    /// ([`frame`](Request::frame)).
     ///
     /// # Errors
     ///
-    /// [`draw`](Request::draw)'s.
-    fn board(&self, sources: &mut Sources, width: usize) -> Result<Vec<Text>, CliError> {
-        let (feeds, alerts) = fetch(sources.alerts.as_mut());
-        self.draw(sources, feeds, alerts, source::now(), width)
+    /// [`view`](Request::view)'s.
+    fn board(&self, sources: &mut Sources, width: usize) -> Result<Frame<Vec<Text>>, CliError> {
+        let (feeds, alerts) = source::feeds_and_alerts(sources.alerts.as_mut());
+        self.frame(sources, feeds, alerts, source::now(), width)
     }
 
     /// Fetches the trip feeds and alerts as [`board`](Request::board) does, and gives
@@ -339,25 +437,35 @@ impl Request<'_> {
     ///
     /// [`to_json`](Request::to_json)'s.
     fn json(&self, sources: &mut Sources) -> Result<Vec<u8>, CliError> {
-        let (feeds, alerts) = fetch(sources.alerts.as_mut());
+        let (feeds, alerts) = source::feeds_and_alerts(sources.alerts.as_mut());
         self.to_json(sources, feeds, alerts, source::now())
     }
 
-    /// Draws the board `width` columns wide at `now`, from the trip feeds just
-    /// `fetched` and the `alerts`, if they're shown: the alerts, or why there are none.
+    /// Draws the boards `width` columns wide at `now`, one above the other
+    /// ([`draw_boards`]), from the trip feeds just `fetched` and the `alerts`, if
+    /// they're shown: the alerts, or why there are none. The frame rings the bell if
+    /// `sources` has one that a train on the boards rings. It's never the last: a
+    /// board is watched until Ctrl-C.
     ///
     /// # Errors
     ///
     /// [`view`](Request::view)'s.
-    fn draw(
+    fn frame(
         &self,
         sources: &mut Sources,
         fetched: FeedSet,
         alerts: Option<Result<Vec<Alert>, FetchError>>,
         now: Timestamp,
         width: usize,
-    ) -> Result<Vec<Text>, CliError> {
-        self.view(sources, fetched, alerts, now, |board, _| board.draw(width))
+    ) -> Result<Frame<Vec<Text>>, CliError> {
+        let (content, bell) = self.view(sources, fetched, alerts, now, |boards, _| {
+            draw_boards(boards, width)
+        })?;
+        Ok(Frame {
+            content,
+            last: false,
+            bell,
+        })
     }
 
     /// The board at `now` as a line of JSON, from the same data as
@@ -374,15 +482,20 @@ impl Request<'_> {
         alerts: Option<Result<Vec<Alert>, FetchError>>,
         now: Timestamp,
     ) -> Result<Vec<u8>, CliError> {
-        let line = self.view(sources, fetched, alerts, now, |board, failed| {
-            json::line(&json::Board::new(board, failed, &self.target.notes))
+        let (line, _) = self.view(sources, fetched, alerts, now, |boards, failed| {
+            json::line(&json::Board::new(boards, failed, &self.target.notes))
         })?;
         Ok(line?)
     }
 
-    /// Works out the board at `now` from the trip feeds just `fetched` and the
-    /// `alerts`, if they're shown: the alerts, or why there are none. Then gives it to
-    /// `show`, with the sources that couldn't be loaded on this refresh, for JSON.
+    /// Works out the boards at `now`, one for each of the target's stations, from the
+    /// trip feeds just `fetched` and the `alerts`, if they're shown: the alerts, or why
+    /// there are none. Then gives them to `show`, with the sources that couldn't be
+    /// loaded on this refresh, for JSON. All but the last leave out the warnings and
+    /// alerts, and the last has the alerts of every station
+    /// ([`Board::footer`]). Gives what `show` gives, and whether the bell rings, if
+    /// `sources` has one: whether a train on the boards has come within reach
+    /// ([`Bell::ring`]).
     ///
     /// If no feed was fetched in watch mode, the trains are from the last feeds in
     /// `sources` that loaded, counted from `now`, and the board warns that the feeds
@@ -398,8 +511,8 @@ impl Request<'_> {
         fetched: FeedSet,
         alerts: Option<Result<Vec<Alert>, FetchError>>,
         now: Timestamp,
-        show: impl FnOnce(&Board, &[FailedFeed]) -> T,
-    ) -> Result<T, CliError> {
+        show: impl FnOnce(&[Board], &[FailedFeed]) -> T,
+    ) -> Result<(T, bool), CliError> {
         // The trip feeds that failed on this refresh.
         let failed_now: Vec<(&'static FeedSource, FetchError)>;
         let retrying_every = if fetched.all_failed() {
@@ -418,13 +531,28 @@ impl Request<'_> {
         let Some(feeds) = &sources.feeds else {
             return Err(CliError::FeedsUnavailable(Vec::new()));
         };
-        let target = self.target;
-        let station = target.station;
-        let platforms: Vec<&str> = station.stop_ids().collect();
         let window = SignedDuration::from_mins(self.window_minutes.into());
-        let filter = target.filter();
-        let arrivals = upcoming(feeds.messages(), &platforms, now, window, &filter);
-        let later = first_after(feeds.messages(), &platforms, now, window, &filter);
+        let trains: Vec<(Vec<Arrival>, Vec<Arrival>)> = self
+            .target
+            .stops
+            .iter()
+            .map(|stop| {
+                let platforms: Vec<&str> = stop.station.stop_ids().collect();
+                let filter = stop.filter();
+                (
+                    upcoming(feeds.messages(), &platforms, now, window, &filter),
+                    first_after(feeds.messages(), &platforms, now, window, &filter),
+                )
+            })
+            .collect();
+        let stops = &self.target.stops;
+        let candidates = sources.bell.as_ref().map_or_else(Vec::new, |bell| {
+            bell.candidates(stops, feeds, now, self.window_minutes)
+        });
+        let (bell, line) = match sources.bell.as_mut() {
+            Some(bell) => bell.ring(stops, &candidates, now),
+            None => (false, None),
+        };
 
         // Each source that failed, as what it is and why: "L (timed out)" (ARR-2,
         // ALR-8). When none could be reached, the warning about retrying says so
@@ -450,56 +578,74 @@ impl Request<'_> {
             }
             None => None,
         };
-        let routes = board_routes(&target.lines, &station.routes, &arrivals);
         let relevant = alerts
             .as_deref()
-            .map(|alerts| relevant(alerts, now, &routes, &platforms, target.direction));
+            .map(|alerts| station_alerts(&self.target.stops, &trains, alerts, now));
+        let merged = relevant.as_ref().map(|(_, merged)| merged);
+        let relevant = relevant.as_ref().map(|(parts, _)| parts);
 
-        let board = Board {
-            station,
-            arrivals: &arrivals,
-            now,
-            lines: &target.lines,
-            direction: target.direction,
-            window_minutes: self.window_minutes,
-            walk: target.walk,
-            later: &later,
-            stale_minutes: stale_minutes(feeds.messages(), now),
-            retrying_every,
-            failures: &failures,
-            alerts: relevant.as_ref(),
-            hint: self.hint,
-        };
-        Ok(show(&board, &failed))
+        let stale = stale_minutes(feeds.messages(), now);
+        let last = self.target.stops.len() - 1;
+        let boards: Vec<Board> = self
+            .target
+            .stops
+            .iter()
+            .zip(&trains)
+            .enumerate()
+            .map(|(index, (stop, (arrivals, later)))| Board {
+                station: stop.station,
+                arrivals,
+                now,
+                lines: &stop.lines,
+                direction: stop.direction,
+                window_minutes: self.window_minutes,
+                walk: stop.walk,
+                later,
+                stale_minutes: stale,
+                retrying_every,
+                failures: &failures,
+                alerts: if index == last {
+                    merged
+                } else {
+                    relevant.map(|parts| &parts[index])
+                },
+                hint: self.hint,
+                footer: index == last,
+                trips: self.trips,
+                // Drawn with the footer only, so once, under the last board.
+                bell: line.as_ref(),
+            })
+            .collect();
+        Ok((show(&boards, &failed), bell))
     }
 }
 
-/// Fetches the trip feeds and, if there's a cache, the alerts through it, at the same
-/// time (ARR-1, ALR-8).
-///
-/// The alerts are those the cache has, even if its latest fetch failed, or if it has
-/// none, why the latest fetch failed. They're a copy, so the cache isn't left
-/// borrowed: alerts are a few dozen short texts, so copying them costs nothing
-/// noticeable.
-fn fetch(cache: Option<&mut AlertCache>) -> (FeedSet, Option<Result<Vec<Alert>, FetchError>>) {
-    std::thread::scope(|scope| {
-        let alerts = cache.map(|cache| {
-            scope.spawn(
-                move || match cache.get(Instant::now(), source::service_alerts) {
-                    Some(alerts) => Ok(alerts.to_vec()),
-                    // The cache has an error whenever it has no alerts.
-                    None => Err(cache.error().cloned().unwrap_or(FetchError::Other)),
-                },
-            )
-        });
-        let feeds = source::trip_feeds();
-        let alerts = alerts.map(|thread| {
-            thread
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        });
-        (feeds, alerts)
-    })
+/// The `alerts` at `now` for each of `stops`, whose trains are `trains` (arrivals,
+/// then the first after the window), for its board to flag its directions with ⚠; and
+/// those of all of them, each once, with the last station's flags, for the last board,
+/// which lists them (BRD-8, ALR-5).
+fn station_alerts<'a>(
+    stops: &[Stop],
+    trains: &[(Vec<Arrival>, Vec<Arrival>)],
+    alerts: &'a [Alert],
+    now: Timestamp,
+) -> (Vec<Relevant<'a>>, Relevant<'a>) {
+    let parts: Vec<Relevant> = stops
+        .iter()
+        .zip(trains)
+        .map(|(stop, (arrivals, _))| {
+            let platforms: Vec<&str> = stop.station.stop_ids().collect();
+            let routes = board_routes(&stop.lines, &stop.station.routes, arrivals);
+            relevant(alerts, now, &routes, &platforms, stop.direction)
+        })
+        .collect();
+    let mut merged = Relevant::merge(&parts, now);
+    if let Some(last) = parts.last() {
+        merged
+            .flagged_directions
+            .clone_from(&last.flagged_directions);
+    }
+    (parts, merged)
 }
 
 #[cfg(test)]
@@ -528,23 +674,42 @@ mod tests {
         )
     }
 
-    /// No alerts, and no saved feeds yet; refreshing every `interval` seconds in watch
-    /// mode, or a single board.
+    /// No alerts, no saved feeds yet and no bell; refreshing every `interval` seconds in
+    /// watch mode, or a single board.
     fn sources_for(interval: Option<u64>) -> Sources {
         Sources {
             alerts: None,
             feeds: None,
             interval: interval.map(Duration::from_secs),
+            bell: None,
+        }
+    }
+
+    impl Request<'_> {
+        /// The lines of the [frame](Request::frame) at `now`, for the tests about what
+        /// it shows.
+        fn draw(
+            &self,
+            sources: &mut Sources,
+            fetched: FeedSet,
+            alerts: Option<Result<Vec<Alert>, FetchError>>,
+            now: Timestamp,
+            width: usize,
+        ) -> Result<Vec<Text>, CliError> {
+            Ok(self.frame(sources, fetched, alerts, now, width)?.content)
         }
     }
 
     /// Bedford Av, both directions, all lines.
     fn bedford() -> Target {
-        Target {
+        let stop = Stop {
             station: complex_for_stop("L08").unwrap(),
             lines: Vec::new(),
             direction: None,
             walk: None,
+        };
+        Target {
+            stops: vec![stop],
             notes: Vec::new(),
         }
     }
@@ -564,6 +729,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -602,6 +768,314 @@ mod tests {
         assert_eq!(plain(&back), plain(&first));
     }
 
+    /// BRD-1 to BRD-8, BRD-11: a target of several stations draws a board for each,
+    /// from the same feeds, in order, with a blank line between them, each with its own
+    /// heading, lines, direction and walking time; the warnings come once, under the
+    /// last, after a blank line.
+    #[test]
+    fn boards_for_several_stations() {
+        let union_sq = Stop {
+            station: complex_for_stop("L03").unwrap(),
+            lines: vec!["L".to_owned()],
+            direction: Some(crate::direction::Direction::South),
+            walk: Some(5),
+        };
+        let target = Target {
+            stops: vec![bedford().stops.remove(0), union_sq.clone()],
+            notes: Vec::new(),
+        };
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let alone = |stop: Stop| Target {
+            stops: vec![stop],
+            notes: Vec::new(),
+        };
+        let mut sources = sources_for(Some(30));
+        let now = snapshot_now();
+        let both = plain(&request.draw(&mut sources, l_feed(), None, now, 80).unwrap());
+        let draw_alone = |target: &Target, fetched, now| {
+            let request = Request { target, ..request };
+            plain(
+                &request
+                    .draw(&mut sources_for(Some(30)), fetched, None, now, 80)
+                    .unwrap(),
+            )
+        };
+        let first = draw_alone(&bedford(), l_feed(), now);
+        let second = draw_alone(&alone(union_sq.clone()), l_feed(), now);
+        assert_eq!(
+            both,
+            [first.clone(), vec![String::new()], second.clone()].concat()
+        );
+        assert!(second[0].starts_with("14 St-Union Sq   L  "), "{second:?}");
+
+        // Five minutes on, with the feeds down, the warnings come once, at the end.
+        let later = now + SignedDuration::from_mins(5);
+        let down = plain(
+            &request
+                .draw(&mut sources, outage(), None, later, 80)
+                .unwrap(),
+        );
+        let warnings = [
+            "⚠ Data is 5 min old; times may be off",
+            "⚠ Couldn't reach the MTA's realtime feeds; retrying every 30 s",
+        ];
+        assert_eq!(down[down.len() - 2..], warnings);
+        assert_eq!(down.iter().filter(|line| line.starts_with('⚠')).count(), 2);
+        // Apart from the last board's trains, which they aren't about.
+        assert_eq!(down[down.len() - 3], "");
+    }
+
+    /// Whether the frame `request` gives at `seconds` after the saved feeds' time, from
+    /// `fetched`, rings the bell.
+    fn rings(request: &Request, sources: &mut Sources, fetched: FeedSet, seconds: i64) -> bool {
+        let now = snapshot_now() + SignedDuration::from_secs(seconds);
+        request.frame(sources, fetched, None, now, 80).unwrap().bell
+    }
+
+    /// Sources for watch mode with the bell at `minutes`, ringing for `directions` at
+    /// each station, which nothing has rung yet.
+    fn sources_with_bell(minutes: u32, directions: &[Option<Direction>]) -> Sources {
+        Sources {
+            bell: Some(Bell {
+                minutes,
+                directions: directions.to_vec(),
+                rung: Rung::new(),
+                line: true,
+            }),
+            ..sources_for(Some(30))
+        }
+    }
+
+    /// BRD-11: with `--bell`, a frame rings when a train comes within reach, counting
+    /// from the walking time, once per train; so it does from the last feeds that
+    /// loaded when none does. Without a bell, no frame rings.
+    #[test]
+    fn bell_in_watch_mode() {
+        let mut target = bedford();
+        target.stops[0].direction = Some(Direction::North);
+        target.stops[0].walk = Some(2);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let mut sources = sources_with_bell(3, &[Some(Direction::North)]);
+        // The uptown L due in 29 seconds can't be reached in time; the next, in 3 min
+        // 45 s, with 2 minutes' walk, is within 3 minutes of leaving.
+        assert!(rings(&request, &mut sources, l_feed(), 0));
+        assert!(!rings(&request, &mut sources, l_feed(), 60));
+        // The one after, at 11:35:38, is 5 min 43 s away six minutes on.
+        assert!(rings(&request, &mut sources, l_feed(), 360));
+        assert!(!rings(&request, &mut sources, l_feed(), 390));
+        // With the feeds down, the next, at 11:40:42, from the last that loaded.
+        assert!(rings(&request, &mut sources, outage(), 660));
+        assert!(!rings(&request, &mut sources, outage(), 690));
+
+        assert!(!rings(&request, &mut sources_for(Some(30)), l_feed(), 0));
+    }
+
+    /// The bell's line is in the footer when the board says where the bell stands, as
+    /// on a terminal, and not otherwise, while the bell rings the same.
+    #[test]
+    fn bell_line_on_a_terminal_only() {
+        let mut target = bedford();
+        target.stops[0].direction = Some(Direction::North);
+        target.stops[0].walk = Some(2);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let lines = |line: bool| {
+            let mut sources = sources_with_bell(3, &[Some(Direction::North)]);
+            if let Some(bell) = &mut sources.bell {
+                bell.line = line;
+            }
+            let frame = request
+                .frame(&mut sources, l_feed(), None, snapshot_now(), 80)
+                .unwrap();
+            assert!(frame.bell);
+            plain(&frame.content)
+        };
+        let shown = lines(true);
+        assert_eq!(
+            shown.last().unwrap(),
+            "Bell rang just now! The L to 8 Av is due in 3 min"
+        );
+        let hidden = lines(false);
+        assert_eq!(hidden, shown[..shown.len() - 1]);
+    }
+
+    /// The bell looks as far ahead as the walking time and its minutes take it, beyond
+    /// the board's window: with 30 minutes' walk and `--bell 5`, the uptown L 31 minutes
+    /// away rings, though the board, 30 minutes ahead, doesn't show it.
+    #[test]
+    fn bell_beyond_the_window() {
+        let mut target = bedford();
+        target.stops[0].direction = Some(Direction::North);
+        target.stops[0].walk = Some(30);
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let mut sources = sources_with_bell(5, &[Some(Direction::North)]);
+        let frame = request
+            .frame(&mut sources, l_feed(), None, snapshot_now(), 80)
+            .unwrap();
+        assert!(frame.bell);
+        let lines = plain(&frame.content);
+        let rows: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("   L"))
+            .collect();
+        assert!(!rows.iter().any(|line| line.contains("31")), "{lines:?}");
+        assert!(
+            lines.contains(&"Bell rang just now! The L to 8 Av is due in 31 min".to_owned()),
+            "{lines:?}"
+        );
+        // Half a minute on, the one after it, at 12:00:15, is 35 minutes away; the next,
+        // at 12:04:45, is 40 minutes away half a minute after that.
+        assert!(rings(&request, &mut sources, l_feed(), 30));
+        assert!(!rings(&request, &mut sources, l_feed(), 60));
+    }
+
+    /// BRD-11: with a favorite of several stations, each station's own walking time
+    /// counts: here none of the trains at Bedford Av, 30 minutes' walk away, but one at
+    /// 14 St-Union Sq, 2 min 38 s away with 2 minutes' walk.
+    #[test]
+    fn bell_for_several_stations() {
+        let north = Some(Direction::North);
+        let mut far = bedford().stops.remove(0);
+        far.direction = north;
+        far.walk = Some(30);
+        let union_sq = Stop {
+            station: complex_for_stop("L03").unwrap(),
+            lines: Vec::new(),
+            direction: north,
+            walk: Some(2),
+        };
+        let target = Target {
+            stops: vec![far, union_sq],
+            notes: Vec::new(),
+        };
+        let request = Request {
+            target: &target,
+            window_minutes: 30,
+            hint: "",
+            trips: false,
+        };
+        let mut sources = sources_with_bell(1, &[north, north]);
+        assert!(rings(&request, &mut sources, l_feed(), 0));
+        assert!(!rings(&request, &mut sources, l_feed(), 30));
+    }
+
+    /// `--bell` needs one direction at every station: the one given, or the only one a
+    /// station shows, as at Canarsie, the end of the L, whose board shows only trains to
+    /// Manhattan; 8 Av, the other end, shows both, as does Bedford Av. The stations that
+    /// show both are named, each once, with the favorite if the stations are one.
+    #[test]
+    fn bell_needs_one_direction() {
+        use crate::direction::Direction::{North, South};
+
+        let stop = |stop_id: &str, lines: &[&str], direction| Stop {
+            station: complex_for_stop(stop_id).unwrap(),
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            direction,
+            walk: None,
+        };
+        let alone = |stops: Vec<Stop>| Target {
+            stops,
+            notes: Vec::new(),
+        };
+        let directions = |stops: Vec<Stop>| bell_directions("x", &alone(stops), false).unwrap();
+        assert_eq!(
+            directions(vec![stop("L08", &[], Some(North))]),
+            [Some(North)]
+        );
+        assert_eq!(directions(vec![stop("L29", &[], None)]), [Some(North)]);
+        assert_eq!(
+            directions(vec![stop("L29", &[], Some(South))]),
+            [Some(South)]
+        );
+        // No platform at Bedford Av serves the 4: no direction shown, none refused.
+        assert_eq!(directions(vec![stop("L08", &["4"], None)]), [None]);
+
+        for stop_id in ["L08", "L01"] {
+            let error =
+                bell_directions("x", &alone(vec![stop(stop_id, &[], None)]), false).unwrap_err();
+            assert!(
+                matches!(&error, CliError::BellBothWays {
+                    favorite: None, stations, several: false, example: None
+                } if stations.len() == 1),
+                "{error:?}"
+            );
+        }
+        let mut saved = stop("L08", &["L"], None);
+        saved.walk = Some(3);
+        let error = bell_directions("Home", &alone(vec![saved]), true).unwrap_err();
+        assert!(
+            matches!(&error, CliError::BellBothWays {
+                favorite: Some(name), several: false, example: Some(example), ..
+            } if name == "home" && example == "subway fav add home L08 -l L -d up --walk 3"),
+            "{error:?}"
+        );
+        let several = alone(vec![
+            stop("L08", &[], Some(North)),
+            stop("L03", &["L"], None),
+            stop("L03", &["4"], None),
+            stop("L29", &[], None),
+        ]);
+        let error = bell_directions("Commute", &several, true).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CliError::BellBothWays { favorite: Some(name), stations, several: true, .. }
+                    if name == "commute" && stations == &["14 St-Union Sq"]
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// The command that saves a favorite with a direction quotes its name for the shell
+    /// where it isn't a plain word, so it can be pasted as it is.
+    #[test]
+    fn save_with_direction_quotes_the_name() {
+        let stop = Stop {
+            station: complex_for_stop("L08").unwrap(),
+            lines: Vec::new(),
+            direction: None,
+            walk: None,
+        };
+        assert_eq!(
+            save_with_direction("my home", &stop),
+            "subway fav add 'my home' L08 -d up"
+        );
+    }
+
+    /// With `--bell`, a refresh too seldom for a train to be within reach on one of them
+    /// gets a note saying how often would do.
+    #[test]
+    fn slow_bell_note() {
+        let secs = Duration::from_secs;
+        assert!(slow_bell(1, secs(120)).is_none());
+        assert!(slow_bell(5, secs(30)).is_none());
+        assert_eq!(
+            slow_bell(1, secs(180)).unwrap().plain(),
+            "Note: Refreshing every 180 s, a train can come within reach of --bell 1 and \
+             leave it between two refreshes, about 2 minutes, without ringing. Use \
+             --interval 120 or less, or give --bell more minutes."
+        );
+    }
+
     /// The words of `line` in dimmed spans.
     fn dimmed(line: &Text) -> Vec<String> {
         line.spans()
@@ -621,11 +1095,12 @@ mod tests {
     #[test]
     fn walking_time_in_watch_mode() {
         let mut target = bedford();
-        target.walk = Some(6);
+        target.stops[0].walk = Some(6);
         let request = Request {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -702,6 +1177,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(30));
         let now = snapshot_now();
@@ -753,6 +1229,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let now = snapshot_now();
         for interval in [Some(30), None] {
@@ -768,31 +1245,6 @@ mod tests {
         single.feeds = Some(l_feed());
         let result = request.draw(&mut single, outage(), None, now, 80);
         assert!(matches!(result, Err(CliError::FeedsUnavailable(_))));
-    }
-
-    /// BRD-11, BRD-12: in watch mode, boards on a Windows console are a column
-    /// narrower than it, so no line fills a row; elsewhere, they're as wide.
-    #[test]
-    fn watched_board_width() {
-        assert_eq!(board_width(80, false), 80);
-        assert_eq!(board_width(80, true), 79);
-        assert_eq!(board_width(1, true), 1);
-        assert_eq!(board_width(1, false), 1);
-    }
-
-    /// BRD-11: boards come every interval, however long fetching took, unless it
-    /// took longer than that.
-    #[test]
-    fn refreshes_count_from_their_start() {
-        let secs = Duration::from_secs;
-        assert_eq!(pause(secs(30), Duration::ZERO), secs(30));
-        assert_eq!(pause(secs(30), secs(4)), secs(26));
-        assert_eq!(
-            pause(secs(10), Duration::from_millis(9_500)),
-            Duration::from_millis(500)
-        );
-        assert_eq!(pause(secs(10), secs(10)), Duration::ZERO);
-        assert_eq!(pause(secs(10), secs(25)), Duration::ZERO);
     }
 
     /// CLI-11: the alerts and the interval come from the command line, or else the
@@ -836,6 +1288,7 @@ mod tests {
             target: &target,
             window_minutes: 30,
             hint: "",
+            trips: false,
         };
         let mut sources = sources_for(Some(45));
         let now = snapshot_now();

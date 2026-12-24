@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
-use crate::arrivals::{EXPRESS_ROUTES, is_line, line_names};
+use crate::arrivals::{EXPRESS_ROUTES, feed_trip_id, is_line, line_names};
 use crate::config::Settings;
 use crate::direction::{self, Direction};
 use crate::stations::routes;
@@ -46,6 +46,7 @@ Examples:
   subway union sq                 Trains at 14 St-Union Sq
   subway bedford av -l L -d up    Only L trains, towards Manhattan
   subway alerts -l 4,5,6          Service alerts for the 4, 5 and 6
+  subway follow bedford av -d up  Follow the next L towards Manhattan
   subway search 86 st             Find a station, its stop ID and accessibility
   subway fav add home bedford av  Save a favorite, then run `subway home`"
 )]
@@ -62,9 +63,14 @@ pub enum Command {
     ///
     /// The board lists the next trains in each direction, in minutes from now, under
     /// that direction's platform signs, followed by the service alerts that affect
-    /// them. The station can be a name, a stop ID from `subway search`, or a favorite.
+    /// them. The station can be a name, a stop ID from `subway search`, or a favorite,
+    /// whose name comes before a station's; a stop ID always means its station. Where a
+    /// name fits several stations, -l picks the one its lines stop at, as in `subway
+    /// bergen st -l F`; if they stop at several, those are listed.
     /// A favorite's saved lines, direction and walking time apply unless -l, -d or
-    /// --walk is given.
+    /// --walk is given. A favorite of several stations shows a board for each, one
+    /// above the other, with their alerts under the last; -l and -d apply to all of
+    /// them, and --walk to none, since each has its own walking time.
     ///
     /// Without a station, it shows the default favorite, which `subway fav default`
     /// sets; without one of those either, it's an error.
@@ -74,11 +80,14 @@ pub enum Command {
 Examples:
   subway union sq                 Both directions, all lines
   subway 86 st lex -d down        Downtown at 86 St on the Lexington Av line
+  subway bergen st -l F           The F at its Bergen St, not the 2 and 3's
   subway union sq -l 4,5,6 -w     The 4, 5 and 6, refreshing every 30 seconds
   subway bedford av --walk 6      Dim the trains due in under 6 minutes
+  subway home -d up -w --bell 5   Ring the bell when a train is 5 minutes away
   subway home -d both             A favorite, in both directions
   subway -w                       The default favorite, refreshing
-  subway union sq --json          The board as JSON, for scripts")]
+  subway union sq --json          The board as JSON, for scripts
+  subway union sq --trips         Each train's trip ID")]
     Show(ShowArgs),
 
     /// Show service alerts in full for a station, lines, or everywhere
@@ -88,7 +97,9 @@ Examples:
     /// For a station or favorite: the alerts that affect its lines, grouped into those
     /// at the station, those along whole lines, and those elsewhere on its lines. -l
     /// and -d narrow them to some lines and one direction; a favorite's saved lines and
-    /// direction apply unless -l or -d is given.
+    /// direction apply unless -l or -d is given. Where a name fits several stations, -l
+    /// picks the one its lines stop at, as on the board. For a favorite of several
+    /// stations, the alerts of all of them, each once.
     ///
     /// For lines given with -l alone: the alerts for those lines, line-wide ones first,
     /// then planned work and station changes.
@@ -99,6 +110,9 @@ Examples:
     /// With --upcoming: the alerts starting in the next 7 days instead, day by day, for
     /// planning ahead. Across the whole system by default; a station or favorite, or -l
     /// (with -d for one direction), narrows them in the same way.
+    ///
+    /// -d needs a station, a favorite or -l to narrow down: without one, it's a usage
+    /// error, with --upcoming too. -d both narrows nothing, so it's accepted anywhere.
     #[command(after_help = "\
 Examples:
   subway alerts                   Disruptions under way everywhere
@@ -109,6 +123,44 @@ Examples:
   subway alerts home --upcoming   The same for a favorite's lines and direction
   subway alerts -l L --json       Alerts for the L, as JSON")]
     Alerts(AlertsArgs),
+
+    /// Follow one train along its trip
+    ///
+    /// Shows how long until the train is at your station and where it is now, stopped at
+    /// a station or between two, as the MTA reports it, on the line of its stops: those
+    /// it has left, as far as they're known, and those ahead, with the minutes until
+    /// it's due at each, or at least that many, as in `3+`, once it's running late. A trip
+    /// that has no train yet says so. The service alerts for its line and direction come
+    /// under it.
+    ///
+    /// Pick the train at a station, a name, a stop ID or a favorite of one station,
+    /// with -l and -d for its line and direction, which can be left out where the
+    /// station has only one, or the favorite saves them, unless -l or -d gives others:
+    /// the next one due there, or with --next, a later one. The station is marked `your
+    /// stop`, and the view says when the next train like it is due there: under the track
+    /// while yours is coming, and in place of where yours is once it has left, may not come
+    /// or won't stop there. A favorite's walking time counts for that one only.
+    ///
+    /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
+    /// or the `trip_id` of the board's JSON, and with a station before it, mark that one as
+    /// your stop, as when the train is picked there.
+    #[command(
+        arg_required_else_help = true,
+        override_usage = "subway follow <STATION>... [-l <LINE>] [-d <DIRECTION>] [OPTIONS]\n       \
+                          subway follow [<STATION>...] --trip <TRIP_ID> [OPTIONS]",
+        after_help = "\
+Examples:
+  subway follow union sq -l L -d down      The next ↓ L at 14 St-Union Sq
+  subway follow bedford av -d up --next 2  The one after the next ↑ L at Bedford Av
+  subway follow home                       The next train on the line and direction
+                                           the favorite home saves
+  subway follow --trip 068150_L..S         The train on that trip
+  subway follow 1 av --trip 068150_L..S    The same, with 1 Av as your stop
+  subway follow --trip 068150_L..S -w      Following it to the end of its trip
+  subway follow home --all-stops           Every stop, however far from the train
+  subway follow --trip 068150_L..S --json  The same, as JSON"
+    )]
+    Follow(FollowArgs),
 
     /// Find stations, their stop IDs and accessibility
     ///
@@ -140,9 +192,12 @@ Examples:
     ///
     /// A favorite is a short name for a station, optionally limited to some lines and
     /// one direction, and with the minutes it takes you to walk to the platform:
-    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. One
-    /// favorite can be the default, which `subway` alone shows. Favorites are kept in
-    /// a config file; `subway fav list` shows where.
+    /// `subway home` instead of `subway bedford av -l L -d up --walk 6`. It can show
+    /// several stations too, each with its own lines, direction and walking time:
+    /// add one with `subway fav add <name> <station> --append`. One
+    /// favorite can be the default, which `subway` alone shows. A favorite's name
+    /// comes before a station's, but a stop ID always means its station. Favorites are
+    /// kept in a config file; `subway fav list` shows where.
     #[command(
         subcommand,
         subcommand_required = true,
@@ -186,10 +241,11 @@ pub struct CompletionsArgs {
 pub struct Filters {
     /// Only these lines (repeat, or comma-separate: -l 4,5,6)
     ///
-    /// Lines are routes as riders name them, in any case: 4, L, S for the shuttles,
-    /// SIR for the Staten Island Railway. -l 6 includes the 6 express; -l 6X (also 7X,
-    /// FX) shows only the express. Alerts don't tell a route's express from its local,
-    /// so for alerts, -l 6X means the 6.
+    /// They also tell stations of the same name apart: `bergen st -l F` is the one
+    /// where the F stops. Lines are routes as riders name them, in any case: 4, L, S
+    /// for the shuttles, SIR for the Staten Island Railway. -l 6 includes the 6
+    /// express; -l 6X (also 7X, FX) shows only the express. Alerts don't tell a route's
+    /// express from its local, so for alerts, -l 6X means the 6.
     #[arg(
         short = 'l',
         long = "line",
@@ -268,13 +324,40 @@ pub struct ShowArgs {
     /// Minutes to walk to the platform; sooner trains are dimmed (0 to 60)
     ///
     /// Trains due in fewer minutes than this stay on the board, in case you run for
-    /// it, but their times are dimmed, which only shows where there are colors.
-    /// --window still counts from now. A favorite can save a walking time (`subway
+    /// it, but their times are dimmed, which only shows where there are colors; the
+    /// board's header says the walking time either way ("6 min walk"). --window still
+    /// counts from now. A favorite can save a walking time (`subway
     /// fav add home bedford av --walk 6`), which this overrides; 0 dims no more than
-    /// usual (`now` and 1 always are), and turns a favorite's off. With --json, each
-    /// train's `catchable` says whether it's due in this many minutes or more.
+    /// usual (`now` and 1 always are), and turns a favorite's off. With a favorite of
+    /// several stations, each has its own, so --walk is an error there. With --json,
+    /// the board's `walk` gives it, and each train's `catchable` says whether it's due
+    /// in this many minutes or more.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
+
+    /// With --watch, ring the terminal bell when a train gets this close (1 to 60)
+    ///
+    /// Rings once per train, when the minutes the board shows for it come down to
+    /// this many, counted from when you have to leave: with a walking time (--walk, or
+    /// the favorite's), --walk 6 --bell 2 rings for a train 8 minutes away. A train
+    /// already that close when watching starts rings at once; one you can't walk to in
+    /// time doesn't ring, nor one marked `?`, which may not come, until it's no longer
+    /// marked. It looks beyond --window if it must. It needs one direction, from -d,
+    /// the favorite, or a station at the end of a line, which shows one; -l narrows
+    /// which trains count. A favorite of several stations needs one direction at each,
+    /// and counts each station's walking time. The bell is written only when the
+    /// output is a terminal, never to a pipe or a file, and --json can't be used with
+    /// it. What it does is the terminal's choice: a sound, a flash, a notification or a
+    /// mark on the window. On a terminal, a line under the trains says where it
+    /// stands: counting down to the next train that will ring it, or when it rang, and
+    /// whether that train has left.
+    #[arg(
+        long = "bell",
+        value_name = "MINUTES",
+        value_parser = parse_bell,
+        conflicts_with = "json"
+    )]
+    pub bell: Option<u32>,
 
     /// Show service alerts under the board (the default, unless the config file says
     /// `alerts = false`)
@@ -290,6 +373,14 @@ pub struct ShowArgs {
     /// `[settings]` table; `subway fav list` shows where the file is.
     #[arg(long = "no-alerts", overrides_with = "alerts")]
     pub no_alerts: bool,
+
+    /// Show each train's trip ID, the MTA's name for its trip
+    ///
+    /// Each train gets a row of its own, with its trip ID after its time, or on the line
+    /// below where it doesn't fit, as on a narrow terminal. IDs are shown whole, as the
+    /// MTA gives them, such as `063100_6..S01R`. The JSON always has them, as `trip_id`.
+    #[arg(long = "trips")]
+    pub trips: bool,
 
     /// Print the board as JSON, for scripts
     ///
@@ -329,19 +420,15 @@ impl ShowArgs {
     /// `settings` say, or else yes.
     #[must_use]
     pub fn show_alerts(&self, settings: &Settings) -> bool {
-        if self.alerts {
-            true
-        } else if self.no_alerts {
-            false
-        } else {
-            settings.alerts.unwrap_or(true)
-        }
+        show_alerts(self.alerts, self.no_alerts, settings)
     }
 
     /// The command for the full list of the alerts the board shows (CLI-12), for its
     /// "+ N more" line: `subway alerts` with `station`, the station as typed or the
-    /// default favorite's name, then `-l` with the lines given, if any, joined by
-    /// commas, then `-d` with the direction as typed, if given.
+    /// default favorite's name, as a command line should give it (a favorite's name
+    /// with a space quoted for the shell, say), then `-l` with the lines given, if any,
+    /// joined by commas, then `-d` with the direction as typed, if given; or the station
+    /// last, if it needs `--` before it ([`with_options`]).
     ///
     /// ```
     /// use clap::Parser as _;
@@ -353,17 +440,56 @@ impl ShowArgs {
     /// ```
     #[must_use]
     pub fn alerts_hint(&self, station: &str) -> String {
-        let mut hint = format!("subway alerts {station}");
+        let mut options = String::new();
         let lines = self.filters.lines();
         if !lines.is_empty() {
-            hint.push_str(" -l ");
-            hint.push_str(&lines.join(","));
+            options.push_str(" -l ");
+            options.push_str(&lines.join(","));
         }
         if let Some(direction) = &self.filters.direction {
-            hint.push_str(" -d ");
-            hint.push_str(&direction.typed);
+            options.push_str(" -d ");
+            options.push_str(&direction.typed);
         }
-        hint
+        with_options("subway alerts", station, &options)
+    }
+}
+
+/// `command` with its `arguments` and then its `options`, which are empty or start with
+/// a space, as a message suggests it. If the arguments start with `-- `, since one of
+/// them would be read as an option otherwise, the options go before them, as nothing
+/// after `--` is one.
+///
+/// ```
+/// use subway::cli::with_options;
+///
+/// assert_eq!(
+///     with_options("subway follow", "home", " -d up"),
+///     "subway follow home -d up"
+/// );
+/// assert_eq!(
+///     with_options("subway follow", "-- -x", " -d up"),
+///     "subway follow -d up -- -x"
+/// );
+/// ```
+#[must_use]
+pub fn with_options(command: &str, arguments: &str, options: &str) -> String {
+    if arguments.starts_with("-- ") {
+        format!("{command}{options} {arguments}")
+    } else {
+        format!("{command} {arguments}{options}")
+    }
+}
+
+/// Whether to show alerts, given whether `--alerts` and `--no-alerts` apply, of which
+/// at most one does, the last given: as it says, or with neither, as the config file's
+/// `settings` say, or else yes.
+fn show_alerts(alerts: bool, no_alerts: bool, settings: &Settings) -> bool {
+    if alerts {
+        true
+    } else if no_alerts {
+        false
+    } else {
+        settings.alerts.unwrap_or(true)
     }
 }
 
@@ -414,6 +540,147 @@ impl AlertsArgs {
     }
 }
 
+/// The arguments of `follow`: a station, with the train's line and direction, or a
+/// trip ID, with a station or not.
+#[derive(Debug, Clone, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
+pub struct FollowArgs {
+    /// Station name, stop ID, or favorite of one station, to pick the train at, or with
+    /// --trip, to mark as your stop
+    #[arg(value_name = "STATION", required_unless_present = "trip")]
+    pub station: Vec<String>,
+
+    /// The train's line, such as L, or 6X for the 6 express
+    ///
+    /// Needed where more than one line stops at the station. It also tells stations of
+    /// the same name apart: `bergen st -l F` is the one where the F stops. Lines are
+    /// named as for `subway <station> -l`.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINE",
+        value_parser = check_lines,
+        conflicts_with = "trip"
+    )]
+    pub lines: Vec<String>,
+
+    /// The train's direction: N/up or S/down
+    ///
+    /// Needed where trains leave the station both ways. Takes the words
+    /// `subway <station> -d` takes; both picks no direction.
+    #[arg(
+        short = 'd',
+        long = "direction",
+        value_name = "DIRECTION",
+        value_parser = parse_direction,
+        conflicts_with = "trip"
+    )]
+    pub direction: Option<DirectionArg>,
+
+    /// Which train to follow, counting from the next one due (1 to 10; default 1)
+    ///
+    /// --next 2 is the one after the next, among the trains on that line and in that
+    /// direction due at the station in the next three hours that haven't left it yet.
+    #[arg(
+        long = "next",
+        value_name = "N",
+        default_value_t = 1,
+        hide_default_value = true,
+        value_parser = parse_next,
+        conflicts_with = "trip"
+    )]
+    pub next: u32,
+
+    /// Follow the train on this trip, rather than pick it at the station
+    ///
+    /// The MTA's ID for the trip, exactly as `subway <station> --trips` shows it, or
+    /// as the `trip_id` of the board's JSON. With a station, as in `subway follow 635 --trip
+    /// 068150_L..S`, that station is your stop, as when the train is picked there, if the trip
+    /// stops there; -l, -d and --next don't go with it, as the trip says which train it is.
+    #[arg(long = "trip", value_name = "TRIP_ID", value_parser = parse_trip_id)]
+    pub trip: Option<String>,
+
+    /// Keep following until the trip ends or skips your stop, or Ctrl-C
+    ///
+    /// Follows it past your station until the trip ends, or until the train is sent
+    /// where it won't stop at your station, then leaves the last view on the screen. It
+    /// refreshes every --interval seconds, or else as often as the config file's
+    /// `interval` setting says, or else every 30. A trip the MTA renames, as it sometimes
+    /// does, is followed under its new ID, as is a new train found to continue it, or the
+    /// trip in another line's feed. One that goes missing is shown where it was last seen
+    /// for up to 5 minutes, with when it was expected at your station, in case it comes
+    /// back or a train takes over, then watching ends. It never switches to another train:
+    /// once yours has left your station, the view gives the command that follows the next.
+    #[arg(short = 'w', long = "watch")]
+    pub watch: bool,
+
+    /// Seconds between refreshes with --watch (10 or more; default 30)
+    ///
+    /// The config file can set another default, as `interval = 15` in its `[settings]`
+    /// table, as for a board's --watch.
+    #[arg(long = "interval", value_name = "SECONDS", value_parser = parse_interval)]
+    pub interval: Option<u64>,
+
+    /// Show every stop, even those far from the train
+    ///
+    /// Without this, stops far from both the train and the station it was picked at are
+    /// left out. With it, every stop ahead of the train is shown, and every stop it's
+    /// known to have left. The JSON always has them all.
+    #[arg(long = "all-stops")]
+    pub all_stops: bool,
+
+    /// Show service alerts under the train (the default, unless the config file says
+    /// `alerts = false`)
+    ///
+    /// Overrides --no-alerts, and `alerts = false` in the config file's
+    /// `[settings]` table.
+    #[arg(long = "alerts", overrides_with = "no_alerts")]
+    pub alerts: bool,
+
+    /// Don't show service alerts under the train
+    ///
+    /// The config file can make this the default, as `alerts = false` in its
+    /// `[settings]` table, as for a board.
+    #[arg(long = "no-alerts", overrides_with = "alerts")]
+    pub no_alerts: bool,
+
+    /// Print the trip as JSON, for scripts
+    ///
+    /// One object on one line, without colors or fitting to the terminal. With
+    /// --watch, one line per refresh (JSON Lines). The README describes its fields.
+    /// Errors are still text on stderr.
+    #[arg(long = "json")]
+    pub json: bool,
+}
+
+impl FollowArgs {
+    /// The station words joined with single spaces (CLI-4), or `None` for a trip ID alone.
+    #[must_use]
+    pub fn query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// How many seconds apart to refresh with `--watch` (CLI-11): `--interval` if
+    /// given, or else the config file's `settings`, or else [`DEFAULT_INTERVAL`], as
+    /// for a board.
+    #[must_use]
+    pub fn interval_seconds(&self, settings: &Settings) -> u64 {
+        self.interval
+            .or(settings.interval)
+            .unwrap_or(DEFAULT_INTERVAL)
+    }
+
+    /// Whether to show alerts under the train (CLI-11): as `--alerts` or `--no-alerts`
+    /// says, or else as the config file's `settings` say, or else yes, as for a board.
+    #[must_use]
+    pub fn show_alerts(&self, settings: &Settings) -> bool {
+        show_alerts(self.alerts, self.no_alerts, settings)
+    }
+}
+
 /// The arguments of `search`.
 #[derive(Debug, Clone, Args)]
 pub struct SearchArgs {
@@ -453,30 +720,49 @@ pub enum FavCommand {
     /// Optionally with only some lines (-l), one direction (-d) and the minutes it
     /// takes you to walk to the platform (--walk), which then apply whenever the
     /// favorite is used. The station can be a name or a stop ID, but not another
-    /// favorite. Saving under a name that's taken replaces that favorite whole: lines,
-    /// a direction or a walking time it had are dropped unless given again.
+    /// favorite; where a name fits several stations, -l picks the one its lines stop
+    /// at, as on the board. Saving under a name that's taken replaces that favorite
+    /// whole: lines, a direction or a walking time it had are dropped unless given
+    /// again.
+    ///
+    /// With --append, the station is added to the favorite instead, which then shows
+    /// it after its other stations, each with its own lines, direction and walking
+    /// time; if it has the station with the same lines, that entry is replaced.
     ///
     /// Names are saved in lowercase, and can't be one of subway's commands: show,
-    /// alerts, search, fav, completions or help.
+    /// alerts, follow, search, fav, completions or help. Nor can they be a stop ID, such
+    /// as L08, which always means its station, start with -, or have characters that
+    /// don't show as themselves: control characters, line breaks, bidi controls,
+    /// invisible characters such as a zero-width space, or spaces other than the plain
+    /// one. A station's name is fine, after a note: `subway <name>` then shows the
+    /// favorite, and the station is still there by its stop ID.
     #[command(after_help = "\
 Examples:
   subway fav add home bedford av -d up
   subway fav add work union sq -l 4,5,6
-  subway fav add home bedford av --walk 6")]
+  subway fav add home bedford av --walk 6
+  subway fav add commute bedford av -l L --walk 6
+  subway fav add commute nassau av -l G --append")]
     Add(FavAddArgs),
 
-    /// Remove a favorite
+    /// Remove a favorite, or one of its stations
     ///
-    /// The name can be typed in any case.
+    /// The name can be typed in any case. With --station, only that station is removed
+    /// from the favorite, which keeps its others. The words that saved the station find
+    /// it, with or without the lines it was saved with, and so does its stop ID; if they
+    /// could mean several of the favorite's stations, those are listed, to pick one.
     #[command(after_help = "\
 Examples:
-  subway fav rm work")]
+  subway fav rm work
+  subway fav rm commute --station nassau av
+  subway fav rm usq --station union sq -l L")]
     Rm(FavRmArgs),
 
     /// List favorites
     ///
     /// Shows each favorite's station, lines, direction and walking time, if any, sorted
-    /// by name, and then where the config file is. The default favorite is marked.
+    /// by name, and then where the config file is. A favorite of several stations has
+    /// a row for each. The default favorite is marked.
     #[command(after_help = "\
 Examples:
   subway fav list
@@ -516,8 +802,22 @@ pub struct FavAddArgs {
     ///
     /// Saved with the favorite as `walk = 6`: whenever it's shown, trains due in fewer
     /// minutes are dimmed, as with show's --walk, which overrides it. 0 saves none.
+    /// With --append, it's this station's walking time; each station has its own.
     #[arg(long = "walk", value_name = "MINUTES", value_parser = parse_walk)]
     pub walk: Option<u32>,
+
+    /// Add the station to the favorite, rather than replace the favorite
+    ///
+    /// The favorite then shows this station after its others, with the lines,
+    /// direction and walking time given here, even if it has the station already with
+    /// other lines. If it has the station with the same lines (or neither has any),
+    /// that entry is updated instead: replaced whole, in its place, so its direction
+    /// and walking time are dropped unless given again, as in `subway fav add commute
+    /// bedford av -l L -d up --walk 8 --append`. A name that fits several stations,
+    /// one of which is the favorite's, means that one. Without a favorite of that
+    /// name, it's saved as without --append.
+    #[arg(long = "append")]
+    pub append: bool,
 }
 
 impl FavAddArgs {
@@ -545,6 +845,45 @@ pub struct FavRmArgs {
     /// Favorite to remove
     #[arg(value_name = "NAME")]
     pub name: String,
+
+    /// Remove only this station from the favorite (a name or a stop ID)
+    ///
+    /// The favorite keeps its other stations. Its last station can't be removed this
+    /// way: remove the favorite instead. If the favorite has the station more than
+    /// once, with other lines, pick the one to remove with -l.
+    #[arg(long = "station", value_name = "STATION", num_args = 1..)]
+    pub station: Vec<String>,
+
+    /// With --station, remove the station's entry with exactly these lines
+    ///
+    /// For a favorite that has the station more than once, with other lines, such as
+    /// Union Sq's 4, 5 and 6 and its L: the lines in any order, as its board shows
+    /// them, leaving out saved lines that don't exist; -l '' for an entry without
+    /// lines.
+    #[arg(
+        short = 'l',
+        long = "line",
+        value_name = "LINES",
+        value_parser = check_lines,
+        requires = "station"
+    )]
+    pub lines: Vec<String>,
+}
+
+impl FavRmArgs {
+    /// The `--station` words joined with single spaces (CLI-4), or `None` if it wasn't
+    /// given.
+    #[must_use]
+    pub fn station_query(&self) -> Option<String> {
+        (!self.station.is_empty()).then(|| self.station.join(" "))
+    }
+
+    /// The lines given with `-l`, as [`parse_lines`] gives them, or `None` if `-l`
+    /// wasn't given; `-l ''` gives none, for an entry without lines.
+    #[must_use]
+    pub fn lines(&self) -> Option<Vec<String>> {
+        (!self.lines.is_empty()).then(|| parse_lines(&self.lines))
+    }
 }
 
 /// The arguments of `fav default`: a name, or `--clear`.
@@ -676,6 +1015,10 @@ pub const MAX_WINDOW: u32 = 90;
 /// board usually looks.
 pub const MAX_WALK: u32 = 60;
 
+/// The most minutes ahead `--bell` can ring, counted from when the rider has to leave:
+/// an hour, as for [`MAX_WALK`].
+pub const MAX_BELL: u32 = 60;
+
 /// How many days ahead `subway alerts --upcoming` looks by default: a week, enough to
 /// plan the coming weekend whatever the day.
 const DEFAULT_DAYS: u32 = 7;
@@ -713,6 +1056,40 @@ fn parse_window(value: &str) -> Result<u32, String> {
     }
 }
 
+/// The latest train `subway follow --next` can pick, counting from the next one.
+pub const MAX_NEXT: u32 = 10;
+
+/// Parses a `--next` value: a whole number from 1 to [`MAX_NEXT`].
+fn parse_next(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(next) if (1..=MAX_NEXT).contains(&next) => Ok(next),
+        _ => Err(format!("use a whole number from 1 to {MAX_NEXT}")),
+    }
+}
+
+/// Parses a `--trip` value: a trip ID as a feed may give one
+/// ([`feed_trip_id`]), 1 to 64 printable ASCII characters. Anything else names no
+/// trip, so it's a usage error rather than a trip that isn't found.
+///
+/// ```
+/// use subway::cli::parse_trip_id;
+///
+/// assert_eq!(parse_trip_id("066150_L..S").unwrap(), "066150_L..S");
+/// assert!(parse_trip_id("066150 L..S").is_err());
+/// assert!(parse_trip_id("").is_err());
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error.
+pub fn parse_trip_id(value: &str) -> Result<String, String> {
+    feed_trip_id(value).map(str::to_owned).ok_or_else(|| {
+        "use a trip ID as `subway <station> --trips` shows it: 1 to 64 printable ASCII \
+         characters, without spaces"
+            .to_owned()
+    })
+}
+
 /// Parses a `--walk` value: a whole number of minutes from 0 to [`MAX_WALK`].
 ///
 /// ```
@@ -731,6 +1108,30 @@ pub fn parse_walk(value: &str) -> Result<u32, String> {
         Ok(minutes) if minutes <= MAX_WALK => Ok(minutes),
         _ => Err(format!(
             "use a whole number of minutes from 0 to {MAX_WALK}"
+        )),
+    }
+}
+
+/// Parses a `--bell` value: a whole number of minutes from 1 to [`MAX_BELL`]. Not 0:
+/// the board's minutes are rounded down, so a train shows each number for a minute,
+/// and a bell for one number only could fall between two refreshes.
+///
+/// ```
+/// use subway::cli::parse_bell;
+///
+/// assert_eq!(parse_bell("5"), Ok(5));
+/// assert_eq!(parse_bell("0").unwrap_err(), "use a whole number of minutes from 1 to 60");
+/// assert!(parse_bell("61").is_err());
+/// ```
+///
+/// # Errors
+///
+/// A hint at what it takes, for `clap`'s usage error, for anything else.
+pub fn parse_bell(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(minutes) if (1..=MAX_BELL).contains(&minutes) => Ok(minutes),
+        _ => Err(format!(
+            "use a whole number of minutes from 1 to {MAX_BELL}"
         )),
     }
 }
@@ -882,7 +1283,15 @@ mod tests {
         );
         assert_eq!(routed(&["home"]), ["subway", "show", "home"]);
         assert_eq!(routed(&["Search", "x"]), ["subway", "show", "Search", "x"]);
-        for first in ["show", "alerts", "search", "fav", "completions", "help"] {
+        for first in [
+            "show",
+            "alerts",
+            "follow",
+            "search",
+            "fav",
+            "completions",
+            "help",
+        ] {
             assert_eq!(routed(&[first, "x"]), ["subway", first, "x"]);
         }
         for flag in TOP_LEVEL_FLAGS {
@@ -1005,8 +1414,11 @@ mod tests {
         assert_eq!(args.window_minutes(&none), 30);
         assert!(args.show_alerts(&none));
         assert!(!args.json);
+        assert!(!args.trips);
         assert_eq!(args.walk, None);
+        assert_eq!(args.bell, None);
         assert!(show(&["x", "--json", "-w"]).json);
+        assert!(show(&["--trips", "x"]).trips);
         assert!(show(&["--json", "x"]).json);
 
         let args = show(&["x", "-w", "--interval", "10", "--window", "90"]);
@@ -1017,6 +1429,9 @@ mod tests {
         assert_eq!(show(&["x", "--walk", "6"]).walk, Some(6));
         assert_eq!(show(&["x", "--walk", "0"]).walk, Some(0));
         assert_eq!(show(&["--walk", "60", "x"]).walk, Some(60));
+        assert_eq!(show(&["x", "-w", "--bell", "5"]).bell, Some(5));
+        assert_eq!(show(&["--bell", "1", "--watch", "x"]).bell, Some(1));
+        assert_eq!(show(&["x", "-w", "--bell", "60"]).bell, Some(60));
 
         assert!(!show(&["x", "--no-alerts"]).show_alerts(&none));
         assert!(show(&["x", "--no-alerts", "--alerts"]).show_alerts(&none));
@@ -1033,10 +1448,19 @@ mod tests {
             &["x", "--walk", "6.5"],
             &["x", "--walk", "six"],
             &["x", "--walk", ""],
+            &["x", "-w", "--bell", "0"],
+            &["x", "-w", "--bell", "61"],
+            &["x", "-w", "--bell", "five"],
+            &["x", "-w", "--bell", "-1"],
+            &["x", "-w", "--json", "--bell", "5"],
         ] {
             let error = parse_args(bad).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{bad:?}");
         }
+        // --bell never rings in JSON. Without --watch, `show` says it needs it.
+        assert_eq!(show(&["x", "--bell", "5"]).bell, Some(5));
+        let error = parse_args(&["x", "-w", "--json", "--bell", "5"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         let error = parse_args(&["x", "--walk", "90"]).unwrap_err();
         assert!(
             error
@@ -1105,6 +1529,49 @@ mod tests {
         assert_eq!(args.window_minutes(&all), 10);
         assert_eq!(args.interval_seconds(&all), 15);
         assert!(!args.show_alerts(&all));
+    }
+
+    /// CLI-11: `follow --watch` refreshes as `--interval` says, or else the config
+    /// file's `interval` setting, or else every 30 seconds, as a board does.
+    #[test]
+    fn follow_interval() {
+        let follow =
+            |args: &[&str]| match parse_args(&[&["follow"], args].concat()).unwrap().command {
+                Command::Follow(follow) => follow,
+                other => panic!("not follow: {other:?}"),
+            };
+        let settings = |interval| Settings {
+            interval,
+            ..Settings::default()
+        };
+        let args = follow(&["--trip", "x_6..S", "-w"]);
+        assert_eq!(args.interval_seconds(&settings(None)), 30);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 15);
+        let args = follow(&["--trip", "x_6..S", "-w", "--interval", "20"]);
+        assert_eq!(args.interval_seconds(&settings(Some(15))), 20);
+        assert!(parse_args(&["follow", "--trip", "x", "--interval", "9"]).is_err());
+    }
+
+    /// CLI-11: `follow` shows alerts as a board does: as the last of `--alerts` and
+    /// `--no-alerts` says, or else the config file, or else yes.
+    #[test]
+    fn follow_alerts() {
+        let shown = |flags: &[&str], alerts| {
+            let args = [&["follow", "--trip", "x_6..S"], flags].concat();
+            let Command::Follow(follow) = parse_args(&args).unwrap().command else {
+                panic!("not follow");
+            };
+            follow.show_alerts(&Settings {
+                alerts,
+                ..Settings::default()
+            })
+        };
+        assert!(shown(&[], None));
+        assert!(!shown(&[], Some(false)));
+        assert!(!shown(&["--no-alerts"], Some(true)));
+        assert!(shown(&["--alerts"], Some(false)));
+        assert!(shown(&["--no-alerts", "--alerts"], None));
+        assert!(!shown(&["--alerts", "--no-alerts"], None));
     }
 
     /// CLI-11: `--help` says that each default can come from the config file.

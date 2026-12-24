@@ -1,0 +1,18 @@
+---
+source: tests/ghosts.rs
+description: "recorded snapshot of Dec 18, 2026, 21:47:32, union sq at 80 columns"
+---
+14 St-Union Sq                                                  updated 21:47:32
+↑ Uptown & Queens · 8 Av · Uptown & The Bronx
+   6   Parkchester              now?  5
+   4   Woodlawn                 now  21
+   L   8 Av                       3   8  12  16  23  27
+   5   Eastchester-Dyre Av        5  15  25
+   6   Pelham Bay Park            5  12  18  24
+
+↓ Downtown & Brooklyn · Brooklyn
+   L   Canarsie-Rockaway Pkwy   now   5   9  14  19  24  29
+   5   Bowling Green              7
+   6   Brooklyn Bridge-City Ha…   8  13  21  27?
+   4   New Lots Av                9  18
+? train hasn't left its first stop on time, so it may not come

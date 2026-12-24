@@ -1,0 +1,30 @@
+---
+source: tests/render.rs
+description: "subway commute, of 86 St lex -d down and union sq -l 4,5,6, at 80 columns"
+---
+86 St                                              4 min walk · updated 11:23:55
+↓ Downtown & Brooklyn ⚠
+   6   Brooklyn Bridge-City Ha… now   7  16  22
+   4   Crown Hts-Utica Av         3  13  18  26
+   5   Bowling Green             18
+
+14 St-Union Sq   4   5   6                                      updated 11:23:55
+↑ Uptown & The Bronx
+   4   Woodlawn                 now   7  15  25
+   6   Pelham Bay Park          now   9  17  25
+   5   Eastchester-Dyre Av       18
+
+↓ Downtown & Brooklyn
+   4   Crown Hts-Utica Av       now  18  28
+   6   Brooklyn Bridge-City Ha…   1  10  18  24
+   5   Bowling Green             12
+
+• Planned   In Manhattan, downtown  4  local and  6  skip 116 St, 110 St, 103
+            St, 96 St, 77 St, 68 St and 51 St · Nov 13 - 16, Nov 20 - 23, and…
+• Planned   In Manhattan, downtown  4   5   6  skip 86 St · Nov 13 - 16, Nov 20
+            - 23, and Nov 27 - 30, Fri 9:45 PM to Mon 5:00 AM
+• Reduced    5  runs every 20 minutes · Nov 14 - 15, Sat and Sun, days and
+            evenings
+• Reduced    6  runs every 8 minutes · Nov 14 - 15, Nov 21 - 22, Nov 28 - 29,
+            Dec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings
+  + 2 more alerts on these lines · subway alerts commute

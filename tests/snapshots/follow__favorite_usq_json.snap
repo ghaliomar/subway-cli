@@ -1,0 +1,222 @@
+---
+source: tests/follow.rs
+description: "subway follow usq --json, indented"
+---
+{
+  "alerts": [],
+  "missing_since": null,
+  "next_at_station": {
+    "assigned": true,
+    "likely_ghost": false,
+    "minutes": 4,
+    "time": "2026-11-14T11:28:45-05:00",
+    "trip_id": "068600_L..S"
+  },
+  "schema": 1,
+  "station": {
+    "borough": "Manhattan",
+    "lines": [
+      "N",
+      "Q",
+      "R",
+      "W",
+      "L",
+      "4",
+      "5",
+      "6"
+    ],
+    "name": "14 St-Union Sq",
+    "stop_ids": [
+      "R20",
+      "L03",
+      "635"
+    ]
+  },
+  "status": "running",
+  "successor_of": null,
+  "trip": {
+    "assigned": true,
+    "direction": "S",
+    "express": false,
+    "headsign": "Canarsie-Rockaway Pkwy",
+    "likely_ghost": false,
+    "line": "L",
+    "passed": [
+      {
+        "left_at": null,
+        "name": "8 Av",
+        "stop_id": "L01S"
+      },
+      {
+        "left_at": null,
+        "name": "6 Av",
+        "stop_id": "L02S"
+      }
+    ],
+    "position": "on_the_way",
+    "rerouted_from": null,
+    "stops": [
+      {
+        "minutes": 0,
+        "name": "14 St-Union Sq",
+        "picked": true,
+        "stop_id": "L03S",
+        "time": "2026-11-14T11:23:57-05:00"
+      },
+      {
+        "minutes": 1,
+        "name": "3 Av",
+        "picked": false,
+        "stop_id": "L05S",
+        "time": "2026-11-14T11:24:57-05:00"
+      },
+      {
+        "minutes": 2,
+        "name": "1 Av",
+        "picked": false,
+        "stop_id": "L06S",
+        "time": "2026-11-14T11:26:27-05:00"
+      },
+      {
+        "minutes": 6,
+        "name": "Bedford Av",
+        "picked": false,
+        "stop_id": "L08S",
+        "time": "2026-11-14T11:29:57-05:00"
+      },
+      {
+        "minutes": 7,
+        "name": "Lorimer St",
+        "picked": false,
+        "stop_id": "L10S",
+        "time": "2026-11-14T11:31:27-05:00"
+      },
+      {
+        "minutes": 8,
+        "name": "Graham Av",
+        "picked": false,
+        "stop_id": "L11S",
+        "time": "2026-11-14T11:32:27-05:00"
+      },
+      {
+        "minutes": 10,
+        "name": "Grand St",
+        "picked": false,
+        "stop_id": "L12S",
+        "time": "2026-11-14T11:33:57-05:00"
+      },
+      {
+        "minutes": 11,
+        "name": "Montrose Av",
+        "picked": false,
+        "stop_id": "L13S",
+        "time": "2026-11-14T11:34:57-05:00"
+      },
+      {
+        "minutes": 13,
+        "name": "Morgan Av",
+        "picked": false,
+        "stop_id": "L14S",
+        "time": "2026-11-14T11:36:57-05:00"
+      },
+      {
+        "minutes": 14,
+        "name": "Jefferson St",
+        "picked": false,
+        "stop_id": "L15S",
+        "time": "2026-11-14T11:38:27-05:00"
+      },
+      {
+        "minutes": 16,
+        "name": "DeKalb Av",
+        "picked": false,
+        "stop_id": "L16S",
+        "time": "2026-11-14T11:39:57-05:00"
+      },
+      {
+        "minutes": 17,
+        "name": "Myrtle-Wyckoff Avs",
+        "picked": false,
+        "stop_id": "L17S",
+        "time": "2026-11-14T11:41:27-05:00"
+      },
+      {
+        "minutes": 19,
+        "name": "Halsey St",
+        "picked": false,
+        "stop_id": "L19S",
+        "time": "2026-11-14T11:42:57-05:00"
+      },
+      {
+        "minutes": 21,
+        "name": "Wilson Av",
+        "picked": false,
+        "stop_id": "L20S",
+        "time": "2026-11-14T11:44:57-05:00"
+      },
+      {
+        "minutes": 22,
+        "name": "Bushwick Av-Aberdeen St",
+        "picked": false,
+        "stop_id": "L21S",
+        "time": "2026-11-14T11:46:27-05:00"
+      },
+      {
+        "minutes": 24,
+        "name": "Broadway Junction",
+        "picked": false,
+        "stop_id": "L22S",
+        "time": "2026-11-14T11:48:27-05:00"
+      },
+      {
+        "minutes": 25,
+        "name": "Atlantic Av",
+        "picked": false,
+        "stop_id": "L24S",
+        "time": "2026-11-14T11:49:27-05:00"
+      },
+      {
+        "minutes": 27,
+        "name": "Sutter Av",
+        "picked": false,
+        "stop_id": "L25S",
+        "time": "2026-11-14T11:50:57-05:00"
+      },
+      {
+        "minutes": 28,
+        "name": "Livonia Av",
+        "picked": false,
+        "stop_id": "L26S",
+        "time": "2026-11-14T11:52:27-05:00"
+      },
+      {
+        "minutes": 30,
+        "name": "New Lots Av",
+        "picked": false,
+        "stop_id": "L27S",
+        "time": "2026-11-14T11:53:57-05:00"
+      },
+      {
+        "minutes": 34,
+        "name": "East 105 St",
+        "picked": false,
+        "stop_id": "L28S",
+        "time": "2026-11-14T11:58:27-05:00"
+      },
+      {
+        "minutes": 35,
+        "name": "Canarsie-Rockaway Pkwy",
+        "picked": false,
+        "stop_id": "L29S",
+        "time": "2026-11-14T11:59:27-05:00"
+      }
+    ],
+    "trip_id": "068150_L..S"
+  },
+  "updated": "2026-11-14T11:23:55-05:00",
+  "warnings": {
+    "failed_feeds": [],
+    "notes": [],
+    "stale_minutes": null
+  }
+}

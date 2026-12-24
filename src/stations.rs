@@ -31,6 +31,8 @@
 //! - [`resolve`] decides what the user meant. A stop ID names its complex directly.
 //!   Otherwise the best search results are either one clear match, or several
 //!   near-equal ones for the user to choose between ([`Resolution`]).
+//!   [`resolve_preferring`] does it for someone who has also said which line they
+//!   mean, as with `-l`, which tells same-named stations apart.
 //!
 //! Scores are computed in a fixed order, down to the last bit
 //! ([`fuzzy::ratio`](crate::fuzzy::ratio) and a compensated sum), because results
@@ -56,7 +58,7 @@
 //! others ([`Complex::access`]). It says how the station was built: whether an
 //! elevator is working today is another matter, which the data doesn't cover.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crate::direction::Direction;
@@ -234,6 +236,30 @@ impl Complex {
         self.stop_ids().any(|id| id == stop_id)
     }
 
+    /// Whether `route`, as riders name it, normally stops at one of the platforms.
+    #[must_use]
+    pub fn has_route(&self, route: &str) -> bool {
+        self.routes.iter().any(|r| r == route)
+    }
+
+    /// What the complex is called where `routes`, as riders name them, normally stop: the
+    /// name of their platforms there, or the whole complex's if those have several names, or
+    /// none of `routes` stops there. A complex can join platforms of different names, and a
+    /// rider who asks for the 6 at Brooklyn Bridge wouldn't know the J's Chambers St.
+    #[must_use]
+    pub fn name_for(&self, routes: &[&str]) -> &str {
+        let theirs = |platform: &&Platform| {
+            let mut stopping = platform.routes.iter();
+            stopping.any(|route| routes.contains(&route.as_str()))
+        };
+        let platforms = self.platforms.iter().filter(theirs);
+        let mut names = platforms.map(|platform| platform.name.as_str());
+        match names.next() {
+            Some(first) if names.all(|name| name == first) => first,
+            _ => &self.name,
+        }
+    }
+
     /// A one-line description that tells same-named stations apart (STN-3): the name,
     /// routes, lines and borough.
     ///
@@ -323,6 +349,36 @@ pub fn complex_for_stop(stop_id: &str) -> Option<&'static Complex> {
     let stop_id = stop_id.to_uppercase();
     complexes().iter().find(|c| c.has_stop(&stop_id))
 }
+
+/// Whether the line ends, for trains that way, at the stop of a realtime stop ID, with its
+/// direction letter: whether its platform has no sign for that direction
+/// ([`Platform::label`]).
+///
+/// ```
+/// use subway::stations::is_line_end;
+///
+/// assert!(is_line_end("L01N"));
+/// assert!(!is_line_end("L01S"));
+/// assert!(!is_line_end("L02N"));
+/// assert!(!is_line_end("nope"));
+/// ```
+#[must_use]
+pub fn is_line_end(stop_id: &str) -> bool {
+    LINE_ENDS.contains(stop_id)
+}
+
+/// The stop IDs for which [`is_line_end`] holds, gathered the first time they're needed.
+static LINE_ENDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let platforms = complexes().iter().flat_map(|complex| &complex.platforms);
+    platforms
+        .flat_map(|platform| {
+            [Direction::North, Direction::South]
+                .into_iter()
+                .filter(|&way| platform.label(way).is_empty())
+                .map(|way| format!("{}{}", platform.stop_id, way.letter()))
+        })
+        .collect()
+});
 
 /// The most results [`search`] returns (STN-7).
 pub const MAX_RESULTS: usize = 10;
@@ -494,19 +550,176 @@ pub fn resolve(query: &str) -> Resolution {
         return Resolution::Found(complex);
     }
     let results = search(query);
-    let Some(best) = results.first().map(|m| m.score) else {
-        return Resolution::NotFound;
+    let best = results.first().map_or(MIN_SCORE, |m| m.score);
+    resolution(tied(&results, best))
+}
+
+/// [`resolve`] for a query that comes with more to tell stations apart, such as the lines
+/// asked for: of the stations it could mean, those that `prefer` prefers. If it could
+/// mean none of those, it's as [`resolve`] has it.
+///
+/// A stop ID still names its own station, preferred or not. Otherwise, the query could
+/// mean:
+///
+/// - any station that [`resolve`] would choose or ask about, which come first, so a
+///   station it would choose stays chosen if it's preferred; or failing those,
+/// - any with a stop name that begins with the query's words, or has a part that does,
+///   after a `-`, `/` or `(`. `atlantic av` names the L's Atlantic Av exactly, so that's
+///   all [`resolve`] finds, but Atlantic Av-Barclays Ctr is called that too. Words that
+///   are only somewhere in the name aren't enough: `court st` isn't Court Sq-23 St, and
+///   `116 st` isn't Rockaway Park-Beach 116 St. The A stops there and, late at night, at
+///   the B and C's 116 St too, which the station list doesn't say, so taking the first
+///   for it could show the wrong board.
+///
+/// Nor is one chosen that fits as well as those [`resolve`] would ask about but is left
+/// out of its list, which has room for [`MAX_RESULTS`], unless its name begins that way
+/// too: a typo such as `park pace` fits dozens of stations a little. It can only be
+/// listed, with other preferred ones.
+///
+/// ```
+/// use subway::stations::{Resolution, resolve_preferring};
+///
+/// let on = |query, route| match resolve_preferring(query, |station| station.has_route(route)) {
+///     Resolution::Found(station) => station.first_stop_id(),
+///     other => panic!("{other:?}"),
+/// };
+/// assert_eq!(on("bergen st", "F"), "F20");
+/// assert_eq!(on("atlantic av", "L"), "L24");
+/// assert_eq!(on("atlantic av", "Q"), "R31");
+/// assert_eq!(on("L24", "Q"), "L24");
+/// assert!(matches!(
+///     resolve_preferring("116 st", |station| station.has_route("A")),
+///     Resolution::Ambiguous(_)
+/// ));
+/// ```
+#[must_use]
+pub fn resolve_preferring(query: &str, prefer: impl Fn(&Complex) -> bool) -> Resolution {
+    if let Some(complex) = complex_for_stop(query.trim()) {
+        return Resolution::Found(complex);
+    }
+    let results = search(query);
+    let best = results.first().map_or(MIN_SCORE, |m| m.score);
+    let offered = tied(&results, best);
+    // Searched for among the preferred ones, rather than picked from `results`, which
+    // can leave some out of a long tie, as of `st`.
+    let preferred = tied(&search_where(query, &prefer), best);
+    match preferred[..] {
+        [] => {}
+        [only] if !offered.contains(&only) => {}
+        _ => return resolution(preferred),
+    }
+    let words = normalize(query);
+    let named = search_where(query, |complex| {
+        let mut platforms = complex.platforms.iter();
+        prefer(complex) && platforms.any(|platform| begins_a_part(&words, &platform.name))
+    });
+    if named.is_empty() {
+        return resolution(offered);
+    }
+    resolution(named.iter().map(|m| m.complex).collect())
+}
+
+/// The stations that `keep` keeps, of all that a name could mean as well as any: those
+/// that [`resolve`] would choose or ask about, and those as good that it has no room to
+/// list, as of `st`. Best first, and at most [`MAX_RESULTS`].
+#[must_use]
+pub fn best_where(query: &str, keep: impl Fn(&Complex) -> bool) -> Vec<&'static Complex> {
+    let best = search(query).first().map_or(MIN_SCORE, |m| m.score);
+    tied(&search_where(query, keep), best)
+}
+
+/// Whether `words`, [normalized](normalize), begin the stop name `name` or a part of it,
+/// as whole words: `atlantic av` begins Atlantic Av-Barclays Ctr, and `53 st` the second
+/// part of Lexington Av/53 St, but `116 st` only ends Rockaway Park-Beach 116 St. The
+/// words can go on into the next part, as `3 av 149 st` does. The parts are what `-`, `/`
+/// and `(` separate, and a compass letter before one can be left out, as riders do:
+/// `tremont av` begins the second part of Westchester Sq-E Tremont Av.
+fn begins_a_part(words: &str, name: &str) -> bool {
+    let begins = |text: &str| {
+        let text = normalize(text);
+        let rest = text.strip_prefix(words);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     };
-    let mut candidates: Vec<&'static Complex> = results
+    let after_separators = name
+        .match_indices(['-', '/', '('])
+        .map(|(at, separator)| &name[at + separator.len()..]);
+    std::iter::once(name).chain(after_separators).any(|part| {
+        let mut compass = ["N ", "S ", "E ", "W "].iter();
+        begins(part) || compass.any(|letter| part.strip_prefix(letter).is_some_and(begins))
+    })
+}
+
+/// The complexes of the `results` within [`TIE_MARGIN`] of the `best` score, best first.
+fn tied(results: &[Match], best: f64) -> Vec<&'static Complex> {
+    results
         .iter()
         .filter(|m| m.score >= best - TIE_MARGIN)
         .map(|m| m.complex)
-        .collect();
-    if candidates.len() == 1 {
-        Resolution::Found(candidates.remove(0))
-    } else {
-        Resolution::Ambiguous(candidates)
+        .collect()
+}
+
+/// What a query that fits `candidates` equally well names.
+fn resolution(candidates: Vec<&'static Complex>) -> Resolution {
+    match candidates[..] {
+        [] => Resolution::NotFound,
+        [complex] => Resolution::Found(complex),
+        _ => Resolution::Ambiguous(candidates),
     }
+}
+
+/// The stations `query` names in full: those with a stop name that's `query`, once
+/// both are [normalized](normalize), as `search` compares them, or a part of one
+/// between `-` or `/` of two words or more. So `union sq` and `union square` name
+/// 14 St-Union Sq, and so do `14 st union sq` and `14 st`, which names the stations
+/// called 14 St too; `86th street` names all six 86 Sts. A query that only resembles
+/// a name, as `work` resembles York St, a word of one, as `union` or `times`, a
+/// one-word part, as `bedford` of Bedford-Nostrand Avs, or a stop ID names none.
+///
+/// `subway fav add` uses it to say that a favorite's name takes the place of a
+/// station's, so a name only loosely like a station's gets no note.
+///
+/// ```
+/// use subway::stations::named_exactly;
+///
+/// let names = |query| -> Vec<String> {
+///     named_exactly(query).iter().map(|c| c.name.clone()).collect()
+/// };
+/// assert_eq!(names("union sq"), ["14 St-Union Sq"]);
+/// assert_eq!(names("86th street").len(), 6);
+/// assert!(names("union").is_empty());
+/// assert!(names("work").is_empty());
+/// assert!(names("L08").is_empty());
+/// ```
+#[must_use]
+pub fn named_exactly(query: &str) -> Vec<&'static Complex> {
+    if complex_for_stop(query.trim()).is_some() {
+        return Vec::new();
+    }
+    let query = normalize(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    complexes()
+        .iter()
+        .filter(|complex| {
+            complex
+                .platforms
+                .iter()
+                .any(|platform| full_names(&platform.name).any(|name| name == query))
+        })
+        .collect()
+}
+
+/// The names a stop name gives its station in full, [normalized](normalize): the
+/// whole name, and each part of it between `-` or `/` of two words or more, as `14 st`
+/// and `union sq` of 14 St-Union Sq. A one-word part, as `Bedford` of
+/// Bedford-Nostrand Avs, is a piece of a name rather than one.
+fn full_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    let parts = name
+        .split(['-', '/'])
+        .map(normalize)
+        .filter(|part| part.contains(' '));
+    std::iter::once(normalize(name)).chain(parts)
 }
 
 /// The mean of [`word_score`] over the query's words.
@@ -980,6 +1193,24 @@ mod tests {
         assert_eq!(c.name, "Lexington Av/59 St");
     }
 
+    /// A station is called what the platforms of the routes asked for are: the 6's stop there is
+    /// Brooklyn Bridge-City Hall, not the J's Chambers St. Routes whose platforms have several
+    /// names, or that don't stop there, or none have the whole station's name.
+    #[test]
+    fn named_for_routes() {
+        let name = |stop: &str, routes: &[&str]| complex_for_stop(stop).unwrap().name_for(routes);
+        assert_eq!(name("640", &["6"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name("640", &["6", "4"]), "Brooklyn Bridge-City Hall");
+        assert_eq!(name("640", &["J"]), "Chambers St");
+        for routes in [&["6", "J"][..], &["J", "6"], &["G"], &[]] {
+            assert_eq!(name("640", routes), "Chambers St", "{routes:?}");
+        }
+        // The E's platform, the first listed, isn't called what the station is.
+        assert_eq!(name("719", &["E"]), "Court Sq-23 St");
+        assert_eq!(name("719", &["E", "G"]), "Court Sq");
+        assert_eq!(name("719", &["G"]), "Court Sq");
+    }
+
     /// STN-2: borough codes become names; unknown codes are kept as they are.
     #[test]
     fn borough_names() {
@@ -1331,6 +1562,87 @@ mod tests {
         }
     }
 
+    /// STN-4, STN-8: a query names stations in full when, normalized, it's one of
+    /// their stop names, or a part of one between `-` or `/` of two words or more; a
+    /// word of a name, a one-word part, a typo, a beginning of a word, a context word
+    /// such as a route, a bare number or a stop ID doesn't.
+    #[test]
+    fn names_in_full() {
+        let stop_ids = |query| -> Vec<&str> {
+            named_exactly(query)
+                .iter()
+                .map(|complex| complex.first_stop_id())
+                .collect()
+        };
+        for query in [
+            "union sq",
+            "Union Square",
+            "14 st union sq",
+            "14th Street-Union Square",
+            "  union   sq ",
+        ] {
+            assert_eq!(stop_ids(query), ["R20"], "{query:?}");
+        }
+        assert_eq!(stop_ids("bedford av"), ["L08"]);
+        assert_eq!(stop_ids("york st"), ["F18"]);
+        assert_eq!(stop_ids("86 st").len(), 6);
+        assert_eq!(stop_ids("86th street").len(), 6);
+        let fourteenth = stop_ids("14 st");
+        assert!(
+            fourteenth.len() > 1 && fourteenth.contains(&"R20"),
+            "{fourteenth:?}"
+        );
+        for query in ["times sq", "grand central", "court sq", "103 st", "w 4 st"] {
+            assert!(!stop_ids(query).is_empty(), "{query:?}");
+        }
+        // Three called 103 St, and 103 St-Corona Plaza.
+        assert_eq!(stop_ids("103 st").len(), 4);
+        for query in [
+            "union",
+            "court",
+            "st",
+            "av",
+            "86",
+            "6",
+            "times",
+            "queens",
+            "w 4",
+            "bedford",
+            "work",
+            "unoin sq",
+            "uni",
+            "lex",
+            "86 st lex",
+            "home",
+            "",
+            "  ",
+        ] {
+            assert_eq!(stop_ids(query), Vec::<&str>::new(), "{query:?}");
+        }
+    }
+
+    /// STN-8: a stop ID names no station in full, as it always means its own station:
+    /// `103` is 238 St's, `l08` Bedford Av's, though a station is called 103 St. No
+    /// stop ID is a station's name in full, without the check either.
+    #[test]
+    fn stop_ids_name_nothing_in_full() {
+        for query in ["103", "l08", " 635 ", "R20"] {
+            assert!(named_exactly(query).is_empty(), "{query:?}");
+        }
+        for complex in complexes() {
+            for stop_id in complex.stop_ids() {
+                let query = normalize(stop_id);
+                assert!(
+                    !complexes().iter().any(|other| other
+                        .platforms
+                        .iter()
+                        .any(|platform| full_names(&platform.name).any(|name| name == query))),
+                    "{stop_id}"
+                );
+            }
+        }
+    }
+
     /// STN-8: a stop ID is trimmed before it's looked up.
     #[test]
     fn stop_id_is_trimmed() {
@@ -1355,6 +1667,166 @@ mod tests {
         };
         let names: Vec<&str> = complexes.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["8 Av", "14 St"]);
+    }
+
+    /// STN-8: with a route to tell stations apart, for every name they share: the
+    /// station that the name alone finds is kept if the route stops there; otherwise,
+    /// whenever the route stops at any station of that name, or whose name or a part of
+    /// it begins with it, those are found; and otherwise, it's as the name alone.
+    #[test]
+    fn a_route_tells_every_name_apart() {
+        let names: BTreeSet<&str> = complexes()
+            .iter()
+            .flat_map(|complex| complex.platforms.iter().map(|p| p.name.as_str()))
+            .collect();
+        let found = |resolution: Resolution| match resolution {
+            Resolution::NotFound => Vec::new(),
+            Resolution::Found(complex) => vec![complex],
+            Resolution::Ambiguous(complexes) => complexes,
+        };
+        let (mut changed, mut alone) = (0, 0);
+        for name in names {
+            let words = normalize(name);
+            let called: Vec<&Complex> = complexes()
+                .iter()
+                .filter(|complex| {
+                    let mut platforms = complex.platforms.iter();
+                    platforms.any(|platform| begins_a_part(&words, &platform.name))
+                })
+                .collect();
+            // A name of one station only: a few of them do.
+            if called.len() == 1 {
+                alone += 1;
+                if alone > 20 {
+                    continue;
+                }
+            }
+            let plain = found(resolve(name));
+            // A route that stops at none of them is as good as another.
+            let (stopping, elsewhere): (Vec<&str>, Vec<&str>) = routes()
+                .iter()
+                .partition(|route| called.iter().any(|complex| complex.has_route(route)));
+            for route in stopping.into_iter().chain(elsewhere.into_iter().take(1)) {
+                let on = |complexes: &[&'static Complex]| -> Vec<&'static Complex> {
+                    let stops = complexes.iter().filter(|complex| complex.has_route(route));
+                    stops.copied().collect()
+                };
+                let with = found(resolve_preferring(name, |complex| complex.has_route(route)));
+                if called.iter().any(|complex| complex.has_route(route)) {
+                    assert!(!with.is_empty(), "{name} {route}");
+                    assert_eq!(on(&with), with, "{name} {route}");
+                } else if on(&plain).is_empty() {
+                    assert_eq!(with, plain, "{name} {route}");
+                }
+                if !on(&plain).is_empty() {
+                    assert_eq!(with, on(&plain), "{name} {route}");
+                }
+                changed += usize::from(with != plain);
+            }
+        }
+        assert!(changed > 200, "{changed}");
+    }
+
+    /// STN-8: a preferred station counts only if its name has the query's words whole:
+    /// 168 St, on the 1, isn't an `8 st`, nor 14 St-Union Sq, on the L, a `4 st`, though
+    /// their names have those in them.
+    #[test]
+    fn preferred_by_whole_words() {
+        for (query, route) in [("8 st", "1"), ("4 st", "L")] {
+            let preferred = resolve_preferring(query, |complex| complex.has_route(route));
+            assert_eq!(preferred, resolve(query), "{query} {route}");
+        }
+    }
+
+    /// STN-8: words begin a part of a name if they start at one, whatever separates the
+    /// parts, and with or without a compass letter before it, but not after any other
+    /// word, `East` included, nor partway through a word.
+    #[test]
+    fn beginning_a_part() {
+        for (words, name) in [
+            ("atlantic av", "Atlantic Av"),
+            ("atlantic av", "Atlantic Av-Barclays Ctr"),
+            ("barclays ctr", "Atlantic Av-Barclays Ctr"),
+            ("53 st", "Lexington Av/53 St"),
+            ("110 st", "Cathedral Pkwy (110 St)"),
+            ("broadway", "Broadway Junction"),
+            ("3 av 149 st", "3 Av-149 St"),
+            ("tremont av", "Westchester Sq-E Tremont Av"),
+            ("e tremont av", "Westchester Sq-E Tremont Av"),
+            ("conduit av", "Aqueduct-N Conduit Av"),
+            ("4 st", "W 4 St-Wash Sq"),
+        ] {
+            assert!(begins_a_part(words, name), "{words}: {name}");
+        }
+        for (words, name) in [
+            ("116 st", "Rockaway Park-Beach 116 St"),
+            ("25 st", "Beach 25 St"),
+            ("broadway", "East Broadway"),
+            ("av", "Atlantic Av-Barclays Ctr"),
+            ("4 st", "14 St-Union Sq"),
+            ("bay p", "Bay Pkwy"),
+            ("tremont av", "Westchester Sq-E Tremont"),
+        ] {
+            assert!(!begins_a_part(words, name), "{words}: {name}");
+        }
+    }
+
+    /// STN-8: a preferred station whose name only ends in the query, or that a typo fits
+    /// no better than the ones that [`resolve`] lists, doesn't take the place of those:
+    /// they're as [`resolve`] has them.
+    #[test]
+    fn not_preferred_by_the_end_of_a_name() {
+        for (query, route) in [
+            ("116 st", "A"),
+            ("116 st", "S"),
+            ("25 st", "A"),
+            ("36 st", "A"),
+            ("park pace", "4"),
+            ("parkpl", "4"),
+            ("baypkwy", "4"),
+            ("avenue", "1"),
+            ("blv", "E"),
+        ] {
+            let preferred = resolve_preferring(query, |complex| complex.has_route(route));
+            assert_eq!(preferred, resolve(query), "{query} {route}");
+        }
+    }
+
+    /// STN-8: where the query fits more stations than the search gives, preferred ones that
+    /// it leaves out are listed too, and one is chosen only if the query begins a part of
+    /// its name.
+    #[test]
+    fn preferred_in_a_long_tie() {
+        for (query, route, stop_ids) in [
+            // St George, which the first ten `st`s leave out.
+            ("st", "SIR", &["S31"][..]),
+            // The first ten have only the first of these.
+            ("blv", "J", &["J15", "G06"]),
+            // And neither of these.
+            ("blvd", "7", &["707", "721"]),
+        ] {
+            assert_eq!(ambiguous_count(query), MAX_RESULTS, "{query}");
+            let expected = stop_ids.iter().map(|id| complex_for_stop(id).unwrap());
+            assert_eq!(
+                resolve_preferring(query, |complex| complex.has_route(route)),
+                resolution(expected.collect()),
+                "{query} {route}"
+            );
+        }
+    }
+
+    /// STN-8: the preferred one of the stations that a typo fits best is chosen, though
+    /// the typo begins no name.
+    #[test]
+    fn preferred_despite_a_typo() {
+        for (query, route, stop_id) in [("bergn st", "F", "F20"), ("bay pkwyy", "N", "N07")] {
+            assert!(ambiguous_count(query) > 1, "{query}");
+            assert_eq!(
+                resolve_preferring(query, |complex| complex.has_route(route)),
+                Resolution::Found(complex_for_stop(stop_id).unwrap()),
+                "{query} {route}"
+            );
+        }
     }
 
     /// STN-8: no search results means no match.

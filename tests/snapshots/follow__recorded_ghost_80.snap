@@ -1,0 +1,17 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 130000_6..N03R at 80 columns, the recorded ghost"
+---
+ 6   Parkchester                                                updated 21:47:32
+Was due to leave at 9:40 PM from Brooklyn Bridge-City Hall
+last stop Parkchester, maybe in 52+ min
+⚠ It should have left by now, so it may not come
+
+  6   Brooklyn Bridge-City Hall            no train yet
+  │
+  ●   Canal St                     2? min
+  ●   Spring St                    3?
+  ●   Bleecker St                  4?
+  ●   Astor Pl                     6?
+  ┊   26 stops not shown
+  ●   Parkchester                 52?      last stop

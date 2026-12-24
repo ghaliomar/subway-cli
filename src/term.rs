@@ -347,6 +347,10 @@ pub const SHOW_CURSOR: &str = "\x1b[?25h";
 /// afresh when what's on the screen isn't known.
 const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 
+/// Rings the terminal's bell (BEL), for watch mode's `--bell`. What it does is the
+/// terminal's choice: a sound, a flash, a notification or a mark on the window.
+pub const BELL: &str = "\x07";
+
 /// What watch mode writes, frame after frame (BRD-11): on a terminal, each board
 /// replaces the last; anywhere else, each follows the last after a blank line.
 ///
@@ -380,6 +384,10 @@ const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 /// When the program is suspended (Ctrl-Z), [`suspend`](Screen::suspend) shows the
 /// cursor for the shell, and when it continues, [`resume`](Screen::resume) draws the
 /// frame again on a cleared screen.
+///
+/// [`ring`](Screen::ring) rings the terminal's bell after a frame. The bell takes no
+/// room on the screen, and isn't part of the frame drawn again after a suspension, so
+/// it rings only once.
 ///
 /// Output that isn't a terminal, such as a file or a pipe, can't be redrawn: each frame
 /// is written in full, after a blank line, and no control codes are written.
@@ -473,6 +481,22 @@ impl<W: Write> Screen<W> {
         }
         self.started = true;
         self.out.write_all(out.as_bytes())?;
+        self.out.flush()
+    }
+
+    /// Rings the terminal's bell ([`BELL`]), as watch mode does with a frame for
+    /// `--bell`. Does nothing once watching has [finished](Screen::finish). It's rung
+    /// whatever the output is: whether it's a terminal, where a bell means something,
+    /// is for the caller to know.
+    ///
+    /// # Errors
+    ///
+    /// Any error writing to the stream.
+    pub fn ring(&mut self) -> io::Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        self.out.write_all(BELL.as_bytes())?;
         self.out.flush()
     }
 
@@ -1011,6 +1035,32 @@ mod tests {
         screen.finish().unwrap();
         screen.frame(&board(1), ColorMode::Off, 80, None).unwrap();
         assert_eq!(screen.out, b"");
+    }
+
+    /// The bell rings after the frame, taking no row: the next frame moves up as many
+    /// rows as without it, and the frame drawn again after a suspension doesn't ring
+    /// it again. Once watching has ended, it doesn't ring.
+    #[test]
+    fn bell_after_a_frame() {
+        let mut screen = Screen::new(Vec::new(), true);
+        screen.frame(&board(2), ColorMode::Off, 80, None).unwrap();
+        screen.ring().unwrap();
+        screen.frame(&board(2), ColorMode::Off, 80, None).unwrap();
+        screen.resume().unwrap();
+        assert_eq!(
+            String::from_utf8(screen.out.clone()).unwrap(),
+            "\x1b[?25lline 1\nline 2\n\x07\x1b[2A\r\x1b[Jline 1\nline 2\n\
+             \x1b[?25l\x1b[H\x1b[2Jline 1\nline 2\n"
+        );
+        screen.finish().unwrap();
+        let before = screen.out.clone();
+        screen.ring().unwrap();
+        assert_eq!(screen.out, before);
+
+        let mut plain = Screen::new(Vec::new(), false);
+        plain.frame(&board(1), ColorMode::Off, 80, None).unwrap();
+        plain.ring().unwrap();
+        assert_eq!(plain.out, b"line 1\n\x07");
     }
 
     /// BRD-11, OUT-2: frames keep their colors in a color mode, and the dim `…` of a

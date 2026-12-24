@@ -1,0 +1,15 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d up --next 2 at 80 columns, a likely ghost, TrueColor"
+---
+␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mParkchester␛[0m                                                ␛[2mupdated 21:47:32␛[0m
+␛[1mMaybe ␛[0m␛[1m10+ min␛[0m to 14 St-Union Sq · next 6 there in 6 min
+␛[33m⚠ It should have left by now, so it may not come␛[0m
+
+ ␛[2m 6 ␛[0m  Brooklyn Bridge-City Hall            ␛[2mno train yet␛[0m
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[1m␛[38;2;0;147;60m◉␛[0m   ␛[1m14 St-Union Sq␛[0m             ␛[2m 10? min␛[0m  ␛[1myour stop␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Grand Central-42 St        ␛[2m 15?␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Parkchester                ␛[2m 40?␛[0m      ␛[2mlast stop␛[0m
+
+␛[2mTo follow the next one: subway follow 635 --trip 130100_6..N01R␛[0m

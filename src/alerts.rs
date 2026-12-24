@@ -42,6 +42,10 @@
 //! glance that something is off for their train. A stair closure doesn't flag anything;
 //! skipped stops do.
 //!
+//! For one train along its trip, [`relevant_to_train`] sorts them the same way, with the
+//! stops still ahead of it as the station's, and with the service changes that make it
+//! pass stops by, which name only stops it doesn't make.
+//!
 //! The system-wide view lists only what's urgent and happening now ([`disruptions`]).
 //!
 //! # Coming up
@@ -55,8 +59,9 @@
 //! The feed's text ends up on the rider's terminal, and a compromised endpoint could
 //! send anything, so [`parse`] doesn't trust it:
 //!
-//! - Control characters and bidi controls are removed from every piece of text
-//!   ([`strip_controls`]), so an alert can't send the terminal escape sequences.
+//! - Control characters, bidi controls and invisible characters are removed from
+//!   every piece of text ([`strip_controls`]), so an alert can't send the terminal
+//!   escape sequences, nor look the same as another while differing.
 //! - Route IDs must look like routes ([`feed_route`]); a scope whose route ID doesn't
 //!   is dropped.
 //! - Text is cut to [`MAX_HEADER_CHARS`], [`MAX_DESCRIPTION_CHARS`], [`MAX_WHEN_CHARS`]
@@ -71,7 +76,7 @@
 //! but [`AlertCache`] refetches alerts at most every [`REFRESH_EVERY`], and keeps the
 //! last good copy when a fetch fails.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
@@ -390,7 +395,9 @@ fn collapse(text: &str) -> String {
 /// as text (ALR-2): every control character (C0, DEL and C1, including U+009B, the
 /// one-character escape sequence introducer) and the bidirectional embedding, override
 /// and isolate controls (U+202A to U+202E, U+2066 to U+2069), which can make text
-/// display in another order than it reads.
+/// display in another order than it reads. It also removes the invisible characters
+/// [`is_invisible`] finds, which show nothing but let two texts that look the same
+/// differ.
 ///
 /// Line breaks become `\n` and tabs become spaces, so they still separate paragraphs
 /// and words; so does U+001F, the unit separator, which Unicode classes as a segment
@@ -403,6 +410,7 @@ fn collapse(text: &str) -> String {
 ///
 /// assert_eq!(strip_controls("a\u{1b}]0;x\u{7}b\r\nc\td"), "a]0;xb\n\nc d");
 /// assert_eq!(strip_controls("\u{9b}31m\u{202e}red"), "31mred");
+/// assert_eq!(strip_controls("\u{feff}Del\u{200b}ays\u{200f}"), "Delays");
 /// ```
 #[must_use]
 pub fn strip_controls(text: &str) -> String {
@@ -410,7 +418,7 @@ pub fn strip_controls(text: &str) -> String {
         .filter_map(|c| match c {
             c if is_line_break(c) => Some('\n'),
             '\t' | '\u{1f}' => Some(' '),
-            c if c.is_control() || is_bidi_control(c) => None,
+            c if c.is_control() || is_bidi_control(c) || is_invisible(c) => None,
             c => Some(c),
         })
         .collect()
@@ -431,10 +439,65 @@ pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Whether `c` is an invisible formatting character: one of the bidi marks LRM, RLM
+/// and ALM (U+200E, U+200F, U+061C); a zero-width character, the zero-width space,
+/// non-joiner and joiner (U+200B to U+200D), the word joiner (U+2060) or the
+/// zero-width no-break space, also known as the byte order mark (U+FEFF); one of the
+/// invisible math operators, function application, invisible times, separator and
+/// plus (U+2061 to U+2064); or the Mongolian vowel separator (U+180E), zero-width
+/// since Unicode 6.3.
+///
+/// None of them shows, and a mark can't reorder text the way a bidi control can, but
+/// they let two alerts that look the same differ, can confuse a terminal or a screen
+/// reader, and have no place on a transit board. So they're removed from the feeds'
+/// text wherever bidi controls are ([`strip_controls`]), the JSON escapes any left in
+/// a string, and `cargo xtask refresh-data` refuses station data with one, as it does
+/// a bidi control. Taking out the zero-width joiner splits an emoji sequence joined
+/// with it, such as a family, into the emoji it's made of, which still show; other
+/// emoji, accents and scripts are left alone. Text someone typed, such as a
+/// favorite's name, isn't cleaned this way: the terminal output keeps its non-joiners
+/// and joiners, which shape Persian and Indic words and join emoji
+/// ([`Span`](crate::render::Span)).
+///
+/// Two kinds of invisible characters are left out on purpose. The tag characters
+/// (U+E0020 to U+E007F) spell the flags of England, Scotland and Wales, which would
+/// show as a plain black flag without them. The soft hyphen (U+00AD) shows as a hyphen
+/// on many terminals, so taking it out could change what shows.
+///
+/// ```
+/// use subway::alerts::is_invisible;
+///
+/// assert!(is_invisible('\u{200b}'));
+/// assert!(is_invisible('\u{feff}'));
+/// assert!(is_invisible('\u{2062}'));
+/// assert!(!is_invisible('a'));
+/// assert!(!is_invisible('\u{202e}'));
+/// assert!(!is_invisible('\u{ad}'));
+/// ```
+#[must_use]
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+    )
+}
+
 /// Whether `c` ends a line: the line feed and carriage return, the vertical tab and
 /// form feed, the file, group and record separators, and Unicode's next line, line
-/// separator and paragraph separator. Any of them separates paragraphs.
-fn is_line_break(c: char) -> bool {
+/// separator and paragraph separator. Any of them separates paragraphs in an alert
+/// ([`strip_controls`]). All but the last two are control characters; `cargo xtask
+/// refresh-data` refuses station data with any of them, since a name or a label is
+/// one line.
+///
+/// ```
+/// use subway::alerts::is_line_break;
+///
+/// assert!(is_line_break('\n'));
+/// assert!(is_line_break('\u{2028}'));
+/// assert!(!is_line_break(' '));
+/// ```
+#[must_use]
+pub fn is_line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r'
@@ -527,6 +590,33 @@ pub struct Relevant<'a> {
 }
 
 impl<'a> Relevant<'a> {
+    /// The alerts of several stations, `parts`, as one, as for a favorite's boards,
+    /// which show them once (ALR-5): each alert once, in the first group it's in for
+    /// any of the stations, [here](Relevant::here) before [line-wide](Relevant::line)
+    /// before [elsewhere](Relevant::elsewhere), so an alert at one station is shown
+    /// under the boards even if it's about other stops on another's lines. Each group
+    /// is sorted for display at `now` again. Alerts are told apart by identity, so the
+    /// parts must come from the same alerts. No direction is flagged: each board flags
+    /// its own.
+    #[must_use]
+    pub fn merge(parts: &[Relevant<'a>], now: Timestamp) -> Relevant<'a> {
+        let mut seen: HashSet<*const Alert> = HashSet::new();
+        let mut group = |alerts: &mut dyn Iterator<Item = &&'a Alert>| {
+            let mut group: Vec<&'a Alert> = alerts
+                .copied()
+                .filter(|&alert| seen.insert(std::ptr::from_ref(alert)))
+                .collect();
+            sort(&mut group, now);
+            group
+        };
+        Relevant {
+            here: group(&mut parts.iter().flat_map(|part| &part.here)),
+            line: group(&mut parts.iter().flat_map(|part| &part.line)),
+            elsewhere: group(&mut parts.iter().flat_map(|part| &part.elsewhere)),
+            flagged_directions: HashSet::new(),
+        }
+    }
+
     /// The alerts for the board under the trains: those [here](Relevant::here) and
     /// [line-wide](Relevant::line), urgent ones first, otherwise in that order.
     #[must_use]
@@ -607,6 +697,126 @@ pub fn relevant<'a>(
     result
 }
 
+/// Sorts the alerts visible at `now` into groups for one train: on `route`, as riders
+/// name it, going `direction`, or `None` if its stops don't say, with the platforms
+/// `ahead` of it, in the order it stops there, and those it has `passed`, as far as
+/// they're known.
+///
+/// They're [`relevant`]'s groups for its route and direction at the stops ahead, but for
+/// one thing: an alert that [affects service](Alert::affects_service) and is
+/// [active](Alert::active) on that route in that direction, but names no stop ahead, is
+/// **here** rather than **elsewhere** if it names a stop that the train doesn't make,
+/// unless that's behind it. That's what the MTA says of trains running express or
+/// rerouted, "Coney Island-bound F skips 4 Av-9 St and 15 St-Prospect Park": the realtime
+/// feeds just leave the stops out of the train's list, so the alert is all there is to
+/// tell a rider bound for one of them.
+///
+/// Of the stops an alert names, some may be on lines that the trip shows nothing of, as
+/// those of the F's closure around York St are for an F in Queens. Such an alert is
+/// behind the train if any of its stops is known to be, and none is known not to be.
+///
+/// No direction's flag means anything for one train, so none is set.
+#[must_use]
+pub fn relevant_to_train<'a>(
+    alerts: impl IntoIterator<Item = &'a Alert>,
+    now: Timestamp,
+    route: &str,
+    direction: Option<Direction>,
+    ahead: &[&str],
+    passed: &[&str],
+) -> Relevant<'a> {
+    let along = Along::new(ahead, passed);
+    // Each platform once, however often an untrusted feed lists it: matching compares
+    // every scope of the alerts with every platform.
+    let ahead = unique(ahead.iter().copied());
+    let routes = [route];
+    let mut result = relevant(alerts, now, &routes, &ahead, direction);
+    result.flagged_directions.clear();
+    let interest = Interest::new(&routes, &ahead, direction);
+    let passed_by = |alert: &&Alert| {
+        if !(alert.affects_service() && alert.active(now)) {
+            return false;
+        }
+        let stops: Vec<Option<bool>> = alert
+            .scopes
+            .iter()
+            .filter(|scope| scope.route.is_some() && interest.matches(scope))
+            .filter_map(|scope| scope.stop_id.as_deref())
+            .map(|stop_id| along.is_behind(stop_id))
+            .collect();
+        stops.contains(&Some(false)) || (stops.contains(&None) && !stops.contains(&Some(true)))
+    };
+    let (here, elsewhere): (Vec<_>, Vec<_>) = result.elsewhere.into_iter().partition(passed_by);
+    result.here.extend(here);
+    result.elsewhere = elsewhere;
+    sort(&mut result.here, now);
+    result
+}
+
+/// What a train's stops tell about where other stops are along its trip.
+struct Along<'a> {
+    /// The platforms it has passed.
+    passed: HashSet<&'a str>,
+    /// For each line of which the train's stops show an order, by its letter or digit:
+    /// whether the stops' numbers go up along the trip, and that of the last stop passed
+    /// or, if none is known, the next one ahead.
+    lines: HashMap<char, (bool, u32)>,
+}
+
+impl<'a> Along<'a> {
+    /// What the platforms `ahead` of a train and those it has `passed`, each in the
+    /// order it stops there, tell.
+    fn new(ahead: &[&'a str], passed: &[&'a str]) -> Self {
+        // For each line, the numbers of the stops passed, then of those ahead.
+        let mut numbers: HashMap<char, (Vec<u32>, Vec<u32>)> = HashMap::new();
+        for (line, number) in passed.iter().filter_map(|stop| line_and_number(stop)) {
+            numbers.entry(line).or_default().0.push(number);
+        }
+        for (line, number) in ahead.iter().filter_map(|stop| line_and_number(stop)) {
+            numbers.entry(line).or_default().1.push(number);
+        }
+        let lines = numbers.into_iter().filter_map(|(line, (passed, ahead))| {
+            let limit = *passed.last().or(ahead.first())?;
+            let trip = [passed, ahead].concat();
+            let up = trip.is_sorted_by(|a, b| a < b);
+            let shown = trip.len() > 1 && (up || trip.is_sorted_by(|a, b| a > b));
+            shown.then_some((line, (up, limit)))
+        });
+        Along {
+            passed: passed.iter().copied().collect(),
+            lines: lines.collect(),
+        }
+    }
+
+    /// Whether the platform `stop_id`, which isn't one of those ahead of the train, is
+    /// behind it: one it has passed, or, since a stop it skipped was never on its list,
+    /// and those it made before it was first seen may not be known, one that comes before
+    /// them along the line. `None` if that can't be told.
+    ///
+    /// Stop IDs tell the order: a letter or digit for the line, then two digits that run
+    /// along it, up or down. In a 24-hour recording of the feeds, the numbers of a trip's
+    /// stops on one line ran one way in all but 13 of the 1.1 million lists of two or
+    /// more. So the stop is behind the train if, the way those numbers run, it comes
+    /// before the last one passed on its line, or if none is known, the next one ahead.
+    /// Where the trip's stops don't show a way, with fewer than two on that line, or out
+    /// of order, as when it makes one twice, it can't be told.
+    fn is_behind(&self, stop_id: &str) -> Option<bool> {
+        if self.passed.contains(stop_id) {
+            return Some(true);
+        }
+        let (line, number) = line_and_number(stop_id)?;
+        let &(up, limit) = self.lines.get(&line)?;
+        Some(if up { number < limit } else { number > limit })
+    }
+}
+
+/// The line and number of a platform's stop ID: `F` and 23 for `F23`.
+fn line_and_number(stop_id: &str) -> Option<(char, u32)> {
+    let mut chars = stop_id.chars();
+    let line = chars.next()?;
+    Some((line, chars.as_str().parse().ok()?))
+}
+
 /// What a rider is looking at, to match alerts' scopes against (ALR-5): the
 /// arguments of [`relevant`].
 struct Interest<'r> {
@@ -654,6 +864,15 @@ impl<'r> Interest<'r> {
             && scope.direction.is_none_or(|d| self.directions.contains(&d))
     }
 
+    /// Whether `stop_id` is one of the station's platforms.
+    fn is_here(&self, stop_id: &str) -> bool {
+        self.stop_ids.iter().any(|&platform| {
+            #[cfg(test)]
+            COMPARED.with(|compared| compared.set(compared.get() + 1));
+            platform == stop_id
+        })
+    }
+
     /// The first group `alert` fits, as [`relevant`] describes them, or `None` if it
     /// fits none.
     fn fit<'a>(&self, alert: &'a Alert) -> Option<Fit<'a>> {
@@ -661,11 +880,7 @@ impl<'r> Interest<'r> {
         let here: Vec<&Scope> = scopes
             .iter()
             .copied()
-            .filter(|s| {
-                s.stop_id
-                    .as_deref()
-                    .is_some_and(|id| self.stop_ids.contains(&id))
-            })
+            .filter(|s| s.stop_id.as_deref().is_some_and(|id| self.is_here(id)))
             .collect();
         if !here.is_empty() {
             Some(Fit::Here(here))
@@ -680,6 +895,13 @@ impl<'r> Interest<'r> {
             None
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Interest::is_here`] has compared two platforms on this thread,
+    /// for the test that a train's alerts are matched against each of its stops once.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The routes of `lines`, as [`line_name`](crate::arrivals::line_name) gives them,
@@ -783,7 +1005,31 @@ pub fn upcoming<'a>(
                 .map(|start| Upcoming { start, alert })
         })
         .collect();
-    found.sort_by(|a, b| {
+    sort_upcoming(&mut found);
+    found
+}
+
+/// The alerts coming up for several stations, `parts`, each as [`upcoming`] gives
+/// them, as one, as for a favorite of several stations: each alert once, in the order
+/// [`upcoming`] gives. Alerts are told apart by identity, so the parts must come from
+/// the same alerts, over the same time; an alert's next start is then the same in
+/// each.
+#[must_use]
+pub fn merge_upcoming<'a>(parts: impl IntoIterator<Item = Vec<Upcoming<'a>>>) -> Vec<Upcoming<'a>> {
+    let mut seen: HashSet<*const Alert> = HashSet::new();
+    let mut merged: Vec<Upcoming> = parts
+        .into_iter()
+        .flatten()
+        .filter(|item| seen.insert(std::ptr::from_ref(item.alert)))
+        .collect();
+    sort_upcoming(&mut merged);
+    merged
+}
+
+/// Sorts alerts coming up in the order [`upcoming`] gives them: by their next start,
+/// then urgent first, then by kind and header. The sort is stable.
+fn sort_upcoming(items: &mut [Upcoming]) {
+    items.sort_by(|a, b| {
         (a.start, !a.alert.urgent(), &a.alert.kind, &a.alert.header).cmp(&(
             b.start,
             !b.alert.urgent(),
@@ -791,7 +1037,6 @@ pub fn upcoming<'a>(
             &b.alert.header,
         ))
     });
-    found
 }
 
 /// Downloads and parses the alerts feed (ALR-1), with the trip feeds' 10 second
@@ -1324,26 +1569,33 @@ mod tests {
 
     /// Escape sequences and other control characters a hostile feed could send: OSC 0
     /// (window title), OSC 52 (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen),
-    /// BEL, backspace, DEL, the one-character CSI U+009B and bidi overrides.
+    /// BEL, backspace, DEL, the one-character CSI U+009B, bidi overrides, and the
+    /// invisible bidi marks and zero-width characters.
     const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJm\u{1b}\\\
         \u{1b}]8;;https://evil.example\u{1b}\\link\u{1b}]8;;\u{1b}\\\
-        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}";
+        \u{1b}[2J\u{7}x\u{8}\u{7f}\u{9b}31m\u{202e}\u{2066}\u{0}\
+        \u{200e}\u{200f}\u{61c}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}\
+        \u{2061}\u{2062}\u{2063}\u{2064}\u{180e}";
 
-    /// Whether `text` has a character that could control the terminal.
+    /// Whether `text` has a character that could control the terminal, or an
+    /// invisible one.
     fn has_controls(text: &str) -> bool {
         text.chars()
-            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c))
+            .any(|c| (c.is_control() && c != '\n') || is_bidi_control(c) || is_invisible(c))
     }
 
-    /// ALR-2: control characters and bidi controls are dropped from all the text,
-    /// whatever their kind; line breaks and tabs still separate paragraphs and words.
+    /// ALR-2: control characters, bidi controls and invisible characters are dropped
+    /// from all the text, whatever their kind; line breaks and tabs still separate
+    /// paragraphs and words.
     #[test]
     fn strip_control_characters() {
         assert_eq!(
             strip_controls(HOSTILE),
             "]0;pwned]52;c;cm0gLXJm\\]8;;https://evil.example\\link]8;;\\[2Jx31m"
         );
-        for c in ('\0'..='\u{10ffff}').filter(|&c| c.is_control() || is_bidi_control(c)) {
+        for c in ('\0'..='\u{10ffff}')
+            .filter(|&c| c.is_control() || is_bidi_control(c) || is_invisible(c))
+        {
             let stripped = strip_controls(&format!("a{c}b"));
             assert!(
                 ["ab", "a b", "a\nb"].contains(&stripped.as_str()),
@@ -1354,8 +1606,51 @@ mod tests {
         assert_eq!(clean("a\u{1c}b\u{1f}c"), "a b c");
         assert_eq!(clean_paragraphs("one\u{1e}two\r\nthree"), "one\ntwo\nthree");
         // Ordinary text is left alone.
-        let text = "Délais [6] · 東京 — e\u{301} \u{200b}";
+        let text = "Délais [6] · 東京 — e\u{301} Москва القطار רכבת हिन्दी";
         assert_eq!(strip_controls(text), text);
+    }
+
+    /// ALR-2: the invisible characters are exactly the thirteen listed, and each is
+    /// dropped from the text, leaving what shows as it was. The tag characters and the
+    /// soft hyphen aren't among them.
+    #[test]
+    fn strip_invisible_characters() {
+        let invisible: Vec<char> = ('\0'..='\u{10ffff}').filter(|&c| is_invisible(c)).collect();
+        assert_eq!(
+            invisible,
+            [
+                '\u{61c}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}',
+                '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{feff}'
+            ]
+        );
+        // A flag of tag characters, and the soft hyphen, are left alone.
+        let kept = "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} co\u{ad}op";
+        assert_eq!(strip_controls(kept), kept);
+        for c in invisible {
+            assert_eq!(strip_controls(&format!("a{c}b")), "ab", "{c:?}");
+            assert_eq!(clean(&format!("a {c} b{c}")), "a b", "{c:?}");
+        }
+        assert_eq!(
+            clean("\u{feff}Del\u{200b}ays on\u{200e} the [6]\u{2060} \u{200f}"),
+            "Delays on the [6]"
+        );
+        assert_eq!(
+            clean_paragraphs("First\u{200d}\n\u{200b}\nSecond"),
+            "First\nSecond"
+        );
+    }
+
+    /// ALR-2: emoji are left alone, with their skin tones, variation selectors and
+    /// flags, but a sequence joined with the zero-width joiner, which is invisible,
+    /// comes apart into the emoji it joins, each still there.
+    #[test]
+    fn emoji_are_kept() {
+        let emoji = "🚇 👍🏽 ⚠\u{fe0f} 🇺🇸 1\u{fe0f}\u{20e3}";
+        assert_eq!(strip_controls(emoji), emoji);
+        assert_eq!(
+            strip_controls("👨\u{200d}👩\u{200d}👧 🏳\u{fe0f}\u{200d}🌈"),
+            "👨👩👧 🏳\u{fe0f}🌈"
+        );
     }
 
     /// ALR-2, ALR-3: a hostile feed's header, description, "when" and kind come out
@@ -2037,6 +2332,33 @@ mod tests {
             ["elsewhere", "here", "line", "north"]
         );
         assert_eq!(headers(None, &["626"], south).len(), all.len());
+
+        // Merged for several stations, each alert comes once, in the same order.
+        let at = |routes: &[&str], stop_ids: &[&str], direction| {
+            upcoming(&all, now, now + 7 * DAY, Some(routes), stop_ids, direction)
+        };
+        let merged = merge_upcoming([
+            at(&["6"], &["626"], south),
+            at(&["A"], &["A20"], None),
+            at(&["6"], &["621"], Some(Direction::North)),
+        ]);
+        let headers: Vec<&str> = merged.iter().map(|u| u.alert.header.as_str()).collect();
+        assert_eq!(
+            headers,
+            [
+                "elsewhere",
+                "here",
+                "here, any route",
+                "line",
+                "north",
+                "other line",
+                "stop only"
+            ]
+        );
+        assert_eq!(
+            merge_upcoming([at(&["6"], &["626"], south)]),
+            at(&["6"], &["626"], south)
+        );
     }
 
     // --- relevance (ALR-5) ---------------------------------------------------------
@@ -2104,6 +2426,210 @@ mod tests {
             ]
         );
         assert!(!rel.here.contains(&&all[FUTURE_HERE]));
+    }
+
+    /// ALR-5: the alerts of several stations, merged, have each alert once, in the
+    /// first group it's in for any of them, each group in display order, and no
+    /// direction flagged; one station's, merged alone, are as they were but for flags.
+    #[test]
+    fn merged_alerts() {
+        let all = all();
+        let lex = relevant(&all, now(), &["4", "5", "6"], &["626"], None);
+        // At 68 St, the 6's stops skipped there are here; those at 86 St elsewhere.
+        let hunter = relevant(&all, now(), &["6", "A"], &["621"], None);
+        assert_eq!(hunter.here, [&all[SKIP_ELSEWHERE]]);
+        assert!(hunter.elsewhere.contains(&&all[SKIP_HERE_DOWNTOWN]));
+        let merged = Relevant::merge(&[lex.clone(), hunter], now());
+        assert_eq!(
+            merged.here,
+            [
+                &all[SKIP_ELSEWHERE],
+                &all[SKIP_HERE_DOWNTOWN],
+                &all[STAIRS_HERE]
+            ]
+        );
+        assert_eq!(merged.line, [&all[OTHER_LINE], &all[LINE_DELAY]]);
+        assert!(merged.elsewhere.is_empty(), "{:?}", merged.elsewhere);
+        assert!(merged.flagged_directions.is_empty());
+        let mut alone = Relevant::merge(std::slice::from_ref(&lex), now());
+        alone.flagged_directions.clone_from(&lex.flagged_directions);
+        assert_eq!(alone, lex);
+        assert_eq!(Relevant::merge(&[], now()), Relevant::default());
+    }
+
+    /// The headers of `alerts`, in order.
+    fn headers<'a>(alerts: &[&'a Alert]) -> Vec<&'a str> {
+        alerts.iter().map(|alert| alert.header.as_str()).collect()
+    }
+
+    /// For a train: alerts at the stops ahead of it are here, as at a station, and so is
+    /// a service change under way at a stop it passes by, wherever along the trip; not
+    /// one that hasn't started, or doesn't change service there, or only names stops
+    /// behind it, all of which are elsewhere. Another direction's are left out.
+    #[test]
+    fn relevant_to_a_train() {
+        let south = Some(Direction::South);
+        let at = |stop_id: &str| scope(Some("F"), Some(stop_id), south);
+        let skipped = "Planned - Stops Skipped";
+        let alerts = [
+            make(skipped, "past stops skipped", &[at("F23"), at("F25")]),
+            make("Station Notice", "stairs ahead", &[at("F24")]),
+            make("Station Notice", "stairs at a skipped stop", &[at("F25")]),
+            make(skipped, "made and skipped", &[at("F18"), at("F27")]),
+            make(skipped, "behind and skipped", &[at("F14"), at("F26")]),
+            make(skipped, "passed", &[at("F18")]),
+            make(skipped, "skipped behind it", &[at("F12"), at("F16")]),
+            make(
+                skipped,
+                "uptown",
+                &[scope(Some("F"), Some("F23"), Some(Direction::North))],
+            ),
+            make(
+                skipped,
+                "another line",
+                &[scope(Some("G"), Some("F23"), south)],
+            ),
+            make("Delays", "whole line", &[route("F")]),
+            Alert {
+                header: "soon".to_owned(),
+                ..make_at(
+                    skipped,
+                    &[at("F23")],
+                    vec![period(now() + SignedDuration::from_mins(5), None)],
+                )
+            },
+            // What matches is behind the train; the stop it skips is another line's, the
+            // other direction's, or any line's.
+            make(
+                skipped,
+                "a stop of another line, uptown",
+                &[
+                    at("F18"),
+                    scope(Some("G"), Some("F23"), south),
+                    scope(Some("F"), Some("F23"), Some(Direction::North)),
+                ],
+            ),
+            make(
+                skipped,
+                "a stop of no route",
+                &[at("F18"), scope(None, Some("F23"), south)],
+            ),
+        ];
+        let ahead = ["F20", "F21", "F24", "F27", "D43"];
+        let train = |passed: &[&str]| {
+            let rel = relevant_to_train(&alerts, now(), "F", south, &ahead, passed);
+            assert!(rel.flagged_directions.is_empty());
+            assert_eq!(headers(&rel.line), ["whole line"]);
+            (headers(&rel.here), headers(&rel.elsewhere))
+        };
+        let here = [
+            "behind and skipped",
+            "made and skipped",
+            "past stops skipped",
+            "stairs ahead",
+        ];
+        let elsewhere = [
+            "a stop of another line, uptown",
+            "a stop of no route",
+            "passed",
+            "skipped behind it",
+            "stairs at a skipped stop",
+            "soon",
+        ];
+        assert_eq!(train(&["F15", "F18"]), (here.to_vec(), elsewhere.to_vec()));
+        // The same with no passed stops known, as when the train was just picked.
+        assert_eq!(train(&[]), (here.to_vec(), elsewhere.to_vec()));
+    }
+
+    /// Which stops are behind a train, told by the trip's stop IDs on the same line:
+    /// up or down, whichever way they run; between the last stop passed and the next
+    /// one, it's being passed by now. On a line the trip shows no order on, or with an ID
+    /// that isn't like the MTA's, it can't be told.
+    #[test]
+    fn stops_behind_a_train() {
+        for (stop_id, ahead, passed, behind) in [
+            ("F16", &["F20", "F21"][..], &["F15", "F18"][..], Some(true)),
+            ("F15", &["F20", "F21"], &["F15", "F18"], Some(true)),
+            ("F19", &["F20", "F21"], &["F15", "F18"], Some(false)),
+            ("F23", &["F20", "F24"], &["F15", "F18"], Some(false)),
+            ("F39", &["F20", "F24"], &[], Some(false)),
+            ("F18", &["F20", "F24"], &[], Some(true)),
+            // Uptown, and the M, whose IDs run the other way.
+            ("F23", &["F20", "F18"], &[], Some(true)),
+            ("F16", &["F20", "F18"], &[], Some(false)),
+            ("M18", &["M16", "M14"], &[], Some(true)),
+            ("M12", &["M16", "M14"], &[], Some(false)),
+            // On to another line, and back, as an A by way of the F.
+            ("A24", &["D15", "A41", "A42"], &["A15"], Some(false)),
+            ("A12", &["D15", "A41", "A42"], &["A15"], Some(true)),
+            ("A12", &["D15", "D16"], &["A14", "A15"], Some(true)),
+            ("A24", &["D15", "D16"], &["A14", "A15"], Some(false)),
+            // One stop on the line, none, or out of order: no telling.
+            ("A12", &["A41"], &[], None),
+            ("B04", &["F20", "F24"], &["F18"], None),
+            ("H02", &["H04", "H12", "H11"], &[], None),
+            ("F18", &["F20", "F21", "F20"], &[], None),
+            ("F18", &["F20", "F21"], &["F20"], None),
+            ("626", &["627", "628"], &[], Some(true)),
+            ("626", &["", "é", "627"], &["6é"], None),
+            ("", &["F20", "F24"], &["F18"], None),
+            ("é1", &["é2", "é3"], &[], Some(true)),
+        ] {
+            assert_eq!(
+                Along::new(ahead, passed).is_behind(stop_id),
+                behind,
+                "{stop_id}, ahead {ahead:?}, passed {passed:?}"
+            );
+        }
+    }
+
+    /// An alert whose stops are behind the train, but for some on a line that the trip
+    /// shows nothing of, is behind it, as in the MTA's of December 23, 2026: the F's
+    /// closure around York St, for an F in Queens, on its way from Woodhaven Blvd. With a
+    /// stop skipped ahead or just now, it isn't; and with nothing but stops that can't be
+    /// told, it's shown, as it may be ahead.
+    #[test]
+    fn alerts_wholly_behind_a_train() {
+        let north = Some(Direction::North);
+        let ahead = ["G09", "G08", "F07", "F06", "F05", "F02", "F01"];
+        let york_st = ["A41", "F18", "F16", "F15", "F14", "D21", "D20"];
+        for (stops, passed, here) in [
+            (&york_st[..], &[][..], false),
+            (&york_st[..], &["F12", "F11", "G10"], false),
+            (&["A41", "D21"], &[], true),
+            (&["A41", "D21"], &["A41", "D21"], false),
+            (&["A41", "D21"], &["D21"], false),
+            // 169 St (`F03`), which this train skips.
+            (&["F18", "A41", "F03"], &[], true),
+            (&["F18", "F03"], &[], true),
+            (&["F18"], &[], false),
+        ] {
+            let scopes: Vec<Scope> = stops
+                .iter()
+                .map(|stop| scope(Some("F"), Some(stop), north))
+                .collect();
+            let alerts = [make("Planned - Reroute", "closure", &scopes)];
+            let rel = relevant_to_train(&alerts, now(), "F", north, &ahead, passed);
+            let case = format!("{stops:?}, passed {passed:?}");
+            assert_eq!(rel.here.len(), usize::from(here), "{case}");
+            assert_eq!(rel.elsewhere.len(), usize::from(!here), "{case}");
+        }
+    }
+
+    /// A trip that lists one stop over and over, as an untrusted feed can, is matched
+    /// against each scope of the alerts once for each platform, not for each time it's
+    /// listed.
+    #[test]
+    fn repeated_stops_are_matched_once() {
+        let scopes: Vec<Scope> = (0..500)
+            .map(|i| scope(Some("F"), Some(&format!("X{i}")), None))
+            .collect();
+        let alerts = [make("Planned - Stops Skipped", "long", &scopes)];
+        let ahead: Vec<&str> = ["F20", "F21"].into_iter().cycle().take(20_000).collect();
+        COMPARED.with(|compared| compared.set(0));
+        let rel = relevant_to_train(&alerts, now(), "F", None, &ahead, &ahead);
+        assert_eq!(rel.here.len(), 1);
+        assert_eq!(COMPARED.with(std::cell::Cell::get), 2 * 500);
     }
 
     /// ALR-5: alerts for the other direction are left out.
@@ -2249,6 +2775,7 @@ mod tests {
             platform: "635".to_owned(),
             time: now(),
             trip_id: None,
+            likely_ghost: false,
         }
     }
 

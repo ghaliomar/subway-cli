@@ -189,5 +189,17 @@ mod tests {
         for name in names {
             assert!(page.contains(&format!(".SS \"{name}\"\n")), "{name}");
         }
+        // A command with two forms has each on a line of its own, not indented.
+        let follow = &page[page.find(".SS \"subway follow\"").unwrap()..];
+        let usage: Vec<&str> = follow.lines().skip(1).take(3).collect();
+        assert!(
+            usage[0].starts_with("\\fBsubway follow\\fR <STATION>"),
+            "{usage:?}"
+        );
+        assert_eq!(usage[1], ".br");
+        assert!(
+            usage[2].starts_with("\\fBsubway follow\\fR [<STATION>...] \\-\\-trip"),
+            "{usage:?}"
+        );
     }
 }

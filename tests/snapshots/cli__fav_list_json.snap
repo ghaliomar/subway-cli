@@ -18,7 +18,19 @@ exit: 0
       "lines": ["L"],
       "unknown_lines": ["ZZ"],
       "direction": "N",
-      "default": false
+      "default": false,
+      "stations": [
+        {
+          "station": {
+            "name": "bedford av",
+            "stop_id": null,
+            "walk": null
+          },
+          "lines": ["L"],
+          "unknown_lines": ["ZZ"],
+          "direction": "N"
+        }
+      ]
     },
     {
       "name": "home",
@@ -30,7 +42,19 @@ exit: 0
       "lines": [],
       "unknown_lines": [],
       "direction": "N",
-      "default": true
+      "default": true,
+      "stations": [
+        {
+          "station": {
+            "name": "Bedford Av",
+            "stop_id": "L08",
+            "walk": 6
+          },
+          "lines": [],
+          "unknown_lines": [],
+          "direction": "N"
+        }
+      ]
     },
     {
       "name": "jay",
@@ -42,7 +66,19 @@ exit: 0
       "lines": ["FX"],
       "unknown_lines": [],
       "direction": "S",
-      "default": false
+      "default": false,
+      "stations": [
+        {
+          "station": {
+            "name": "Jay St-MetroTech",
+            "stop_id": "R29",
+            "walk": null
+          },
+          "lines": ["FX"],
+          "unknown_lines": [],
+          "direction": "S"
+        }
+      ]
     },
     {
       "name": "odd",
@@ -54,7 +90,19 @@ exit: 0
       "lines": [],
       "unknown_lines": ["QQ"],
       "direction": null,
-      "default": false
+      "default": false,
+      "stations": [
+        {
+          "station": {
+            "name": "14 St-Union Sq",
+            "stop_id": "L03",
+            "walk": null
+          },
+          "lines": [],
+          "unknown_lines": ["QQ"],
+          "direction": null
+        }
+      ]
     },
     {
       "name": "work",
@@ -66,7 +114,19 @@ exit: 0
       "lines": ["4", "5", "6"],
       "unknown_lines": [],
       "direction": null,
-      "default": false
+      "default": false,
+      "stations": [
+        {
+          "station": {
+            "name": "14 St-Union Sq",
+            "stop_id": "R20",
+            "walk": null
+          },
+          "lines": ["4", "5", "6"],
+          "unknown_lines": [],
+          "direction": null
+        }
+      ]
     }
   ],
   "warnings": {

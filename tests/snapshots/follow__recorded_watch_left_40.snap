@@ -1,0 +1,27 @@
+---
+source: tests/follow.rs
+description: "subway follow 34 st penn -l 1 -d up --watch, once the train has left, at 40 columns"
+---
+ 1   Van Cortlandt Park-242 St  04:30:34
+Left 34 St-Penn Station just now
+next 1 there, maybe in 17 min
+
+  ┊   8 stops not shown
+  ○   14 St
+  │
+  ○   18 St
+  │
+  ○   23 St
+  │
+  ○   28 St
+  │
+  ○   34 St-Penn Sta…          your stop
+  1   on its way
+  ●   Times Sq-42 St   <1 min
+  ●   50 St             2
+  ●   59 St-Columbus…   4
+  ┊   21 stops not shown
+  ●   Van Cortlandt …  41
+
+To follow the next one:
+subway follow 128 --trip 027200_1..N03R

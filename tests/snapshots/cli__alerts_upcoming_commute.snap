@@ -1,0 +1,21 @@
+---
+source: tests/cli.rs
+description: subway alerts commute --upcoming at 80 columns
+---
+exit: 0
+--- stdout ---
+Alerts starting in the next 7 days · 86 St ↓, 14 St-Union Sq (4 5 6)
+
+Sun Nov 15
+• Planned   No  5  between E 180 St, Bronx and Bowling Green, Manhattan
+            from 7:45 AM · Nov 15, Sunday, 7:45 AM to 10:00 AM
+             5  service runs between Eastchester-Dyre Av and E 180 St.
+            For service between E 180 St and 149 St-Hostos, take the  2 .
+            For service between 149 St-Hostos and Bowling Green, take the  4 .
+            Transfer between trains at E 180 St |  2   5  and/or 149 St-Hostos |
+             2   4 .
+            Note: Bronx-bound  5  service from Bowling Green begins at
+            approximately 11 AM.
+            What's happening?
+            Track maintenance
+--- stderr ---

@@ -32,18 +32,46 @@
 //! times line up in both sections. A time of a minute or less is dimmed: that train is
 //! probably leaving before you get there. So is any time below the rider's walking
 //! time to the platform, if they gave one ([`Board::walk`]): those trains stay on the
-//! board, in case they run for it. When the times don't all fit, the row ends in a dim
-//! `…`.
+//! board, in case they run for it, and the header says the walking time, `6 min walk`,
+//! so the dimming has a reason, even without colors, where it doesn't show. When the
+//! times don't all fit, the row ends in a dim `…`.
+//!
+//! A train that hasn't left its first stop on time, and so may not come
+//! ([`Arrival::likely_ghost`]), has its time dimmed and followed by `?`: `9?`, `now?`.
+//! The `?` takes the space after the minutes, so they stay aligned with the other
+//! times, and it shows without colors too. A board that shows one says what it means
+//! on a line of its own under the trains, once ([`GHOST_NOTE`]); stacked boards say
+//! it once, under the last, with the warnings.
 //!
 //! On a terminal at least [120 columns](SIDE_BY_SIDE_WIDTH) wide, the two sections sit
 //! side by side; otherwise one is above the other.
+//!
+//! # Trip IDs
+//!
+//! With [`Board::trips`] (`--trips`), the board gives each train's trip ID
+//! ([`Arrival::trip_id`]), so a rider can name exactly that train in another command.
+//! Each train then has a row of its own, with its ID after its time, dim and whole:
+//! an ID cut short would name no trip. Where the IDs don't fit beside the times with
+//! the destinations uncut, as on a narrow terminal, each goes on the line below its
+//! row instead, under the destination, as the header's walking time moves below the
+//! time when it doesn't fit beside it. A train the feed gives no usable ID has none.
+//!
+//! # The bell
+//!
+//! In watch mode with `--bell`, on a terminal, the footer has a line saying where the
+//! bell stands ([`Board::bell`], [`bell::status`](crate::bell::status)), after what `?`
+//! means and before the warnings: dim while it counts down, "Bell in 4 min, for the 6 to
+//! Pelham Bay Park", or is set, "Bell set for 5 min"; bold once it has rung, "Bell rang
+//! 2 min ago! The 6 to Pelham Bay Park is due in 3 min", so a muted terminal still shows
+//! the bell at work. Stacked boards have one, under the last.
 
 use std::collections::HashSet;
 
-use super::alerts::{alert_line, yellow};
-use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
+use super::alerts::{alerts_block, yellow};
+use super::{Span, Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{Arrival, line_names, line_route, route_name};
+use crate::bell::{Status, Walking};
 use crate::direction::Direction;
 use crate::stations::Complex;
 use crate::time::{Timestamp, clock, time_of_day};
@@ -74,9 +102,9 @@ const ROW_INDENT: usize = 2;
 /// The gap between a row's badge and its destination (BRD-4).
 const BADGE_GAP: usize = 2;
 
-/// The most alerts under the board (BRD-8). The board is about trains; the rest are a
-/// `subway alerts` away, and the board says how many there are.
-const MAX_ALERTS: usize = 4;
+/// What the board says under the trains when it marks one with `?`, as a likely ghost
+/// ([`Arrival::likely_ghost`]), after a dim `?`.
+const GHOST_NOTE: &str = "train hasn't left its first stop on time, so it may not come";
 
 /// What a departure board shows: the station and its trains, and what the rider asked
 /// for. [`draw`](Board::draw) lays it out for a terminal width.
@@ -100,6 +128,7 @@ const MAX_ALERTS: usize = 4;
 ///     platform: "L08".to_owned(),
 ///     time: now + jiff::SignedDuration::from_secs(minutes * 60 + 10),
 ///     trip_id: None,
+///     likely_ghost: false,
 /// };
 /// let arrivals = [
 ///     train(Direction::North, "8 Av", 0),
@@ -120,6 +149,9 @@ const MAX_ALERTS: usize = 4;
 ///     failures: &[],
 ///     alerts: None,
 ///     hint: "subway alerts bedford av",
+///     footer: true,
+///     trips: false,
+///     bell: None,
 /// };
 /// let lines: Vec<String> = board.draw(60).iter().map(|line| line.plain()).collect();
 /// assert_eq!(
@@ -155,7 +187,8 @@ pub struct Board<'a> {
     /// How many minutes it takes the rider to reach the platform (`--walk`), if they
     /// said: the times of trains due sooner, which they can't walk to in time, are
     /// dimmed ([`Board::catchable`]). They're still shown, and the window still counts
-    /// from [`now`](Board::now). `None`, or `Some(0)`, dims none of them for this.
+    /// from [`now`](Board::now). The header says it ([`Board::walking`]). `None`, or
+    /// `Some(0)`, dims none of them for this, and the header says nothing.
     pub walk: Option<u32>,
     /// The first train in each direction after the window, if the feeds have one
     /// ([`first_after`](crate::arrivals::first_after)), for "next in 52 min" when no
@@ -182,6 +215,128 @@ pub struct Board<'a> {
     /// The command that lists all the alerts for this board, such as `subway alerts
     /// union sq -l L`, for the line that says how many more there are.
     pub hint: &'a str,
+    /// Whether the board ends with its warnings and alerts (BRD-7, BRD-8): `true` for a
+    /// board on its own. Boards stacked for a favorite's stations ([`draw_boards`])
+    /// share them, since they come from the same fetch, so all but the last leave
+    /// them out, and the last has the alerts of every station, and says what `?`
+    /// means if any of them marks a train with it. The direction headings are flagged
+    /// with ⚠ from [`alerts`](Board::alerts) either way.
+    pub footer: bool,
+    /// Whether to give each train's trip ID ([`Arrival::trip_id`]), with `--trips`: each
+    /// train then has a row of its own, with its ID after its time, dim and never cut,
+    /// or under the destination on the line below if the IDs don't fit beside the
+    /// times with the destinations uncut. The JSON always has them.
+    pub trips: bool,
+    /// Where watch mode's bell stands (`--bell`), for a line in the
+    /// [footer](Board::footer), or `None` for no line: without `--bell`, or when the
+    /// output isn't a terminal, where the bell never rings. It's drawn with the footer
+    /// only, so stacked boards, which may each have it, show it once, under the last.
+    pub bell: Option<&'a Status<'a>>,
+}
+
+/// The footer's line about the bell (`--bell`), `width` columns wide, wrapped with a
+/// hanging indent: dim while it counts down or is set, bold once it has rung.
+fn bell_lines(status: &Status, width: usize) -> Vec<Text> {
+    // A number and its unit are joined by a no-break space here, so they wrap as one
+    // ([`together`]).
+    let ago = |minutes: i64| {
+        if minutes == 0 {
+            "just now".to_owned()
+        } else {
+            format!("{minutes}\u{a0}min ago")
+        }
+    };
+    let (text, style) = match *status {
+        Status::Countdown { minutes, train } => (
+            format!("Bell in {minutes}\u{a0}min, for {}", train.describe()),
+            Style::new().dimmed(),
+        ),
+        Status::Set { minutes, walking } => {
+            let counting = match walking {
+                Walking::None => String::new(),
+                Walking::Same(walk) => format!(", counting your {walk}\u{a0}min walk"),
+                Walking::One { minutes, station } => {
+                    format!(", counting your {minutes}\u{a0}min walk to {station}")
+                }
+                Walking::Several => ", counting your walks".to_owned(),
+            };
+            (
+                format!("Bell set for {minutes}\u{a0}min{counting}"),
+                Style::new().dimmed(),
+            )
+        }
+        Status::Rang {
+            ago: minutes,
+            due,
+            train,
+        } => {
+            let at = train
+                .station
+                .map_or_else(String::new, |station| format!(" at {station}"));
+            let due = match due {
+                0 => "now".to_owned(),
+                due => format!("in {due}\u{a0}min"),
+            };
+            // "the 6 …", at the start of a sentence.
+            let mut name = train.train();
+            name.replace_range(..1, "T");
+            (
+                format!("Bell rang {}! {name} is due{at} {due}", ago(minutes)),
+                Style::new().bold(),
+            )
+        }
+        Status::Left {
+            ago: minutes,
+            several,
+            next,
+        } => {
+            let left = if several {
+                "Those trains have left."
+            } else {
+                "That train has left."
+            };
+            let next = next.map_or_else(String::new, |wait| {
+                format!(" Next bell in {wait}\u{a0}min.")
+            });
+            (
+                format!("Bell rang {}! {left}{next}", ago(minutes)),
+                Style::new().bold(),
+            )
+        }
+    };
+    let mut lines = wrap(
+        &together(&text, style),
+        width.saturating_sub(BELL_INDENT).max(1),
+        None,
+    );
+    for line in lines.iter_mut().skip(1) {
+        let mut indented = Text::from(" ".repeat(BELL_INDENT));
+        indented.append(line.clone());
+        *line = indented;
+    }
+    lines
+}
+
+/// How far the bell's line is indented where it wraps, so it reads as one note.
+const BELL_INDENT: usize = 2;
+
+/// `text` in `style`, with each word holding a no-break space, such as a number and
+/// its unit, `4 min`, made an atomic span, with a plain space instead, so that
+/// wrapping never splits it: "Next bell in 1" at the end of one line and "min." on the
+/// next would read wrong.
+pub(super) fn together(text: &str, style: Style) -> Text {
+    let mut out = Text::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(" ", style);
+        }
+        if word.contains('\u{a0}') {
+            out.push_span(Span::atomic(word.replace('\u{a0}', " "), style));
+        } else {
+            out.push(word, style);
+        }
+    }
+    out
 }
 
 /// The heading of a direction whose platforms have no label for it, but with trains
@@ -213,6 +368,9 @@ struct Columns {
     badge: usize,
     /// The width of the destination column.
     headsign: usize,
+    /// With [`Board::trips`], whether each train's trip ID fits after its time, rather
+    /// than on the line below its row.
+    ids_beside: bool,
 }
 
 impl Board<'_> {
@@ -223,6 +381,17 @@ impl Board<'_> {
     /// destinations are cut, and rows show fewer times.
     #[must_use]
     pub fn draw(&self, width: usize) -> Vec<Text> {
+        let (mut lines, marked) = self.body(width);
+        if self.footer {
+            lines.extend(self.footer_lines(width, false, marked));
+        }
+        lines
+    }
+
+    /// The board's header and trains, `width` columns wide, without its
+    /// [footer](Board::footer), and whether they mark a train with `?`
+    /// ([`Arrival::likely_ghost`]): only a train whose time is shown counts.
+    fn body(&self, width: usize) -> (Vec<Text>, bool) {
         let sections = self.sections();
         let mut lines = self.header(width);
         let side_by_side = sections.len() == 2 && width >= SIDE_BY_SIDE_WIDTH;
@@ -231,13 +400,21 @@ impl Board<'_> {
         } else {
             width
         };
-        let columns = Columns::new(&sections, column_width);
+        let columns = Columns::new(&sections, column_width, self.trips);
+        let mut marked = false;
         let drawn: Vec<Vec<Text>> = sections
             .iter()
-            .map(|section| self.section(section, columns, column_width))
+            .map(|section| {
+                let (lines, shows) = self.section(section, columns, column_width);
+                marked |= shows;
+                lines
+            })
             .collect();
         match drawn.as_slice() {
-            [] => lines.extend(wrap(&self.no_trains(None), width, None)),
+            [] => {
+                marked |= self.next_is_marked(None);
+                lines.extend(wrap(&self.no_trains(None), width, None));
+            }
             [left, right] if side_by_side => {
                 lines.extend(beside(left, right, column_width + COLUMN_GAP));
             }
@@ -250,37 +427,40 @@ impl Board<'_> {
                 }
             }
         }
-        lines.extend(self.warnings(width));
+        (lines, marked)
+    }
+
+    /// The board's [footer](Board::footer), `width` columns wide: what `?` means, if
+    /// `marked`, then the warnings and the alerts. If `apart`, as under the last of
+    /// several boards, whose footer is about all of them rather than the last
+    /// station's trains, with a blank line before what `?` means and the warnings, as
+    /// before the alerts.
+    fn footer_lines(&self, width: usize, apart: bool, marked: bool) -> Vec<Text> {
+        let mut lines = Vec::new();
+        let mut notes = Vec::new();
+        if marked {
+            let dim = Style::new().dimmed();
+            notes.extend(wrap_hanging(
+                &Text::styled("? ", dim),
+                &Text::styled(GHOST_NOTE, dim),
+                width,
+                None,
+            ));
+        }
+        if let Some(status) = self.bell {
+            notes.extend(bell_lines(status, width));
+        }
+        notes.extend(self.warnings(width));
+        if apart && !notes.is_empty() {
+            lines.push(Text::new());
+        }
+        lines.extend(notes);
         if let Some(alerts) = self.alerts {
-            let block = self.alerts_block(alerts, width);
+            let block = alerts_block(alerts, self.now, self.hint, width);
             if !block.is_empty() {
                 lines.push(Text::new());
                 lines.extend(block);
             }
-        }
-        lines
-    }
-
-    /// The alerts under the board (BRD-8): up to [`MAX_ALERTS`] of those at the station
-    /// and line-wide, urgent ones first, then how many more there are and where to see
-    /// them. Empty if there are none at all.
-    fn alerts_block(&self, alerts: &Relevant, width: usize) -> Vec<Text> {
-        let candidates = alerts.board_alerts();
-        let shown = candidates.len().min(MAX_ALERTS);
-        let mut lines: Vec<Text> = candidates[..shown]
-            .iter()
-            .flat_map(|alert| alert_line(alert, self.now, width))
-            .collect();
-        let more = candidates.len() - shown + alerts.elsewhere.len();
-        if more > 0 {
-            let plural = if more == 1 { "" } else { "s" };
-            let mut text = format!("+ {more} more alert{plural} on these lines");
-            if !self.hint.is_empty() {
-                text = format!("{text} · {}", self.hint);
-            }
-            let dim = Style::new().dimmed();
-            let indent = Text::styled("  ", dim);
-            lines.extend(wrap_hanging(&indent, &Text::styled(text, dim), width, None));
         }
         lines
     }
@@ -405,30 +585,71 @@ impl Board<'_> {
     /// The station's name in bold, the `-l` routes' badges, and `updated HH:MM:SS`
     /// (dim, New York time) on the right (BRD-1). A name too long for the line wraps
     /// beside the time.
+    ///
+    /// With a [walking time](Board::walking), the header says so, dim, before the
+    /// time: `6 min walk · updated 11:23:55`. It's text, so it shows without colors
+    /// too, where the dimming it explains doesn't. The station's name comes first: if
+    /// it doesn't fit on the line beside both, it's laid out as without a walking
+    /// time, which moves to the right of the line below, under the time: beside the
+    /// name's second line if it wraps, since the name is wrapped to leave the time's
+    /// room, which is more than it needs; otherwise on a line of its own.
     fn header(&self, width: usize) -> Vec<Text> {
+        let dim = Style::new().dimmed();
         let mut title = Text::styled(self.station.name.as_str(), Style::new().bold());
         for (index, line) in self.wanted().iter().enumerate() {
             title.push(if index == 0 { "  " } else { " " }, Style::new());
             let (route, express) = route_name(line);
             title.push_span(badge(route, express));
         }
-        let updated = Text::styled(
-            format!("updated {}", clock(self.now)),
-            Style::new().dimmed(),
-        );
-        let title_width = width.saturating_sub(updated.width() + 1);
+        let updated = format!("updated {}", clock(self.now));
+        let (right, below) = match self.walking() {
+            Some(minutes) => {
+                let walk = format!("{minutes} min walk");
+                let beside = Text::styled(format!("{walk} · {updated}"), dim);
+                if title.width() + 1 + beside.width() <= width {
+                    (beside, None)
+                } else {
+                    (Text::styled(updated, dim), Some(walk))
+                }
+            }
+            None => (Text::styled(updated, dim), None),
+        };
+        let title_width = width.saturating_sub(right.width() + 1);
         let mut lines = wrap(&title, title_width, None);
         if let Some(first) = lines.first_mut() {
-            first.pad_to(width.saturating_sub(updated.width()).max(first.width() + 1));
-            first.append(updated);
+            first.pad_to(width.saturating_sub(right.width()).max(first.width() + 1));
+            first.append(right);
+        }
+        if let Some(walk) = below {
+            let walk = Text::styled(walk, dim);
+            match lines.get_mut(1) {
+                Some(second) if second.width() + 1 + walk.width() <= width => {
+                    second.pad_to(width - walk.width());
+                    second.append(walk);
+                }
+                _ => {
+                    let mut line = Text::new();
+                    line.pad_to(width.saturating_sub(walk.width()));
+                    line.append(walk);
+                    lines.push(line);
+                }
+            }
         }
         lines
     }
 
-    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5). The
-    /// heading ends with a yellow ⚠ if an alert changes service at the station in that
-    /// direction now.
-    fn section(&self, section: &Section, columns: Columns, width: usize) -> Vec<Text> {
+    /// The walking time in effect, in minutes: [`walk`](Board::walk), unless it's `0`,
+    /// which dims nothing for it, so there's none. It's what the header shows, and the
+    /// board's JSON gives.
+    #[must_use]
+    pub fn walking(&self) -> Option<u32> {
+        self.walk.filter(|&minutes| minutes > 0)
+    }
+
+    /// One direction's heading and rows, `width` columns wide (BRD-3 to BRD-5), and
+    /// whether they mark a train with `?`. The heading ends with a yellow ⚠ if an alert
+    /// changes service at the station in that direction now.
+    fn section(&self, section: &Section, columns: Columns, width: usize) -> (Vec<Text>, bool) {
         let bold = Style::new().bold();
         let arrow = match section.direction {
             Direction::North => "↑ ",
@@ -446,14 +667,37 @@ impl Board<'_> {
             let indent = Text::styled("  ", Style::new().dimmed());
             let message = self.no_trains(Some(section.direction));
             lines.extend(wrap_hanging(&indent, &message, width, None));
-            return lines;
+            return (lines, self.next_is_marked(Some(section.direction)));
         }
-        lines.extend(
+        let mut marked = false;
+        let rows = if self.trips {
+            section.arrivals.iter().map(|&train| vec![train]).collect()
+        } else {
             rows(&section.arrivals)
-                .into_iter()
-                .map(|trains| self.row(&trains, columns, width)),
-        );
-        lines
+        };
+        for trains in rows {
+            let (row, shows) = self.row(&trains, columns, width);
+            marked |= shows;
+            lines.push(row);
+            if self.trips
+                && !columns.ids_beside
+                && let Some(trip_id) = &trains[0].trip_id
+            {
+                // Under the destination.
+                let mut below = Text::from(" ".repeat(ROW_INDENT + columns.badge + BADGE_GAP));
+                below.push_span(trip_id_span(trip_id));
+                lines.push(below);
+            }
+        }
+        (lines, marked)
+    }
+
+    /// Whether the train that "No trains in the next 30 min · next in 52 min" names
+    /// for `direction`, as [`next_after_window`](Board::next_after_window) finds it,
+    /// is marked with `?` ([`Arrival::likely_ghost`]).
+    fn next_is_marked(&self, direction: Option<Direction>) -> bool {
+        self.next_after_window(direction)
+            .is_some_and(|next| next.likely_ghost)
     }
 
     /// "No trains in the next 30 min", dim, then when the next train going `direction`
@@ -467,6 +711,11 @@ impl Board<'_> {
     /// rounding down could put it inside, "No trains in the next 30 min · next in 30
     /// min", or with a 90-minute window at 8:00:30, "· next at 9:30 AM".
     ///
+    /// A likely ghost ([`Arrival::likely_ghost`]) is marked as in the rows, with `?`
+    /// after its time: "· next in 52 min?". The whole line is dim anyway. With
+    /// [`Board::trips`], the train's trip ID follows: "· next in 52 min · trip
+    /// `066150_L..S`".
+    ///
     /// [`first_after`]: crate::arrivals::first_after
     fn no_trains(&self, direction: Option<Direction>) -> Text {
         let none = format!("No trains in the next {} min", self.window_minutes);
@@ -476,11 +725,19 @@ impl Board<'_> {
                 let until = next.time.duration_since(self.now);
                 let seconds = until.as_secs() + i64::from(until.subsec_nanos() > 0);
                 let minutes = (seconds + 59) / 60;
-                if minutes <= 60 {
-                    format!("{none} · next in {minutes} min")
+                let mark = if next.likely_ghost { "?" } else { "" };
+                let mut message = if minutes <= 60 {
+                    format!("{none} · next in {minutes} min{mark}")
                 } else {
-                    format!("{none} · next at {}", time_of_day(minute_up(next.time)))
+                    let at = time_of_day(minute_up(next.time));
+                    format!("{none} · next at {at}{mark}")
+                };
+                if self.trips
+                    && let Some(trip_id) = &next.trip_id
+                {
+                    message = format!("{message} · trip {trip_id}");
                 }
+                message
             }
         };
         Text::styled(message, Style::new().dimmed())
@@ -511,10 +768,12 @@ impl Board<'_> {
     }
 
     /// One row: the badge, the destination and the minutes until each train, cut to
-    /// `width` with a dim `…` if they don't all fit (BRD-4). A time is dimmed if it's a
-    /// minute or less, or if the train can't be walked to in time
-    /// ([`Board::catchable`]).
-    fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> Text {
+    /// `width` with a dim `…` if they don't all fit (BRD-4), and whether it marks a
+    /// train with `?`. A time is dimmed if it's a minute or less, if the train can't be
+    /// walked to in time ([`Board::catchable`]), or if it's a likely ghost
+    /// ([`Arrival::likely_ghost`]), whose time is followed by `?` in the space after
+    /// it, so the minutes stay where they'd be without it.
+    fn row(&self, trains: &[&Arrival], columns: Columns, width: usize) -> (Text, bool) {
         let first = trains[0];
         let mut line = Text::from(" ".repeat(ROW_INDENT));
         let route = badge(&first.route, first.express);
@@ -530,6 +789,7 @@ impl Board<'_> {
         } else {
             fits - 1
         };
+        let mut marked = false;
         for train in &trains[..shown] {
             let minutes = train.minutes(self.now);
             let cell = if minutes == 0 {
@@ -537,12 +797,15 @@ impl Board<'_> {
             } else {
                 minutes.to_string()
             };
-            let style = if minutes <= SOON_MINUTES || !self.catchable(train) {
+            let ghost = train.likely_ghost;
+            marked |= ghost;
+            let style = if ghost || minutes <= SOON_MINUTES || !self.catchable(train) {
                 Style::new().dimmed()
             } else {
                 Style::new()
             };
-            line.push(format!("{cell:>w$} ", w = TIME_CELL - 1), style);
+            let mark = if ghost { '?' } else { ' ' };
+            line.push(format!("{cell:>w$}{mark}", w = TIME_CELL - 1), style);
         }
         if shown < trains.len() {
             line.push(
@@ -550,9 +813,49 @@ impl Board<'_> {
                 Style::new().dimmed(),
             );
         }
+        if self.trips
+            && columns.ids_beside
+            && let Some(trip_id) = &first.trip_id
+        {
+            line.push(" ", Style::new());
+            line.push_span(trip_id_span(trip_id));
+        }
         line.trim_end();
-        line
+        (line, marked)
     }
+}
+
+/// A train's trip ID as [`Board::trips`] shows it: dim, and atomic, so it's never cut
+/// or split, even on a line too narrow for it.
+fn trip_id_span(trip_id: &str) -> Span {
+    Span::atomic(trip_id, Style::new().dimmed())
+}
+
+/// Several boards laid out for a terminal `width` columns wide, one above the other in
+/// order, with a blank line between them, as `subway` shows a favorite of several
+/// stations (BRD-1 to BRD-8). Each is drawn as it is on its own, its heading
+/// included; whether it ends with warnings and alerts is up to its
+/// [`footer`](Board::footer). Of several boards, the last has a blank line before
+/// its warnings as well as its alerts, since they're about all the boards. A footer
+/// says what `?` means if its board, or one before it since the last footer, marks a
+/// train with it, so stacked boards say it once, under the last.
+#[must_use]
+pub fn draw_boards(boards: &[Board], width: usize) -> Vec<Text> {
+    let mut lines = Vec::new();
+    let mut marked = false;
+    for (index, board) in boards.iter().enumerate() {
+        if index > 0 {
+            lines.push(Text::new());
+        }
+        let (body, shows) = board.body(width);
+        marked |= shows;
+        lines.extend(body);
+        if board.footer {
+            lines.extend(board.footer_lines(width, boards.len() > 1, marked));
+            marked = false;
+        }
+    }
+    lines
 }
 
 impl Columns {
@@ -563,7 +866,14 @@ impl Columns {
     /// so rows still fit. If a row has more than one train, it also leaves room for the
     /// `…` after that time: a row shows `fits - 1` times when they don't all fit, with
     /// `fits` counting whole cells, so it takes two cells to show one time and `…`.
-    fn new(sections: &[Section], width: usize) -> Self {
+    /// Otherwise it leaves room for one time, without the space after it, or with the
+    /// `?` there if any train is a likely ghost ([`Arrival::likely_ghost`]).
+    ///
+    /// With `trips` ([`Board::trips`]), each train has a row of its own, and its trip
+    /// ID goes after its time if every ID fits there with the destinations as wide as
+    /// without them; otherwise the IDs go below the rows, and the columns are as
+    /// without them.
+    fn new(sections: &[Section], width: usize, trips: bool) -> Self {
         let trains = || sections.iter().flat_map(|s| s.arrivals.iter());
         let badge = trains()
             .map(|a| badge(&a.route, a.express).width())
@@ -573,15 +883,39 @@ impl Columns {
             .map(|a| display_width(a.headsign))
             .max()
             .unwrap_or(0);
-        let more = sections
-            .iter()
-            .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
-        // A lone time's trailing space is trimmed.
-        let times = if more { 2 * TIME_CELL } else { TIME_CELL - 1 };
+        let more = !trips
+            && sections
+                .iter()
+                .any(|s| rows(&s.arrivals).iter().any(|row| row.len() > 1));
+        // A lone time's trailing space is trimmed, but not a `?` in its place.
+        let times = if more {
+            2 * TIME_CELL
+        } else if trains().any(|a| a.likely_ghost) {
+            TIME_CELL
+        } else {
+            TIME_CELL - 1
+        };
+        let natural = longest.min(HEADSIGN_MAX);
+        let widest_id = trains()
+            .filter_map(|a| a.trip_id.as_deref())
+            .map(display_width)
+            .max();
+        if trips && let Some(id) = widest_id {
+            // A time with its `?` or space, then a space before the ID.
+            let beside = ROW_INDENT + badge + BADGE_GAP + natural + 1 + TIME_CELL + 1 + id;
+            if beside <= width {
+                return Columns {
+                    badge,
+                    headsign: natural,
+                    ids_beside: true,
+                };
+            }
+        }
         let room = width.saturating_sub(ROW_INDENT + badge + BADGE_GAP + 1 + times);
         Columns {
             badge,
-            headsign: longest.min(HEADSIGN_MAX).min(room),
+            headsign: natural.min(room),
+            ids_beside: false,
         }
     }
 }
@@ -661,6 +995,7 @@ mod tests {
             platform: platform.to_owned(),
             time: now() + SignedDuration::from_secs(minutes * 60 + 10),
             trip_id: None,
+            likely_ghost: false,
         }
     }
 
@@ -685,6 +1020,9 @@ mod tests {
             failures: &[],
             alerts: None,
             hint: "",
+            footer: true,
+            trips: false,
+            bell: None,
         }
     }
 
@@ -1423,9 +1761,16 @@ mod tests {
         let flag = lines[4].spans().last().unwrap();
         assert_eq!(flag.text(), " ⚠");
         assert_eq!(flag.style(), yellow().bold());
-        // The count is dim.
-        assert_eq!(lines[10].spans().len(), 1);
-        assert_eq!(lines[10].spans()[0].style(), Style::new().dimmed());
+        // The count is dim, and the command whole.
+        assert!(
+            lines[10]
+                .spans()
+                .iter()
+                .all(|span| span.style() == Style::new().dimmed())
+        );
+        let command = lines[10].spans().last().unwrap();
+        assert_eq!(command.text(), "subway alerts 86 st lex");
+        assert!(command.is_atomic());
     }
 
     /// BRD-8: at most four alerts, and the count says how many more there are.
@@ -1455,7 +1800,8 @@ mod tests {
 
     /// BRD-8: with nothing to show, there's no alerts block at all, not even the blank
     /// line; with only alerts elsewhere, just the count. A count too long for the line
-    /// wraps under its text.
+    /// wraps under its text, but the command isn't split: it goes on the next line,
+    /// whole, so it can be copied as one, unless it's wider than a line by itself.
     #[test]
     fn alerts_block_only_when_needed() {
         let none = Relevant::default();
@@ -1470,14 +1816,35 @@ mod tests {
         };
         lex.alerts = Some(&elsewhere);
         lex.hint = "subway alerts lexington av/59 st -l 4,5,6 -d downtown";
-        let lines = plain(&lex, 50);
+        let lines = plain(&lex, 60);
         assert_eq!(
             lines[lines.len() - 3..],
             [
                 "",
-                "  + 1 more alert on these lines · subway alerts",
-                "  lexington av/59 st -l 4,5,6 -d downtown",
+                "  + 1 more alert on these lines ·",
+                "  subway alerts lexington av/59 st -l 4,5,6 -d downtown",
             ]
+        );
+        lex.hint = "subway alerts 'my long home name'";
+        let lines = plain(&lex, 40);
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "  + 1 more alert on these lines ·",
+                "  subway alerts 'my long home name'",
+            ]
+        );
+        // It's still whole where it fills its line exactly, though its first words would
+        // fit beside the count, and wraps one column short of that, as any text does.
+        lex.hint = "subway alerts lexington av/59 st -l 4,5,6 -d downtown";
+        let command = format!("  {}", lex.hint);
+        let exact = command.len();
+        assert_eq!(plain(&lex, exact).last(), Some(&command));
+        assert_ne!(plain(&lex, exact - 1).last(), Some(&command));
+        let lines = plain(&lex, 30);
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 30),
+            "{lines:?}"
         );
     }
 
@@ -1486,5 +1853,713 @@ mod tests {
     fn no_flags_without_alerts() {
         let lines = plain(&board("626", &[]), 80);
         assert!(lines.iter().all(|line| !line.contains('⚠')), "{lines:?}");
+    }
+
+    /// BRD-1, BRD-4: with a walking time, the header says it, dim, before the time,
+    /// as text, so it shows without colors too; with none, or 0, it says nothing.
+    #[test]
+    fn header_says_the_walking_time() {
+        let bedford = Board {
+            walk: Some(6),
+            ..board("L08", &[])
+        };
+        let lines = bedford.draw(80);
+        assert_eq!(
+            lines[0].plain(),
+            "Bedford Av                                         6 min walk · updated 08:00:00"
+        );
+        let last = lines[0].spans().last().unwrap();
+        assert_eq!(last.text(), "6 min walk · updated 08:00:00");
+        assert_eq!(last.style(), Style::new().dimmed());
+        assert_eq!(bedford.walking(), Some(6));
+        for walk in [None, Some(0)] {
+            let without = Board {
+                walk,
+                ..board("L08", &[])
+            };
+            assert_eq!(
+                plain(&without, 80),
+                plain(&board("L08", &[]), 80),
+                "{walk:?}"
+            );
+            assert_eq!(without.walking(), None, "{walk:?}");
+        }
+        // Up to an hour.
+        let hour = Board {
+            walk: Some(60),
+            ..board("L08", &[])
+        };
+        assert!(plain(&hour, 80)[0].ends_with(" 60 min walk · updated 08:00:00"));
+    }
+
+    /// BRD-1, BRD-12: the station's name comes before the walking time. Where the name
+    /// doesn't fit on the line beside it and the time, the walking time moves to the
+    /// right of the next line, under the time, beside the name's next line if it
+    /// wraps; the name wraps just as it does without one.
+    #[test]
+    fn walking_time_on_a_narrow_header() {
+        let filter = ["E".to_owned(), "J".to_owned(), "Z".to_owned()];
+        let header = |stop_id: &str, lines: &[String], width: usize| -> Vec<String> {
+            let mut walking = board(stop_id, &[]);
+            walking.lines = lines;
+            walking.walk = Some(6);
+            walking
+                .draw(width)
+                .iter()
+                .take(3)
+                .map(Text::plain)
+                .collect()
+        };
+        // Just fits.
+        assert_eq!(
+            header("L08", &[], 40),
+            [
+                "Bedford Av 6 min walk · updated 08:00:00",
+                "↑ Manhattan",
+                "  No trains in the next 30 min"
+            ]
+        );
+        assert_eq!(
+            header("635", &[], 40)[..2],
+            [
+                "14 St-Union Sq          updated 08:00:00",
+                "                              6 min walk",
+            ]
+        );
+        assert_eq!(
+            header("G06", &filter, 40),
+            [
+                "Sutphin Blvd-Archer     updated 08:00:00",
+                "Av-JFK Airport   E   J        6 min walk",
+                " Z ",
+            ]
+        );
+        // The walking time comes once, dim, and the name and badges are drawn as
+        // without it, at any width; no line is wider than the terminal from 40.
+        for (stop_id, lines) in [
+            ("L08", &[][..]),
+            ("635", &[]),
+            ("G06", &[]),
+            ("G06", &filter),
+        ] {
+            for width in 1..=100 {
+                let mut without = board(stop_id, &[]);
+                without.lines = lines;
+                let walking = Board {
+                    walk: Some(6),
+                    ..without
+                };
+                let drawn = walking.header(width);
+                let text: Vec<String> = drawn.iter().map(Text::plain).collect();
+                let at = format!("{stop_id} at {width}: {text:#?}");
+                let walk_spans: Vec<_> = drawn
+                    .iter()
+                    .flat_map(Text::spans)
+                    .filter(|span| span.text().contains("6 min walk"))
+                    .collect();
+                assert_eq!(walk_spans.len(), 1, "{at}");
+                assert_eq!(walk_spans[0].style(), Style::new().dimmed(), "{at}");
+                let title = |lines: &[Text]| -> Vec<String> {
+                    lines
+                        .iter()
+                        .flat_map(Text::spans)
+                        .filter(|span| span.style() != Style::new().dimmed())
+                        .map(|span| span.text().trim().to_owned())
+                        .filter(|text| !text.is_empty())
+                        .collect()
+                };
+                assert_eq!(title(&drawn), title(&without.header(width)), "{at}");
+                if width >= 40 {
+                    assert!(drawn.iter().all(|line| line.width() <= width), "{at}");
+                }
+            }
+        }
+    }
+
+    /// `train`, as a likely ghost.
+    fn ghost(train: Arrival) -> Arrival {
+        Arrival {
+            likely_ghost: true,
+            ..train
+        }
+    }
+
+    /// The board's note on `?`, as drawn.
+    const NOTE: &str = "? train hasn't left its first stop on time, so it may not come";
+
+    /// BRD-4, BRD-7: a likely ghost's time is followed by `?`, in the space after it, so
+    /// the minutes stay aligned, `now?` too, and dimmed with its `?`; the board then
+    /// says once, after the trains and before the warnings, what `?` means.
+    #[test]
+    fn likely_ghosts_are_marked() {
+        let arrivals = [
+            ghost(l_train(Direction::North, "8 Av", 0)),
+            l_train(Direction::North, "8 Av", 4),
+            ghost(l_train(Direction::North, "8 Av", 9)),
+            l_train(Direction::North, "8 Av", 15),
+            ghost(l_train(Direction::South, "Canarsie", 12)),
+        ];
+        let mut bedford = board("L08", &arrivals);
+        bedford.stale_minutes = Some(5);
+        let lines = bedford.draw(80);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av     now?  4   9? 15",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "   L   Canarsie  12?",
+                NOTE,
+                "⚠ Data is 5 min old; times may be off",
+            ]
+        );
+        let dim = Style::new().dimmed();
+        let spans = lines[2].spans();
+        let styled: Vec<(&str, bool)> = spans[3..]
+            .iter()
+            .map(|span| (span.text(), span.style() == dim))
+            .collect();
+        assert_eq!(
+            styled,
+            [
+                ("now?", true),
+                ("  4 ", false),
+                ("  9?", true),
+                (" 15", false)
+            ]
+        );
+        assert!(lines[6].spans().iter().all(|span| span.style() == dim));
+    }
+
+    /// BRD-7: the note is there only when a marked time is: not without a likely
+    /// ghost, nor when the row is cut before it, nor without a footer.
+    #[test]
+    fn note_only_with_a_mark_shown() {
+        let plain_trains: Vec<Arrival> = (0..3)
+            .map(|m| l_train(Direction::North, "8 Av", m * 5))
+            .collect();
+        assert!(!plain(&board("L08", &plain_trains), 80).contains(&NOTE.to_owned()));
+
+        let mut cut: Vec<Arrival> = (0..30)
+            .map(|m| l_train(Direction::North, "8 Av", m))
+            .collect();
+        cut[29].likely_ghost = true;
+        let narrow = plain(&board("L08", &cut), 50);
+        assert!(!narrow.iter().any(|line| line.contains('?')), "{narrow:#?}");
+        let mut north = board("L08", &cut);
+        north.direction = Some(Direction::North);
+        let wide = plain(&north, 200);
+        assert!(wide.contains(&NOTE.to_owned()), "{wide:#?}");
+
+        north.footer = false;
+        assert!(!plain(&north, 200).contains(&NOTE.to_owned()));
+    }
+
+    /// BRD-5, BRD-7: a likely ghost named as the next train is marked too, in minutes
+    /// or at a clock time, and the board says what `?` means.
+    #[test]
+    fn next_likely_ghost_is_marked() {
+        let later = [
+            ghost(l_train(Direction::North, "8 Av", 52)),
+            ghost(l_train(Direction::South, "Canarsie", 75)),
+        ];
+        let mut bedford = board("L08", &[]);
+        bedford.later = &later;
+        assert_eq!(
+            plain(&bedford, 80)[1..],
+            [
+                "↑ Manhattan",
+                "  No trains in the next 30 min · next in 53 min?",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "  No trains in the next 30 min · next at 9:16 AM?",
+                NOTE,
+            ]
+        );
+    }
+
+    /// BRD-4, BRD-10: a lone marked time, whose `?` isn't trimmed as a space is, still
+    /// fits, however long the destination and narrow the terminal: the destination is
+    /// cut shorter to make room for the `?`, which matters below about 36 columns. The
+    /// header and headings only promise to fit from 40, so below that only the row is
+    /// checked.
+    #[test]
+    fn lone_marked_time_fits() {
+        let arrivals = [ghost(train(
+            "6",
+            Direction::South,
+            "Brooklyn Bridge-City Hall",
+            12,
+            "635",
+        ))];
+        for width in 20..=120 {
+            let lines = board("635", &arrivals).draw(width);
+            for line in &lines {
+                if width >= 40 || line.plain().ends_with("12?") {
+                    assert!(line.width() <= width, "{width}: {:?}", line.plain());
+                }
+            }
+            assert!(
+                lines.iter().any(|line| line.plain().ends_with("12?")),
+                "{width}"
+            );
+        }
+    }
+
+    /// BRD-5, BRD-7: a board with no direction to show, which only names the next
+    /// train, "No trains in the next 30 min · next in 41 min?", says what `?` means
+    /// when that train is a likely ghost, and not when it isn't.
+    #[test]
+    fn next_without_a_section_is_explained() {
+        let lines = ["7".to_owned()];
+        let marked = [ghost(l_train(Direction::North, "8 Av", 40))];
+        let mut bedford = board("L08", &[]);
+        bedford.lines = &lines;
+        bedford.later = &marked;
+        assert_eq!(bedford.sections(), []);
+        let drawn = plain(&bedford, 80);
+        assert_eq!(
+            drawn[1..],
+            ["No trains in the next 30 min · next in 41 min?", NOTE]
+        );
+        let unmarked = [l_train(Direction::North, "8 Av", 40)];
+        bedford.later = &unmarked;
+        assert!(!plain(&bedford, 80).contains(&NOTE.to_owned()));
+    }
+
+    /// BRD-1, BRD-7: stacked boards say what `?` means once, under the last board,
+    /// after a blank line, when an earlier one marks a train; a footer says it for the
+    /// boards since the last footer only.
+    #[test]
+    fn stacked_boards_note_once() {
+        let marked = [ghost(l_train(Direction::North, "8 Av", 9))];
+        let mut first = board("L08", &marked);
+        first.footer = false;
+        let second = board("L08", &[]);
+        let lines: Vec<String> = draw_boards(&[first, second], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(lines.iter().filter(|line| *line == NOTE).count(), 1);
+        assert_eq!(lines[lines.len() - 2..], ["", NOTE]);
+
+        let both_footers: Vec<String> = draw_boards(&[board("L08", &marked), second], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(both_footers.iter().filter(|line| *line == NOTE).count(), 1);
+        assert_ne!(both_footers.last().unwrap(), NOTE);
+    }
+
+    /// `train` on the trip `trip_id`.
+    fn on_trip(trip_id: &str, train: Arrival) -> Arrival {
+        Arrival {
+            trip_id: Some(trip_id.to_owned()),
+            ..train
+        }
+    }
+
+    /// With `--trips`, each train has a row of its own, soonest first in its direction,
+    /// with its trip ID after its time, dim and atomic, and the columns as wide as
+    /// without the IDs; a train without one has no ID.
+    #[test]
+    fn trip_ids_beside_the_times() {
+        let arrivals = [
+            on_trip("065600_L..N", l_train(Direction::North, "8 Av", 0)),
+            on_trip("066150_L..S", l_train(Direction::South, "Canarsie", 3)),
+            l_train(Direction::North, "8 Av", 4),
+            on_trip("066800_L..N", ghost(l_train(Direction::North, "8 Av", 9))),
+        ];
+        let with_ids = Board {
+            trips: true,
+            ..board("L08", &arrivals)
+        };
+        let lines = with_ids.draw(80);
+        assert_eq!(
+            lines.iter().map(Text::plain).collect::<Vec<_>>()[1..],
+            [
+                "↑ Manhattan",
+                "   L   8 Av     now  065600_L..N",
+                "   L   8 Av       4",
+                "   L   8 Av       9? 066800_L..N",
+                "",
+                "↓ Canarsie - Rockaway Parkway",
+                "   L   Canarsie   3  066150_L..S",
+                NOTE,
+            ]
+        );
+        let id = lines[2].spans().last().unwrap();
+        assert_eq!(id.text(), "065600_L..N");
+        assert!(id.is_atomic());
+        assert_eq!(id.style(), Style::new().dimmed());
+        // Without --trips, the same trains as usual.
+        assert_eq!(
+            plain(&board("L08", &arrivals), 80)[2],
+            "   L   8 Av     now   4   9?"
+        );
+    }
+
+    /// With `--trips`, where an ID doesn't fit after its time with the destinations
+    /// uncut, every ID goes on the line below its row, under the destination, and the
+    /// rows are laid out as without IDs. An ID wider than the line is never cut: it
+    /// sticks out.
+    #[test]
+    fn trip_ids_below_when_they_dont_fit() {
+        let arrivals = [
+            on_trip(
+                "063250_6..S01X035",
+                train("6", Direction::South, "Brooklyn Bridge-City Hall", 1, "635"),
+            ),
+            train("6", Direction::South, "Brooklyn Bridge-City Hall", 3, "635"),
+            on_trip(
+                "064200_5..S08X050",
+                train("5", Direction::South, "Bowling Green", 12, "635"),
+            ),
+        ];
+        let with_ids = Board {
+            direction: Some(Direction::South),
+            trips: true,
+            ..board("635", &arrivals)
+        };
+        // 2 + 3 + 2 + 24 + 1 + 4 + 1 + 17 = 54 columns.
+        assert_eq!(
+            plain(&with_ids, 54)[2],
+            "   6   Brooklyn Bridge-City Ha…   1  063250_6..S01X035"
+        );
+        assert_eq!(
+            plain(&with_ids, 53)[2..],
+            [
+                "   6   Brooklyn Bridge-City Ha…   1",
+                "       063250_6..S01X035",
+                "   6   Brooklyn Bridge-City Ha…   3",
+                "   5   Bowling Green             12",
+                "       064200_5..S08X050",
+            ]
+        );
+        let narrow = plain(&with_ids, 30);
+        let row = narrow
+            .iter()
+            .position(|line| line.starts_with("   6"))
+            .unwrap();
+        assert_eq!(
+            narrow[row..row + 2],
+            ["   6   Brooklyn Bridge-Ci…   1", "       063250_6..S01X035"]
+        );
+
+        let longest = "1".repeat(64);
+        let hostile = [on_trip(&longest, l_train(Direction::North, "8 Av", 2))];
+        let board = Board {
+            trips: true,
+            ..board("L08", &hostile)
+        };
+        for width in [40, 80] {
+            let lines = plain(&board, width);
+            assert_eq!(lines[3], format!("       {longest}"), "{width}");
+        }
+    }
+
+    /// With `--trips`, the next train after the window is named with its trip ID too.
+    #[test]
+    fn next_train_with_its_trip_id() {
+        let later = [on_trip(
+            "066150_L..S",
+            l_train(Direction::South, "Canarsie", 51),
+        )];
+        let bedford = Board {
+            direction: Some(Direction::South),
+            later: &later,
+            trips: true,
+            ..board("L08", &[])
+        };
+        assert_eq!(
+            plain(&bedford, 80)[2],
+            "  No trains in the next 30 min · next in 52 min · trip 066150_L..S"
+        );
+        let without = Board {
+            trips: false,
+            ..bedford
+        };
+        assert_eq!(
+            plain(&without, 80)[2],
+            "  No trains in the next 30 min · next in 52 min"
+        );
+    }
+
+    /// The effects of the spans of `line` with text in them, as a list.
+    fn effects(line: &Text) -> Vec<anstyle::Effects> {
+        line.spans()
+            .iter()
+            .filter(|span| !span.text().trim().is_empty())
+            .map(|span| span.style().get_effects())
+            .collect()
+    }
+
+    /// The bell's line before it rings: dim, counting down to a train, at its station
+    /// on a board of several, or set, with the walking time it counts from.
+    #[test]
+    fn bell_lines_in_each_state() {
+        use crate::bell::{Named, Status, Walking};
+
+        let six = Arrival {
+            route: "6".to_owned(),
+            headsign: "Pelham Bay Park",
+            ..train("6", Direction::North, "x", 7, "626")
+        };
+        let named = Named {
+            arrival: &six,
+            station: None,
+        };
+        let at_union_sq = Named {
+            arrival: &six,
+            station: Some("14 St-Union Sq"),
+        };
+        let dim = anstyle::Effects::DIMMED;
+        for (status, text, effect) in [
+            (
+                Status::Countdown {
+                    minutes: 4,
+                    train: named,
+                },
+                "Bell in 4 min, for the 6 to Pelham Bay Park",
+                dim,
+            ),
+            (
+                Status::Countdown {
+                    minutes: 1,
+                    train: at_union_sq,
+                },
+                "Bell in 1 min, for the 6 to Pelham Bay Park at 14 St-Union Sq",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 5,
+                    walking: Walking::None,
+                },
+                "Bell set for 5 min",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 5,
+                    walking: Walking::Same(6),
+                },
+                "Bell set for 5 min, counting your 6 min walk",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 2,
+                    walking: Walking::One {
+                        minutes: 4,
+                        station: "Bedford Av",
+                    },
+                },
+                "Bell set for 2 min, counting your 4 min walk to Bedford Av",
+                dim,
+            ),
+            (
+                Status::Set {
+                    minutes: 2,
+                    walking: Walking::Several,
+                },
+                "Bell set for 2 min, counting your walks",
+                dim,
+            ),
+        ] {
+            let lines = bell_lines(&status, 120);
+            assert_eq!(lines.len(), 1, "{status:?}");
+            assert_eq!(lines[0].plain(), text);
+            assert!(
+                effects(&lines[0]).iter().all(|effects| *effects == effect),
+                "{status:?}"
+            );
+        }
+    }
+
+    /// The bell's line once it has rung: bold, "just now" for 0 minutes, the train due
+    /// "now" at 0, and at its station on a board of several; then whether it, or they,
+    /// have left, and when a train will ring it next.
+    #[test]
+    fn bell_lines_after_ringing() {
+        use crate::bell::{Named, Status};
+
+        let six = Arrival {
+            route: "6".to_owned(),
+            headsign: "Pelham Bay Park",
+            ..train("6", Direction::North, "x", 7, "626")
+        };
+        let named = Named {
+            arrival: &six,
+            station: None,
+        };
+        let at_union_sq = Named {
+            arrival: &six,
+            station: Some("14 St-Union Sq"),
+        };
+        let bold = anstyle::Effects::BOLD;
+        for (status, text, effect) in [
+            (
+                Status::Rang {
+                    ago: 0,
+                    due: 5,
+                    train: named,
+                },
+                "Bell rang just now! The 6 to Pelham Bay Park is due in 5 min",
+                bold,
+            ),
+            (
+                Status::Rang {
+                    ago: 2,
+                    due: 0,
+                    train: named,
+                },
+                "Bell rang 2 min ago! The 6 to Pelham Bay Park is due now",
+                bold,
+            ),
+            (
+                Status::Rang {
+                    ago: 1,
+                    due: 3,
+                    train: at_union_sq,
+                },
+                "Bell rang 1 min ago! The 6 to Pelham Bay Park is due at 14 St-Union Sq in 3 min",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 8,
+                    several: false,
+                    next: None,
+                },
+                "Bell rang 8 min ago! That train has left.",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 8,
+                    several: true,
+                    next: None,
+                },
+                "Bell rang 8 min ago! Those trains have left.",
+                bold,
+            ),
+            (
+                Status::Left {
+                    ago: 0,
+                    several: false,
+                    next: Some(6),
+                },
+                "Bell rang just now! That train has left. Next bell in 6 min.",
+                bold,
+            ),
+        ] {
+            let lines = bell_lines(&status, 120);
+            assert_eq!(lines.len(), 1, "{status:?}");
+            assert_eq!(lines[0].plain(), text);
+            assert!(
+                effects(&lines[0]).iter().all(|effects| *effects == effect),
+                "{status:?}"
+            );
+        }
+    }
+
+    /// Where the bell's line wraps, a number stays with its unit: never "in 1" at the
+    /// end of a line and "min." at the start of the next.
+    #[test]
+    fn bell_line_keeps_numbers_with_units() {
+        use crate::bell::Status;
+
+        let status = Status::Left {
+            ago: 12,
+            several: false,
+            next: Some(1),
+        };
+        for width in 20..60 {
+            let lines: Vec<String> = bell_lines(&status, width).iter().map(Text::plain).collect();
+            assert!(
+                lines.iter().any(|line| line.contains("12 min")),
+                "{width}: {lines:?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.contains("1 min.")),
+                "{width}: {lines:?}"
+            );
+        }
+        let lines: Vec<String> = bell_lines(&status, 44).iter().map(Text::plain).collect();
+        assert_eq!(
+            lines,
+            [
+                "Bell rang 12 min ago! That train has left.",
+                "  Next bell in 1 min.",
+            ]
+        );
+    }
+
+    /// The bell's line wraps with a hanging indent, never wider than the board, and
+    /// comes in the footer after what `?` means and before the warnings, under the last
+    /// of stacked boards only.
+    #[test]
+    fn bell_line_in_the_footer() {
+        use crate::bell::{Named, Status};
+
+        let l = Arrival {
+            trip_id: Some("065600_L..N".to_owned()),
+            likely_ghost: true,
+            ..l_train(Direction::North, "8 Av", 9)
+        };
+        let arrivals = [l.clone()];
+        let status = Status::Rang {
+            ago: 3,
+            due: 9,
+            train: Named {
+                arrival: &l,
+                station: Some("Bedford Av"),
+            },
+        };
+        let failures = ["L (timed out)".to_owned()];
+        let with = Board {
+            bell: Some(&status),
+            failures: &failures,
+            ..board("L08", &arrivals)
+        };
+        let lines = plain(&with, 40);
+        let bell = lines
+            .iter()
+            .position(|line| line.starts_with("Bell"))
+            .unwrap();
+        assert!(lines[bell - 1].ends_with("so it may not come"), "{lines:?}");
+        assert_eq!(
+            lines[bell..],
+            [
+                "Bell rang 3 min ago! The L to 8 Av is",
+                "  due at Bedford Av in 9 min",
+                "⚠ Couldn't load L (timed out)",
+            ]
+        );
+        for line in with.draw(40) {
+            assert!(line.width() <= 40, "{:?}", line.plain());
+        }
+        let without = plain(&board("L08", &arrivals), 40);
+        assert!(!without.iter().any(|line| line.contains("Bell")));
+
+        // Stacked, each board with it, only the last, which has the footer, draws it.
+        let first = Board {
+            footer: false,
+            bell: Some(&status),
+            ..board("L08", &arrivals)
+        };
+        let stacked: Vec<String> = draw_boards(&[first, with], 80)
+            .iter()
+            .map(Text::plain)
+            .collect();
+        assert_eq!(
+            stacked
+                .iter()
+                .filter(|line| line.starts_with("Bell rang"))
+                .count(),
+            1
+        );
     }
 }

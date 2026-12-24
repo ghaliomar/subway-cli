@@ -10,11 +10,15 @@
 //! and trimming never eats into it. Route badges (` 6 `) are atomic, so their padding
 //! survives at the end of a line and a badge is never split across two lines.
 //!
-//! A span's text never holds control characters other than `\n`, nor bidi controls:
-//! they're dropped when the span is made, and tabs become spaces. The feeds' text is
-//! cleaned when it's parsed ([`alerts::strip_controls`](crate::alerts::strip_controls)),
-//! so this is a second line of defense, for text that reaches the screen some other
-//! way. Styles are written as escape codes only when a text is
+//! A span's text never holds control characters other than `\n`, nor bidi controls or
+//! invisible characters ([`alerts::is_invisible`](crate::alerts::is_invisible)) other
+//! than the zero-width non-joiner and joiner: they're dropped when the span is made,
+//! and tabs become spaces. The feeds' text is cleaned when it's parsed
+//! ([`alerts::strip_controls`](crate::alerts::strip_controls)), joiners included, so
+//! this is a second line of defense, for text that reaches the screen some other way,
+//! such as a favorite's name. That text was typed by someone, so the joiners stay: they
+//! shape Persian and Indic words and join emoji such as a family, and dropping them
+//! would change what shows. Styles are written as escape codes only when a text is
 //! [rendered](Text::render), never stored in the text, so nothing legitimate is lost.
 
 use std::fmt::Write as _;
@@ -23,13 +27,18 @@ use anstyle::Style;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::ColorMode;
-use crate::alerts::is_bidi_control;
+use crate::alerts::{is_bidi_control, is_invisible};
 
 /// Whether `c` could control the terminal rather than show as text: a control
-/// character other than `\n`, which [`wrap`](super::wrap()) reads as a line break, or a
-/// bidi embedding, override or isolate control.
-fn is_unsafe(c: char) -> bool {
-    (c.is_control() && c != '\n') || is_bidi_control(c)
+/// character other than `\n`, which [`wrap`](super::wrap()) reads as a line break, a
+/// bidi embedding, override or isolate control, or an invisible character such as a
+/// zero-width space, which shows nothing. The zero-width non-joiner and joiner
+/// (U+200C, U+200D) are the exception: they change how the characters around them
+/// show, in names someone typed, and the feeds' text has had them removed already.
+pub(crate) fn is_unsafe(c: char) -> bool {
+    (c.is_control() && c != '\n')
+        || is_bidi_control(c)
+        || (is_invisible(c) && !matches!(c, '\u{200c}' | '\u{200d}'))
 }
 
 /// `text` without the characters [`is_unsafe`] finds, except tabs, which become
@@ -142,7 +151,7 @@ pub(crate) fn prefix_within(text: &str, width: usize) -> &str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     /// The text. It's one line: it shouldn't contain line breaks. It has no other
-    /// control characters, nor bidi controls ([`sanitize`]).
+    /// control characters, nor bidi controls or invisible characters ([`sanitize`]).
     text: String,
     /// How the text looks on a terminal that shows color.
     style: Style,
@@ -154,14 +163,17 @@ impl Span {
     /// A span of `text` in `style`, which wrapping can break at its whitespace and
     /// truncation can cut anywhere.
     ///
-    /// Control characters other than `\n` and bidi controls are dropped, and tabs
-    /// become spaces, so the text can't control the terminal:
+    /// Control characters other than `\n`, bidi controls and invisible characters but
+    /// the zero-width non-joiner and joiner are dropped, and tabs become spaces, so the
+    /// text can't control the terminal:
     ///
     /// ```
     /// use subway::render::{Span, Style};
     ///
-    /// let span = Span::new("Delays\u{1b}]0;title\u{7}\tahead\u{202e}", Style::new());
+    /// let span = Span::new("Delays\u{1b}]0;title\u{7}\tahead\u{202e}\u{200b}", Style::new());
     /// assert_eq!(span.text(), "Delays]0;title ahead");
+    /// let family = "👨\u{200d}👩\u{200d}👧 می\u{200c}خوام";
+    /// assert_eq!(Span::new(family, Style::new()).text(), family);
     /// ```
     #[must_use]
     pub fn new(text: impl Into<String>, style: Style) -> Self {
@@ -506,15 +518,20 @@ mod tests {
     use super::*;
 
     /// OUT-7: a usage error keeps `clap`'s styles and line breaks, turns tabs into
-    /// spaces, and loses every other control character, escape sequence and bidi
-    /// control a typed value brought.
+    /// spaces, and loses every other control character, escape sequence, bidi control
+    /// and invisible character a typed value brought, but the zero-width non-joiner and
+    /// joiner, which change how what was typed shows.
     #[test]
     fn usage_errors_are_terminal_safe() {
         let styled =
             "\u{1b}[1m\u{1b}[31merror:\u{1b}[0m bad '\u{1b}[1;33mx\u{1b}[0m'\n\nmore\u{1b}[m";
         assert_eq!(terminal_safe(styled), styled);
-        let hostile = "a\u{1b}]0;title\u{7}b\u{1b}[2Jc\u{9b}2Jd\u{202e}e\u{1}\u{7f}\rf\tg\u{1b}";
-        assert_eq!(terminal_safe(hostile), "a]0;titleb[2Jc2Jdef g");
+        let hostile = "a\u{1b}]0;title\u{7}b\u{1b}[2Jc\u{9b}2Jd\u{202e}e\u{1}\u{7f}\rf\tg\u{1b}\
+                       \u{200b}h\u{200f}\u{feff}\u{2062}\u{180e}i\u{200c}j\u{200d}k";
+        assert_eq!(
+            terminal_safe(hostile),
+            "a]0;titleb[2Jc2Jdef ghi\u{200c}j\u{200d}k"
+        );
     }
 
     /// OUT-4: every glyph the board uses is one column wide, so padding with them lines
@@ -708,11 +725,13 @@ mod tests {
     }
 
     /// ALR-2, BRD-9: however a span is made, its text has no control characters but
-    /// `\n` and no bidi controls, so the only escape codes in rendered text are those
-    /// of its styles.
+    /// `\n`, no bidi controls and no invisible characters but the zero-width
+    /// non-joiner and joiner, so the only escape codes in rendered text are those of
+    /// its styles.
     #[test]
     fn spans_drop_control_characters() {
-        let hostile = "a\u{1b}[2J\u{7}\u{8}\u{7f}\u{9b}31m\u{85}\u{202a}\u{2069}\r\0\tb\nc";
+        let hostile = "a\u{1b}[2J\u{7}\u{8}\u{7f}\u{9b}31m\u{85}\u{202a}\u{2069}\r\0\tb\nc\
+                       \u{200b}\u{200e}\u{200f}\u{61c}\u{2060}\u{feff}\u{2061}\u{2064}\u{180e}";
         let clean = "a[2J31m b\nc";
         let bold = Style::new().bold();
         assert_eq!(Span::new(hostile, bold).text(), clean);
@@ -728,7 +747,9 @@ mod tests {
             format!("\u{1b}[1m{clean}{clean}\u{1b}[0m")
         );
         // Everything else is kept as it is, without copying.
-        let fine = "↑ Manhattan · 東京 e\u{301} \u{200b}\n".to_owned();
+        let fine = "↑ Manhattan · 東京 e\u{301} Москва القطار 🚇 👍🏽 \
+                    👨\u{200d}👩\u{200d}👧 می\u{200c}خوام\n"
+            .to_owned();
         let pointer = fine.as_ptr();
         let span = Span::new(fine, bold);
         assert_eq!(span.text().as_ptr(), pointer);

@@ -1,0 +1,17 @@
+---
+source: tests/cli.rs
+description: subway commute -l 6 -d up at 80 columns
+---
+exit: 0
+--- stdout ---
+86 St   6                                          4 min walk · updated 11:23:55
+↑ Uptown & The Bronx
+   6   Pelham Bay Park   1   7  14  23
+
+14 St-Union Sq   6                                              updated 11:23:55
+↑ Uptown & The Bronx
+   6   Pelham Bay Park now   9  17  25
+
+• Reduced    6  runs every 8 minutes · Nov 14 - 15, Nov 21 - 22, Nov 28 - 29,
+            Dec 5 - 6, and Dec 12 - 13, Sat and Sun, days and evenings
+--- stderr ---

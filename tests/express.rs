@@ -40,16 +40,31 @@ fn bdfm_feed() -> Vec<u8> {
             trip: TripDescriptor {
                 trip_id: Some(trip_id.to_owned()),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: stops.iter().map(|&(id, at)| stop(id, at)).collect(),
         }),
+        vehicle: None,
     };
     // Locals stop at Bergen St (F20) and Carroll St (F21); expresses go straight
-    // from Jay St (A41) to 7 Av (F24) and Church Av (F27).
-    let local_s = [("A41S", 0), ("F20S", 90), ("F21S", 180), ("F27S", 900)];
-    let express_s = [("A41S", 0), ("F24S", 420), ("F27S", 660)];
-    let local_n = [("F21N", -180), ("F20N", -90), ("A41N", 0), ("F18N", 120)];
-    let express_n = [("F24N", -300), ("A41N", 0), ("F18N", 120)];
+    // from Jay St (A41) to 7 Av (F24) and Church Av (F27). Both end at Coney Island (D43),
+    // and the other way at 179 St (F01).
+    let local_s = [
+        ("A41S", 0),
+        ("F20S", 90),
+        ("F21S", 180),
+        ("F27S", 900),
+        ("D43S", 2100),
+    ];
+    let express_s = [("A41S", 0), ("F24S", 420), ("F27S", 660), ("D43S", 1860)];
+    let local_n = [
+        ("F21N", -180),
+        ("F20N", -90),
+        ("A41N", 0),
+        ("F18N", 120),
+        ("F01N", 3600),
+    ];
+    let express_n = [("F24N", -300), ("A41N", 0), ("F18N", 120), ("F01N", 3600)];
     let shift = |stops: &[(&'static str, i64)], by: i64| -> Vec<(&'static str, i64)> {
         stops.iter().map(|&(id, at)| (id, at + by)).collect()
     };
@@ -90,9 +105,11 @@ fn ace_feed() -> Vec<u8> {
                 trip: TripDescriptor {
                     trip_id: Some("098000_A..S".to_owned()),
                     route_id: Some("A".to_owned()),
+                    nyct: None,
                 },
                 stop_time_update: vec![stop("A41S", 600), stop("A42S", 720)],
             }),
+            vehicle: None,
         }],
     }
     .encode_to_vec()
@@ -169,7 +186,7 @@ fn run_status(config: &Path, args: &[&str], width: usize) -> (Option<i32>, Strin
 }
 
 /// BRD-4, BRD-9: F expresses get their own rows, with a diamond, apart from the
-/// locals to the same place; their shape's headsign names where they go.
+/// locals to the same place.
 #[test]
 fn express_rows_on_the_board() {
     let (stdout, stderr) = run(&["jay st"], 80);

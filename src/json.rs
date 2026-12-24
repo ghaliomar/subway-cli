@@ -20,17 +20,19 @@
 //!
 //! Some strings come from the MTA's feeds, which are untrusted, and the core checks
 //! them as it reads them, for the JSON as for the board: alert text has its control
-//! characters and bidi controls removed and is cut to length
+//! characters, bidi controls and invisible characters removed and is cut to length
 //! ([`parse`](crate::alerts::parse)), and a route or trip ID that isn't a few printable
 //! ASCII characters isn't used
 //! ([`feed_route`](crate::arrivals::feed_route),
 //! [`feed_trip_id`](crate::arrivals::feed_trip_id)).
 //!
-//! As a second line of defense, [`write_line`] escapes every control character and
-//! bidi control left in a string: `serde_json` escapes the ASCII control characters,
-//! and this also escapes DEL, the C1 controls and the bidi controls, which a terminal
-//! could act on too, as `\u` escapes. So JSON printed on a terminal can't retitle it,
-//! clear it or reorder its text.
+//! As a second line of defense, [`write_line`] escapes every control character, bidi
+//! control and invisible character left in a string: `serde_json` escapes the ASCII
+//! control characters, and this also escapes DEL, the C1 controls and the bidi
+//! controls, which a terminal could act on too, and the invisible bidi marks and
+//! zero-width characters ([`is_invisible`]), as `\u` escapes. So JSON printed on a
+//! terminal can't retitle it, clear it or reorder its text, and a string that looks
+//! the same as another but differs shows the difference.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -38,7 +40,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::ser::Formatter;
 
-use crate::alerts::{self, is_bidi_control};
+use crate::alerts::{self, is_bidi_control, is_invisible};
 use crate::arrivals;
 use crate::config::{self, Favorites};
 use crate::direction::Direction;
@@ -47,14 +49,15 @@ use crate::headsigns;
 use crate::render;
 use crate::stations::{Access, Complex, Match, Platform, complex_for_stop};
 use crate::time::{Timestamp, rfc3339};
+use crate::trips;
 
 /// The version of the JSON format, the `schema` field of every object.
 pub const SCHEMA: u32 = 1;
 
 /// Writes `value` as compact JSON on one line, ending with a newline, in a single write,
 /// so a line is never left half written; then flushes `writer`, so a reader gets each
-/// line as soon as it's written. Control characters and bidi controls in strings are
-/// escaped (see the [module docs](self)).
+/// line as soon as it's written. Control characters, bidi controls and invisible
+/// characters in strings are escaped (see the [module docs](self)).
 ///
 /// ```
 /// let mut out = Vec::new();
@@ -88,14 +91,15 @@ pub fn line(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(line)
 }
 
-/// `serde_json`'s compact format, but with every control character and bidi control
-/// in strings escaped, not just the ASCII control characters JSON requires.
+/// `serde_json`'s compact format, but with every control character, bidi control and
+/// invisible character in strings escaped, not just the ASCII control characters JSON
+/// requires.
 struct TerminalSafe;
 
 impl Formatter for TerminalSafe {
     /// Writes a piece of a string that `serde_json` doesn't escape itself, escaping
-    /// DEL, the C1 controls and the bidi controls. They're all in the Basic
-    /// Multilingual Plane, so a `\u` escape of four digits fits each.
+    /// DEL, the C1 controls, the bidi controls and the invisible characters. They're
+    /// all in the Basic Multilingual Plane, so a `\u` escape of four digits fits each.
     fn write_string_fragment<W: ?Sized + Write>(
         &mut self,
         writer: &mut W,
@@ -103,7 +107,7 @@ impl Formatter for TerminalSafe {
     ) -> io::Result<()> {
         let mut start = 0;
         for (index, c) in fragment.char_indices() {
-            if c.is_control() || is_bidi_control(c) {
+            if c.is_control() || is_bidi_control(c) || is_invisible(c) {
                 writer.write_all(&fragment.as_bytes()[start..index])?;
                 write!(writer, "\\u{:04x}", u32::from(c))?;
                 start = index + c.len_utf8();
@@ -252,39 +256,57 @@ fn access(access: Access) -> &'static str {
 }
 
 /// What `subway show --json` prints: a board of upcoming trains at a station
-/// (CLI-11), with what the text board says.
+/// (CLI-11), with what the text board says, or for a favorite of several stations,
+/// the boards of all of them.
 #[derive(Debug, Serialize)]
 pub struct Board<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station.
+    /// The station, or a favorite's first station.
     station: Station<'a>,
     /// When the board is for: what the minutes count from ([`rfc3339`]).
     updated: String,
+    /// The walking time to the station, or a favorite's first station
+    /// ([`BoardStation::walk`]).
+    walk: Option<u32>,
+    /// The directions the board shows, or the first board of a favorite's
+    /// ([`BoardStation::directions`]).
+    directions: Vec<Section<'a>>,
+    /// Each station's board, in order: one for a station, one for each of a
+    /// favorite's stations. The first is the board [`station`](Board::station),
+    /// [`walk`](Board::walk) and [`directions`](Board::directions) are, as they were
+    /// before a favorite could have several stations.
+    boards: Vec<BoardStation<'a>>,
+    /// The service alerts for the stations and lines on the boards, at the stations
+    /// first, then line-wide, then elsewhere on the lines, each once; `None` with
+    /// `--no-alerts`, or if they couldn't be loaded, which [`Warnings::failed_feeds`]
+    /// then says.
+    alerts: Option<Vec<Alert<'a>>>,
+    /// What's wrong, or may be.
+    warnings: Warnings<'a>,
+}
+
+/// One station's board, among the boards of [`Board::boards`].
+#[derive(Debug, Serialize)]
+struct BoardStation<'a> {
+    /// The station.
+    station: Station<'a>,
+    /// The walking time to its platform in effect, in minutes, which its board's header
+    /// says and dims the trains due sooner for: `--walk`'s, or else the favorite's
+    /// for the station ([`walking`](render::Board::walking)). `None` without one,
+    /// or with `0`.
+    walk: Option<u32>,
     /// The directions the board shows, north before south ([`render::Board::sections`]).
     /// When it shows none but names the next train after the window, that train's
     /// direction ([`render::Board::next_section`]). Otherwise none: when no platform of
     /// the station serves the lines asked for and none of their trains is due, or when
     /// the one direction asked for is a terminal's onward side.
     directions: Vec<Section<'a>>,
-    /// The service alerts for the station and lines on the board, at the station first,
-    /// then line-wide, then elsewhere on the lines; `None` with `--no-alerts`, or if
-    /// they couldn't be loaded, which [`Warnings::failed_feeds`] then says.
-    alerts: Option<Vec<Alert<'a>>>,
-    /// What's wrong, or may be.
-    warnings: Warnings<'a>,
 }
 
-impl<'a> Board<'a> {
-    /// The JSON for `board`, the sources that `failed` to load and the `notes` written
-    /// to stderr.
-    #[must_use]
-    pub fn new(
-        board: &'a render::Board<'a>,
-        failed: &'a [FailedFeed],
-        notes: &'a [String],
-    ) -> Self {
-        let now = board.now;
+impl<'a> BoardStation<'a> {
+    /// The JSON for `board`'s station and directions.
+    fn new(board: &'a render::Board<'a>) -> Self {
         let mut sections = board.sections();
         sections.extend(board.next_section());
         let directions = sections
@@ -309,28 +331,49 @@ impl<'a> Board<'a> {
                     .collect(),
             })
             .collect();
-        let alerts = board.alerts.map(|relevant| {
-            [
-                (Group::Here, &relevant.here),
-                (Group::Line, &relevant.line),
-                (Group::Elsewhere, &relevant.elsewhere),
-            ]
-            .into_iter()
-            .flat_map(|(group, alerts)| {
-                alerts
-                    .iter()
-                    .map(move |alert| Alert::new(alert, Some(group), now))
-            })
-            .collect()
-        });
+        BoardStation {
+            station: Station::new(board.station),
+            walk: board.walking(),
+            directions,
+        }
+    }
+}
+
+impl<'a> Board<'a> {
+    /// The JSON for `boards`, one for each station, the last of which has the alerts
+    /// of all of them, as `subway show` draws them, the sources that `failed` to load
+    /// and the `notes` written to stderr.
+    ///
+    /// # Panics
+    ///
+    /// If there are no `boards`.
+    #[must_use]
+    pub fn new(
+        boards: &'a [render::Board<'a>],
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let (first, last) = (
+            boards.first().expect("a board"),
+            boards.last().expect("a board"),
+        );
+        let now = first.now;
+        let alerts = last.alerts.map(|relevant| grouped(relevant, now));
+        let BoardStation {
+            station,
+            walk,
+            directions,
+        } = BoardStation::new(first);
         Board {
             schema: SCHEMA,
-            station: Station::new(board.station),
+            station,
             updated: rfc3339(now),
+            walk,
             directions,
+            boards: boards.iter().map(BoardStation::new).collect(),
             alerts,
             warnings: Warnings {
-                stale_minutes: board.stale_minutes,
+                stale_minutes: first.stale_minutes,
                 failed_feeds: failed,
                 notes,
             },
@@ -381,6 +424,9 @@ struct Arrival<'a> {
     /// walked to in time, and isn't dimmed for it on the board
     /// ([`catchable`](render::Board::catchable)). Always `true` without a walking time.
     catchable: bool,
+    /// Whether the train hasn't left its first stop on time, so it may not come, which
+    /// the board marks with `?` ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
 }
 
 impl<'a> Arrival<'a> {
@@ -396,6 +442,231 @@ impl<'a> Arrival<'a> {
             time: rfc3339(arrival.time),
             minutes: arrival.minutes(now),
             catchable: board.catchable(arrival),
+            likely_ghost: arrival.likely_ghost,
+        }
+    }
+}
+
+/// What `subway follow --json` prints: one train's trip, where the train is on it, and
+/// the stops behind and ahead of it.
+#[derive(Debug, Serialize)]
+pub struct Follow<'a> {
+    /// [`SCHEMA`].
+    schema: u32,
+    /// When the trip is for: what the minutes count from ([`rfc3339`]).
+    updated: String,
+    /// The station the train was picked at, or `None` for a trip given by its ID.
+    station: Option<Station<'a>>,
+    /// The trip.
+    trip: FollowedTrip<'a>,
+    /// What became of it ([`trips::Status`]): `running`, `missing`, `ended` or `lost`; or
+    /// `rerouted`, if it's running but won't stop at the station any more
+    /// ([`render::TripView::rerouted`]).
+    status: &'static str,
+    /// When it was last in the feed ([`rfc3339`]), if it isn't now; `None` while it's
+    /// running.
+    missing_since: Option<String>,
+    /// The trip it continues, if it was found under another ID than before
+    /// ([`trips::Followed::successor_of`]).
+    successor_of: Option<SuccessorOf<'a>>,
+    /// The next train due at the station after this one, on its line and going its way, as
+    /// the text says when it is ([`render::TripView::next`]), so that a script can follow that
+    /// one instead; `None` without a station, as with `--trip`, or if there's none to say.
+    next_at_station: Option<NextAtStation<'a>>,
+    /// The service alerts for the train's line and direction, at the stops ahead of it
+    /// or that it skips, then along the line, then elsewhere on it, urgent ones first in
+    /// each; `None` with `--no-alerts`, or if they couldn't be loaded, which
+    /// [`FollowWarnings::failed_feeds`] then says.
+    alerts: Option<Vec<Alert<'a>>>,
+    /// What's wrong, or may be.
+    warnings: FollowWarnings<'a>,
+}
+
+/// The trip a followed trip continues, under the ID it had before.
+#[derive(Debug, Serialize)]
+struct SuccessorOf<'a> {
+    /// The ID it had before.
+    trip_id: &'a str,
+    /// How it was found: `base_id`, for the same trip with the same base ID, or
+    /// `continuity`, for a trip continuing it, at its next stop when it was due there
+    /// ([`trips::Match`]).
+    matched_by: &'static str,
+}
+
+/// The next train at the station a followed train was picked at.
+#[derive(Debug, Serialize)]
+struct NextAtStation<'a> {
+    /// The feed's ID for its trip, as `subway follow --trip` takes it.
+    trip_id: &'a str,
+    /// When it's due at the station, as the MTA's data has it ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as for the stops of the train
+    /// followed: the text counts one that's late from now, so it can say more.
+    minutes: i64,
+    /// Whether it hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
+    /// Whether a train is assigned to its trip, as for the train followed
+    /// ([`FollowedTrip::assigned`]): `false` is the text's `?` too.
+    assigned: Option<bool>,
+}
+
+/// The trip `subway follow` shows.
+#[derive(Debug, Serialize)]
+struct FollowedTrip<'a> {
+    /// The feed's ID for it.
+    trip_id: &'a str,
+    /// Its line, as riders name it, or `None` if the feed's route isn't one (the text's
+    /// `?`).
+    line: Option<&'a str>,
+    /// Whether it runs as its line's express.
+    express: bool,
+    /// Its railroad direction, `N` or `S`, or `None` if its stops don't say.
+    direction: Option<&'static str>,
+    /// Where it's going, or `None` if nothing says (the text's `?`).
+    headsign: Option<&'a str>,
+    /// Where it normally goes, if the MTA has sent its train somewhere else
+    /// ([`trips::Followed::rerouted_from`]).
+    rerouted_from: Option<&'static str>,
+    /// Where it is relative to the first of [`stops`](FollowedTrip::stops)
+    /// ([`arrivals::Position`]): `not_started`, `at_stop`, or `on_the_way` to it; `None` if
+    /// the feed doesn't say, or if no train is assigned to the trip and it's past its first
+    /// stop. A trip that's no longer in the feed is where it was last seen.
+    position: Option<&'static str>,
+    /// The stops it has left, as far as they're known ([`trips::Followed::passed`]),
+    /// the first it left first.
+    passed: Vec<LeftStop>,
+    /// The stops still ahead of it, in order, the one it's at included.
+    stops: Vec<FollowedStop>,
+    /// Whether a train is assigned to it ([`arrivals::Trip::assigned`]), or `None` if
+    /// the feed doesn't say for any trip.
+    assigned: Option<bool>,
+    /// Whether it hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
+}
+
+/// One of the stops a followed trip has left.
+#[derive(Debug, Serialize)]
+struct LeftStop {
+    /// The stop's ID, with its direction letter, such as `635S`.
+    stop_id: &'static str,
+    /// The stop's name.
+    name: &'static str,
+    /// When it left, as seen between two refreshes ([`rfc3339`]), or `None` if it wasn't
+    /// seen to ([`arrivals::PassedStop::left_at`]).
+    left_at: Option<String>,
+}
+
+/// One of the stops still ahead of a followed trip.
+#[derive(Debug, Serialize)]
+struct FollowedStop {
+    /// The stop's ID, with its direction letter, such as `635S`.
+    stop_id: &'static str,
+    /// The stop's name.
+    name: &'static str,
+    /// When the train is predicted there ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as the text shows
+    /// them.
+    minutes: i64,
+    /// Whether it's at the station the train was picked at, the text's "your stop".
+    picked: bool,
+}
+
+/// What's wrong with the data `subway follow` shows, or may be.
+#[derive(Debug, Serialize)]
+struct FollowWarnings<'a> {
+    /// How many whole minutes old the data of the train's feed is, if the text warns
+    /// about it.
+    stale_minutes: Option<i64>,
+    /// The sources that couldn't be loaded on this refresh: all of them, not just the
+    /// train's feed, the only one the text names.
+    failed_feeds: &'a [FailedFeed],
+    /// The notes written to stderr, such as that a setting is left out, without their
+    /// "Note:".
+    notes: &'a [String],
+}
+
+impl<'a> Follow<'a> {
+    /// The JSON for `view`, with the sources that `failed` to load and the `notes`
+    /// written to stderr.
+    #[must_use]
+    pub fn new(
+        view: &'a render::TripView<'a>,
+        failed: &'a [FailedFeed],
+        notes: &'a [String],
+    ) -> Self {
+        let followed = view.followed;
+        let trip = &followed.trip;
+        Follow {
+            schema: SCHEMA,
+            updated: rfc3339(view.now),
+            station: view.station.map(Station::new),
+            trip: FollowedTrip {
+                trip_id: &trip.trip_id,
+                line: Some(trip.route.as_str()).filter(|&line| line != arrivals::UNKNOWN_ROUTE),
+                express: trip.express,
+                direction: trip.direction.map(Direction::letter),
+                headsign: Some(trip.headsign).filter(|&headsign| headsign != headsigns::UNKNOWN),
+                rerouted_from: followed.rerouted_from,
+                position: trip.position.map(|position| match position {
+                    arrivals::Position::NotStarted => "not_started",
+                    arrivals::Position::AtStop => "at_stop",
+                    arrivals::Position::OnTheWay => "on_the_way",
+                }),
+                passed: followed
+                    .passed
+                    .iter()
+                    .map(|stop| LeftStop {
+                        stop_id: stop.stop_id,
+                        name: stop.name,
+                        left_at: stop.left_at.map(rfc3339),
+                    })
+                    .collect(),
+                stops: trip
+                    .stops
+                    .iter()
+                    .map(|stop| FollowedStop {
+                        stop_id: stop.stop_id,
+                        name: stop.name,
+                        time: rfc3339(stop.time),
+                        minutes: view.minutes(stop),
+                        picked: view.at_station(stop),
+                    })
+                    .collect(),
+                assigned: trip.assigned,
+                likely_ghost: trip.likely_ghost,
+            },
+            status: match followed.status {
+                trips::Status::Running if view.rerouted() => "rerouted",
+                trips::Status::Running => "running",
+                trips::Status::Missing => "missing",
+                trips::Status::Ended => "ended",
+                trips::Status::Lost => "lost",
+            },
+            missing_since: (followed.status != trips::Status::Running)
+                .then(|| rfc3339(followed.seen_at)),
+            successor_of: followed.successor_of.as_ref().map(|successor| SuccessorOf {
+                trip_id: &successor.trip_id,
+                matched_by: match successor.by {
+                    trips::Match::BaseId => "base_id",
+                    trips::Match::Continuity => "continuity",
+                },
+            }),
+            next_at_station: view.next.map(|next| NextAtStation {
+                trip_id: &next.trip_id,
+                time: rfc3339(next.time),
+                minutes: (next.time.duration_since(view.now).as_secs() / 60).max(0),
+                likely_ghost: next.likely_ghost,
+                assigned: next.assigned,
+            }),
+            alerts: view.alerts.map(|relevant| grouped(relevant, view.now)),
+            warnings: FollowWarnings {
+                stale_minutes: view.stale_minutes,
+                failed_feeds: failed,
+                notes,
+            },
         }
     }
 }
@@ -457,12 +728,30 @@ impl<'a> Alert<'a> {
     }
 }
 
-/// How an alert relates to the station or lines it's listed for (ALR-5), as
-/// [`relevant`](alerts::relevant) groups them.
+/// The JSON for the alerts in `relevant` at `now`, all of them, group by group: at the
+/// station, or the train's stops, then along whole lines, then elsewhere.
+fn grouped<'a>(relevant: &alerts::Relevant<'a>, now: Timestamp) -> Vec<Alert<'a>> {
+    [
+        (Group::Here, &relevant.here),
+        (Group::Line, &relevant.line),
+        (Group::Elsewhere, &relevant.elsewhere),
+    ]
+    .into_iter()
+    .flat_map(|(group, alerts)| {
+        alerts
+            .iter()
+            .map(move |alert| Alert::new(alert, Some(group), now))
+    })
+    .collect()
+}
+
+/// How an alert relates to the station, lines or train it's listed for (ALR-5), as
+/// [`relevant`](alerts::relevant) or [`relevant_to_train`](alerts::relevant_to_train)
+/// groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
-    /// It names the station: `here`.
+    /// It names the station, or for a train, a stop ahead of it or one it skips: `here`.
     Here,
     /// It covers a whole line: `line`.
     Line,
@@ -477,8 +766,12 @@ pub enum Group {
 pub struct AlertList<'a> {
     /// [`SCHEMA`].
     schema: u32,
-    /// The station the alerts are for, or `None` for lines or the whole system.
+    /// The station the alerts are for, the first of a favorite's, or `None` for lines
+    /// or the whole system.
     station: Option<Station<'a>>,
+    /// The stations the alerts are for, in order: the station, or each of a
+    /// favorite's; `None` for lines or the whole system.
+    stations: Option<Vec<Station<'a>>>,
     /// The routes the alerts are for, as riders name them, or `None` for the whole
     /// system.
     lines: Option<Vec<&'a str>>,
@@ -500,11 +793,11 @@ pub struct AlertList<'a> {
 
 impl<'a> AlertList<'a> {
     /// The JSON for the alerts `groups`, each with its group, or `None` when they
-    /// aren't grouped, for `station`, `routes` and `direction`, at `now`, with the
-    /// `notes` written to stderr.
+    /// aren't grouped, for `stations` (none for lines or the whole system), `routes`
+    /// and `direction`, at `now`, with the `notes` written to stderr.
     #[must_use]
     pub fn new(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -513,7 +806,13 @@ impl<'a> AlertList<'a> {
     ) -> Self {
         AlertList {
             schema: SCHEMA,
-            station: station.map(Station::new),
+            station: stations.first().map(|&station| Station::new(station)),
+            stations: (!stations.is_empty()).then(|| {
+                stations
+                    .iter()
+                    .map(|&station| Station::new(station))
+                    .collect()
+            }),
             lines: routes,
             direction: direction.map(Direction::letter),
             updated: rfc3339(now),
@@ -531,12 +830,12 @@ impl<'a> AlertList<'a> {
     }
 
     /// The JSON for the alerts coming up within `days` of `now`, `upcoming`, as
-    /// [`upcoming`](alerts::upcoming) gives them, for `station`, `routes` and
+    /// [`upcoming`](alerts::upcoming) gives them, for `stations`, `routes` and
     /// `direction`, with the `notes` written to stderr. They aren't grouped, and each
     /// starts at its next start.
     #[must_use]
     pub fn upcoming(
-        station: Option<&'a Complex>,
+        stations: &[&'a Complex],
         routes: Option<Vec<&'a str>>,
         direction: Option<Direction>,
         now: Timestamp,
@@ -550,13 +849,13 @@ impl<'a> AlertList<'a> {
                 .iter()
                 .map(|item| Alert::starting(item.alert, None, Some(item.start)))
                 .collect(),
-            ..AlertList::new(station, routes, direction, now, &[], notes)
+            ..AlertList::new(stations, routes, direction, now, &[], notes)
         }
     }
 }
 
-/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, and
-/// where the config file is.
+/// What `subway fav list --json` prints: the favorites (CLI-18), sorted by name, each
+/// with its stations, and where the config file is.
 #[derive(Debug, Serialize)]
 pub struct FavoriteList<'a> {
     /// [`SCHEMA`].
@@ -594,25 +893,21 @@ impl<'a> FavoriteList<'a> {
     }
 }
 
-/// A favorite (CFG-2): a station, with the lines and direction to show there, and the
-/// time it takes to walk to it.
+/// A favorite (CFG-2): its stations, each with the lines and direction to show there,
+/// and the time it takes to walk to it. Its first station's are its own fields too,
+/// as they were before a favorite could have several.
 #[derive(Debug, Serialize)]
 struct Favorite<'a> {
     /// Its name, in lowercase, as `subway <name>` uses it.
     name: &'a str,
-    /// Its station.
-    station: FavoriteStation<'a>,
-    /// The lines it shows, those of its saved lines that are subway lines
-    /// ([`known_lines`](config::Favorite::known_lines)), as `-l` takes them; empty for
-    /// every line.
-    lines: Vec<String>,
-    /// Its saved lines that aren't subway lines and are left out
-    /// ([`unknown_lines`](config::Favorite::unknown_lines)), which a note warns about.
-    unknown_lines: Vec<String>,
-    /// The one direction it shows, `N` or `S`, or `None` for both.
-    direction: Option<&'static str>,
+    /// Its first station, with the lines and direction to show there.
+    #[serde(flatten)]
+    first: FavoriteStop<'a>,
     /// Whether it's the default favorite, which `subway` alone shows.
     default: bool,
+    /// Its stations, in order, each with the lines and direction to show there: one
+    /// for a favorite of one station.
+    stations: Vec<FavoriteStop<'a>>,
 }
 
 impl<'a> Favorite<'a> {
@@ -620,11 +915,37 @@ impl<'a> Favorite<'a> {
     fn new(name: &'a str, favorite: &'a config::Favorite, default: bool) -> Self {
         Favorite {
             name,
-            station: FavoriteStation::new(favorite),
-            lines: favorite.known_lines(),
-            unknown_lines: favorite.unknown_lines(),
-            direction: favorite.direction.map(Direction::letter),
+            first: FavoriteStop::new(&favorite.stations[0]),
             default,
+            stations: favorite.stations.iter().map(FavoriteStop::new).collect(),
+        }
+    }
+}
+
+/// One of a favorite's stations, with the lines and direction to show there.
+#[derive(Debug, Serialize)]
+struct FavoriteStop<'a> {
+    /// The station.
+    station: FavoriteStation<'a>,
+    /// The lines it shows, those of its saved lines that are subway lines
+    /// ([`known_lines`](config::Stop::known_lines)), as `-l` takes them; empty for
+    /// every line.
+    lines: Vec<String>,
+    /// Its saved lines that aren't subway lines and are left out
+    /// ([`unknown_lines`](config::Stop::unknown_lines)), which a note warns about.
+    unknown_lines: Vec<String>,
+    /// The one direction it shows, `N` or `S`, or `None` for both.
+    direction: Option<&'static str>,
+}
+
+impl<'a> FavoriteStop<'a> {
+    /// The JSON for a favorite's station, `stop`.
+    fn new(stop: &'a config::Stop) -> Self {
+        FavoriteStop {
+            station: FavoriteStation::new(stop),
+            lines: stop.known_lines(),
+            unknown_lines: stop.unknown_lines(),
+            direction: stop.direction.map(Direction::letter),
         }
     }
 }
@@ -642,14 +963,14 @@ struct FavoriteStation<'a> {
     /// otherwise `None`, as for a station given by name.
     stop_id: Option<String>,
     /// How many minutes it takes to walk to the station's platform, as saved with the
-    /// favorite ([`walk`](config::Favorite::walk)), or `None` if it has no valid one.
+    /// favorite ([`walk`](config::Stop::walk)), or `None` if it has no valid one.
     /// It's here rather than on the favorite, since it belongs to the station.
     walk: Option<u32>,
 }
 
 impl<'a> FavoriteStation<'a> {
-    /// The station of `favorite`.
-    fn new(favorite: &'a config::Favorite) -> Self {
+    /// The JSON for a favorite's station, `favorite`.
+    fn new(favorite: &'a config::Stop) -> Self {
         let known = complex_for_stop(&favorite.station);
         let name = if !favorite.name.is_empty() {
             &favorite.name
@@ -732,20 +1053,30 @@ mod tests {
         text.strip_suffix('\n').unwrap().to_owned()
     }
 
-    /// Every control character and bidi control in a string is escaped, keys
-    /// included, and the JSON still reads back as the same text. Other characters,
-    /// such as `·` and `↑`, are left as they are.
+    /// Every control character, bidi control and invisible character in a string is
+    /// escaped, keys included, and the JSON still reads back as the same text. Other
+    /// characters, such as `·`, `↑`, accents, other scripts and emoji, are left as
+    /// they are.
     #[test]
     fn controls_are_escaped() {
         let hostile = "a\u{0}\u{7}\u{8}\t\n\r\u{1b}]0;x\u{7f}\u{80}\u{85}\u{9b}\u{9f}\
-                       \u{202a}\u{202e}\u{2066}\u{2069}·↑ b";
+                       \u{202a}\u{202e}\u{2066}\u{2069}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
+                       \u{61c}\u{2060}\u{feff}\u{2061}\u{2062}\u{2063}\u{2064}\u{180e}\
+                       ·↑ é 東京 Москва 🚇 b";
         let value = serde_json::json!({ hostile: [hostile] });
         let json = line(&value);
-        assert_eq!(
-            json,
-            r#"{"a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b":["a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f\u202a\u202e\u2066\u2069·↑ b"]}"#
+        let escaped = concat!(
+            r"a\u0000\u0007\b\t\n\r\u001b]0;x\u007f\u0080\u0085\u009b\u009f",
+            r"\u202a\u202e\u2066\u2069\u200b\u200c\u200d\u200e\u200f\u061c\u2060\ufeff",
+            r"\u2061\u2062\u2063\u2064\u180e",
+            "·↑ é 東京 Москва 🚇 b",
         );
-        assert!(!json.chars().any(|c| c.is_control() || is_bidi_control(c)));
+        assert_eq!(json, format!(r#"{{"{escaped}":["{escaped}"]}}"#));
+        assert!(
+            !json
+                .chars()
+                .any(|c| c.is_control() || is_bidi_control(c) || is_invisible(c))
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             value
@@ -784,6 +1115,7 @@ mod tests {
             platform: "L08".to_owned(),
             time: now() + jiff::SignedDuration::from_secs(seconds),
             trip_id: trip_id.map(str::to_owned),
+            likely_ghost: false,
         }
     }
 
@@ -808,7 +1140,142 @@ mod tests {
             failures: &[],
             alerts,
             hint: "subway alerts bedford av",
+            footer: true,
+            trips: false,
+            bell: None,
         }
+    }
+
+    /// A downtown L followed at [`now`], due at 3 Av in 20 seconds and Bedford Av in 200,
+    /// its position not known; it was seen to leave 14 St-Union Sq 90 seconds ago, and is
+    /// inferred to have left 6 Av before.
+    fn followed_l() -> trips::Followed {
+        let at = |seconds| now() + jiff::SignedDuration::from_secs(seconds);
+        let stop = |stop_id, name, seconds| arrivals::TripStop {
+            stop_id,
+            name,
+            time: at(seconds),
+        };
+        let trip = arrivals::Trip {
+            trip_id: "066150_L..S".to_owned(),
+            route: "L".to_owned(),
+            express: false,
+            direction: Some(crate::direction::Direction::South),
+            headsign: "Canarsie-Rockaway Pkwy",
+            rerouted_from: None,
+            stops: vec![stop("L05S", "3 Av", 20), stop("L08S", "Bedford Av", 200)],
+            untimed: Vec::new(),
+            at_first_stop: false,
+            position: None,
+            assigned: Some(true),
+            likely_ghost: false,
+        };
+        let left = |stop_id, name, left_at| arrivals::PassedStop {
+            stop_id,
+            name,
+            left_at,
+        };
+        let passed = vec![
+            left("L02S", "6 Av", None),
+            left("L03S", "14 St-Union Sq", Some(at(-90))),
+        ];
+        trips::Followed {
+            passed,
+            ..trips::Followed::new(trip, now())
+        }
+    }
+
+    /// A followed train's JSON says where it is, `null` where the feed doesn't, the
+    /// stops it has left, each with when, or `null` where that's inferred, and which of
+    /// those ahead was picked; and the alerts, `null` if they aren't shown, or in their
+    /// groups.
+    #[test]
+    fn followed_train() {
+        let followed = followed_l();
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let relevant = alerts::Relevant {
+            here: vec![&alert],
+            elsewhere: vec![&alert],
+            ..alerts::Relevant::default()
+        };
+        let json = |position, alerts| -> serde_json::Value {
+            let mut followed = followed.clone();
+            followed.trip.position = position;
+            let view = render::TripView {
+                followed: &followed,
+                now: now(),
+                station: complex_for_stop("L08"),
+                stale_minutes: None,
+                retrying_every: None,
+                failures: &[],
+                alerts,
+                hint: "",
+                all_stops: false,
+                next: None,
+            };
+            serde_json::from_str(&line(&Follow::new(&view, &[], &[]))).unwrap()
+        };
+        let known = json(Some(arrivals::Position::OnTheWay), Some(&relevant));
+        assert_eq!(known["trip"]["position"], "on_the_way");
+        assert_eq!(
+            known["trip"]["passed"],
+            serde_json::json!([
+                {"stop_id": "L02S", "name": "6 Av", "left_at": null},
+                {
+                    "stop_id": "L03S",
+                    "name": "14 St-Union Sq",
+                    "left_at": "2026-11-14T11:22:25-05:00",
+                },
+            ])
+        );
+        assert_eq!(
+            known["trip"]["stops"],
+            serde_json::json!([
+                {
+                    "stop_id": "L05S",
+                    "name": "3 Av",
+                    "time": "2026-11-14T11:24:15-05:00",
+                    "minutes": 0,
+                    "picked": false,
+                },
+                {
+                    "stop_id": "L08S",
+                    "name": "Bedford Av",
+                    "time": "2026-11-14T11:27:15-05:00",
+                    "minutes": 3,
+                    "picked": true,
+                },
+            ])
+        );
+        let groups: Vec<&serde_json::Value> = known["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| &alert["group"])
+            .collect();
+        assert_eq!(groups, ["here", "elsewhere"]);
+        let stopped = json(Some(arrivals::Position::AtStop), None);
+        assert_eq!(stopped["trip"]["position"], "at_stop");
+        let waiting = json(Some(arrivals::Position::NotStarted), None);
+        assert_eq!(waiting["trip"]["position"], "not_started");
+        assert_eq!(stopped["alerts"], serde_json::Value::Null);
+        let unknown = json(None, None);
+        assert_eq!(unknown["trip"]["position"], serde_json::Value::Null);
+        assert!(
+            unknown["trip"]
+                .as_object()
+                .unwrap()
+                .contains_key("position")
+        );
     }
 
     /// CLI-11, BRD-3, BRD-5, ARR-6, ALR-4: a board has each direction it shows, with
@@ -869,25 +1336,132 @@ mod tests {
         )];
         let notes = ["Skipping favorites.".to_owned()];
         assert_eq!(
-            line(&Board::new(&board, &failed, &notes)),
+            line(&Board::new(std::slice::from_ref(&board), &failed, &notes)),
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
-                r#""updated":"2026-11-14T11:23:55-05:00","#,
+                r#""updated":"2026-11-14T11:23:55-05:00","walk":null,"#,
                 r#""directions":["#,
                 r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true},"#,
-                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true,"likely_ghost":false},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true,"likely_ghost":false}"#,
                 r#"],"next":null},"#,
                 r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
-                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true}"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true,"likely_ghost":false}"#,
                 r#"}],"#,
+                r#""boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""walk":null,"directions":["#,
+                r#"{"direction":"N","label":"Manhattan","service_change":false,"arrivals":["#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:54-05:00","minutes":0,"catchable":true,"likely_ghost":false},"#,
+                r#"{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:27:15-05:00","minutes":3,"catchable":true,"likely_ghost":false}"#,
+                r#"],"next":null},"#,
+                r#"{"direction":"S","label":"Canarsie - Rockaway Parkway","service_change":true,"arrivals":[],"next":"#,
+                r#"{"line":"L","express":false,"headsign":"Canarsie-Rockaway Pkwy","stop_id":"L08S","trip_id":"066150_L..S","time":"2026-11-14T12:16:00-05:00","minutes":52,"catchable":true,"likely_ghost":false}"#,
+                r#"}]}],"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["L"],"header":"[L] trains are delayed","starts":null,"when":null,"description":"Allow extra time.\nOr walk."},"#,
                 r#"{"kind":"Planned - Reroute","urgent":false,"group":"elsewhere","routes":["L"],"header":"[L] reroute","starts":"2026-11-14T12:01:00-05:00","when":"Sat and Sun, all day","description":null}],"#,
                 r#""warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"gtfs-ace","lines":["A","C","E"],"reason":"HTTP 503"}],"#,
                 r#""notes":["Skipping favorites."]}}"#,
             )
         );
+    }
+
+    /// CLI-11, BRD-3, BRD-8: boards for a favorite's stations have each station's
+    /// board in `boards`, in order, each with its own walking time, `null` for a
+    /// station without one, and its own directions, flagged from its own alerts; the
+    /// first is also `station`, `walk` and `directions`, and the alerts are the last
+    /// board's, which has those of every station.
+    #[test]
+    fn boards_of_several_stations() {
+        use crate::direction::Direction::{North, South};
+
+        let arrivals = [l_train(North, "8 Av", 59, None)];
+        let union_sq = [arrivals::Arrival {
+            platform: "L03".to_owned(),
+            ..l_train(South, "Canarsie-Rockaway Pkwy", 200, None)
+        }];
+        let alert = alerts::Alert {
+            id: "1".to_owned(),
+            kind: "Delays".to_owned(),
+            header: "[L] trains are delayed".to_owned(),
+            description: String::new(),
+            when: String::new(),
+            periods: Vec::new(),
+            lead: jiff::SignedDuration::ZERO,
+            scopes: Vec::new(),
+        };
+        let first = alerts::Relevant {
+            flagged_directions: [North].into(),
+            ..alerts::Relevant::default()
+        };
+        let merged = alerts::Relevant {
+            line: vec![&alert],
+            ..alerts::Relevant::default()
+        };
+        let boards = [
+            render::Board {
+                direction: Some(North),
+                walk: Some(6),
+                footer: false,
+                ..bedford(&arrivals, &[], Some(&first))
+            },
+            render::Board {
+                station: complex_for_stop("L03").unwrap(),
+                lines: &[],
+                direction: Some(South),
+                ..bedford(&union_sq, &[], Some(&merged))
+            },
+        ];
+        let value: serde_json::Value =
+            serde_json::from_str(&line(&Board::new(&boards, &[], &[]))).unwrap();
+        let summary = |board: &serde_json::Value| {
+            (
+                board["station"]["name"].as_str().unwrap().to_owned(),
+                board["walk"].as_u64(),
+                board["directions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| {
+                        (
+                            d["direction"].as_str().unwrap().to_owned(),
+                            d["service_change"].as_bool().unwrap(),
+                            d["arrivals"].as_array().unwrap().len(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let listed: Vec<_> = value["boards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(summary)
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "Bedford Av".to_owned(),
+                    Some(6),
+                    vec![("N".to_owned(), true, 1)]
+                ),
+                (
+                    "14 St-Union Sq".to_owned(),
+                    None,
+                    vec![("S".to_owned(), false, 1)]
+                ),
+            ]
+        );
+        assert_eq!(value["boards"][1]["walk"], serde_json::Value::Null);
+        assert_eq!(summary(&value), listed[0]);
+        let headers: Vec<&str> = value["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| alert["header"].as_str().unwrap())
+            .collect();
+        assert_eq!(headers, ["[L] trains are delayed"]);
     }
 
     /// A train whose route isn't a line, or whose destination nothing says, has `null`
@@ -901,13 +1475,15 @@ mod tests {
         let json = line(&Arrival::new(&train, &bedford(&[], &[], None)));
         assert_eq!(
             json,
-            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2,"catchable":true}"#
+            r#"{"line":null,"express":false,"headsign":null,"stop_id":"L08N","trip_id":null,"time":"2026-11-14T11:25:55-05:00","minutes":2,"catchable":true,"likely_ghost":false}"#
         );
     }
 
     /// BRD-4, BRD-5: with a walking time, a train is `catchable` if the minutes until
     /// it, rounded down, are at least the walking time, in `arrivals` and in `next`
-    /// alike; without one, or with 0, every train is.
+    /// alike; without one, or with 0, every train is. The board's `walk`, and its
+    /// board's in `boards`, is the walking time, `null` without one or with 0, which
+    /// dims nothing, as the board's header then says nothing.
     #[test]
     fn catchable() {
         use crate::direction::Direction::{North, South};
@@ -918,19 +1494,20 @@ mod tests {
             l_train(North, "8 Av", 180, None),
         ];
         let later = [l_train(South, "Canarsie-Rockaway Pkwy", 3125, None)];
-        for (walk, expected) in [
-            (None, [true, true, true, true]),
-            (Some(0), [true, true, true, true]),
-            (Some(3), [false, false, true, true]),
-            (Some(52), [false, false, false, true]),
-            (Some(53), [false, false, false, false]),
+        for (walk, shown, expected) in [
+            (None, None, [true, true, true, true]),
+            (Some(0), None, [true, true, true, true]),
+            (Some(3), Some(3), [false, false, true, true]),
+            (Some(52), Some(52), [false, false, false, true]),
+            (Some(53), Some(53), [false, false, false, false]),
         ] {
             let board = render::Board {
                 walk,
                 ..bedford(&arrivals, &later, None)
             };
             let value: serde_json::Value =
-                serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+                serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                    .unwrap();
             let directions = value["directions"].as_array().unwrap();
             let mut catchable: Vec<bool> = directions[0]["arrivals"]
                 .as_array()
@@ -940,6 +1517,8 @@ mod tests {
                 .collect();
             catchable.push(directions[1]["next"]["catchable"].as_bool().unwrap());
             assert_eq!(catchable, expected, "{walk:?}");
+            assert_eq!(value["walk"], serde_json::json!(shown), "{walk:?}");
+            assert_eq!(value["boards"][0]["walk"], value["walk"], "{walk:?}");
         }
     }
 
@@ -979,7 +1558,7 @@ mod tests {
     #[test]
     fn board_alerts() {
         let board = bedford(&[], &[], None);
-        let json = line(&Board::new(&board, &[], &[]));
+        let json = line(&Board::new(std::slice::from_ref(&board), &[], &[]));
         assert!(json.contains(r#","alerts":null,"#), "{json}");
         assert!(
             json.contains(r#""warnings":{"stale_minutes":5,"failed_feeds":[],"notes":[]}"#),
@@ -1009,7 +1588,8 @@ mod tests {
         };
         let board = bedford(&[], &[], Some(&relevant));
         let value: serde_json::Value =
-            serde_json::from_str(&line(&Board::new(&board, &[], &[]))).unwrap();
+            serde_json::from_str(&line(&Board::new(std::slice::from_ref(&board), &[], &[])))
+                .unwrap();
         let groups: Vec<(&str, &str, bool)> = value["alerts"]
             .as_array()
             .unwrap()
@@ -1052,7 +1632,7 @@ mod tests {
         let station = complex_for_stop("L08").unwrap();
         let notes = ["Skipping favorites.".to_owned()];
         let list = AlertList::new(
-            Some(station),
+            &[station],
             Some(vec!["L"]),
             Some(crate::direction::Direction::North),
             now(),
@@ -1068,6 +1648,7 @@ mod tests {
             concat!(
                 r#"{"schema":1,"#,
                 r#""station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"#,
+                r#""stations":[{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"}],"#,
                 r#""lines":["L"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":[],"header":"a","starts":null,"when":null,"description":null},"#,
                 r#"{"kind":"Delays","urgent":true,"group":"line","routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
@@ -1075,11 +1656,11 @@ mod tests {
             )
         );
 
-        let list = AlertList::new(None, None, None, now(), &[(None, &[&line_wide])], &[]);
+        let list = AlertList::new(&[], None, None, now(), &[(None, &[&line_wide])], &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":null,"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":null,"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":null,"#,
                 r#""alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":[],"header":"b","starts":null,"when":null,"description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
@@ -1110,17 +1691,17 @@ mod tests {
             start,
             alert: &alert,
         }];
-        let list = AlertList::upcoming(None, Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
+        let list = AlertList::upcoming(&[], Some(vec!["L"]), None, now(), 7, &upcoming, &[]);
         assert_eq!(
             line(&list),
             concat!(
-                r#"{"schema":1,"station":null,"lines":["L"],"direction":null,"#,
+                r#"{"schema":1,"station":null,"stations":null,"lines":["L"],"direction":null,"#,
                 r#""updated":"2026-11-14T11:23:55-05:00","days":7,"#,
                 r#""alerts":[{"kind":"Planned - Reroute","urgent":false,"group":null,"routes":["L"],"header":"[L] reroute","starts":"2026-11-17T11:23:55-05:00","when":"Weekends","description":null}],"#,
                 r#""warnings":{"notes":[]}}"#,
             )
         );
-        let list = AlertList::upcoming(None, None, None, now(), 1, &[], &[]);
+        let list = AlertList::upcoming(&[], None, None, now(), 1, &[], &[]);
         assert!(line(&list).contains(r#""days":1,"alerts":[],"#));
     }
 
@@ -1133,20 +1714,20 @@ mod tests {
         let favorites = Favorites::from([
             (
                 "home".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "l08".to_owned(),
                     name: String::new(),
                     lines: vec!["L".to_owned(), "ZZ".to_owned()],
                     direction: Some(crate::direction::Direction::North),
                     walk: Some(6),
-                },
+                }),
             ),
             (
                 "x\u{1b}]0;x\u{7}".to_owned(),
-                config::Favorite {
+                config::Favorite::from(config::Stop {
                     station: "bedford\u{9b}2J".to_owned(),
-                    ..config::Favorite::default()
-                },
+                    ..config::Stop::default()
+                }),
             ),
         ]);
         let notes = ["Favorite \"home\" names ZZ.".to_owned()];
@@ -1156,9 +1737,13 @@ mod tests {
             concat!(
                 r#"{"schema":1,"config_file":"config.toml","favorites":["#,
                 r#"{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
-                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N","default":true,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":["ZZ"],"direction":"N"}]},"#,
                 r#"{"name":"x\u001b]0;x\u0007","station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
-                r#""lines":[],"unknown_lines":[],"direction":null,"default":false}],"#,
+                r#""lines":[],"unknown_lines":[],"direction":null,"default":false,"#,
+                r#""stations":[{"station":{"name":"bedford\u009b2J","stop_id":null,"walk":null},"#,
+                r#""lines":[],"unknown_lines":[],"direction":null}]}],"#,
                 r#""warnings":{"notes":["Favorite \"home\" names ZZ."]}}"#,
             )
         );
@@ -1171,6 +1756,48 @@ mod tests {
         assert_eq!(
             line(&FavoriteList::new(Path::new("c.toml"), &empty, None, &[])),
             r#"{"schema":1,"config_file":"c.toml","favorites":[],"warnings":{"notes":[]}}"#
+        );
+    }
+
+    /// CLI-18, CFG-2: a favorite of several stations has each, in order, in
+    /// `stations`, with its own walking time, lines and direction; its own fields are
+    /// its first station's.
+    #[test]
+    fn favorite_list_with_several_stations() {
+        let commute = config::Favorite {
+            stations: vec![
+                config::Stop {
+                    station: "L08".to_owned(),
+                    name: "Bedford Av".to_owned(),
+                    lines: vec!["L".to_owned()],
+                    direction: Some(crate::direction::Direction::North),
+                    walk: Some(6),
+                },
+                config::Stop {
+                    station: "G28".to_owned(),
+                    lines: vec!["G".to_owned(), "QQ".to_owned()],
+                    ..config::Stop::default()
+                },
+            ],
+        };
+        let favorites = Favorites::from([("commute".to_owned(), commute)]);
+        assert_eq!(
+            line(&FavoriteList::new(
+                Path::new("c.toml"),
+                &favorites,
+                None,
+                &[]
+            )),
+            concat!(
+                r#"{"schema":1,"config_file":"c.toml","favorites":["#,
+                r#"{"name":"commute","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N","default":false,"#,
+                r#""stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"#,
+                r#""lines":["L"],"unknown_lines":[],"direction":"N"},"#,
+                r#"{"station":{"name":"Nassau Av","stop_id":"G28","walk":null},"#,
+                r#""lines":["G"],"unknown_lines":["QQ"],"direction":null}]}],"#,
+                r#""warnings":{"notes":[]}}"#,
+            )
         );
     }
 

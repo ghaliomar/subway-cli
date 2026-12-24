@@ -39,7 +39,9 @@ const ENVIRONMENT: &[(&str, &str)] = &[
         "NO_COLOR",
         "Set to anything but an empty string to turn colors off. Colors are also off \
          when the output isn't a terminal. Without colors, dimmed times, such as those \
-         of the trains --walk says you can't walk to in time, look like the others.",
+         of the trains --walk says you can't walk to in time, look like the others; \
+         the board's header still says the walking time (\"6 min walk\"), and a \
+         train that may not come still has its ? after its time.",
     ),
     (
         "COLORTERM",
@@ -72,19 +74,23 @@ const FILES: &[(&str, &str)] = &[
          with one [favorites.<name>] table per favorite: station (a stop ID or a station \
          name), name (for people to read), lines (a list), direction (N or S, or any \
          word -d accepts; leave it out for both) and walk (the minutes it takes to walk \
-         to the platform, 0 to 60, like --walk). A line that doesn't exist, or a walk \
-         out of range, gets a note on stderr and is left out. An optional [settings] \
+         to the platform, 0 to 60, like --walk). A favorite of several stations lists \
+         them instead, as [[favorites.<name>.stations]] tables with the same keys, each \
+         with its own walk; if it has both, the list wins. A line that doesn't exist, a \
+         walk out of range, or a stations entry without a station gets a note on stderr \
+         and is left out. An optional [settings] \
          table sets the defaults of some options, which the command line overrides: \
          window (like \
-         --window), interval (like --interval) and alerts (false is like --no-alerts); \
+         --window), interval (like --interval) and alerts (false is like --no-alerts), \
+         the last two for subway follow too; \
          and default, the favorite that subway without a station shows, which subway fav \
          default sets. A key that isn't a setting, or a setting with a bad value, gets a \
          note on stderr and is ignored: the built-in default applies, or for default, \
          there's no default favorite. subway fav add, subway fav rm \
          and subway fav default rewrite the file, keeping everything else in it but \
          comments. If the file can't be read or isn't \
-         valid TOML, showing a station's trains or alerts goes on without favorites or \
-         settings, after a note on stderr; subway fav stops.",
+         valid TOML, showing a station's trains or alerts, or following a train, goes \
+         on without favorites or settings, after a note on stderr; subway fav stops.",
     ),
     (
         r"%APPDATA%\subway\config.toml",
@@ -98,15 +104,27 @@ const EXIT_STATUS: &[(&str, &str)] = &[
     (
         "1",
         "No station matched, the MTA's feeds couldn't be reached, subway fav couldn't \
-         read or write the config file, a favorite's name is taken by a command, or the \
-         default favorite isn't there or is hidden by a command.",
+         read or write the config file, subway \
+         fav rm --station was given a station the favorite doesn't have or its last one, \
+         the default favorite isn't there or is hidden by a command or a stop ID, subway \
+         follow found \
+         no train to follow at the station, or the trip given with --trip isn't in the \
+         MTA's feeds.",
     ),
     (
         "2",
         "A usage error, such as an unknown option or a bad value, options without a \
-         station when there's no default favorite, or a station name that matches several \
-         stations. subway with no arguments and no default favorite prints the help and \
-         exits 2 too.",
+         station when there's no default favorite, a favorite's name that's empty, a \
+         command's name or a stop ID, starts with - or has a character that doesn't show \
+         as itself, --walk with a favorite of several \
+         stations, --bell without one direction at each station, -d in subway alerts \
+         without a station, a favorite or -l, subway fav rm --station with a station the favorite has more than \
+         once and no -l to pick one, subway follow at a station without -l or -d where \
+         it has several lines or trains both ways or with a favorite of several \
+         stations, a --trip that isn't a trip ID, or a station name that matches \
+         several stations. \
+         subway with no arguments and no default favorite prints the help and exits 2 \
+         too.",
     ),
 ];
 
@@ -181,13 +199,20 @@ fn command_section(command: &clap::Command) -> anyhow::Result<String> {
     let mut roff = Roff::new();
     roff.control("SS", [name]);
     // The usage line from --help, which shows option values and repeated arguments
-    // the way the options below do.
+    // the way the options below do. A command with several forms has a line for each,
+    // which --help pads to follow "Usage: ", so each is trimmed and gets a line break
+    // of its own here.
     let usage = command.clone().render_usage().to_string();
     let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage);
-    match usage.strip_prefix(name) {
-        Some(rest) => roff.text([bold(name), roman(rest)]),
-        None => roff.text([roman(usage)]),
-    };
+    for (index, form) in usage.lines().map(str::trim).enumerate() {
+        if index > 0 {
+            roff.control("br", []);
+        }
+        match form.strip_prefix(name) {
+            Some(rest) => roff.text([bold(name), roman(rest)]),
+            None => roff.text([roman(form)]),
+        };
+    }
     roff.control("PP", []);
     paragraphs(
         &mut roff,

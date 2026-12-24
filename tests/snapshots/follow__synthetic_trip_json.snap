@@ -1,0 +1,126 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 130600_6..S01R --json, indented"
+---
+{
+  "alerts": [],
+  "missing_since": null,
+  "next_at_station": null,
+  "schema": 1,
+  "station": null,
+  "status": "running",
+  "successor_of": null,
+  "trip": {
+    "assigned": true,
+    "direction": "S",
+    "express": false,
+    "headsign": "Brooklyn Bridge-City Hall",
+    "likely_ghost": false,
+    "line": "6",
+    "passed": [
+      {
+        "left_at": null,
+        "name": "86 St",
+        "stop_id": "626S"
+      },
+      {
+        "left_at": null,
+        "name": "77 St",
+        "stop_id": "627S"
+      },
+      {
+        "left_at": null,
+        "name": "68 St-Hunter College",
+        "stop_id": "628S"
+      }
+    ],
+    "position": "on_the_way",
+    "rerouted_from": null,
+    "stops": [
+      {
+        "minutes": 0,
+        "name": "59 St",
+        "picked": false,
+        "stop_id": "629S",
+        "time": "2026-12-18T21:47:42-05:00"
+      },
+      {
+        "minutes": 2,
+        "name": "Grand Central-42 St",
+        "picked": false,
+        "stop_id": "631S",
+        "time": "2026-12-18T21:49:42-05:00"
+      },
+      {
+        "minutes": 4,
+        "name": "33 St",
+        "picked": false,
+        "stop_id": "632S",
+        "time": "2026-12-18T21:51:42-05:00"
+      },
+      {
+        "minutes": 6,
+        "name": "28 St",
+        "picked": false,
+        "stop_id": "633S",
+        "time": "2026-12-18T21:53:42-05:00"
+      },
+      {
+        "minutes": 8,
+        "name": "23 St-Baruch College",
+        "picked": false,
+        "stop_id": "634S",
+        "time": "2026-12-18T21:55:42-05:00"
+      },
+      {
+        "minutes": 12,
+        "name": "14 St-Union Sq",
+        "picked": false,
+        "stop_id": "635S",
+        "time": "2026-12-18T21:59:42-05:00"
+      },
+      {
+        "minutes": 14,
+        "name": "Astor Pl",
+        "picked": false,
+        "stop_id": "636S",
+        "time": "2026-12-18T22:01:42-05:00"
+      },
+      {
+        "minutes": 16,
+        "name": "Bleecker St",
+        "picked": false,
+        "stop_id": "637S",
+        "time": "2026-12-18T22:03:42-05:00"
+      },
+      {
+        "minutes": 18,
+        "name": "Spring St",
+        "picked": false,
+        "stop_id": "638S",
+        "time": "2026-12-18T22:05:42-05:00"
+      },
+      {
+        "minutes": 20,
+        "name": "Canal St",
+        "picked": false,
+        "stop_id": "639S",
+        "time": "2026-12-18T22:07:42-05:00"
+      },
+      {
+        "minutes": 22,
+        "name": "Brooklyn Bridge-City Hall",
+        "picked": false,
+        "stop_id": "640S",
+        "time": "2026-12-18T22:09:42-05:00"
+      }
+    ],
+    "trip_id": "130600_6..S01R"
+  },
+  "updated": "2026-12-18T21:47:32-05:00",
+  "warnings": {
+    "failed_feeds": [],
+    "notes": [],
+    "stale_minutes": null
+  }
+}

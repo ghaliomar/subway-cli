@@ -1,6 +1,6 @@
 //! Feeds from a compromised MTA endpoint or CDN: whatever text they carry, no control
-//! character or bidi control reaches the terminal (ALR-2, ARR-3, BRD-9, ALR-LINE), in
-//! JSON output either, where such characters are escaped.
+//! character, bidi control or invisible character reaches the terminal (ALR-2, ARR-3,
+//! BRD-9, ALR-LINE), in JSON output either, where such characters are escaped.
 //!
 //! The fixtures are built here rather than saved, so the escape sequences are readable:
 //! an alerts feed whose headers, descriptions, "when" text and kinds are full of them,
@@ -14,25 +14,39 @@
 
 use jiff::{SignedDuration, Timestamp};
 use prost::Message as _;
-use subway::alerts::{self, board_routes, disruptions, relevant};
-use subway::arrivals::{Filter, upcoming};
+use subway::alerts::{self, board_routes, disruptions, relevant, relevant_to_train};
+use subway::arrivals::{Filter, trip_stops, upcoming};
+use subway::direction::Direction;
 use subway::gtfs_rt::{
     FeedEntity, FeedHeader, FeedMessage, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
+    VehiclePosition, VehicleStopStatus,
 };
-use subway::render::{Board, ColorMode, Text, alert_list};
+use subway::render::{Board, ColorMode, Text, TripView, alert_list};
 use subway::stations::complex_for_stop;
+use subway::trips::Followed;
 
 /// "Now" for the fixtures, in Unix seconds: 2026-11-14 11:23:55 New York time.
 const NOW: i64 = 1_794_673_435;
 
 /// Escape sequences and other control characters: OSC 0 (window title), OSC 52
 /// (clipboard), OSC 8 (hyperlink), CSI 2J (clear screen), BEL, backspace, DEL, NUL,
-/// carriage return, the one-character CSI U+009B, other C1 controls and every bidi
-/// embedding, override and isolate control.
+/// carriage return, the one-character CSI U+009B, other C1 controls, every bidi
+/// embedding, override and isolate control, and the [`INVISIBLE`] characters.
 const HOSTILE: &str = "\u{1b}]0;pwned\u{7}\u{1b}]52;c;cm0gLXJmIH4=\u{7}\
     \u{1b}]8;;https://evil.example/\u{1b}\\click\u{1b}]8;;\u{1b}\\\
     \u{1b}[2J\u{1b}[H\u{7}\u{8}\u{8}\u{7f}\u{0}\r\u{9b}31m\u{9b}2J\u{90}q\u{9c}\u{85}\
-    \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}";
+    \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\
+    \u{200e}\u{200f}\u{61c}\u{200b}\u{200c}\u{200d}\u{2060}\u{feff}\
+    \u{2061}\u{2062}\u{2063}\u{2064}\u{180e}";
+
+/// The invisible characters, which show nothing: the bidi marks LRM, RLM and ALM, the
+/// zero-width space, non-joiner and joiner, the word joiner, the zero-width no-break
+/// space (byte order mark), the invisible math operators and the Mongolian vowel
+/// separator.
+const INVISIBLE: [char; 13] = [
+    '\u{200e}', '\u{200f}', '\u{61c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
+    '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{180e}',
+];
 
 /// Text in the feed's translation format, in English.
 fn english(text: &str) -> serde_json::Value {
@@ -81,12 +95,14 @@ fn trip_feed() -> Vec<u8> {
             trip: TripDescriptor {
                 trip_id: Some(format!("{HOSTILE}{id}")),
                 route_id: Some(route_id.to_owned()),
+                nyct: None,
             },
             stop_time_update: vec![
                 stop(&format!("635{direction}"), 120),
                 stop(&format!("640{direction}{HOSTILE}"), 600),
             ],
         }),
+        vehicle: None,
     };
     FeedMessage {
         header: FeedHeader {
@@ -103,18 +119,87 @@ fn trip_feed() -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// The trip that [`followed_feed`] has.
+const FOLLOWED: &str = "063100_6..S01R";
+
+/// The 1 2 3 4 5 6 7 S feed with a downtown 6 that can be followed, [`FOLLOWED`], due at
+/// Union Sq in two minutes, whose vehicle is stopped at `vehicle_stop`.
+fn followed_feed(vehicle_stop: &str) -> Vec<u8> {
+    let stop = |stop_id: &str, offset: i64| StopTimeUpdate {
+        stop_id: Some(stop_id.to_owned()),
+        arrival: Some(StopTimeEvent {
+            time: Some(NOW + offset),
+        }),
+        departure: None,
+    };
+    let descriptor = TripDescriptor {
+        trip_id: Some(FOLLOWED.to_owned()),
+        route_id: Some("6".to_owned()),
+        nyct: None,
+    };
+    let vehicle = VehiclePosition {
+        trip: Some(descriptor.clone()),
+        current_stop_sequence: Some(20),
+        current_status: Some(VehicleStopStatus::StoppedAt.into()),
+        stop_id: Some(vehicle_stop.to_owned()),
+    };
+    let entity = |id: &str| FeedEntity {
+        id: id.to_owned(),
+        trip_update: None,
+        vehicle: None,
+    };
+    FeedMessage {
+        header: FeedHeader {
+            gtfs_realtime_version: "1.0".to_owned(),
+            timestamp: Some(NOW.unsigned_abs()),
+        },
+        entity: vec![
+            FeedEntity {
+                trip_update: Some(TripUpdate {
+                    trip: descriptor,
+                    stop_time_update: vec![stop("635S", 120), stop("636S", 200), stop("640S", 600)],
+                }),
+                ..entity("trip")
+            },
+            FeedEntity {
+                vehicle: Some(vehicle.encode_to_vec()),
+                ..entity("vehicle")
+            },
+        ],
+    }
+    .encode_to_vec()
+}
+
+/// Stop IDs for a vehicle that carry the hostile text: after a stop's ID, alone, and
+/// before the letter of a direction, as if it were a stop in that direction.
+fn hostile_stops() -> [String; 3] {
+    [
+        format!("635S{HOSTILE}"),
+        HOSTILE.to_owned(),
+        format!("{HOSTILE}S"),
+    ]
+}
+
 /// A directory with the hostile feeds, as `SUBWAY_FIXTURES` reads them.
 #[cfg(feature = "test-hooks")]
 fn hostile_fixtures() -> tempfile::TempDir {
+    fixtures(&alerts_json())
+}
+
+/// A directory with `alerts` as the alerts feed and the hostile trip feed, as
+/// `SUBWAY_FIXTURES` reads them.
+#[cfg(feature = "test-hooks")]
+fn fixtures(alerts: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("alerts.json"), alerts_json()).unwrap();
+    std::fs::write(dir.path().join("alerts.json"), alerts).unwrap();
     std::fs::write(dir.path().join("gtfs.pb"), trip_feed()).unwrap();
     dir
 }
 
-/// Fails if `output` has a control character other than `\n` (C0, DEL, C1) or a bidi
-/// control. With `color`, Select Graphic Rendition codes (`ESC [ … m`), which the
-/// styles write, are allowed, and there must be some. `what` names the output.
+/// Fails if `output` has a control character other than `\n` (C0, DEL, C1), a bidi
+/// control or an invisible character. With `color`, Select Graphic Rendition codes
+/// (`ESC [ … m`), which the styles write, are allowed, and there must be some. `what`
+/// names the output.
 fn assert_clean(output: &[u8], color: bool, what: &str) {
     let text = std::str::from_utf8(output).unwrap_or_else(|_| panic!("{what}: not UTF-8"));
     let mut styles = 0;
@@ -144,7 +229,8 @@ fn assert_clean(output: &[u8], color: bool, what: &str) {
             }
         }
         let control = (c.is_control() && c != '\n')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || INVISIBLE.contains(&c);
         assert!(!control, "{what}: {c:?} at byte {index}: {text:?}");
     }
     assert_eq!(color, styles > 0, "{what}: {styles} styles");
@@ -181,7 +267,12 @@ fn subway(
 fn cli_output_has_no_control_characters() {
     let fixtures = hostile_fixtures();
     let config = tempfile::tempdir().unwrap();
-    for args in [&["alerts"][..], &["alerts", "union", "sq"], &["union sq"]] {
+    for args in [
+        &["alerts"][..],
+        &["alerts", "union", "sq"],
+        &["union sq"],
+        &["union sq", "--trips"],
+    ] {
         for columns in [40, 80, 160] {
             let what = format!("subway {} at {columns} columns", args.join(" "));
             let output = subway(fixtures.path(), config.path(), args, columns);
@@ -201,9 +292,10 @@ fn cli_output_has_no_control_characters() {
 }
 
 /// ALR-2, ARR-3: `subway union sq --json` on the hostile feeds is one valid JSON
-/// object, with no control character or bidi control in the output itself. The trains
-/// have no line, headsign or trip ID, since their route IDs, last stops and trip IDs
-/// carry them, and alert text has them removed, as on the board.
+/// object, with no control character, bidi control or invisible character in the
+/// output itself. The trains have no line, headsign or trip ID, since their route
+/// IDs, last stops and trip IDs carry them, and alert text has them removed, as on
+/// the board.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn json_output_has_no_control_characters() {
@@ -238,15 +330,19 @@ fn json_output_has_no_control_characters() {
     assert_eq!(headers.len(), 2, "{json}");
     for header in headers {
         assert!(header.contains("]0;pwned"), "{header:?}");
-        assert!(!header.contains(|c: char| c.is_control()), "{header:?}");
+        assert!(
+            !header.contains(|c: char| c.is_control() || INVISIBLE.contains(&c)),
+            "{header:?}"
+        );
     }
 }
 
 /// ALR-2: `subway alerts --json`, for the whole system, a station and lines, is one
-/// valid JSON object, with no control character or bidi control in the output itself.
-/// Every piece of alert text has them removed, as in the text list: the header, the
-/// "when", the kind and the description, which keeps only its line breaks between
-/// paragraphs, escaped as `\n`. Route IDs that aren't routes are left out.
+/// valid JSON object, with no control character, bidi control or invisible character
+/// in the output itself. Every piece of alert text has them removed, as in the text
+/// list: the header, the "when", the kind and the description, which keeps only its
+/// line breaks between paragraphs, escaped as `\n`. Route IDs that aren't routes are
+/// left out.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn alert_list_json_has_no_control_characters() {
@@ -278,6 +374,7 @@ fn alert_list_json_has_no_control_characters() {
                     !text.contains(|c: char| {
                         (c.is_control() && !allowed.contains(c))
                             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                            || INVISIBLE.contains(&c)
                     }),
                     "{what}: {field} {text:?}"
                 );
@@ -297,10 +394,11 @@ fn alert_list_json_has_no_control_characters() {
     }
 }
 
-/// ARR-3: a trip ID is kept only if it's 1 to 64 printable ASCII characters. One a
-/// character longer is `null`, as is a huge one, which would otherwise make the line
-/// of JSON huge, and one with a control character or bidi control in it, which a
+/// ARR-3, BRD-4: a trip ID is kept only if it's 1 to 64 printable ASCII characters.
+/// One a character longer is `null`, as is a huge one, which would otherwise make the
+/// line of JSON huge, and one with a control character or bidi control in it, which a
 /// script decoding the JSON could print to a terminal. The trains are still listed.
+/// `--trips` shows the one kept, whole, and no other.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn json_leaves_out_untrusted_trip_ids() {
@@ -333,12 +431,14 @@ fn json_leaves_out_untrusted_trip_ids() {
                     trip: TripDescriptor {
                         trip_id: Some(trip_id.clone()),
                         route_id: Some("6".to_owned()),
+                        nyct: None,
                     },
                     stop_time_update: vec![
                         stop("635S", 60 * i64::try_from(index + 1).unwrap()),
                         stop("640S", 900),
                     ],
                 }),
+                vehicle: None,
             })
             .collect(),
     };
@@ -370,25 +470,121 @@ fn json_leaves_out_untrusted_trip_ids() {
     assert_eq!(
         found,
         [
-            &serde_json::Value::from(longest),
+            &serde_json::Value::from(longest.clone()),
             &null,
             &null,
             &null,
             &null
         ]
     );
+
+    let output = subway(
+        fixtures.path(),
+        config.path(),
+        &["635", "--trips", "--no-alerts"],
+        80,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_clean(&output.stdout, false, "subway 635 --trips");
+    let board = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(board.matches("063100_6..S01R").count(), 1, "{board}");
+    assert!(board.contains(&format!("       {longest}\n")), "{board}");
+}
+
+/// ALR-2, ARR-3: `subway follow` lists the hostile alerts under the train, in text and
+/// JSON, with every control character, bidi control and invisible character gone, as a
+/// board does. The stop ID a vehicle position names, hostile too, is nowhere in the
+/// output, and no stop the train has left is made up from it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn follow_output_has_no_control_characters() {
+    let config = tempfile::tempdir().unwrap();
+    let at = ["follow", "635", "-l", "6", "-d", "down"];
+    for vehicle_stop in hostile_stops() {
+        let dir = hostile_fixtures();
+        std::fs::write(dir.path().join("gtfs.pb"), followed_feed(&vehicle_stop)).unwrap();
+        for args in [&at[..], &["follow", "--trip", FOLLOWED, "--all-stops"]] {
+            for columns in [40, 80, 160] {
+                let what = format!("subway {} at {columns} columns", args.join(" "));
+                let output = subway(dir.path(), config.path(), args, columns);
+                assert!(output.status.success(), "{what}: {output:?}");
+                assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{what}");
+                assert_clean(&output.stdout, false, &what);
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                // Both alerts, and nothing of it above them, down to the last stop.
+                let (track, alerts) = stdout.split_once("]0;pwned").unwrap();
+                assert!(track.contains("\n  ●   Brooklyn Brid"), "{what}: {stdout}");
+                assert!(alerts.contains("\n• Planned   "), "{what}: {stdout}");
+            }
+        }
+        let output = subway(
+            dir.path(),
+            config.path(),
+            &[&at[..], &["--json"]].concat(),
+            80,
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_clean(&output.stdout, false, "subway follow --json");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.matches('\n').count(), 1, "{stdout}");
+        let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert!(!json["trip"].to_string().contains("pwned"), "{json}");
+        assert_eq!(json["trip"]["passed"], serde_json::json!([]), "{json}");
+        let alerts = json["alerts"].as_array().unwrap();
+        assert_eq!(alerts.len(), 2, "{json}");
+        for alert in alerts {
+            for field in ["kind", "header", "when", "description"] {
+                let text = alert[field].as_str().unwrap();
+                assert!(text.contains("]0;pwned"), "{field}: {text:?}");
+                assert_clean(text.as_bytes(), false, field);
+            }
+        }
+    }
+}
+
+/// ALR-2: the invisible characters show nothing, so taking them out leaves the alerts
+/// as they look: the text and JSON that `subway alerts` and `subway union sq` print for
+/// the hostile feeds are the same as for the same feeds without them.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn invisible_characters_leave_text_as_it_shows() {
+    let feed = alerts_json();
+    assert!(INVISIBLE.iter().all(|&c| feed.contains(c)));
+    let visible = fixtures(&feed.replace(INVISIBLE, ""));
+    let hostile = fixtures(&feed);
+    let config = tempfile::tempdir().unwrap();
+    for args in [
+        &["alerts"][..],
+        &["alerts", "union", "sq"],
+        &["alerts", "union", "sq", "--json"],
+        &["union sq"],
+        &["union sq", "--json"],
+    ] {
+        let what = format!("subway {}", args.join(" "));
+        let expected = subway(visible.path(), config.path(), args, 80);
+        let output = subway(hostile.path(), config.path(), args, 80);
+        assert!(output.status.success(), "{what}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(expected.stdout).unwrap(),
+            "{what}"
+        );
+    }
 }
 
 /// CLI-5, OUT-7: a usage error repeats the hostile value given to `-d` or `-l`, or a
-/// hostile unknown option, as `clap` does, but with every control character and bidi
-/// control gone, from both its copy and the list of unknown lines.
+/// hostile unknown option, as `clap` does, but with every control character, bidi
+/// control and invisible character gone, from both its copy and the list of unknown
+/// lines.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn usage_errors_have_no_control_characters() {
     let fixtures = hostile_fixtures();
     let config = tempfile::tempdir().unwrap();
-    // An argument can't hold a NUL; everything else can.
-    let hostile = HOSTILE.replace('\0', "");
+    // An argument can't hold a NUL; everything else can. The zero-width non-joiner and
+    // joiner are left out: they're kept in what someone typed, as they change how it
+    // shows (see `render::Span`).
+    let hostile = HOSTILE.replace(['\0', '\u{200c}', '\u{200d}'], "");
     let option = format!("--{hostile}");
     let lines = format!("f,{hostile}");
     for (args, what) in [
@@ -406,7 +602,7 @@ fn usage_errors_have_no_control_characters() {
     }
 }
 
-/// ALR-2, ARR-3, BRD-9, ALR-LINE, OUT-2a: the same three views, drawn in color
+/// ALR-2, ARR-3, BRD-9, ALR-LINE, OUT-2a: the same views, drawn in color
 /// through the library as the commands draw them: the only escape codes are the
 /// styles'.
 #[test]
@@ -440,6 +636,9 @@ fn colored_output_has_no_control_characters() {
         failures: &[],
         alerts: Some(&on_board),
         hint: "subway alerts union sq",
+        footer: true,
+        trips: false,
+        bell: None,
     };
 
     let station_routes: Vec<&str> = station.routes.iter().map(String::as_str).collect();
@@ -452,8 +651,42 @@ fn colored_output_has_no_control_characters() {
         ("Elsewhere on these lines", &at_station.elsewhere),
     ];
 
+    let followed_feeds =
+        hostile_stops().map(|stop| subway::feeds::parse(&followed_feed(&stop)).unwrap());
+    let trains = followed_feeds.each_ref().map(|feed| {
+        let (_, trip) = trip_stops([feed], FOLLOWED, now).unwrap();
+        Followed::found(trip, feed, now)
+    });
+    let for_train = relevant_to_train(
+        &alerts,
+        now,
+        "6",
+        Some(Direction::South),
+        &["635", "636", "640"],
+        &[],
+    );
+    assert_eq!(for_train.here.len(), 2);
+    let track = |followed: &Followed, width| {
+        TripView {
+            followed,
+            now,
+            station: Some(station),
+            stale_minutes: None,
+            retrying_every: None,
+            failures: &[],
+            alerts: Some(&for_train),
+            hint: "subway alerts -l 6 -d down",
+            all_stops: false,
+            next: None,
+        }
+        .draw(width)
+    };
+
     for width in [40, 80, 160] {
-        let views: [(&str, Vec<Text>); 3] = [
+        let views: [(&str, Vec<Text>); 6] = [
+            ("subway follow", track(&trains[0], width)),
+            ("subway follow", track(&trains[1], width)),
+            ("subway follow", track(&trains[2], width)),
             (
                 "subway alerts",
                 alert_list("Current disruptions", &[("", &everywhere)], now, width),
@@ -493,6 +726,12 @@ fn checker_catches_controls() {
         "\u{85}",
         "\u{202e}",
         "\u{2066}",
+        "\u{200b}",
+        "\u{200d}",
+        "\u{200f}",
+        "\u{61c}",
+        "\u{2060}",
+        "\u{feff}",
     ] {
         assert!(caught(&format!("a{bad}b\n"), false), "{bad:?}");
         assert!(
@@ -500,7 +739,7 @@ fn checker_catches_controls() {
             "{bad:?}"
         );
     }
-    assert!(!caught("plain\ntext · 東京\n", false));
+    assert!(!caught("plain\ntext · 東京 é Москва 🚇 👍🏽\n", false));
     assert!(caught("\u{1b}[1mstyled\u{1b}[0m\n", false));
     assert!(!caught("\u{1b}[1;38;5;231mstyled\u{1b}[0m\n", true));
     assert!(caught("\u{1b}[2J\u{1b}[1mstyled\n", true));

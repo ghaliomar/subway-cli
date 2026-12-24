@@ -1,0 +1,13 @@
+---
+source: tests/follow.rs
+description: "subway follow --trip 023950_6..S --watch, ended, at 80 columns"
+---
+ 6   Brooklyn Bridge-City Hall                                  updated 04:59:19
+This train's trip is over · it was due at Brooklyn Bridge-City Hall at 4:59 AM
+
+  ┊   29 stops not shown
+  ○   Spring St
+  │
+  ○   Canal St
+  │
+  6   Brooklyn Bridge-City Hall            last stop

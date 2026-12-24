@@ -1,4 +1,5 @@
-//! Where `show` and `alerts` get their data: the MTA's realtime feeds, and the clock.
+//! Where `show`, `alerts` and `follow` get their data: the MTA's realtime feeds, and
+//! the clock.
 //!
 //! Normally that's the network ([`feeds::fetch_all`], [`alerts::fetch`]) and the
 //! system clock. The core modules take their data and "now" as arguments, so they're
@@ -24,6 +25,15 @@
 //!   isn't a whole number of seconds stops the program with a panic, since it can
 //!   only be a mistake in a test.
 //!
+//! Watch mode reads the feeds again on every refresh. For a test of what it does as
+//! trips change, each variable can give a sequence: `SUBWAY_FIXTURES` several
+//! directories, separated as in `PATH` (`:`, or `;` on Windows), and `SUBWAY_NOW`
+//! several times, separated by commas. Each read of the trip feeds takes the next
+//! directory, and "now" is the time in the same place in its list, the one for the
+//! latest read; past the end of a list, its last stays. The alerts are always read
+//! from the first directory. A single directory and a single time, as most tests
+//! give, are a sequence of one.
+//!
 //! The feature is off by default and never enabled in release builds: the variables
 //! do nothing in a binary built without it, and a build with both the feature and
 //! optimizations fails to compile (see the crate root).
@@ -31,46 +41,96 @@
 #[cfg(feature = "test-hooks")]
 use std::ffi::OsStr;
 #[cfg(feature = "test-hooks")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(feature = "test-hooks")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
-use crate::alerts::{self, Alert};
+use crate::alerts::{self, Alert, AlertCache};
 #[cfg(feature = "test-hooks")]
 use crate::feeds::FEEDS;
 use crate::feeds::{self, FeedSet, FetchError};
 use crate::time::Timestamp;
 
 /// The eight trip feeds, fetched in parallel (ARR-1), or with test hooks, those
-/// saved in `SUBWAY_FIXTURES`.
+/// saved in `SUBWAY_FIXTURES`, in the next of its directories.
 #[must_use]
 pub fn trip_feeds() -> FeedSet {
     #[cfg(feature = "test-hooks")]
-    if let Some(dir) = std::env::var_os(FIXTURES_VAR) {
-        return feeds_from(Path::new(&dir));
+    if let Some(dirs) = std::env::var_os(FIXTURES_VAR) {
+        let step = READS.fetch_add(1, Ordering::SeqCst);
+        return feeds_from(&fixture_dir(&dirs, step));
     }
     feeds::fetch_all()
 }
 
-/// The service alerts (ALR-1), or with test hooks, those saved in `SUBWAY_FIXTURES`.
+/// The service alerts (ALR-1), or with test hooks, those saved in the first
+/// directory of `SUBWAY_FIXTURES`.
 ///
 /// # Errors
 ///
 /// Why they couldn't be loaded (OUT-6).
 pub fn service_alerts() -> Result<Vec<Alert>, FetchError> {
     #[cfg(feature = "test-hooks")]
-    if let Some(dir) = std::env::var_os(FIXTURES_VAR) {
-        return alerts_from(Path::new(&dir));
+    if let Some(dirs) = std::env::var_os(FIXTURES_VAR) {
+        return alerts_in(&dirs);
     }
     alerts::fetch()
 }
 
-/// The current time, or with test hooks, the time in `SUBWAY_NOW`.
+/// Fetches the trip feeds and, if there's a cache, the alerts through it, at the same
+/// time (ARR-1, ALR-8), so the alerts add nothing to the wait.
+///
+/// The alerts are those the cache has, even if its latest fetch failed, or if it has
+/// none, why the latest fetch failed. They're a copy, so the cache isn't left
+/// borrowed: alerts are a few dozen short texts, so copying them costs nothing
+/// noticeable.
+#[must_use]
+pub fn feeds_and_alerts(
+    cache: Option<&mut AlertCache>,
+) -> (FeedSet, Option<Result<Vec<Alert>, FetchError>>) {
+    std::thread::scope(|scope| {
+        let alerts = cache.map(|cache| {
+            scope.spawn(move || match cache.get(Instant::now(), service_alerts) {
+                Some(alerts) => Ok(alerts.to_vec()),
+                // The cache has an error whenever it has no alerts.
+                None => Err(cache.error().cloned().unwrap_or(FetchError::Other)),
+            })
+        });
+        let feeds = trip_feeds();
+        let alerts = alerts.map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        (feeds, alerts)
+    })
+}
+
+/// The current time, or with test hooks, the time in `SUBWAY_NOW` for the latest
+/// read of the trip feeds.
 #[must_use]
 pub fn now() -> Timestamp {
     #[cfg(feature = "test-hooks")]
     if let Some(value) = std::env::var_os(NOW_VAR) {
-        return frozen_now(&value);
+        let step = READS.load(Ordering::SeqCst).saturating_sub(1);
+        return frozen_now(&value, step);
     }
     Timestamp::now()
+}
+
+/// How many times the trip feeds have been read from `SUBWAY_FIXTURES` (test hooks
+/// only), which says which of its directories, and of `SUBWAY_NOW`'s times, is the
+/// current one.
+#[cfg(feature = "test-hooks")]
+static READS: AtomicUsize = AtomicUsize::new(0);
+
+/// The directory of `dirs`, a value of `SUBWAY_FIXTURES`, for read number `step`,
+/// counting from 0: the one in that place, or past the end, the last.
+#[cfg(feature = "test-hooks")]
+fn fixture_dir(dirs: &OsStr, step: usize) -> PathBuf {
+    let dirs: Vec<PathBuf> = std::env::split_paths(dirs).collect();
+    dirs.get(step).or(dirs.last()).cloned().unwrap_or_default()
 }
 
 /// The environment variable naming the directory of saved feeds (test hooks only).
@@ -95,6 +155,13 @@ fn feeds_from(dir: &Path) -> FeedSet {
     }))
 }
 
+/// The alerts saved in the first directory of `dirs`, a value of `SUBWAY_FIXTURES`,
+/// whichever read of the trip feeds the program is at.
+#[cfg(feature = "test-hooks")]
+fn alerts_in(dirs: &OsStr) -> Result<Vec<Alert>, FetchError> {
+    alerts_from(&fixture_dir(dirs, 0))
+}
+
 /// The alerts saved as `alerts.json` in `dir`. A missing file fails as if the MTA
 /// couldn't be reached; one that isn't the feed's JSON, as bad data.
 #[cfg(feature = "test-hooks")]
@@ -106,20 +173,26 @@ fn alerts_from(dir: &Path) -> Result<Vec<Alert>, FetchError> {
     }
 }
 
-/// The time `value` gives, in Unix seconds.
+/// The time `value`, a value of `SUBWAY_NOW`, gives for read number `step` of the
+/// trip feeds, counting from 0: the time in that place among its comma-separated
+/// times, in Unix seconds, or past the end, the last.
 ///
 /// # Panics
 ///
-/// If `value` isn't a whole number of seconds in range: a mistake in a test.
+/// If that time isn't a whole number of seconds in range: a mistake in a test.
 #[cfg(feature = "test-hooks")]
-fn frozen_now(value: &OsStr) -> Timestamp {
+fn frozen_now(value: &OsStr, step: usize) -> Timestamp {
     value
         .to_str()
-        .and_then(|value| value.parse::<i64>().ok())
+        .and_then(|value| {
+            let times: Vec<&str> = value.split(',').collect();
+            times.get(step).or(times.last()).copied()
+        })
+        .and_then(|time| time.parse::<i64>().ok())
         .and_then(|seconds| Timestamp::from_second(seconds).ok())
         .unwrap_or_else(|| {
             panic!(
-                "{NOW_VAR} must be a time in Unix seconds, not {}",
+                "{NOW_VAR} must be times in Unix seconds, separated by commas, not {}",
                 value.display()
             )
         })
@@ -166,19 +239,61 @@ mod tests {
         assert_eq!(alerts_from(dir.path()), Err(FetchError::BadData));
     }
 
-    /// Test hooks: `SUBWAY_NOW` is Unix seconds.
+    /// Test hooks: `SUBWAY_NOW` is Unix seconds, or several, separated by commas, one
+    /// for each read of the trip feeds, the last staying.
     #[test]
     fn frozen_clock() {
+        let second = |seconds| Timestamp::from_second(seconds).unwrap();
         assert_eq!(
-            frozen_now(OsStr::new("1794673435")),
-            Timestamp::from_second(1_794_673_435).unwrap()
+            frozen_now(OsStr::new("1794673435"), 0),
+            second(1_794_673_435)
         );
+        assert_eq!(
+            frozen_now(OsStr::new("1794673435"), 3),
+            second(1_794_673_435)
+        );
+        let times = OsStr::new("100,130,161");
+        let at: Vec<Timestamp> = (0..5).map(|step| frozen_now(times, step)).collect();
+        assert_eq!(at, [100, 130, 161, 161, 161].map(second));
     }
 
     /// Test hooks: anything else is a mistake, and says so.
     #[test]
-    #[should_panic(expected = "SUBWAY_NOW must be a time in Unix seconds")]
+    #[should_panic(expected = "SUBWAY_NOW must be times in Unix seconds")]
     fn bad_frozen_clock() {
-        let _ = frozen_now(OsStr::new("noon"));
+        let _ = frozen_now(OsStr::new("noon"), 0);
+    }
+
+    /// Test hooks: a time in a sequence that isn't one is a mistake too.
+    #[test]
+    #[should_panic(expected = "SUBWAY_NOW must be times in Unix seconds")]
+    fn bad_time_in_a_sequence() {
+        let _ = frozen_now(OsStr::new("100,,161"), 1);
+    }
+
+    /// Test hooks: the alerts come from the first directory of a sequence, whatever
+    /// the others hold, however many reads of the trip feeds came first.
+    #[test]
+    fn alerts_from_the_first_directory() {
+        // As after a few refreshes: no other test reads the trip feeds through the
+        // hooks, which need the environment variables.
+        READS.fetch_add(3, Ordering::SeqCst);
+        let empty = tempfile::tempdir().unwrap();
+        let first_full = std::env::join_paths([fixtures(), empty.path()]).unwrap();
+        assert_eq!(alerts_in(&first_full).unwrap().len(), 48);
+        let first_empty = std::env::join_paths([empty.path(), fixtures()]).unwrap();
+        assert_eq!(alerts_in(&first_empty), Err(FetchError::NoConnection));
+    }
+
+    /// Test hooks: `SUBWAY_FIXTURES` is a directory, or several, separated as in
+    /// `PATH`, one for each read of the trip feeds, the last staying.
+    #[test]
+    fn fixture_sequence() {
+        let one = fixtures().as_os_str();
+        assert_eq!(fixture_dir(one, 0), fixtures());
+        assert_eq!(fixture_dir(one, 7), fixtures());
+        let dirs = std::env::join_paths([Path::new("a"), Path::new("b/c")]).unwrap();
+        let read: Vec<PathBuf> = (0..3).map(|step| fixture_dir(&dirs, step)).collect();
+        assert_eq!(read, [PathBuf::from("a"), "b/c".into(), "b/c".into()]);
     }
 }

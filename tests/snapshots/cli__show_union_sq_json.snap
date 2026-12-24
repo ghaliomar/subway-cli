@@ -13,6 +13,7 @@ exit: 0
     "borough": "Manhattan"
   },
   "updated": "2026-11-14T11:23:55-05:00",
+  "walk": null,
   "directions": [
     {
       "direction": "N",
@@ -27,7 +28,8 @@ exit: 0
           "trip_id": "066000_4..N06R",
           "time": "2026-11-14T11:24:04-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -37,7 +39,8 @@ exit: 0
           "trip_id": "067750_6..N01R",
           "time": "2026-11-14T11:24:12-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -47,7 +50,8 @@ exit: 0
           "trip_id": "062900_N..N34R",
           "time": "2026-11-14T11:24:49-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -57,7 +61,8 @@ exit: 0
           "trip_id": "065150_L..N",
           "time": "2026-11-14T11:26:33-05:00",
           "minutes": 2,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -67,7 +72,8 @@ exit: 0
           "trip_id": "063450_Q..N16R",
           "time": "2026-11-14T11:26:56-05:00",
           "minutes": 3,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "R",
@@ -77,7 +83,8 @@ exit: 0
           "trip_id": "064150_R..N",
           "time": "2026-11-14T11:28:19-05:00",
           "minutes": 4,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -87,7 +94,8 @@ exit: 0
           "trip_id": "064250_Q..N16R",
           "time": "2026-11-14T11:30:16-05:00",
           "minutes": 6,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -97,7 +105,8 @@ exit: 0
           "trip_id": "065600_L..N",
           "time": "2026-11-14T11:30:54-05:00",
           "minutes": 6,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -107,7 +116,8 @@ exit: 0
           "trip_id": "066800_4..N06R",
           "time": "2026-11-14T11:31:14-05:00",
           "minutes": 7,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -117,7 +127,8 @@ exit: 0
           "trip_id": "068550_6..N01R",
           "time": "2026-11-14T11:33:00-05:00",
           "minutes": 9,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "R",
@@ -127,7 +138,8 @@ exit: 0
           "trip_id": "065350_R..N",
           "time": "2026-11-14T11:34:10-05:00",
           "minutes": 10,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -137,7 +149,8 @@ exit: 0
           "trip_id": "066200_L..N",
           "time": "2026-11-14T11:34:10-05:00",
           "minutes": 10,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -147,7 +160,8 @@ exit: 0
           "trip_id": "064100_N..N34R",
           "time": "2026-11-14T11:35:52-05:00",
           "minutes": 11,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -157,7 +171,8 @@ exit: 0
           "trip_id": "065050_Q..N16R",
           "time": "2026-11-14T11:38:58-05:00",
           "minutes": 15,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -167,7 +182,8 @@ exit: 0
           "trip_id": "067600_4..N06R",
           "time": "2026-11-14T11:39:19-05:00",
           "minutes": 15,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -177,7 +193,8 @@ exit: 0
           "trip_id": "069350_6..N01R",
           "time": "2026-11-14T11:41:00-05:00",
           "minutes": 17,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "5",
@@ -187,7 +204,8 @@ exit: 0
           "trip_id": "069350_5..N75R",
           "time": "2026-11-14T11:42:00-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -197,7 +215,8 @@ exit: 0
           "trip_id": "066800_L..N",
           "time": "2026-11-14T11:42:08-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -207,7 +226,8 @@ exit: 0
           "trip_id": "065300_N..N34R",
           "time": "2026-11-14T11:43:49-05:00",
           "minutes": 19,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -217,7 +237,8 @@ exit: 0
           "trip_id": "067400_L..N",
           "time": "2026-11-14T11:47:12-05:00",
           "minutes": 23,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -227,7 +248,8 @@ exit: 0
           "trip_id": "065850_Q..N16R",
           "time": "2026-11-14T11:47:49-05:00",
           "minutes": 23,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -237,7 +259,8 @@ exit: 0
           "trip_id": "070150_6..N01R",
           "time": "2026-11-14T11:49:00-05:00",
           "minutes": 25,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -247,7 +270,8 @@ exit: 0
           "trip_id": "068400_4..N06R",
           "time": "2026-11-14T11:49:30-05:00",
           "minutes": 25,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "R",
@@ -257,7 +281,8 @@ exit: 0
           "trip_id": "066966_R..N",
           "time": "2026-11-14T11:53:44-05:00",
           "minutes": 29,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -267,7 +292,8 @@ exit: 0
           "trip_id": "066650_Q..N16R",
           "time": "2026-11-14T11:53:49-05:00",
           "minutes": 29,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         }
       ],
       "next": null
@@ -285,7 +311,8 @@ exit: 0
           "trip_id": "068150_L..S",
           "time": "2026-11-14T11:23:57-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -295,7 +322,8 @@ exit: 0
           "trip_id": "063950_4..S06R",
           "time": "2026-11-14T11:24:15-05:00",
           "minutes": 0,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -305,7 +333,8 @@ exit: 0
           "trip_id": "063250_6..S01X035",
           "time": "2026-11-14T11:25:06-05:00",
           "minutes": 1,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -315,7 +344,8 @@ exit: 0
           "trip_id": "067200_Q..S16R",
           "time": "2026-11-14T11:27:49-05:00",
           "minutes": 3,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -325,7 +355,8 @@ exit: 0
           "trip_id": "068600_L..S",
           "time": "2026-11-14T11:28:45-05:00",
           "minutes": 4,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -335,7 +366,8 @@ exit: 0
           "trip_id": "066000_N..S36R",
           "time": "2026-11-14T11:30:19-05:00",
           "minutes": 6,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "R",
@@ -345,7 +377,8 @@ exit: 0
           "trip_id": "064200_R..S71R",
           "time": "2026-11-14T11:31:49-05:00",
           "minutes": 7,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -355,7 +388,8 @@ exit: 0
           "trip_id": "069050_L..S",
           "time": "2026-11-14T11:33:15-05:00",
           "minutes": 9,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -365,7 +399,8 @@ exit: 0
           "trip_id": "064050_6..S01X035",
           "time": "2026-11-14T11:34:27-05:00",
           "minutes": 10,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -375,7 +410,8 @@ exit: 0
           "trip_id": "068100_Q..S16R",
           "time": "2026-11-14T11:35:42-05:00",
           "minutes": 11,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "5",
@@ -385,7 +421,8 @@ exit: 0
           "trip_id": "064200_5..S08X050",
           "time": "2026-11-14T11:36:00-05:00",
           "minutes": 12,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -395,7 +432,8 @@ exit: 0
           "trip_id": "069500_L..S",
           "time": "2026-11-14T11:37:45-05:00",
           "minutes": 13,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -405,7 +443,8 @@ exit: 0
           "trip_id": "067200_N..S36R",
           "time": "2026-11-14T11:39:17-05:00",
           "minutes": 15,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -415,7 +454,8 @@ exit: 0
           "trip_id": "069950_L..S",
           "time": "2026-11-14T11:42:15-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -425,7 +465,8 @@ exit: 0
           "trip_id": "064850_6..S01X035",
           "time": "2026-11-14T11:42:20-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -435,7 +476,8 @@ exit: 0
           "trip_id": "065550_4..S06R",
           "time": "2026-11-14T11:42:54-05:00",
           "minutes": 18,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "R",
@@ -445,7 +487,8 @@ exit: 0
           "trip_id": "066000_R..S71R",
           "time": "2026-11-14T11:44:49-05:00",
           "minutes": 20,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -455,7 +498,8 @@ exit: 0
           "trip_id": "068900_Q..S16R",
           "time": "2026-11-14T11:45:00-05:00",
           "minutes": 21,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -465,7 +509,8 @@ exit: 0
           "trip_id": "070400_L..S",
           "time": "2026-11-14T11:46:45-05:00",
           "minutes": 22,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "6",
@@ -475,7 +520,8 @@ exit: 0
           "trip_id": "065650_6..S01X035",
           "time": "2026-11-14T11:48:45-05:00",
           "minutes": 24,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "L",
@@ -485,7 +531,8 @@ exit: 0
           "trip_id": "070850_L..S",
           "time": "2026-11-14T11:51:15-05:00",
           "minutes": 27,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "N",
@@ -495,7 +542,8 @@ exit: 0
           "trip_id": "068400_N..S36R",
           "time": "2026-11-14T11:52:30-05:00",
           "minutes": 28,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "4",
@@ -505,7 +553,8 @@ exit: 0
           "trip_id": "066350_4..S06R",
           "time": "2026-11-14T11:52:32-05:00",
           "minutes": 28,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         },
         {
           "line": "Q",
@@ -515,10 +564,579 @@ exit: 0
           "trip_id": "069700_Q..S16R",
           "time": "2026-11-14T11:53:00-05:00",
           "minutes": 29,
-          "catchable": true
+          "catchable": true,
+          "likely_ghost": false
         }
       ],
       "next": null
+    }
+  ],
+  "boards": [
+    {
+      "station": {
+        "name": "14 St-Union Sq",
+        "stop_ids": ["R20", "L03", "635"],
+        "lines": ["N", "Q", "R", "W", "L", "4", "5", "6"],
+        "borough": "Manhattan"
+      },
+      "walk": null,
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Uptown & Queens · 8 Av · Uptown & The Bronx",
+          "service_change": false,
+          "arrivals": [
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "066000_4..N06R",
+              "time": "2026-11-14T11:24:04-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "067750_6..N01R",
+              "time": "2026-11-14T11:24:12-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Astoria-Ditmars Blvd",
+              "stop_id": "R20N",
+              "trip_id": "062900_N..N34R",
+              "time": "2026-11-14T11:24:49-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "8 Av",
+              "stop_id": "L03N",
+              "trip_id": "065150_L..N",
+              "time": "2026-11-14T11:26:33-05:00",
+              "minutes": 2,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "96 St",
+              "stop_id": "R20N",
+              "trip_id": "063450_Q..N16R",
+              "time": "2026-11-14T11:26:56-05:00",
+              "minutes": 3,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "R",
+              "express": false,
+              "headsign": "Forest Hills-71 Av",
+              "stop_id": "R20N",
+              "trip_id": "064150_R..N",
+              "time": "2026-11-14T11:28:19-05:00",
+              "minutes": 4,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "96 St",
+              "stop_id": "R20N",
+              "trip_id": "064250_Q..N16R",
+              "time": "2026-11-14T11:30:16-05:00",
+              "minutes": 6,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "8 Av",
+              "stop_id": "L03N",
+              "trip_id": "065600_L..N",
+              "time": "2026-11-14T11:30:54-05:00",
+              "minutes": 6,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "066800_4..N06R",
+              "time": "2026-11-14T11:31:14-05:00",
+              "minutes": 7,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "068550_6..N01R",
+              "time": "2026-11-14T11:33:00-05:00",
+              "minutes": 9,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "R",
+              "express": false,
+              "headsign": "Forest Hills-71 Av",
+              "stop_id": "R20N",
+              "trip_id": "065350_R..N",
+              "time": "2026-11-14T11:34:10-05:00",
+              "minutes": 10,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "8 Av",
+              "stop_id": "L03N",
+              "trip_id": "066200_L..N",
+              "time": "2026-11-14T11:34:10-05:00",
+              "minutes": 10,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Astoria-Ditmars Blvd",
+              "stop_id": "R20N",
+              "trip_id": "064100_N..N34R",
+              "time": "2026-11-14T11:35:52-05:00",
+              "minutes": 11,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "96 St",
+              "stop_id": "R20N",
+              "trip_id": "065050_Q..N16R",
+              "time": "2026-11-14T11:38:58-05:00",
+              "minutes": 15,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "067600_4..N06R",
+              "time": "2026-11-14T11:39:19-05:00",
+              "minutes": 15,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "069350_6..N01R",
+              "time": "2026-11-14T11:41:00-05:00",
+              "minutes": 17,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Eastchester-Dyre Av",
+              "stop_id": "635N",
+              "trip_id": "069350_5..N75R",
+              "time": "2026-11-14T11:42:00-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "8 Av",
+              "stop_id": "L03N",
+              "trip_id": "066800_L..N",
+              "time": "2026-11-14T11:42:08-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Astoria-Ditmars Blvd",
+              "stop_id": "R20N",
+              "trip_id": "065300_N..N34R",
+              "time": "2026-11-14T11:43:49-05:00",
+              "minutes": 19,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "8 Av",
+              "stop_id": "L03N",
+              "trip_id": "067400_L..N",
+              "time": "2026-11-14T11:47:12-05:00",
+              "minutes": 23,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "96 St",
+              "stop_id": "R20N",
+              "trip_id": "065850_Q..N16R",
+              "time": "2026-11-14T11:47:49-05:00",
+              "minutes": 23,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Pelham Bay Park",
+              "stop_id": "635N",
+              "trip_id": "070150_6..N01R",
+              "time": "2026-11-14T11:49:00-05:00",
+              "minutes": 25,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Woodlawn",
+              "stop_id": "635N",
+              "trip_id": "068400_4..N06R",
+              "time": "2026-11-14T11:49:30-05:00",
+              "minutes": 25,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "R",
+              "express": false,
+              "headsign": "Forest Hills-71 Av",
+              "stop_id": "R20N",
+              "trip_id": "066966_R..N",
+              "time": "2026-11-14T11:53:44-05:00",
+              "minutes": 29,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "96 St",
+              "stop_id": "R20N",
+              "trip_id": "066650_Q..N16R",
+              "time": "2026-11-14T11:53:49-05:00",
+              "minutes": 29,
+              "catchable": true,
+              "likely_ghost": false
+            }
+          ],
+          "next": null
+        },
+        {
+          "direction": "S",
+          "label": "Downtown & Brooklyn · Brooklyn",
+          "service_change": false,
+          "arrivals": [
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "068150_L..S",
+              "time": "2026-11-14T11:23:57-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "635S",
+              "trip_id": "063950_4..S06R",
+              "time": "2026-11-14T11:24:15-05:00",
+              "minutes": 0,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "063250_6..S01X035",
+              "time": "2026-11-14T11:25:06-05:00",
+              "minutes": 1,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "067200_Q..S16R",
+              "time": "2026-11-14T11:27:49-05:00",
+              "minutes": 3,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "068600_L..S",
+              "time": "2026-11-14T11:28:45-05:00",
+              "minutes": 4,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "066000_N..S36R",
+              "time": "2026-11-14T11:30:19-05:00",
+              "minutes": 6,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "R",
+              "express": false,
+              "headsign": "Bay Ridge-95 St",
+              "stop_id": "R20S",
+              "trip_id": "064200_R..S71R",
+              "time": "2026-11-14T11:31:49-05:00",
+              "minutes": 7,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "069050_L..S",
+              "time": "2026-11-14T11:33:15-05:00",
+              "minutes": 9,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "064050_6..S01X035",
+              "time": "2026-11-14T11:34:27-05:00",
+              "minutes": 10,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "068100_Q..S16R",
+              "time": "2026-11-14T11:35:42-05:00",
+              "minutes": 11,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "5",
+              "express": false,
+              "headsign": "Bowling Green",
+              "stop_id": "635S",
+              "trip_id": "064200_5..S08X050",
+              "time": "2026-11-14T11:36:00-05:00",
+              "minutes": 12,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "069500_L..S",
+              "time": "2026-11-14T11:37:45-05:00",
+              "minutes": 13,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "067200_N..S36R",
+              "time": "2026-11-14T11:39:17-05:00",
+              "minutes": 15,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "069950_L..S",
+              "time": "2026-11-14T11:42:15-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "064850_6..S01X035",
+              "time": "2026-11-14T11:42:20-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "635S",
+              "trip_id": "065550_4..S06R",
+              "time": "2026-11-14T11:42:54-05:00",
+              "minutes": 18,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "R",
+              "express": false,
+              "headsign": "Bay Ridge-95 St",
+              "stop_id": "R20S",
+              "trip_id": "066000_R..S71R",
+              "time": "2026-11-14T11:44:49-05:00",
+              "minutes": 20,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "068900_Q..S16R",
+              "time": "2026-11-14T11:45:00-05:00",
+              "minutes": 21,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "070400_L..S",
+              "time": "2026-11-14T11:46:45-05:00",
+              "minutes": 22,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "6",
+              "express": false,
+              "headsign": "Brooklyn Bridge-City Hall",
+              "stop_id": "635S",
+              "trip_id": "065650_6..S01X035",
+              "time": "2026-11-14T11:48:45-05:00",
+              "minutes": 24,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "L",
+              "express": false,
+              "headsign": "Canarsie-Rockaway Pkwy",
+              "stop_id": "L03S",
+              "trip_id": "070850_L..S",
+              "time": "2026-11-14T11:51:15-05:00",
+              "minutes": 27,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "N",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "068400_N..S36R",
+              "time": "2026-11-14T11:52:30-05:00",
+              "minutes": 28,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "4",
+              "express": false,
+              "headsign": "Crown Hts-Utica Av",
+              "stop_id": "635S",
+              "trip_id": "066350_4..S06R",
+              "time": "2026-11-14T11:52:32-05:00",
+              "minutes": 28,
+              "catchable": true,
+              "likely_ghost": false
+            },
+            {
+              "line": "Q",
+              "express": false,
+              "headsign": "Coney Island-Stillwell Av",
+              "stop_id": "R20S",
+              "trip_id": "069700_Q..S16R",
+              "time": "2026-11-14T11:53:00-05:00",
+              "minutes": 29,
+              "catchable": true,
+              "likely_ghost": false
+            }
+          ],
+          "next": null
+        }
+      ]
     }
   ],
   "alerts": [

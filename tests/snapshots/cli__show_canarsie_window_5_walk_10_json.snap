@@ -13,6 +13,7 @@ exit: 0
     "borough": "Brooklyn"
   },
   "updated": "2026-11-14T11:23:55-05:00",
+  "walk": 10,
   "directions": [
     {
       "direction": "N",
@@ -27,8 +28,39 @@ exit: 0
         "trip_id": "069200_L..N",
         "time": "2026-11-14T11:32:00-05:00",
         "minutes": 8,
-        "catchable": false
+        "catchable": false,
+        "likely_ghost": false
       }
+    }
+  ],
+  "boards": [
+    {
+      "station": {
+        "name": "Canarsie-Rockaway Pkwy",
+        "stop_ids": ["L29"],
+        "lines": ["L"],
+        "borough": "Brooklyn"
+      },
+      "walk": 10,
+      "directions": [
+        {
+          "direction": "N",
+          "label": "Manhattan",
+          "service_change": false,
+          "arrivals": [],
+          "next": {
+            "line": "L",
+            "express": false,
+            "headsign": "8 Av",
+            "stop_id": "L29N",
+            "trip_id": "069200_L..N",
+            "time": "2026-11-14T11:32:00-05:00",
+            "minutes": 8,
+            "catchable": false,
+            "likely_ghost": false
+          }
+        }
+      ]
     }
   ],
   "alerts": null,

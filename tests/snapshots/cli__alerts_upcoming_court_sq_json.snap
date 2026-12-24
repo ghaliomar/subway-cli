@@ -12,6 +12,14 @@ exit: 0
     "lines": ["E", "F", "G", "7"],
     "borough": "Queens"
   },
+  "stations": [
+    {
+      "name": "Court Sq",
+      "stop_ids": ["F09", "G22", "719"],
+      "lines": ["E", "F", "G", "7"],
+      "borough": "Queens"
+    }
+  ],
   "lines": ["E", "F", "G", "7"],
   "direction": null,
   "updated": "2026-11-14T11:23:55-05:00",

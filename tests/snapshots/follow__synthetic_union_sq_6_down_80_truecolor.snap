@@ -1,0 +1,25 @@
+---
+source: tests/follow.rs
+description: "subway follow union sq -l 6 -d down at 80 columns, TrueColor"
+---
+␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mBrooklyn Bridge-City Hall␛[0m                                  ␛[2mupdated 21:47:32␛[0m
+␛[1m10 min␛[0m to 14 St-Union Sq · at Grand Central-42 St
+
+  ␛[2m○␛[0m   ␛[2m59 St␛[0m
+  ␛[2m│␛[0m
+ ␛[1m␛[38;2;255;255;255m␛[48;2;0;147;60m 6 ␛[0m  ␛[1mGrand Central-42 St␛[0m                  train is here
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[38;2;0;147;60m●␛[0m   33 St                        2
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[38;2;0;147;60m●␛[0m   28 St                        4
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[38;2;0;147;60m●␛[0m   23 St-Baruch College         6
+  ␛[38;2;0;147;60m│␛[0m
+  ␛[1m␛[38;2;0;147;60m◉␛[0m   ␛[1m14 St-Union Sq␛[0m             ␛[1m 10 min␛[0m   ␛[1myour stop␛[0m
+  ␛[38;2;0;147;60m●␛[0m   Astor Pl                    12
+  ␛[38;2;0;147;60m●␛[0m   Bleecker St                 14
+  ␛[38;2;0;147;60m●␛[0m   Spring St                   16
+  ␛[38;2;0;147;60m●␛[0m   Canal St                    18
+  ␛[38;2;0;147;60m●␛[0m   Brooklyn Bridge-City Hall   20       ␛[2mlast stop␛[0m
+
+␛[2mNext 6 at your stop ␛[0m␛[2min 12 min␛[0m

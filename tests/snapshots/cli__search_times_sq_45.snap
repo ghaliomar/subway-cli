@@ -1,0 +1,12 @@
+---
+source: tests/cli.rs
+description: subway search times sq at 45 columns
+---
+Stop ID  Station      Lines        Access
+R16      Times Sq-42   N   Q   R   accessible
+         St            W   A   C 
+                       E   1   2 
+                       3   7   S 
+214      West Farms    2   5       no
+         Sq-E
+         Tremont Av
