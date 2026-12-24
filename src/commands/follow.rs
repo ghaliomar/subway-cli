@@ -3,19 +3,20 @@
 //! The train is picked one of two ways:
 //!
 //! - **At a station**, with its line and direction (`subway follow union sq -l L -d
-//!   down`): the next train due there on that line in that direction, or with
-//!   `--next`, a later one. `-l` and `-d` can be left out where the station settles
-//!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
-//!   leaving them out is a usage error that lists the station's lines and directions
+//!   down`): the next train due there on that line in that direction, or with `--next`,
+//!   a later one. `-l` and `-d` can be left out where the station settles them, with
+//!   one line, or trains leaving one way only, as at a terminal; otherwise leaving them
+//!   out is a usage error that lists the station's lines and directions
 //!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
-//!   of one station, whose name wins over a station's but not over a stop ID, as for
-//!   a board ([`find_target`]), and whose saved lines and direction apply unless `-l`
-//!   or `-d` gives others; a favorite of several stations is a usage error
+//!   of one station, whose name wins over a station's but not over a stop ID, as for a
+//!   board ([`find_target`]), and whose saved lines and direction apply unless `-l` or
+//!   `-d` gives others; a favorite of several stations is a usage error
 //!   ([`CliError::FavoriteOfSeveralStations`]). Where a name could mean several
-//!   stations, the line picks one it stops at ([`StationBy::WordsAndLines`]), which a
-//!   board's `-l` doesn't: `bergen st -l F` is one station, and `atlantic av -l Q` isn't
+//!   stations, the line picks one it stops at, as a board's `-l` does:
+//!   `bergen st -l F` is one station, and `atlantic av -l Q` isn't
 //!   the L's Atlantic Av. If it stops at none of them, a train rerouted there can still
-//!   be picked, and if there's none, the error says why. `subway follow` alone doesn't stand
+//!   be picked, and if there's none, the error says why. A favorite's station is the
+//!   one its own lines pick, whatever `-l` says. `subway follow` alone doesn't stand
 //!   for the default favorite, as `subway` alone does: it prints the help.
 //! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
 //!   --trips` or the board's JSON gives it. The route in an ID doesn't say reliably
@@ -50,10 +51,9 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 
-use super::output::{shell_word, shell_words};
+use super::output::{name_argument, word_arguments};
 use super::target::{
-    StationBy, Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config,
-    station_by_stop_id,
+    Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config, station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
@@ -63,7 +63,7 @@ use crate::arrivals::{
     feed_route, feed_trips, is_line, last_stop, line_matches, line_route, stale_minutes,
     trip_stops, upcoming,
 };
-use crate::cli::{Filters, FollowArgs};
+use crate::cli::{Filters, FollowArgs, with_options};
 use crate::direction::Direction;
 use crate::feeds::{Feed, FeedSet, FeedSource, FetchError};
 use crate::gtfs_rt::FeedMessage;
@@ -231,18 +231,11 @@ impl Pick {
         // A favorite's name in the example command is quoted for the shell as one
         // word where it isn't a plain word; a station's words each.
         let typed_query = if config.is_favorite(&query) {
-            shell_word(&query)
+            name_argument(&query)
         } else {
-            shell_words(&query)
+            word_arguments(&query)
         };
-        let target = find_target(
-            &query,
-            &filters,
-            Walk::Used(None),
-            config,
-            StationBy::WordsAndLines,
-            stderr,
-        )?;
+        let target = find_target(&query, &filters, Walk::Used(None), config, stderr)?;
         let [stop] = target.stops.as_slice() else {
             return Err(several_stations(
                 &query,
@@ -829,7 +822,7 @@ fn example(
         .or(lines.first())
         .map_or("L", String::as_str);
     let by_line = !given.is_empty() && station_by_stop_id(query).is_none();
-    let mut example = format!("subway follow {query}");
+    let mut example = String::new();
     if station.routes.len() != 1 || by_line {
         example.push_str(" -l ");
         example.push_str(line);
@@ -848,7 +841,7 @@ fn example(
         example.push_str(" -d ");
         example.push_str(way);
     }
-    example
+    with_options("subway follow", query, &example)
 }
 
 /// The lines an example may pick a train on at `station`, of those `given` with `-l`:

@@ -63,8 +63,9 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 
-use super::output::{note, shell_word, shell_words};
-use super::target::{StationBy, Stop, Target, Uses, Walk, find_target, read_config};
+use super::fav::refused_name;
+use super::output::{name_argument, note, shell_word, word_arguments};
+use super::target::{Stop, Target, Uses, Walk, find_target, read_config};
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, Output, source};
 use crate::alerts::{Alert, AlertCache, Relevant, board_routes, relevant};
@@ -102,7 +103,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
     let settings = config.settings(&mut output.stderr);
     let query = match args.query() {
         Some(query) => query,
-        None => config.default_favorite()?,
+        None => config.default_favorite(&mut output.stderr)?,
     };
     let favorite = config.is_favorite(&query);
     let terminal = output
@@ -110,14 +111,7 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
         .stream()
         .is_some_and(crate::term::Stream::is_terminal);
     let walk = Walk::Used(args.walk);
-    let target = find_target(
-        &query,
-        &args.filters,
-        walk,
-        config,
-        StationBy::Words,
-        &mut output.stderr,
-    )?;
+    let target = find_target(&query, &args.filters, walk, config, &mut output.stderr)?;
     let mut sources = Sources::new(args, &settings);
     if let Some(minutes) = args.bell {
         let directions = bell_directions(&query, &target, favorite)?;
@@ -140,9 +134,9 @@ pub fn run(args: &ShowArgs, output: &mut Output) -> Result<(), CliError> {
     // A favorite's name in the hint is quoted for the shell as one word where it
     // isn't a plain word; a station's words each.
     let typed_query = if favorite {
-        shell_word(&query)
+        name_argument(&query)
     } else {
-        shell_words(&query)
+        word_arguments(&query)
     };
     let request = Request {
         target: &target,
@@ -212,7 +206,9 @@ fn bell_directions(
     }
     let name = query.to_lowercase();
     let example = match target.stops.as_slice() {
-        [stop] if favorite => Some(save_with_direction(&name, stop)),
+        [stop] if favorite && refused_name(&name).is_none() => {
+            Some(save_with_direction(&name, stop))
+        }
         _ => None,
     };
     Err(CliError::BellBothWays {

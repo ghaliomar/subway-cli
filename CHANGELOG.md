@@ -32,7 +32,15 @@ versions may change the command-line interface.
   a list and a station in its own table, the list wins, and an entry of the list
   without a `station` is left out, each with a note on stderr, and in the JSON's
   notes; a favorite whose list has no station, such as `stations = []`, is skipped,
-  with a note when its name is used and in `subway fav list`. `subway fav add` and
+  with a note when its name is used and in `subway fav list`. A note about a favorite
+  whose name `subway fav add` refuses, such as `635`, written by hand, says to rename
+  it, not to save it again. If a favorite skipped that way is the default, `subway`
+  alone gives the note too, then says the default can't be shown (exit 1), rather than
+  that it isn't one of your favorites, and so with a default that has no `station` at
+  all; `subway fav list` notes it, even with no other favorite to list, and `subway fav
+  default` and `subway fav rm` with its name give the note, `subway fav rm` saying to
+  delete it from the file. Where the default isn't in the file and every favorite there
+  is skipped, `subway` alone says so, not that there are none yet. `subway fav add` and
   `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
   they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
   didn't know now reads it.
@@ -103,9 +111,12 @@ versions may change the command-line interface.
   one station, with its line and direction: the next one due there that hasn't already
   left, or `--next 2` for the one after it. The line also tells which station a name
   means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
-  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line
-  stops at none of the stations a name could mean, the error says so, with the lines
-  that do stop there, but a train rerouted there can still be followed. `-l` and `-d`
+  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, as Lexington Av/53 St does for `53 st`, so `116 st -l A` isn't Rockaway
+  Park-Beach 116 St. If a line stops at none of the stations a name could mean, the
+  error says so, with the lines that do stop there, but a train rerouted there can
+  still be followed. `-l` and `-d`
   can be left out where the station has only one line, or trains leaving one way;
   otherwise leaving them out is a usage error (exit 2) that lists the station's lines
   and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
@@ -212,6 +223,34 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `-l` now helps to tell which station a name means, on the board and in `subway
+  alerts`, as in `subway follow`: `subway bergen st -l F` is the F's Bergen St, where
+  it used to list that and the 2 and 3's, and `subway atlantic av -l Q` is Atlantic
+  Av-Barclays Ctr, where it used to show no trains at the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, so `116 st -l A` still lists the three 116 Sts, rather than show Rockaway
+  Park-Beach 116 St. With several lines, as in `-l N -l Q`, a station that any of them
+  stops at counts. If they stop at several stations the name could mean, only those
+  are listed; if at none, it's as before, as a train can be rerouted there, though a
+  list of stations now says that the lines don't normally stop at them, and names a
+  station where they do whose name has the same words: the A stops at Rockaway
+  Park-Beach 116 St. The longer name it suggests typing, such as `86 st sea beach`, is
+  one of a station it lists. A station the lines stop at is never changed for another,
+  a favorite's name still comes before a station's, and a stop ID always means its own
+  station. A favorite written by hand with a name for its `station` rather than a stop
+  ID, as `subway fav add` saves, goes by its own `lines` the same way; `-l` only
+  chooses the trains shown there. If they leave several stations, the list names the
+  favorite, with the command that saves it again by stop ID.
+- `subway fav add` goes by `-l` the same way, so it saves the station the board shows
+  for the same words: `subway fav add work atlantic av -l Q` saves Atlantic
+  Av-Barclays Ctr, where it used to save the L's Atlantic Av, with a note that the Q
+  doesn't normally stop there, and `subway fav add home bergen st -l F` saves the F's
+  Bergen St rather than list both. `--append` and `subway fav rm --station` take a
+  station written by hand by its name for the one its board shows, and `subway fav rm
+  work --station atlantic av` finds Atlantic Av-Barclays Ctr if that's the one `work`
+  has, or asks which if it has the L's too (exit 2). `--append` doesn't replace what
+  0.2.0 saved with those words, the L's Atlantic Av with the Q, but a note says it's
+  still there, with the command that removes it.
 - `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
   command's name, such as `subway fav add search …`. That's a usage error, as are the
   other names it refuses. The messages are the same, and nothing is saved, as before.
@@ -247,8 +286,8 @@ versions may change the command-line interface.
 - `subway fav add` refuses a name with a character that doesn't show as itself: a
   control character, a line break, a bidi control, an invisible character, such as
   the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
-  it isn't part of an emoji, as after a letter, or a space other than the plain one,
-  such as the no-break space.
+  it isn't part of an emoji, as after a letter, or any other that Unicode calls default
+  ignorable, or a space other than the plain one, such as the no-break space.
   `home` and `home` with a zero-width space showed as two identical rows in `subway
   fav list`, and `subway fav rm` couldn't say which it removed. It's a usage error
   (exit 2) that names each such character by its code point, as in `U+200B`, rather
@@ -262,13 +301,22 @@ versions may change the command-line interface.
   stderr, and in the JSON's notes, wherever the favorite is used without `-d`
   (`subway home`, `subway alerts home`, the default favorite) and in `subway fav
   list`, naming the value and saying how to fix it; for a favorite of several
-  stations, it says which station. It used to be ignored without a word. The value
+  stations, it says which station, with the command that saves that station again, its
+  lines and walking time included. It used to be ignored without a word. The value
   is still kept as written when the file is rewritten.
 - A favorite edited by hand with both a usable `station` and a `stations` that
   `subway` can't use, such as a `[favorites.home.stations]` table rather than an
   array of tables, was shown from its `station` by 0.2.0, which didn't read
   `stations`. Now `stations` wins, so the favorite is skipped, with a note when its
   name is used and in `subway fav list`, until it's fixed.
+- A line break in the name of a favorite written by hand is shown as a space in the notes
+  about it, so it can't start a line that looks like another note.
+- Notes about the config file show at most 60 characters of a value, or of a setting's
+  key, with `…` where it's cut, rather than all of a huge one.
+- A favorite whose `station` isn't text in quotes, such as `station = 5` or `station =
+  ["L08"]`, is still skipped, but now with a note on stderr, and in the JSON's notes,
+  when its name is used and in `subway fav list`, saying what it has instead of a
+  station and how to fix it. It used to be skipped without a word.
 - A config file whose `favorites` isn't a table, such as `favorites = 3`,
   `favorites = ["home"]` or `[[favorites]]`, an easy slip beside
   `[[favorites.commute.stations]]`, now gets a note on stderr, and in the JSON's
@@ -313,6 +361,10 @@ versions may change the command-line interface.
   terminal, where pasting both would split a name or run half a command: when it
   doesn't fit beside the count, it moves to a line of its own, and only one too long
   for a whole line still wraps.
+- A command that `subway` suggests for a favorite whose name starts with `-`, written by
+  hand, now works: it has `--` before the name, with the options ahead of it, as in
+  `subway alerts -l L -- -x` under the board, or `subway fav rm -- -x`. It used to be
+  `subway alerts -x -l L`, which reads the name as an option.
 - On a narrow terminal, `subway search` leaves out the Borough column when the table
   can't fit with every header and word whole, rather than splitting words such as
   `accessible` and `Manhattan` in the middle, as it did at 40 columns since the

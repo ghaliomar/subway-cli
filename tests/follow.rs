@@ -2478,9 +2478,48 @@ fn options_with_a_favorite() {
     assert_eq!(json["station"]["name"], "14 St-Union Sq");
 }
 
+/// A line picks a station that the words didn't find only if they begin a part of its
+/// name, as `tremont av` does of West Farms Sq-E Tremont Av. `116 st -l A` isn't Rockaway
+/// Park-Beach 116 St, the only one the station list gives the A, which also stops at the
+/// B and C's late at night: the stations of that name are listed, or the one there is
+/// stays, with a word that the line doesn't normally stop there.
+#[test]
+fn a_line_picks_by_the_beginning_of_a_part() {
+    let tremont = with_config("", &["follow", "tremont av", "-l", "2"]);
+    assert_eq!(tremont.code, 2);
+    assert!(
+        tremont.stderr.starts_with("West Farms Sq-E Tremont Av has"),
+        "{}",
+        tremont.stderr
+    );
+    for line in ["A", "S"] {
+        let several = with_config("", &["follow", "116 st", "-l", line]);
+        assert_eq!(several.code, 2);
+        let said = several.stderr.split_whitespace().collect::<Vec<_>>();
+        let said = said.join(" ");
+        assert!(
+            said.starts_with(&format!(
+                "116 st matches several stations, and the {line} doesn't normally stop at any \
+                 of them: A16 "
+            )),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!(
+                " The {line} stops at Rockaway Park-Beach 116 St (H15). "
+            )),
+            "{said}"
+        );
+    }
+    let one = with_config("", &["follow", "25 st", "-l", "A"]);
+    assert_eq!(one.code, 2);
+    let start = "The A doesn't normally stop at 25 St; the R does";
+    assert!(one.stderr.starts_with(start), "{}", one.stderr);
+}
+
 /// A favorite written by hand can name its station by a name that others share: its
-/// saved line tells which, or the line given with `-l`, for `follow` only. The board, with
-/// the same line, still goes by the name.
+/// saved line tells which, for `follow`, the board and the alerts alike. `-l` doesn't
+/// change that: it only picks a train there.
 #[test]
 fn a_favorites_line_picks_its_station() {
     let config = "[favorites.barclays]\nstation = \"Atlantic Av\"\nlines = [\"Q\"]\n\
@@ -2493,10 +2532,23 @@ fn a_favorites_line_picks_its_station() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(station(&["follow", "barclays"]), "Atlantic Av-Barclays Ctr");
-    assert_eq!(station(&["follow", "barclays", "-l", "L"]), "Atlantic Av");
-    assert_eq!(station(&["barclays"]), "Atlantic Av");
-    assert_eq!(station(&["Atlantic Av", "-l", "Q"]), "Atlantic Av");
+    for command in ["follow", "show", "alerts"] {
+        assert_eq!(station(&[command, "barclays"]), "Atlantic Av-Barclays Ctr");
+        assert_eq!(
+            station(&[command, "barclays", "-l", "2"]),
+            "Atlantic Av-Barclays Ctr"
+        );
+    }
+    // The L, which stops at the station that the words mean by themselves.
+    let elsewhere = with_config(config, &["follow", "barclays", "-l", "L"]);
+    assert_eq!(elsewhere.code, 1);
+    assert!(
+        elsewhere
+            .stderr
+            .starts_with("The L doesn't normally stop at Atlantic Av-Barclays Ctr;"),
+        "{}",
+        elsewhere.stderr
+    );
 }
 
 /// A favorite saved without lines at a station of several, or a favorite of several

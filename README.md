@@ -80,6 +80,7 @@ it, and `cargo uninstall subway-cli` to remove it.
 subway union sq                  # the next trains at a station; no quotes needed
 subway union sq -l L             # only some lines (-l 4,5,6 or -l 4 -l 5)
 subway jay st -l FX              # only the F express (6X and 7X work the same way)
+subway bergen st -l F            # the F's Bergen St, not the 2 and 3's
 subway union sq -d up            # one direction: N/up or S/down (also uptown/downtown)
 subway bedford av --watch        # refresh every 30 seconds until Ctrl-C
 subway bedford av -d up -w --bell 5  # ...and ring the bell when a train is 5 minutes away
@@ -134,6 +135,19 @@ $ subway 86 st
 Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop
 ID on the left.
 ```
+
+`-l` helps to tell which station you mean, on the board, in `subway alerts` and in
+`subway follow`: `subway bergen st -l F` is the F's Bergen St, not the 2 and 3's, and
+`subway atlantic av -l Q` is Atlantic Av-Barclays Ctr, not the L's Atlantic Av. A
+station that the name alone doesn't find has to have a name, or a part of one, that
+begins with it, as Lexington Av/53 St does for `53 st`: `116 st -l A` isn't Rockaway
+Park-Beach 116 St. With several lines, a station that any of them stops at counts. If
+they stop at several stations the name could mean, only those are listed. If they stop
+at none, it's as without `-l`, since a train can be rerouted there, or stop there only
+at night; if that lists several, it also names a station where they do stop whose name
+has the same words. A stop ID still means its own station, whatever `-l` says, and so
+does a [favorite](#favorites). `subway fav add` goes by `-l` the same way, so a
+favorite shows what `subway` shows for the same words.
 
 ### Reading the board
 
@@ -436,23 +450,19 @@ There are two ways to pick the train:
   command that follows one on its way there from an earlier stop, if the data has one:
   `subway follow 8 av -l L -d up` suggests `subway follow L02 -l L -d up`, for 6 Av.
 
-  The line also helps to tell which station you mean: `subway follow bergen st -l F`
-  is the F's Bergen St, not the 2 and 3's, and `subway follow atlantic av -l Q` is
-  Atlantic Av-Barclays Ctr, not the L's Atlantic Av. If the line stops at several
-  stations of that name, `subway` lists only those. If it stops at none, the error
-  says that it doesn't normally stop there, and which lines do; its train can still be
-  followed, with a direction, when it stops there after all, at night or rerouted. A
-  stop ID always means its own station. This is only for `follow`: on a
-  [board](#reading-the-board), `-l` narrows down the trains at the station the name
-  alone finds.
+  The line also helps to tell which station you mean, [as on a board](#usage): `subway
+  follow bergen st -l F` is the F's Bergen St, not the 2 and 3's. If the line stops at
+  none of the stations the name could mean, the error says that it doesn't normally
+  stop there, and which lines do; its train can still be followed, with a direction,
+  when it stops there after all, at night or rerouted.
 
   `subway follow home` follows the next train on the line and in the direction the
-  favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
-  walking time counts only for the [next train](#following-a-train), not for the one
-  followed. A favorite's name wins over a station's, as for a
-  board, and a stop ID over both. A favorite of several stations is an error (exit 2)
-  that lists them, with a command that follows a train at the first. `subway follow`
-  alone doesn't follow the default favorite: it prints its help.
+  favorite `home` saves, as its board shows them; `-l` and `-d` give others, at the
+  same station. Its walking time counts only for the [next train](#following-a-train),
+  not for the one followed. A favorite's name wins over a station's, as for a board, and a
+  stop ID over both. A favorite of several stations is an error (exit 2) that lists them,
+  with a command that follows a train at the first. `subway follow` alone doesn't follow
+  the default favorite: it prints its help.
 - **By its trip ID**, with `--trip`, exactly as [`--trips`](#reading-the-board) shows
   it on a board, or as the board's [JSON](#json-output) gives it in `trip_id`:
   `subway follow --trip 068150_L..S`. No stop is marked as yours, as no station is
@@ -613,6 +623,7 @@ $ subway 86 st lex
 
 ```sh
 subway alerts 86 st lex          # for a station: at the station, line-wide, elsewhere on its lines
+subway alerts bergen st -l F     # -l helps to tell which station, as on the board
 subway alerts home               # favorites work too, with their saved lines and direction
 subway alerts commute            # a favorite of several stations: the alerts for all of them
 subway alerts -l 7               # for some lines
@@ -730,7 +741,8 @@ name a station that can't be mistaken for another, and the commands `subway` sug
 rely on it. `subway fav add l08 …` is a usage error (exit 2), and nothing is saved. A
 favorite named like a stop ID, written by hand, is hidden by it, with a note, as one
 named after a command is. Nor can a name start with `-`, as `subway -w` reads it as
-an option.
+an option; a favorite with such a name, written by hand, is used after `--`, as in
+`subway -d up -- -w`.
 
 A favorite's name can be a station's, though, as in `subway fav add "union sq" union
 sq -l 4,5,6`, for your own Union Sq with your lines: names are looked up as favorites
@@ -747,7 +759,8 @@ variation selector where it isn't part of an emoji, and spaces other than the pl
 one, such as the no-break space, which would make `home` and a `home` with one look
 the same; it's a usage error (exit 2) that names them, and nothing is saved. The
 zero-width joiner and non-joiner are fine, as emoji and Persian and Indic words need
-them.
+them. The invisible characters are those Unicode calls default ignorable, and a few
+more that show blank.
 
 `subway fav list` shows where the config file is:
 
@@ -757,7 +770,9 @@ them.
 | Windows | `%APPDATA%\subway\config.toml` |
 
 macOS uses `~/.config` too, not `~/Library`. The file is TOML, and editing it by hand
-is fine; `station` can be a stop ID or a station name:
+is fine; `station` can be a stop ID or a station name, and where several stations could
+have the name, the favorite's own `lines` tell which, as [`-l` does](#usage) for a name
+you type. `-l` with a favorite never changes its station, only the trains shown there:
 
 ```toml
 [favorites.home]
@@ -776,9 +791,11 @@ as `90` or `"6"`, is ignored, with a warning whenever the favorite's board is sh
 without `--walk` and in `subway fav list`. A `direction` other than N/up/uptown or
 S/down/downtown (or `both`), such as `"northbound"`, `""` or `1`, is ignored, so the
 favorite shows both directions, with a warning whenever the favorite is used without
-`-d` and in `subway fav list`; for a favorite of several stations, the warning says
-which station. In each case, `subway fav add` and `subway fav rm` keep what you wrote
-when they rewrite the file.
+`-d` and in `subway fav list`. For a favorite of several stations, each of these
+warnings says which station it's about, and where one can, gives the command that saves
+that station again with everything else it has, such as `subway fav add commute L08 -l L
+--walk 6 --append`. In each case, `subway fav add` and `subway fav rm` keep what you
+wrote when they rewrite the file.
 
 A favorite can also list several stations, such as the two you choose between on the
 way to work, in an array of tables named `stations`, each with the same keys as above,
@@ -823,7 +840,11 @@ a favorite, which keeps the others; it won't remove a favorite's last station, s
 remove the favorite with `subway fav rm <name>` instead. If the favorite has the
 station more than once, with other lines, it lists them and asks which (exit 2): pick
 one with `-l`, as in `subway fav rm usq --station union sq -l L`, giving the lines in
-any order, as its board shows them, or `-l ''` for one without lines.
+any order, as its board shows them, or `-l ''` for one without lines. A station that
+its lines chose, such as Atlantic Av-Barclays Ctr, saved with `atlantic av -l Q`, is
+found by those words with or without `-l Q`, or by its stop ID. If the words could mean
+several of the favorite's stations, as when it has the L's Atlantic Av too, it lists
+those and asks which (exit 2).
 
 A favorite of one station is written in its own table, as above, and one that lists
 its stations keeps its list, even of one. If a favorite has both, a `stations` list and
@@ -831,7 +852,15 @@ a `station` (or `name`, `lines`, `direction` or `walk`) in its own table, the li
 the others are ignored, with a warning whenever the favorite is used and in `subway
 fav list`. So is an entry of the list without a `station`, which is left out. A
 favorite whose `stations` has no station at all, such as `stations = []`, is skipped,
-with a warning when its name is used and in `subway fav list`.
+with a warning when its name is used and in `subway fav list`. So is one whose `station`
+isn't text in quotes, such as `station = 5` or `station = ["L08"]`. An entry with neither
+`station` nor `stations` is skipped too, with a warning only if it's the [default
+favorite](#the-default-favorite).
+
+Each of these warnings says how to fix the favorite: in the file, or by saving it again
+with `subway fav add`. If `subway fav add` refuses its name, as it does a command's or a
+stop ID, or would replace another favorite named the same in another case, the warning
+says to rename it in the file instead, and why.
 
 `walk` belongs to the station: it's how long it takes you to get to that station's
 platform. `subway fav list` shows it next to the station, and its JSON in the
@@ -893,7 +922,9 @@ a note.
 
 If the default names a favorite that isn't there, as after editing the file by hand,
 `subway` alone says so and how to fix it, and `subway fav list` notes it; so does
-`subway` alone for a default hidden by a command or a stop ID. The default only stands
+`subway` alone for a default hidden by a command or a stop ID. If the favorite is there
+but skipped, as with `stations = []`, both say why, and so does `subway fav default`
+with its name. The default only stands
 in for a station on the board: `subway alerts` without a station is still the whole
 system.
 
@@ -1240,7 +1271,7 @@ $ subway fav list --json
 | `favorites[].direction` | `"N"` or `"S"`: the one direction it shows. `null` for both, as when the file's `direction` can't be read, which a note warns about. |
 | `favorites[].default` | `true` for the [default favorite](#the-default-favorite), which `subway` alone shows; `false` for the others, and for all of them when there's no default, or it names no favorite |
 | `favorites[].stations` | Its stations, in order, one for a favorite of one station, each an object with `station`, `lines`, `unknown_lines` and `direction` as above: its own walking time, lines and direction. A favorite's own `station`, `lines`, `unknown_lines` and `direction` are its first station's. |
-| `warnings.notes` | The notes written to stderr, without `Note:`: if the favorites can't be read because `favorites` isn't a table, only the one saying so; otherwise one for each favorite hidden by a command or a stop ID, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station, then one if the default names no favorite |
+| `warnings.notes` | The notes written to stderr, without `Note:`: if the favorites can't be read because `favorites` isn't a table, only the one saying so; otherwise one for each favorite hidden by a command or a stop ID, then for each favorite, one if it has a station in its own table that its list of stations overrides, one if its list has entries without a station, and for each station, one if it names lines that don't exist, one if its `direction` can't be read and one if its `walk` isn't valid; then one for each favorite skipped because its list has no station, its `station` isn't text, or it's the default and has neither, then one if the default names no favorite, or one that's skipped |
 
 If the config file isn't valid TOML or can't be read, `subway fav list` says so on
 stderr and exits 1, with `--json` too.
