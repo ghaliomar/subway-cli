@@ -32,18 +32,17 @@ versions may change the command-line interface.
   a list and a station in its own table, the list wins, and an entry of the list
   without a `station` is left out, each with a note on stderr, and in the JSON's
   notes; a favorite whose list has no station, such as `stations = []`, is skipped,
-  with a note when its name is used and in `subway fav list`. A note about a favorite
-  whose name `subway fav add` refuses, such as `635`, written by hand, says to rename
-  it, not to save it again. If a favorite skipped that way is the default, `subway`
-  alone gives the note too, then says the default can't be shown (exit 1), rather than
-  that it isn't one of your favorites, and so with a default that has no `station` at
-  all; `subway fav list` notes it, even with no other favorite to list, and `subway fav
-  default` and `subway fav rm` with its name give the note, `subway fav rm` saying to
-  delete it from the file. Where the default isn't in the file and every favorite there
-  is skipped, `subway` alone says so, not that there are none yet. `subway fav add` and
-  `subway fav rm` keep the lists, and what's in them that `subway` doesn't read, when
-  they rewrite the file; a file written by 0.2.0 that kept such a list as a key it
-  didn't know now reads it.
+  with a note when its name is used and in `subway fav list`, which, if no other
+  favorite is left to list, says there are none to list and points to the notes below,
+  not that there are none yet. If the default favorite is skipped that way, or has no
+  `station` at all, `subway` alone gives the note too, then says the default can't be
+  shown (exit 1), rather than that it isn't one of your favorites; `subway fav list`
+  notes that it's the default, and `subway fav default` and `subway fav rm` with its
+  name give the note, `subway fav rm` saying to delete it from the file. Where the
+  default isn't in the file and every favorite there is skipped, `subway` alone says
+  so, not that there are none yet. `subway fav add` and `subway fav rm` keep the
+  lists, and what's in them that `subway` doesn't read, when they rewrite the file; a
+  file written by 0.2.0 that kept such a list as a key it didn't know now reads it.
 - `subway fav add commute nassau av -l G --append` adds a station to a favorite,
   after its others, with its own `-l`, `-d` and `--walk`, and says which of how many
   stations it is; the same station with other lines is added as a board of its own.
@@ -110,31 +109,25 @@ versions may change the command-line interface.
 - Pick the train for `subway follow` at a station, a name, a stop ID or a favorite of
   one station, with its line and direction: the next one due there that hasn't already
   left, or `--next 2` for the one after it. The line also tells which station a name
-  means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
-  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. A station
-  that the name alone doesn't find has to have a name, or a part of one, that begins
-  with it, as Lexington Av/53 St does for `53 st`, so `116 st -l A` isn't Rockaway
-  Park-Beach 116 St. If a line stops at none of the stations a name could mean, the
-  error says so, with the lines that do stop there, but a train rerouted there can
-  still be followed. `-l` and `-d`
-  can be left out where the station has only one line, or trains leaving one way;
-  otherwise leaving them out is a usage error (exit 2) that lists the station's lines
-  and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
-  data lists none, as it may list one later, or that the line's trains end there, with a
-  command that follows one on its way there. Or pick it by its trip ID, as `--trips` or
-  the board's JSON gives it: `subway follow --trip 068150_L..S`, with a station before it
-  to mark as your stop, as if the train were picked there: `subway follow 1 av --trip
-  068150_L..S`; one that isn't in the MTA's feeds, or doesn't stop at the station given, is
-  an error (exit 1), and one that isn't a trip ID a usage error (exit 2), as are `-l`, `-d`
-  and `--next` with it.
-  Where the MTA's data lists a trip twice, the train and its schedule's copy still at
-  its first stop, it follows the train. A favorite's saved lines and direction apply
-  unless `-l` or `-d` is given, as on its board; a favorite of several stations is a
-  usage error (exit 2) that lists them. `follow` reads the config file, as the board
-  does, with the same notes on stderr and in `warnings.notes`; the `alerts` setting
-  applies, and with `--watch`, `interval`. `follow` can't be a favorite's name; a
-  favorite called `follow`, written by hand, is hidden by the command, with the usual
-  note.
+  means, as on the board (see Changed): `subway follow bergen st -l F` is the F's Bergen
+  St. If a line stops at none of the stations a name could mean, the error says so,
+  with the lines that do stop there, but a train rerouted there can still be followed.
+  `-l` and `-d` can be left out where the station has only one line, or trains leaving
+  one way; otherwise leaving them out is a usage error (exit 2) that lists the station's
+  lines and directions. Without a train to pick, it's an error (exit 1) that says the
+  MTA's data lists none, as it may list one later, or that the line's trains end there,
+  with a command that follows one on its way there. Or pick it by its trip ID, as
+  `--trips` or the board's JSON gives it: `subway follow --trip 068150_L..S`, with a
+  station before it to mark as your stop, as if the train were picked there: `subway
+  follow 1 av --trip 068150_L..S`; one that isn't in the MTA's feeds, or doesn't stop at
+  the station given, is an error (exit 1), and one that isn't a trip ID a usage error
+  (exit 2), as are `-l`, `-d` and `--next` with it. Where the MTA's data lists a trip
+  twice, the train and its schedule's copy still at its first stop, it follows the
+  train. A favorite's saved lines and direction apply unless `-l` or `-d` is given, as
+  on its board; a favorite of several stations is a usage error (exit 2) that lists
+  them. `follow` reads the config file, as the board does, with the same notes on
+  stderr and in `warnings.notes`; the `alerts` setting applies, and with `--watch`,
+  `interval`.
 - `subway follow` lists the service alerts for the train's line and direction under
   it, as a board does, with `--alerts` and `--no-alerts`: those along the line, those
   at the stops ahead, and service changes at stops the train skips, which the MTA's
@@ -148,28 +141,29 @@ versions may change the command-line interface.
   data moves some such trips along their schedule. The stops the data drops as it does
   stay, yours too, with when they were due, as a train often comes late and makes them.
 - `subway follow --watch` keeps following the train past your station, every 30 seconds,
-  `--interval` or the `interval` setting, until its trip ends, then leaves the last view
-  up and exits 0. From a few stops before your station to the third after it, the stops
-  keep their places on the screen and the train moves along them. A trip the MTA renames
-  mid-trip, as it sometimes does by dropping the end of its ID (`105400_2..N14R`
-  becoming `105400_2..N`), is followed under its new ID at once, even if its schedule's
-  copy stays under the old one; so is a new train on the same line, express or not
-  alike, and direction, due at one of its stops within 2 minutes of it, as when the MTA
-  gives a train a new trip mid-line. Any other train that was in the data beside it
-  doesn't take over. A trip has ended if it leaves the MTA's data with one or two stops
-  to go, once its last stop is due, or up to 2 minutes before. Otherwise it's shown
-  where it was last seen, for up to 5 minutes, in case it comes back or a train takes
-  over, with how long ago that was and when it was expected at your station; then
-  watching ends, saying not to count on it. A train that moves to another line's feed is
-  followed there.
+  `--interval` or the `interval` setting, until its trip ends or, as below, the train
+  won't stop at your station, then leaves the last view up and exits 0. From a few stops
+  before your station to the third after it, the stops keep their places on the screen
+  and the train moves along them. A trip the MTA renames mid-trip, as it sometimes does
+  by dropping the end of its ID (`105400_2..N14R` becoming `105400_2..N`), is followed
+  under its new ID at once, even if its schedule's copy stays under the old one; so is a
+  new train on the same line, express or not alike, and direction, due at one of its
+  stops within 2 minutes of it, as when the MTA gives a train a new trip mid-line. Any
+  other train that was in the data beside it doesn't take over. A trip has ended if it
+  leaves the MTA's data with one or two stops to go, once its last stop is due, or up to
+  2 minutes before. Otherwise it's shown where it was last seen, for up to 5 minutes, in
+  case it comes back or a train takes over, with how long ago that was and when it was
+  expected at your station; then watching ends, saying not to count on it. A train that
+  moves to another line's feed is followed there.
 - `subway follow` says when the MTA sends a train elsewhere. A train going to another
   last stop than its trip normally does gets a warning under the headline, such as
   `Goes to Ozone Park-Lefferts Blvd this time, not Far Rockaway-Mott Av`, and so does one
   that stops at another platform of your station than its line's, such as `At W 4
-  St-Wash Sq it stops on the B D F M platform, not the A C E one`. Both are followed as
-  before. If a train won't stop at your station any more, the headline says
+  St-Wash Sq it stops on the B D F M platform, not the A C E one`. Both are still
+  followed. If a train won't stop at your station any more, the headline says
   `No longer due at` your station, and once that has lasted 2 minutes, `Rerouted ·
-  this train won't stop at` it; `--watch` then ends, with exit 0. In the JSON,
+  this train won't stop at` it (`Rerouted · won't stop at` it when the next train is
+  named beside it); `--watch` then ends, with exit 0. In the JSON,
   `status` is then `"rerouted"`, and `trip.rerouted_from` says where the trip normally
   goes.
 - `subway follow` at a station says when the next train on the same line, going the same
@@ -190,7 +184,8 @@ versions may change the command-line interface.
   that every shell takes as it is; also in the last view of `--watch`, which never
   switches trains by itself. Nothing is said when the line's feed couldn't be loaded,
   rather than something old. The JSON has it as `next_at_station`, with its `trip_id`,
-  `time`, `minutes`, `likely_ghost` and `assigned`, or `null`, as with `--trip`.
+  `time`, `minutes`, `likely_ghost` and `assigned`, or `null`, as it is without a
+  station, with `--trip` alone.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;
@@ -223,6 +218,12 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `follow` is a command now, so it can't be a favorite's name: `subway fav add`
+  refuses it, as it does the other commands' names. A favorite called `follow`, which
+  0.2.0 accepted, is hidden by the command: `subway follow` no longer shows its board,
+  and wherever favorites are read, a note on stderr, and in the JSON's notes, says to
+  rename it in the config file. If it was the default favorite, `subway` alone says so
+  (exit 1) until it's renamed and made the default again.
 - `-l` now helps to tell which station a name means, on the board and in `subway
   alerts`, as in `subway follow`: `subway bergen st -l F` is the F's Bergen St, where
   it used to list that and the 2 and 3's, and `subway atlantic av -l Q` is Atlantic
@@ -243,7 +244,7 @@ versions may change the command-line interface.
   favorite, with the command that saves it again by stop ID.
 - `subway fav add` goes by `-l` the same way, so it saves the station the board shows
   for the same words: `subway fav add work atlantic av -l Q` saves Atlantic
-  Av-Barclays Ctr, where it used to save the L's Atlantic Av, with a note that the Q
+  Av-Barclays Ctr, where 0.2.0 saved the L's Atlantic Av after a note that the Q
   doesn't normally stop there, and `subway fav add home bergen st -l F` saves the F's
   Bergen St rather than list both. `--append` and `subway fav rm --station` take a
   station written by hand by its name for the one its board shows, and `subway fav rm
@@ -276,13 +277,12 @@ versions may change the command-line interface.
   on the board, in `subway alerts` and in `subway follow`, in any case: `subway L08`
   is Bedford Av even with a favorite called `l08`. Favorites still come before
   station names. Stop IDs are the one way to name a station that can't be mistaken
-  for another, and the commands `subway` suggests rely on them, as `subway follow
-  commute`'s `subway follow L08 -d up`, which such a favorite used to take over. A
-  favorite named like a stop ID, written by hand, is hidden by it: wherever favorites
-  are read, a note on stderr, and in the JSON's notes, names it, the stop ID and its
-  station, and says to rename it, as for a favorite hidden by a command. Such a
-  favorite can't be the default either: `subway` alone says so (exit 1), as does
-  `subway fav default` with its name.
+  for another, and commands that `subway` suggests, such as `subway follow L08 -d up`,
+  rely on them. A favorite named like a stop ID, which `subway fav add` used to accept,
+  is hidden by it: wherever favorites are read, a note on stderr, and in the JSON's
+  notes, names it, the stop ID and its station, and says to rename it, as for a
+  favorite hidden by a command. Such a favorite can't be the default either: `subway`
+  alone says so (exit 1), as does `subway fav default` with its name.
 - `subway fav add` refuses a name with a character that doesn't show as itself: a
   control character, a line break, a bidi control, an invisible character, such as
   the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
@@ -294,8 +294,11 @@ versions may change the command-line interface.
   than print it, and nothing is saved. The zero-width joiner and non-joiner are still
   accepted, as emoji such as a family and Persian words need them, and so are emoji
   with their variation selector, such as ❤️, keycaps such as 1️⃣, and the flags of
-  England, Scotland and Wales. A favorite with such a name in the config file, written
-  by hand, still works.
+  England, Scotland and Wales. A favorite with such a name already in the config file
+  still works.
+- A note about a favorite whose name `subway fav add` refuses, written by hand, as
+  `-x` or a name with a line break can be, says to rename it in the config file, and
+  why, rather than to save it again with `subway fav add`.
 - A favorite's `direction` that `subway` can't read, such as `"northbound"`, a typo,
   an empty string or a number, still shows both directions, but now with a note on
   stderr, and in the JSON's notes, wherever the favorite is used without `-d`
@@ -342,29 +345,25 @@ versions may change the command-line interface.
 
 ### Fixed
 
-- A train the MTA sends to another last stop shows where it's really going, on the
-  board and in the JSON, rather than where its trip normally goes: an A sent to
-  Lefferts Blvd no longer says Far Rockaway. At night, L trains to Manhattan say `8 Av`
-  rather than `6 Av`, and the board at 6 Av lists them again. Every train to Jamaica
-  Center has the same name for it, so they share a row.
-- A command that `subway` suggests with a favorite's name in it now quotes the name
-  for the shell when it isn't a plain word, so it can be pasted as it is: `subway fav
-  rm 'my home'`, `subway alerts 'my home'` under the board, `subway follow 'a;b' -l L
-  -d up`, and the others in errors and notes about a favorite. A name with a space,
-  a `;` or a `$`, which `subway fav add` accepts, made a suggestion that failed or
-  ran something else when pasted. A station's words are quoted each where they need
-  it, as in `subway alerts w 4 st '&' wash sq`. The quotes read the same in POSIX
-  shells and in fish, which reads a backslash in single quotes as an escape: so a
-  quote or a backslash goes in double quotes, as in `'bob'"'"'s'`. `--bell`'s
-  suggestion, which quoted a name the POSIX way only, now does the same. Under the
-  board, the `subway alerts` command is no longer split over two lines on a narrow
-  terminal, where pasting both would split a name or run half a command: when it
-  doesn't fit beside the count, it moves to a line of its own, and only one too long
-  for a whole line still wraps.
-- A command that `subway` suggests for a favorite whose name starts with `-`, written by
-  hand, now works: it has `--` before the name, with the options ahead of it, as in
-  `subway alerts -l L -- -x` under the board, or `subway fav rm -- -x`. It used to be
-  `subway alerts -x -l L`, which reads the name as an option.
+- A train the MTA sends to another last stop shows where it's really going, on the board
+  and in the JSON, rather than where its trip normally goes: an A sent to Lefferts Blvd
+  no longer says Far Rockaway. At night, L trains to Manhattan say `8 Av` rather than
+  `6 Av`, and the board at 6 Av, which left them out, lists them. Every train to
+  Jamaica Center has the same name for it, so they share a row.
+- The `subway alerts` command that the board suggests under its alerts can be pasted
+  as it is. A favorite's name that isn't a plain word is now quoted for the shell, as
+  in `subway alerts 'a;b'`: a name with a `;` or a `$`, which `subway fav add`
+  accepts, made a command that failed or ran something else when pasted. A station's
+  words are quoted each where they need it, as in `subway alerts w 4 st '&' wash sq`.
+  The quotes read the same in POSIX shells and in fish, which reads a backslash in
+  single quotes as an escape: so a quote or a backslash goes in double quotes, as in
+  `'bob'"'"'s'`. A name that starts with `-`, written by hand, has `--` before it,
+  with the options ahead of it, as in `subway alerts -l L -- -x`, where it used to be
+  `subway alerts -x -l L`, which reads the name as an option. The commands suggested
+  in errors and notes about a favorite are written the same way. Nor is the command
+  split over two lines on a narrow terminal, where pasting both would split a name or
+  run half a command: when it doesn't fit beside the count, it moves to a line of its
+  own, and only one too long for a whole line still wraps.
 - On a narrow terminal, `subway search` leaves out the Borough column when the table
   can't fit with every header and word whole, rather than splitting words such as
   `accessible` and `Manhattan` in the middle, as it did at 40 columns since the
