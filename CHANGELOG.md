@@ -158,6 +158,17 @@ versions may change the command-line interface.
   this train won't stop at` it; `--watch` then ends, with exit 0. In the JSON,
   `status` is then `"rerouted"`, and `trip.rerouted_from` says where the trip normally
   goes.
+- `subway follow` at a station says when the next train on the same line, going the same
+  way, is due there: while yours is coming, in a dim line under the track, `Next 6 at your
+  stop in 7 min`; once it has left, may not come, is missing or won't stop there, in the
+  summary, in place of where yours is, as in `Left 14 St-Union Sq 2 min ago · next 6 there
+  in 5 min`. It's the first due after yours, or once yours is no longer the answer, the
+  first due from now, by the same rules as `--next`, and never yours under another ID or
+  its schedule's copy, though another trip on the same base ID with another shape, as
+  `038250_F..N54R` beside `038250_F..N21R`, is. One that may not come is `maybe` so, as in
+  `next 6 there, maybe in 5 min`, and one that's late has a `+`, with the minutes that
+  following it would show. Nothing is said when the line's feed couldn't be loaded, rather
+  than something old.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;

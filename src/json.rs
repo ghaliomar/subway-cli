@@ -1191,6 +1191,7 @@ mod tests {
                 alerts,
                 hint: "",
                 all_stops: false,
+                next: None,
             };
             serde_json::from_str(&line(&Follow::new(&view, &[], &[]))).unwrap()
         };

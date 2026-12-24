@@ -384,6 +384,23 @@ where it is now.
 On a terminal too narrow for some of these, it always takes two lines, the second for
 where the train is, so that the track under it stays in place.
 
+**The next train:** picked at a station, `subway follow` also says when the next train on
+the same line, going the same way, is due there. While yours is coming, that's in a dim
+line under the track, `Next 6 at your stop in 7 min`, as yours is still the answer. Once it
+has left your stop, may not come, isn't in the MTA's data or won't stop there, the next one
+is the answer, so the summary says when it's due instead of where yours is: `Left 14
+St-Union Sq 2 min ago · next 6 there in 5 min`, or `next 6 at your stop` where the summary
+doesn't name the station, as `Lost track of this train 1 min ago`. It's the first due after
+yours, or once yours is no longer the answer, the first due from now, as `--next` counts
+them, and never yours under another ID: the bare base of its trip ID, such as `105400_2..N`
+for `105400_2..N14R`, is the same trip renamed, or its schedule's copy, but another trip on
+the same base, such as `038250_F..N54R` beside `038250_F..N21R`, is another train. One that
+may not come is `maybe` so, as in `next 6 there, maybe in 5 min`, as yours would be if you
+followed it, and one that's late has a `+`: at least that many. Its minutes are as `subway
+follow` shows them once you follow it. It's worked out again at each refresh, and when the
+MTA's data for the line can't be loaded, nothing is said rather than something old. Without
+a station, as with `--trip`, there's no next train to say.
+
 There are two ways to pick the train:
 
 - **At a station**, a name, a stop ID or a [favorite](#favorites) of one station, with

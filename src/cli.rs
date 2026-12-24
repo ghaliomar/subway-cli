@@ -133,7 +133,9 @@ Examples:
     /// with -l and -d for its line and direction, which can be left out where the
     /// station has only one, or the favorite saves them, unless -l or -d gives others:
     /// the next one due there, or with --next, a later one. The station is marked `your
-    /// stop`.
+    /// stop`, and the view says when the next train like it is due there: under the track
+    /// while yours is coming, and in place of where yours is once it has left, may not come
+    /// or won't stop there.
     ///
     /// Or pick it by its trip ID, with --trip, as `subway <station> --trips` shows it,
     /// or the `trip_id` of the board's JSON.

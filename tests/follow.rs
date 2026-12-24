@@ -44,7 +44,9 @@ use jiff::Timestamp;
 use prost::Message as _;
 use subway::alerts::{self, relevant_to_train};
 use subway::arrivals::{PassedStop, TripStop, trip_stops};
+use subway::commands::follow::next_train;
 use subway::direction::Direction;
+use subway::feeds::{FEEDS, FeedSet};
 use subway::gtfs_rt::{
     FeedEntity, FeedHeader, FeedMessage, NyctTripDescriptor, StopTimeEvent, StopTimeUpdate,
     TripDescriptor, TripUpdate, VehiclePosition, VehicleStopStatus,
@@ -357,7 +359,8 @@ fn follow(fixtures: &Path, now: i64, args: &[&str], width: usize) -> String {
 }
 
 /// The view the library draws of the trip `trip_id` in the feeds built here, picked at the
-/// station with stop `station`, if given, put together as `subway follow` does.
+/// station with stop `station`, if given, on its line and in its direction, with the next
+/// train there, put together as `subway follow` does.
 fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> Vec<Text> {
     let feeds = synthetic_feeds();
     let now = Timestamp::from_second(NOW).unwrap();
@@ -372,16 +375,28 @@ fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> V
         Direction::North => "up",
         Direction::South => "down",
     };
+    let set = FeedSet::from_responses(feeds.iter().map(|(name, feed)| {
+        let name = name.strip_suffix(".pb").unwrap_or(name);
+        let source = FEEDS.iter().find(|source| source.name == name).unwrap();
+        (source, Ok(feed.encode_to_vec()))
+    }));
+    let station = station.and_then(complex_for_stop);
+    let ids = std::collections::HashSet::from([trip_id.to_owned()]);
+    let next = station.and_then(|station| {
+        let line = (trip.route.as_str(), trip.direction.unwrap());
+        next_train(&followed, station, line, &ids, &set, now)
+    });
     let view = TripView {
         followed: &followed,
         now,
-        station: station.and_then(complex_for_stop),
+        station,
         stale_minutes: None,
         retrying_every: None,
         failures: &[],
         alerts: Some(&relevant),
         hint: &format!("subway alerts -l {} -d {way}", trip.route),
         all_stops: false,
+        next: next.as_ref(),
     };
     view.draw(width)
 }
@@ -445,8 +460,8 @@ fn follow_at_a_station() {
         );
         let lines = synthetic_view_lines("130000_6..S01R", Some("635"), width);
         assert_eq!(text, plain(&lines), "{width}");
-        // One stop is the rider's, one has the train, and each says so.
-        for once in ["◉   14 St-Union Sq ", "your stop", "train is here"] {
+        // One stop is the rider's, one has the train, and each says so on the track.
+        for once in ["◉   14 St-Union Sq ", "  your stop", "train is here"] {
             assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
         }
         let train = text.lines().find(|line| line.contains("train is here"));
@@ -488,8 +503,8 @@ fn snapshot_80(name: &str, more: &str, text: &str) {
 }
 
 /// `--next 2` picks the train after the next; a trip listed twice counts once, and
-/// shows the copy a train runs, not the schedule's still at its first stop; past the
-/// last train, there's none to follow (exit 1).
+/// shows the copy a train runs, not the schedule's still at its first stop, as the next
+/// train under it does; past the last train, there's none to follow (exit 1).
 #[test]
 fn next_trains() {
     let dir = synthetic_fixtures();
@@ -503,6 +518,12 @@ fn next_trains() {
     assert!(second.contains("\n12 min to 14 St-Union Sq "), "{second}");
     assert!(
         second.contains("\n  6   on its way\n  ●   59 St "),
+        "{second}"
+    );
+    // The next is the one after it, which the feed lists twice: the copy a train runs counts,
+    // not the schedule's, which should have left its first stop half an hour ago.
+    assert!(
+        second.ends_with("\n\nNext 6 at your stop in 18 min\n"),
         "{second}"
     );
     snapshot_80("synthetic_on_its_way_80", "--next 2", &second);
@@ -1249,6 +1270,142 @@ fn recorded_l_trip() {
     });
 }
 
+/// The main fixtures: the next downtown 6 at Union Sq, a stop away, with the one after it due
+/// in 10 minutes in a quiet line under the track, at 80 and 40 columns.
+#[test]
+fn recorded_next_train_while_coming() {
+    for width in [80, 40] {
+        let text = follow(
+            &fixtures(""),
+            FIXTURES_NOW,
+            &["follow", "union sq", "-l", "6", "-d", "down", "--no-alerts"],
+            width,
+        );
+        assert!(
+            text.ends_with("\n\nNext 6 at your stop in 10 min\n"),
+            "{text}"
+        );
+        insta::with_settings!({
+            description => format!("subway follow union sq -l 6 -d down at {width} columns, the next train under the track"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_next_coming_{width}"), text);
+        });
+    }
+}
+
+/// The recorded ghost of `fixtures/ghosts/`, picked at Union Sq with `--next 2`: it may not
+/// come, so the next train is the answer, in the headline: the first due there from now,
+/// which can be there before it.
+#[test]
+fn recorded_next_train_when_one_may_not_come() {
+    let args = [
+        "follow",
+        "union sq",
+        "-l",
+        "6",
+        "-d",
+        "up",
+        "--next",
+        "2",
+        "--no-alerts",
+    ];
+    for width in [80, 40] {
+        let text = follow(&fixtures("ghosts"), NOW, &args, width);
+        assert!(!text.contains("Next 6 at your stop"), "{text}");
+        insta::with_settings!({
+            description => format!("subway {} at {width} columns, a train that may not come", args.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_next_may_not_come_{width}"), text);
+        });
+    }
+}
+
+/// The header times of the snapshots in `fixtures/follow/rerouted-next/`, as in
+/// [`REROUTED`]: the same refreshes of the B D F M feed, cut to the F followed there and the
+/// three others due at Jay St-MetroTech around it, `041250_F..S54R` and `041700_F..S54R`
+/// before it, and `042500_F..S54R` after it.
+const REROUTED_NEXT: [i64; 4] = REROUTED;
+
+/// Watch mode follows the third F due at Jay St-MetroTech in `fixtures/follow/rerouted-next/`,
+/// the one the MTA cuts short at 2 Av: while it's coming, the one after it is under the
+/// track; once it's no longer due there, the next is the first due from now, in the headline,
+/// and so it is in the last view, once it's rerouted, at 80 and 40 columns.
+#[test]
+fn watch_gives_the_next_train_when_rerouted() {
+    let dirs = ["1", "2", "3", "4"].map(|dir| fixtures("follow/rerouted-next").join(dir));
+    let dirs = dirs.each_ref().map(std::path::PathBuf::as_path);
+    let args = [
+        "follow",
+        "jay st",
+        "-l",
+        "F",
+        "-d",
+        "down",
+        "--next",
+        "3",
+        "--watch",
+        "--interval",
+        "10",
+        "--no-alerts",
+    ];
+    let runs = std::thread::scope(|scope| {
+        [80, 40]
+            .map(|width| {
+                (
+                    width,
+                    scope.spawn(move || run_sequence(&dirs, &REROUTED_NEXT, &args, width)),
+                )
+            })
+            .map(|(width, run)| (width, run.join().unwrap()))
+    });
+    for (width, run) in runs {
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+        let views = frames(&run.stdout);
+        assert_eq!(views.len(), 4, "{}", run.stdout);
+        assert!(
+            views[0].ends_with("\n\nNext F at your stop in 21 min\n"),
+            "{}",
+            views[0]
+        );
+        let no_longer = if width == 80 {
+            [
+                "\nNo longer due at Jay St-MetroTech · next F there in 5 min\n",
+                "\nNo longer due at Jay St-MetroTech · next F there in 2 min\n",
+            ]
+        } else {
+            [
+                "\nNo longer due at Jay St-MetroTech\nnext F there in 5 min\n",
+                "\nNo longer due at Jay St-MetroTech\nnext F there in 2 min\n",
+            ]
+        };
+        for (view, headline) in views[1..3].iter().zip(no_longer) {
+            assert!(view.contains(headline), "{view}");
+            assert!(!view.contains("Next F here"), "{view}");
+        }
+        insta::with_settings!({
+            description => format!("subway follow jay st -l F -d down --next 3 --watch, rerouted, with the next train, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_watch_rerouted_next_{width}"), views[3]);
+        });
+    }
+}
+
+/// Where the data has no other train on the line due at the station, nothing is said of one:
+/// the A of `fixtures/follow/elsewhere/2` is the only one there.
+#[test]
+fn no_next_train_in_the_data() {
+    let feeds = fixtures("follow/elsewhere/2");
+    let picked = ["follow", "w 4 st", "-l", "A", "-d", "down", "--no-alerts"];
+    for width in [80, 40] {
+        let text = follow(&feeds, 1_798_027_869, &picked, width);
+        assert!(!text.to_lowercase().contains("next a"), "{text}");
+        assert!(text.ends_with("last stop\n") || width == 40, "{text}");
+    }
+}
+
 /// ARR-3: feed text in a followed trip is untrusted: a route ID or stop ID with an
 /// escape sequence never reaches the output, in text or JSON. The route is `?`, and
 /// such a stop is left out, as any that isn't a station is.
@@ -1343,8 +1500,7 @@ fn recorded_ghost_is_at_its_first_stop() {
         80,
     );
     assert!(picked.contains(train), "{picked}");
-    let headline =
-        "\nMaybe 7+ min to 14 St-Union Sq · was due to leave Brooklyn Bridge-City Hall\n";
+    let headline = "\nMaybe 7+ min to 14 St-Union Sq · next 6 there in 5 min\n";
     assert!(picked.contains(headline), "{picked}");
     let stop = "\n  ◉   14 St-Union Sq               7? min  your stop\n";
     assert!(picked.contains(stop), "{picked}");

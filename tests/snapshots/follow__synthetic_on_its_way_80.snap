@@ -18,3 +18,5 @@ description: subway follow union sq -l 6 -d down --next 2 at 80 columns
   ●   Spring St                   18
   ●   Canal St                    20
   ●   Brooklyn Bridge-City Hall   22       last stop
+
+Next 6 at your stop in 18 min

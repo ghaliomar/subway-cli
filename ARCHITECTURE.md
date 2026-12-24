@@ -417,6 +417,21 @@ feeds but the L's say only that a trip has a train, never that it has none, so a
 that doesn't say has none, if any trip in its feed has the MTA's extension. A feed
 without it says nothing either way, rather than a warning about every trip.
 
+With a station, the view also says when the next train on the line, going the same way,
+is due there (`commands::follow::next_train`). It's taken from the same list of trains as
+the one picked (`trains_at`), by the same times and rules, so the two never disagree about
+which comes first: the first after the train followed, while that's still coming, or else
+the first due from now, as the train followed has left, may not come, isn't in the feed or
+won't stop there. Never the train followed under any of the IDs it has had, nor under the
+bare base of one of them, nor, while it has the bare base, a trip with a suffix on it: as
+`trips::Followed::next` takes renames. A trip on the same base with another shape is
+another train: `038250_F..N21R` and `038250_F..N54R` ran 8 minutes apart. Its minutes count
+how late it is up to now, as the view does once it's followed (`render::late_known_until`),
+though the trains are put in order by the feed's clock, as for the train picked. It's worked
+out again at each refresh, from the feeds just
+loaded, and when the line's feed doesn't load, nothing is said rather than something old.
+`follow` never switches to it.
+
 ### How alerts are grouped
 
 Service alerts come from a separate feed, in JSON: the MTA's extensions, which carry
