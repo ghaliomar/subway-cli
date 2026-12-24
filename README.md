@@ -397,9 +397,13 @@ for `105400_2..N14R`, is the same trip renamed, or its schedule's copy, but anot
 the same base, such as `038250_F..N54R` beside `038250_F..N21R`, is another train. One that
 may not come is `maybe` so, as in `next 6 there, maybe in 5 min`, as yours would be if you
 followed it, and one that's late has a `+`: at least that many. Its minutes are as `subway
-follow` shows them once you follow it. It's worked out again at each refresh, and when the
-MTA's data for the line can't be loaded, nothing is said rather than something old. Without
-a station, as with `--trip`, there's no next train to say.
+follow` shows them once you follow it. With a favorite's walking time, it's the next one you
+can walk to in time, due in that many minutes or more as `subway follow` shows it: a late
+train counts from now, so it can be one that its board dims, by the MTA's time, though it
+can't be there that soon. The train followed is still the next due. It's worked out again
+at each refresh, and when the MTA's data for the line can't be loaded, nothing is said
+rather than something old. Without a station, as with `--trip`, there's no next train to
+say.
 
 There are two ways to pick the train:
 
@@ -435,7 +439,8 @@ There are two ways to pick the train:
 
   `subway follow home` follows the next train on the line and in the direction the
   favorite `home` saves, as its board shows them; `-l` and `-d` give others. Its
-  walking time doesn't count. A favorite's name wins over a station's, as for a
+  walking time counts only for the [next train](#following-a-train), not for the one
+  followed. A favorite's name wins over a station's, as for a
   board, and a stop ID over both. A favorite of several stations is an error (exit 2)
   that lists them, with a command that follows a train at the first. `subway follow`
   alone doesn't follow the default favorite: it prints its help.

@@ -167,8 +167,10 @@ versions may change the command-line interface.
   its schedule's copy, though another trip on the same base ID with another shape, as
   `038250_F..N54R` beside `038250_F..N21R`, is. One that may not come is `maybe` so, as in
   `next 6 there, maybe in 5 min`, and one that's late has a `+`, with the minutes that
-  following it would show. Nothing is said when the line's feed couldn't be loaded, rather
-  than something old.
+  following it would show. With a favorite's walking time, it's the next one you can walk
+  to in time, by those minutes, so a late one its board dims can be; the train followed is
+  still the next due, and a `walk` that isn't valid gets the board's note. Nothing is said
+  when the line's feed couldn't be loaded, rather than something old.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;

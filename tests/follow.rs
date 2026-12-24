@@ -384,7 +384,7 @@ fn synthetic_view_lines(trip_id: &str, station: Option<&str>, width: usize) -> V
     let ids = std::collections::HashSet::from([trip_id.to_owned()]);
     let next = station.and_then(|station| {
         let line = (trip.route.as_str(), trip.direction.unwrap());
-        next_train(&followed, station, line, &ids, &set, now)
+        next_train(&followed, station, line, &ids, None, &set, now)
     });
     let view = TripView {
         followed: &followed,
@@ -2287,15 +2287,50 @@ station = "635"
 direction = "S"
 "#;
 
-/// A favorite's walking time doesn't count for `subway follow`, so one that isn't
-/// valid gets no note, as it would on a board.
+/// A favorite's walking time counts for the next train only: the next is one the rider can
+/// walk to in time, due in as many minutes or more, as a board wouldn't dim it; the train
+/// followed is the next due, whatever the walk. Here the downtown 6s at Union Sq are due in
+/// 1, 10 and 18 minutes. One that isn't valid gets the note it gets on a board, and doesn't
+/// count.
 #[test]
-fn walking_time_isnt_read() {
-    let config = "[favorites.home]\nstation = \"L08\"\ndirection = \"N\"\nwalk = \"abc\"\n";
-    let run = with_config(config, &["follow", "home"]);
-    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
-    let board = with_config(config, &["home", "--no-alerts"]);
-    assert!(board.stderr.contains("walk"), "{}", board.stderr);
+fn walking_time_counts_for_the_next_train() {
+    let followed = |walk: &str| {
+        let config = format!(
+            "[favorites.usq]\nstation = \"635\"\nlines = [\"6\"]\ndirection = \"S\"\n{walk}"
+        );
+        let run = with_config(&config, &["follow", "usq", "--no-alerts"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let json = with_config(&config, &["follow", "usq", "--json"]);
+        let trip_id = parse(&json.stdout)["trip"]["trip_id"].clone();
+        (
+            run.stdout.lines().last().unwrap().to_owned(),
+            trip_id,
+            run.stderr,
+        )
+    };
+    let first = serde_json::json!("063250_6..S01X035");
+    let next_in = |minutes| format!("Next 6 at your stop in {minutes} min");
+    assert_eq!(followed(""), (next_in(10), first.clone(), String::new()));
+    assert_eq!(
+        followed("walk = 10\n"),
+        (next_in(10), first.clone(), String::new())
+    );
+    assert_eq!(
+        followed("walk = 11\n"),
+        (next_in(18), first.clone(), String::new())
+    );
+    let (next, trip_id, stderr) = followed("walk = \"abc\"\n");
+    assert_eq!((next, trip_id), (next_in(10), first));
+    assert!(
+        stderr.starts_with("Note: Favorite \"usq\" has walk = \"abc\""),
+        "{stderr}"
+    );
+    let board = with_config(
+        "[favorites.usq]\nstation = \"635\"\nwalk = \"abc\"\n",
+        &["usq", "--no-alerts"],
+    );
+    let note = stderr.lines().next().unwrap();
+    assert!(board.stderr.contains(note), "{}", board.stderr);
 }
 
 /// A favorite's name wins over a station's, as for a board: with a favorite called
