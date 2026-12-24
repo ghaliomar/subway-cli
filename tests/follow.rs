@@ -1618,6 +1618,26 @@ fn recorded_train_sent_to_another_last_stop() {
     assert_eq!(json("2", 1_798_027_869), after);
 }
 
+/// The C of `fixtures/follow/other-tracks/`, which the MTA sent down the F's tracks between
+/// 06:05:05 and 06:05:35 on December 23, 2026, still stops at W 4 St, but at the F's platform:
+/// a warning says so from then on, on one line or two.
+#[test]
+fn recorded_train_sent_to_another_platform() {
+    let feeds = |dir| fixtures("follow/other-tracks").join(dir);
+    let picked = ["follow", "w 4 st", "-l", "C", "-d", "down", "--no-alerts"];
+    let before = follow(&feeds("1"), 1_798_023_905, &picked, 80);
+    assert!(!before.contains('⚠'), "{before}");
+    for width in [80, 40] {
+        let text = follow(&feeds("2"), 1_798_023_935, &picked, width);
+        insta::with_settings!({
+            description => format!("{} at {width} columns, sent down other tracks", picked.join(" ")),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_other_platform_{width}"), text);
+        });
+    }
+}
+
 /// The D trip `060250_D..S07R` of `fixtures/last-stops/not-started/`, at 09:43:15 on December
 /// 23, 2026, has only two of its stops listed: it goes to Coney Island all the same, and the
 /// second of the two isn't its last, in the first line or on the track.

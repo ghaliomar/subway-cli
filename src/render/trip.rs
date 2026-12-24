@@ -32,8 +32,9 @@
 //!
 //! The first words are what a rider should act on, so they don't promise a train that may
 //! not come ([`TripView::doubt`]): it's `Maybe 8 min`, over a warning that says why. A train
-//! that isn't going where its trip normally does has one too, under that. Where
-//! no train is assigned to the trip, nothing reads as if one were there. Once
+//! that isn't going where its trip normally does has one too, under that, and so does one
+//! that stops at another platform of the rider's station than its line does. Where no train
+//! is assigned to the trip, nothing reads as if one were there. Once
 //! the train is no longer in the feed ([`Status`]), they say that instead, in yellow. Its
 //! track then has no minutes, as nothing updates them, and the train where it was last
 //! seen, or once its trip is over, at its last stop; of a trip that no train ever ran, the
@@ -56,7 +57,7 @@ use super::{Style, Text, badge, display_width, wrap, wrap_hanging};
 use crate::alerts::Relevant;
 use crate::arrivals::{PassedStop, Position, STATEN_ISLAND_RAILWAY, Trip, TripStop};
 use crate::headsigns;
-use crate::stations::Complex;
+use crate::stations::{Complex, Platform};
 use crate::time::{Timestamp, clock, time_of_day};
 use crate::trips::{Followed, Status, platform};
 
@@ -161,6 +162,15 @@ impl TripView<'_> {
         if let Some(elsewhere) = self.elsewhere() {
             lines.extend(warn(&elsewhere, width));
         }
+        if let Some(platform) = self.other_platform() {
+            let text = together(&platform, yellow());
+            lines.extend(wrap_hanging(
+                &Text::styled(WARNING, yellow()),
+                &text,
+                width,
+                None,
+            ));
+        }
         let alerts = self.alerts.map_or_else(Vec::new, |alerts| {
             alerts_block(alerts, self.now, self.hint, width)
         });
@@ -249,6 +259,36 @@ impl TripView<'_> {
         let to = self.trip().headsign;
         (!self.followed.is_over() && !self.rerouted() && to != headsigns::UNKNOWN)
             .then(|| format!("Goes to {to} this time, not {from}"))
+    }
+
+    /// The warning that the train stops at another platform of the rider's station than its line
+    /// normally does, named by the lines there, as a rider waiting at the usual one would miss
+    /// it: it's on another level, or down a corridor. Each one's lines are kept on one line, and
+    /// they're letters, as so many badges would take two lines more.
+    ///
+    /// Normally is in the daytime, as in the station data. On a recorded night, the N
+    /// and the Q stopped at the R and W's platform at Canal St, where their own is another.
+    fn other_platform(&self) -> Option<String> {
+        let platforms = &self.station?.platforms;
+        let Some(Picked::Ahead(_, stop)) = self.picked() else {
+            return None;
+        };
+        let route = &self.trip().route;
+        let usual = platforms
+            .iter()
+            .find(|usual| usual.routes.contains(route))?;
+        let here = platforms
+            .iter()
+            .find(|here| here.stop_id == stop.platform() && !here.routes.contains(route))?;
+        let lines = |platform: &Platform| -> String { whole(&platform.routes.join(" ")) };
+        (!self.followed.is_over()).then(|| {
+            format!(
+                "At {} it stops on the {} platform, not the {} one",
+                stop.name,
+                lines(here),
+                lines(usual)
+            )
+        })
     }
 
     /// The name of the trip's last stop, if the feed has no time for it
@@ -2009,6 +2049,40 @@ It isn't in the MTA's data, but may come back.
             warned(&followed, 80),
             ["⚠ Rerouted · this train won't stop at 14 St-Union Sq"]
         );
+    }
+
+    /// A train that stops at another platform of the rider's station than its line's gets a
+    /// warning, until it has left it or its trip is over. Not one at its line's platform, nor
+    /// where its line has none.
+    #[test]
+    fn another_platform() {
+        let warned = |followed: &Followed| {
+            let lines = view(followed).draw(80);
+            let warning = lines
+                .into_iter()
+                .find(|line| line.plain().starts_with(WARNING));
+            warning.map(|line| (line.plain(), line.spans()[1].style()))
+        };
+        let mut followed = six_near("Astor Pl", ON_THE_WAY);
+        assert_eq!(warned(&followed), None);
+        let (stop_id, name) = known_stop("R20N").unwrap();
+        let union = &mut followed.trip.stops[1];
+        (union.stop_id, union.name) = (stop_id, name);
+        let expected = "⚠ At 14 St-Union Sq it stops on the N Q R W platform, not the 4 5 6 one";
+        assert_eq!(warned(&followed), Some((expected.to_owned(), yellow())));
+        // The N, at its own.
+        let mut other = followed.clone();
+        other.trip.route = "N".to_owned();
+        assert_eq!(warned(&other), None);
+        // A line that doesn't stop there otherwise.
+        other.trip.route = "7".to_owned();
+        assert_eq!(warned(&other), None);
+        let mut left = followed.clone();
+        left.trip.stops.drain(..2);
+        left.passed.push(PassedStop::unseen(stop_id, name));
+        assert_eq!(warned(&left), None);
+        followed.status = Status::Ended;
+        assert_eq!(warned(&followed), None);
     }
 
     /// Takes the time off the last stop, as the L's feed does with 8 Av at night.

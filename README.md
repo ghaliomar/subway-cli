@@ -472,8 +472,11 @@ the top.
 It also ends, and exits 0, when the MTA sends the train where it won't stop at your
 station: `Rerouted · this train won't stop at Jay St-MetroTech`. That's said once your
 stop has been gone from the train's list for 2 minutes, by the MTA's data, as a stop can
-go by mistake and come back. If the train still stops at your station, on other tracks for
-example, it's followed as before.
+go by mistake and come back. If the train still stops at your station, but on other
+tracks, it's followed as before, with a warning if that's another platform than its
+line's: `At W 4 St-Wash Sq it stops on the B D F M platform, not the A C E one`. That's
+by the lines that stop there in the daytime, so it's also said of a train that uses
+another platform at night, as the N and the Q have at Canal St.
 
 A train keeps its trip ID nearly all the way, but now and then the MTA's data drops it
 for a moment, or renames it:
