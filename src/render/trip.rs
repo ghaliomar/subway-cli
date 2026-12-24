@@ -137,16 +137,19 @@ pub struct NextTrain {
     pub trip_id: String,
     /// Its route, as riders name it.
     pub route: String,
-    /// When it's due at the station as the view shows it: later than the MTA's data says if
-    /// it's late for what it does next, as for the train followed.
+    /// When it's due at the station, as the MTA's data has it.
+    pub time: Timestamp,
+    /// When it's due there as the view shows it: later than [`time`](NextTrain::time) if it's
+    /// late for what it does next, as for the train followed.
     pub due: Timestamp,
     /// How late it is for what it does next, if it is: from a minute on, its minutes are the
     /// least they can be.
     pub overdue: Option<SignedDuration>,
     /// Whether it hasn't left its first stop on time ([`Trip::likely_ghost`]).
     pub likely_ghost: bool,
-    /// Whether no train is assigned to its trip ([`Trip::assigned`]).
-    pub unassigned: bool,
+    /// Whether a train is assigned to its trip, as the feed says ([`Trip::assigned`]): with
+    /// `Some(false)`, it may not come.
+    pub assigned: Option<bool>,
     /// The command that follows it, `subway follow --trip 063100_6..S01R`; `None` if its trip
     /// ID, which comes from a feed, isn't one that every shell takes as it is.
     pub command: Option<String>,
@@ -156,7 +159,7 @@ impl NextTrain {
     /// Whether it may not come, as the view would say if it were followed
     /// ([`TripView::doubt`]): its minutes get a `?`.
     fn doubtful(&self) -> bool {
-        self.likely_ghost || self.unassigned
+        self.likely_ghost || self.assigned == Some(false)
     }
 }
 
@@ -5101,10 +5104,11 @@ left Bleecker St, next Astor Pl
         NextTrain {
             trip_id: "122550_6..N01R".to_owned(),
             route: "6".to_owned(),
+            time: due,
             due,
             overdue: None,
             likely_ghost: false,
-            unassigned: false,
+            assigned: Some(true),
             command: Some("subway follow --trip 122550_6..N01R".to_owned()),
         }
     }
@@ -5277,7 +5281,7 @@ left Bleecker St, next Astor Pl
                 format!("{left}, maybe in 5 min"),
             ),
             (
-                |next| next.unassigned = true,
+                |next| next.assigned = Some(false),
                 format!("{left}, maybe in 5 min"),
             ),
             (

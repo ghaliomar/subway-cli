@@ -470,10 +470,11 @@ pub fn next_train<S: BuildHasher>(
         (!followed_by(trip_id) && in_time(trip.shown) && after_it).then(|| NextTrain {
             trip_id: trip_id.clone(),
             route: train.arrival.route.clone(),
+            time: trip.time,
             due: trip.shown,
             overdue: trip.overdue,
             likely_ghost: trip.likely_ghost,
-            unassigned: trip.unassigned,
+            assigned: trip.assigned,
             command: follow_command(trip_id),
         })
     })
@@ -521,10 +522,11 @@ fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<Stri
             let overdue = trip.overdue(late_known_until(clock, now));
             if let (Some(due), Some(shown)) = (trip.due(index, late), trip.due(index, overdue)) {
                 let train = Coming {
+                    time: trip.stops[index].time,
                     due,
                     shown,
                     overdue,
-                    unassigned: trip.assigned == Some(false),
+                    assigned: trip.assigned,
                     likely_ghost: trip.likely_ghost,
                 };
                 coming.insert(trip.trip_id, train);
@@ -537,6 +539,8 @@ fn trips_at(feeds: &FeedSet, platforms: &[&str], now: Timestamp) -> HashMap<Stri
 /// A trip whose train has still to leave a station, as [`trips_at`] finds it.
 #[derive(Debug, Clone, Copy)]
 struct Coming {
+    /// When it's due there, as the MTA's data has it.
+    time: Timestamp,
     /// When it's due there, by the times the view shows, counting how late it is for what it
     /// does next by the feed's clock ([`Trip::due`]): for the order of the trains, as the train
     /// picked at the station has it.
@@ -546,8 +550,8 @@ struct Coming {
     shown: Timestamp,
     /// How late it is so for what it does next, if it is ([`Trip::overdue`]).
     overdue: Option<SignedDuration>,
-    /// Whether no train is assigned to it ([`Trip::assigned`]).
-    unassigned: bool,
+    /// Whether a train is assigned to it, as the feed says ([`Trip::assigned`]).
+    assigned: Option<bool>,
     /// Whether it hasn't left its first stop on time ([`Trip::likely_ghost`]).
     likely_ghost: bool,
 }

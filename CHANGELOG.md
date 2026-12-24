@@ -174,7 +174,8 @@ versions may change the command-line interface.
   follow --trip 027200_1..N03R`, or `--trip` and the ID alone on a narrow terminal, for a
   trip ID that every shell takes as it is; also in the last view of `--watch`, which never
   switches trains by itself. Nothing is said when the line's feed couldn't be loaded,
-  rather than something old.
+  rather than something old. The JSON has it as `next_at_station`, with its `trip_id`,
+  `time`, `minutes`, `likely_ghost` and `assigned`, or `null`, as with `--trip`.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;

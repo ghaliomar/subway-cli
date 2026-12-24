@@ -806,7 +806,9 @@ fn follow_by_trip_id() {
 }
 
 /// The JSON of a train picked at a station names the station and says which stop is
-/// at it.
+/// at it, and has the next train due there, with the MTA's time for it and whether a train
+/// is assigned to it; by its trip ID,
+/// there's no station, and `next_at_station` is `null`.
 #[test]
 fn json_at_a_station() {
     let dir = synthetic_fixtures();
@@ -827,6 +829,48 @@ fn json_at_a_station() {
     assert_eq!(picked, ["635S"]);
     assert_eq!(json["trip"]["stops"][4]["minutes"], 10);
     assert_eq!(json["warnings"]["failed_feeds"], serde_json::json!([]));
+    assert_eq!(
+        json["next_at_station"],
+        serde_json::json!({
+            "trip_id": "130600_6..S01R",
+            "time": "2026-12-18T21:59:42-05:00",
+            "minutes": 12,
+            "likely_ghost": false,
+            "assigned": true,
+        })
+    );
+    // In the ghosts snapshot, the next uptown 6 at Union Sq after the one 5 minutes away is
+    // the recorded ghost: its time is the MTA's, already past, though the text counts it from
+    // now, as it's late leaving its first stop.
+    let up = [
+        "follow",
+        "union sq",
+        "-l",
+        "6",
+        "-d",
+        "up",
+        "--json",
+        "--no-alerts",
+    ];
+    let json = parse(&follow(&fixtures("ghosts"), NOW, &up, 80));
+    assert_eq!(
+        json["next_at_station"],
+        serde_json::json!({
+            "trip_id": "130000_6..N03R",
+            "time": "2026-12-18T21:47:30-05:00",
+            "minutes": 0,
+            "likely_ghost": true,
+            "assigned": false,
+        })
+    );
+    // At night, the next 1 at 34 St-Penn Station has no train yet: the text's `?`.
+    let night = ["follow", "128", "-l", "1", "-d", "up", "--json"];
+    let json = parse(&follow(&fixtures("follow/3"), RECORDED[2], &night, 80));
+    assert_eq!(json["next_at_station"]["assigned"], false);
+    assert_eq!(json["next_at_station"]["likely_ghost"], false);
+    let by_trip = ["follow", "--trip", "130000_6..S01R", "--json"];
+    let json = parse(&follow(dir.path(), NOW, &by_trip, 80));
+    assert_eq!(json["next_at_station"], serde_json::Value::Null);
 }
 
 /// A trip longer than fits around the train, here a whole trip of the L, leaves out the
@@ -1413,6 +1457,129 @@ fn watch_gives_the_command_once_the_train_has_left() {
     }
 }
 
+/// The header times of the feeds of [`left_and_ended`], in Unix seconds, in order: from
+/// [`NOW`], 2½, 6⅔ and 10 minutes on.
+const LEFT_AND_ENDED: [i64; 4] = [NOW, NOW + 150, NOW + 400, NOW + 600];
+
+/// The 1 to 7 feeds of four refreshes, at [`LEFT_AND_ENDED`]: a downtown 6, `130000_6..S01R`,
+/// due at Union Sq in 2 minutes, then gone on to Astor Pl, then near Brooklyn Bridge, its
+/// last stop, then gone from the feed; and the next one, `130400_6..S01R`, due at Union Sq
+/// in 6 minutes, then in 4, still 4 as it's held, then 1.
+fn left_and_ended() -> [TempDir; 4] {
+    let next = |at: i64| {
+        let after = |seconds| at - NOW + seconds;
+        let stops = vec![
+            stop("634S", after(330)),
+            stop("635S", after(390)),
+            stop("640S", 1500),
+        ];
+        trip("130400_6..S01R", "6", Some(true), stops)
+    };
+    let followed = |stops: Vec<StopTimeUpdate>| trip("130000_6..S01R", "6", Some(true), stops);
+    let [first, left, near, after] = LEFT_AND_ENDED;
+    [
+        feed_at(
+            first,
+            vec![
+                followed(vec![
+                    stop("635S", 120),
+                    stop("636S", 180),
+                    stop("640S", 540),
+                ]),
+                next(first),
+            ],
+        ),
+        feed_at(
+            left,
+            vec![
+                followed(vec![stop("636S", 180), stop("640S", 540)]),
+                next(first),
+            ],
+        ),
+        feed_at(
+            near,
+            vec![followed(vec![stop("640S", 540)]), next(near - 120)],
+        ),
+        feed_at(after, vec![next(near - 120)]),
+    ]
+}
+
+/// `--watch` never switches to another train: after the train picked at Union Sq has left it,
+/// and to the end of its trip, it follows the same trip, while the next one at Union Sq is in
+/// `next_at_station`, and in the text, once the train has left, the command that follows it.
+#[test]
+fn watch_never_switches_trains() {
+    let dirs = left_and_ended();
+    let dirs = dirs.each_ref().map(TempDir::path);
+    let picked = [
+        "follow",
+        "union sq",
+        "-l",
+        "6",
+        "-d",
+        "down",
+        "--watch",
+        "--interval",
+        "10",
+        "--no-alerts",
+    ];
+    let (json, text) = std::thread::scope(|scope| {
+        let json = [&picked[..], &["--json"]].concat();
+        let json = scope.spawn(move || run_sequence(&dirs, &LEFT_AND_ENDED, &json, 80));
+        let text = scope.spawn(move || run_sequence(&dirs, &LEFT_AND_ENDED, &picked, 80));
+        (json.join().unwrap(), text.join().unwrap())
+    });
+    assert_eq!((json.code, json.stderr.as_str()), (0, ""));
+    let lines: Vec<serde_json::Value> = json
+        .stdout
+        .lines()
+        .map(|line| parse(&format!("{line}\n")))
+        .collect();
+    let seen: Vec<(&str, &str, &str)> = lines
+        .iter()
+        .map(|json| {
+            (
+                json["trip"]["trip_id"].as_str().unwrap(),
+                json["status"].as_str().unwrap(),
+                json["next_at_station"]["trip_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let (followed, next) = ("130000_6..S01R", "130400_6..S01R");
+    assert_eq!(
+        seen,
+        [
+            (followed, "running", next),
+            (followed, "running", next),
+            (followed, "running", next),
+            (followed, "ended", next),
+        ]
+    );
+    let left: Vec<&serde_json::Value> = lines.iter().map(|json| &json["trip"]["passed"]).collect();
+    assert_eq!(left[1][0]["stop_id"], "635S");
+    assert_eq!((text.code, text.stderr.as_str()), (0, ""));
+    let views = frames(&text.stdout);
+    assert_eq!(views.len(), 4, "{}", text.stdout);
+    assert!(
+        views[0].ends_with("\nNext 6 at your stop in 6 min\n"),
+        "{}",
+        views[0]
+    );
+    for view in &views[1..] {
+        assert!(
+            view.ends_with(&format!(
+                "\nTo follow the next one: subway follow --trip {next}\n"
+            )),
+            "{view}"
+        );
+    }
+    assert!(
+        views[3].contains("\nThis train's trip is over · next 6 at your stop in 1 min\n"),
+        "{}",
+        views[3]
+    );
+}
+
 /// The header times of the snapshots in `fixtures/follow/rerouted-next/`, as in
 /// [`REROUTED`]: the same refreshes of the B D F M feed, cut to the F followed there and the
 /// three others due at Jay St-MetroTech around it, `041250_F..S54R` and `041700_F..S54R`
@@ -1484,8 +1651,9 @@ fn watch_gives_the_next_train_when_rerouted() {
     }
 }
 
-/// Where the data has no other train on the line due at the station, nothing is said of one:
-/// the A of `fixtures/follow/elsewhere/2` is the only one there.
+/// Where the data has no other train on the line due at the station, nothing is said of one,
+/// and `next_at_station` is `null`: the A of `fixtures/follow/elsewhere/2` is the only one
+/// there.
 #[test]
 fn no_next_train_in_the_data() {
     let feeds = fixtures("follow/elsewhere/2");
@@ -1495,6 +1663,9 @@ fn no_next_train_in_the_data() {
         assert!(!text.to_lowercase().contains("next a"), "{text}");
         assert!(text.ends_with("last stop\n") || width == 40, "{text}");
     }
+    let json = [&picked[..], &["--json"]].concat();
+    let json = parse(&follow(&feeds, 1_798_027_869, &json, 80));
+    assert_eq!(json["next_at_station"], serde_json::Value::Null);
 }
 
 /// ARR-3: feed text in a followed trip is untrusted: a route ID or stop ID with an

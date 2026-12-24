@@ -469,6 +469,10 @@ pub struct Follow<'a> {
     /// The trip it continues, if it was found under another ID than before
     /// ([`trips::Followed::successor_of`]).
     successor_of: Option<SuccessorOf<'a>>,
+    /// The next train due at the station after this one, on its line and going its way, as
+    /// the text says when it is ([`render::TripView::next`]), so that a script can follow that
+    /// one instead; `None` without a station, as with `--trip`, or if there's none to say.
+    next_at_station: Option<NextAtStation<'a>>,
     /// The service alerts for the train's line and direction, at the stops ahead of it
     /// or that it skips, then along the line, then elsewhere on it, urgent ones first in
     /// each; `None` with `--no-alerts`, or if they couldn't be loaded, which
@@ -487,6 +491,24 @@ struct SuccessorOf<'a> {
     /// `continuity`, for a trip continuing it, at its next stop when it was due there
     /// ([`trips::Match`]).
     matched_by: &'static str,
+}
+
+/// The next train at the station a followed train was picked at.
+#[derive(Debug, Serialize)]
+struct NextAtStation<'a> {
+    /// The feed's ID for its trip, as `subway follow --trip` takes it.
+    trip_id: &'a str,
+    /// When it's due at the station, as the MTA's data has it ([`rfc3339`]).
+    time: String,
+    /// Whole minutes until then, rounded down and never below 0, as for the stops of the train
+    /// followed: the text counts one that's late from now, so it can say more.
+    minutes: i64,
+    /// Whether it hasn't left its first stop on time, so it may not come
+    /// ([`likely_ghost`](arrivals::likely_ghost)).
+    likely_ghost: bool,
+    /// Whether a train is assigned to its trip, as for the train followed
+    /// ([`FollowedTrip::assigned`]): `false` is the text's `?` too.
+    assigned: Option<bool>,
 }
 
 /// The trip `subway follow` shows.
@@ -631,6 +653,13 @@ impl<'a> Follow<'a> {
                     trips::Match::BaseId => "base_id",
                     trips::Match::Continuity => "continuity",
                 },
+            }),
+            next_at_station: view.next.map(|next| NextAtStation {
+                trip_id: &next.trip_id,
+                time: rfc3339(next.time),
+                minutes: (next.time.duration_since(view.now).as_secs() / 60).max(0),
+                likely_ghost: next.likely_ghost,
+                assigned: next.assigned,
             }),
             alerts: view.alerts.map(|relevant| grouped(relevant, view.now)),
             warnings: FollowWarnings {
