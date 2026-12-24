@@ -124,8 +124,11 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 2. **What to show.** `commands::target` reads the config file, then looks the words
    up as a favorite's name, then as a station with `stations::resolve`; but a stop ID
    always means its station, before any favorite
-   (`commands::target::station_by_stop_id`). Several equally good matches are an
-   error that lists them, rather than a guess.
+   (`commands::target::station_by_stop_id`). The lines given with `-l` choose among the
+   stations a name could mean (`stations::resolve_preferring`): those they stop at, if
+   there are any. For the name saved with a favorite, its own lines do, whatever `-l`
+   says. Several
+   equally good matches are an error that lists them, rather than a guess.
 3. **Fetching.** `commands::source` fetches the eight trip feeds (`feeds`) and the
    alerts (`alerts::fetch`) at the same time. Each source can fail on its own; the
    board shows what loaded and says what didn't.
@@ -149,8 +152,7 @@ argv ──► cli ──► commands::target ──► stations::resolve (or a 
 
 `subway follow` takes the same steps for one train. It picks the train at a station,
 or a favorite of one station found as for a board (`commands::target::find_target`),
-but with the line given choosing among the stations a name could mean
-(`stations::resolve_preferring`), on one line in one direction, among those
+on one line in one direction, among those
 `arrivals::upcoming` finds that have yet to leave the station, or takes the trip ID
 given; `arrivals::trip_stops` then finds that trip in the feeds, with the stops still
 ahead of it and where the MTA reports the train (`arrivals::Trip::position`), and

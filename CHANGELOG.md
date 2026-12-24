@@ -111,9 +111,12 @@ versions may change the command-line interface.
   one station, with its line and direction: the next one due there that hasn't already
   left, or `--next 2` for the one after it. The line also tells which station a name
   means: `subway follow bergen st -l F` is the F's Bergen St, and `subway follow
-  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. If a line
-  stops at none of the stations a name could mean, the error says so, with the lines
-  that do stop there, but a train rerouted there can still be followed. `-l` and `-d`
+  atlantic av -l Q` Atlantic Av-Barclays Ctr rather than the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, as Lexington Av/53 St does for `53 st`, so `116 st -l A` isn't Rockaway
+  Park-Beach 116 St. If a line stops at none of the stations a name could mean, the
+  error says so, with the lines that do stop there, but a train rerouted there can
+  still be followed. `-l` and `-d`
   can be left out where the station has only one line, or trains leaving one way;
   otherwise leaving them out is a usage error (exit 2) that lists the station's lines
   and directions. Without a train to pick, it's an error (exit 1) that says the MTA's
@@ -188,6 +191,34 @@ versions may change the command-line interface.
 
 ### Changed
 
+- `-l` now helps to tell which station a name means, on the board and in `subway
+  alerts`, as in `subway follow`: `subway bergen st -l F` is the F's Bergen St, where
+  it used to list that and the 2 and 3's, and `subway atlantic av -l Q` is Atlantic
+  Av-Barclays Ctr, where it used to show no trains at the L's Atlantic Av. A station
+  that the name alone doesn't find has to have a name, or a part of one, that begins
+  with it, so `116 st -l A` still lists the three 116 Sts, rather than show Rockaway
+  Park-Beach 116 St. With several lines, as in `-l N -l Q`, a station that any of them
+  stops at counts. If they stop at several stations the name could mean, only those
+  are listed; if at none, it's as before, as a train can be rerouted there, though a
+  list of stations now says that the lines don't normally stop at them, and names a
+  station where they do whose name has the same words: the A stops at Rockaway
+  Park-Beach 116 St. The longer name it suggests typing, such as `86 st sea beach`, is
+  one of a station it lists. A station the lines stop at is never changed for another,
+  a favorite's name still comes before a station's, and a stop ID always means its own
+  station. A favorite written by hand with a name for its `station` rather than a stop
+  ID, as `subway fav add` saves, goes by its own `lines` the same way; `-l` only
+  chooses the trains shown there. If they leave several stations, the list names the
+  favorite, with the command that saves it again by stop ID.
+- `subway fav add` goes by `-l` the same way, so it saves the station the board shows
+  for the same words: `subway fav add work atlantic av -l Q` saves Atlantic
+  Av-Barclays Ctr, where it used to save the L's Atlantic Av, with a note that the Q
+  doesn't normally stop there, and `subway fav add home bergen st -l F` saves the F's
+  Bergen St rather than list both. `--append` and `subway fav rm --station` take a
+  station written by hand by its name for the one its board shows, and `subway fav rm
+  work --station atlantic av` finds Atlantic Av-Barclays Ctr if that's the one `work`
+  has, or asks which if it has the L's too (exit 2). `--append` doesn't replace what
+  0.2.0 saved with those words, the L's Atlantic Av with the Q, but a note says it's
+  still there, with the command that removes it.
 - `subway fav add` exits with code 2, not 1, when it refuses an empty name or a
   command's name, such as `subway fav add search …`. That's a usage error, as are the
   other names it refuses. The messages are the same, and nothing is saved, as before.

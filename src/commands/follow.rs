@@ -3,19 +3,20 @@
 //! The train is picked one of two ways:
 //!
 //! - **At a station**, with its line and direction (`subway follow union sq -l L -d
-//!   down`): the next train due there on that line in that direction, or with
-//!   `--next`, a later one. `-l` and `-d` can be left out where the station settles
-//!   them, with one line, or trains leaving one way only, as at a terminal; otherwise
-//!   leaving them out is a usage error that lists the station's lines and directions
+//!   down`): the next train due there on that line in that direction, or with `--next`,
+//!   a later one. `-l` and `-d` can be left out where the station settles them, with
+//!   one line, or trains leaving one way only, as at a terminal; otherwise leaving them
+//!   out is a usage error that lists the station's lines and directions
 //!   ([`CliError::PickOneTrain`]), rather than a guess. The station can be a favorite
-//!   of one station, whose name wins over a station's but not over a stop ID, as for
-//!   a board ([`find_target`]), and whose saved lines and direction apply unless `-l`
-//!   or `-d` gives others; a favorite of several stations is a usage error
+//!   of one station, whose name wins over a station's but not over a stop ID, as for a
+//!   board ([`find_target`]), and whose saved lines and direction apply unless `-l` or
+//!   `-d` gives others; a favorite of several stations is a usage error
 //!   ([`CliError::FavoriteOfSeveralStations`]). Where a name could mean several
-//!   stations, the line picks one it stops at ([`StationBy::WordsAndLines`]), which a
-//!   board's `-l` doesn't: `bergen st -l F` is one station, and `atlantic av -l Q` isn't
+//!   stations, the line picks one it stops at, as a board's `-l` does:
+//!   `bergen st -l F` is one station, and `atlantic av -l Q` isn't
 //!   the L's Atlantic Av. If it stops at none of them, a train rerouted there can still
-//!   be picked, and if there's none, the error says why. `subway follow` alone doesn't stand
+//!   be picked, and if there's none, the error says why. A favorite's station is the
+//!   one its own lines pick, whatever `-l` says. `subway follow` alone doesn't stand
 //!   for the default favorite, as `subway` alone does: it prints the help.
 //! - **By its trip ID** (`subway follow --trip 066150_L..S`), as `subway <station>
 //!   --trips` or the board's JSON gives it. The route in an ID doesn't say reliably
@@ -43,8 +44,7 @@ use std::time::Duration;
 
 use super::output::{name_argument, word_arguments};
 use super::target::{
-    StationBy, Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config,
-    station_by_stop_id,
+    Stop, UserConfig, Uses, Walk, any_stops_at, find_target, read_config, station_by_stop_id,
 };
 use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
@@ -210,14 +210,7 @@ impl Pick {
         } else {
             word_arguments(&query)
         };
-        let target = find_target(
-            &query,
-            &filters,
-            Walk::Unused,
-            config,
-            StationBy::WordsAndLines,
-            stderr,
-        )?;
+        let target = find_target(&query, &filters, Walk::Unused, config, stderr)?;
         let [stop] = target.stops.as_slice() else {
             return Err(several_stations(&query, &target.stops));
         };

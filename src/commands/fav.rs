@@ -11,11 +11,12 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use super::error::code_points;
+use super::error::listed;
 use super::output::{name_argument, note, note_message, shell_word, shell_words};
 use super::table::{Fit, Table, badges};
 use super::target::{
     PathShown, Used, favorite_notes, favorites_not_a_table_note, hidden_favorite_notes,
-    resolve_station, station_by_stop_id, stationless_note,
+    resolve_station, resolve_station_on, station_by_stop_id, stationless_note,
 };
 use super::{CliError, Output};
 use crate::alerts::is_line_break;
@@ -28,8 +29,8 @@ use crate::config::{
 };
 use crate::direction::Direction;
 use crate::json;
-use crate::render::{Style, Text, is_unsafe};
-use crate::stations::{self, Complex, Resolution};
+use crate::render::{Span, Style, Text, is_unsafe};
+use crate::stations::{self, Complex};
 
 /// Runs a `fav` subcommand.
 ///
@@ -469,14 +470,14 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 
 /// Removes the station `query` names from the favorite `name`, named in any case and
 /// with any whitespace around the name (CLI-17), and says so, and how many stations
-/// the favorite has left. A name that fits several stations, one of which is the
-/// favorite's, is that one ([`resolve_among`]). With `lines`, as `-l` gives them, only
-/// the station's entry with those lines, in any order, goes, its lines being those it
-/// shows ([`Stop::known_lines`]); without, the station's entry, unless it has several
+/// the favorite has left. A name that could mean several stations is the favorite's, by
+/// the lines on its board too ([`station_to_remove`]). With `lines`, as `-l` gives them,
+/// only the station's entry with those lines, in any order, goes, its lines being those
+/// it shows ([`Stop::known_lines`]); without, the station's entry, unless it has several
 /// with other lines, which is an error that lists them.
-/// Entries of the station saved by stop ID or by a name that resolves to it
-/// ([`is_station`]) count, and duplicates go together; the favorite keeps the rest of
-/// what its entry holds ([`Config::remove_station`]), and stays the default if it was.
+/// Every entry whose board shows the station counts, whether it's saved by stop ID or by
+/// name ([`is_station`]), and duplicates go together; the favorite keeps the rest of what
+/// its entry holds ([`Config::remove_station`]), and stays the default if it was.
 ///
 /// The config file is [locked](config::lock) from reading it until it's written back,
 /// so changes made at the same time aren't lost.
@@ -485,7 +486,7 @@ pub fn remove(args: &FavRmArgs, output: &mut Output) -> Result<(), CliError> {
 ///
 /// [`CliError::NoFavorite`] if there's no such favorite, or
 /// [`CliError::SkippedFavorite`] if it's skipped for having no station, after a note if the
-/// favorites can't be read because `favorites` isn't a table, then [`resolve_among`]'s
+/// favorites can't be read because `favorites` isn't a table, then [`station_to_remove`]'s
 /// errors, [`CliError::NotInFavorite`] if it doesn't have the station (with those
 /// lines), [`CliError::SeveralEntries`] if it has several entries of it and no `lines`
 /// say which,
@@ -504,7 +505,7 @@ fn remove_station(
     let Some(favorite) = config.favorites().get(&key) else {
         return Err(no_favorite(name, &config, &path, false, output));
     };
-    let station = resolve_among(query, Some(favorite))?;
+    let station = station_to_remove(query, lines, &key, favorite)?;
     // The lines an entry shows, as -l can name them: not those that don't exist.
     let picked = |saved: &Stop| {
         is_station(saved, station)
@@ -539,19 +540,24 @@ fn remove_station(
             .find(|lines| !lines.is_empty())
             .unwrap_or_default()
             .join(",");
-        // A word that starts with - would be read as an option, as it isn't as typed,
-        // --station=union -sq.
-        let typed = if query.split_whitespace().any(|word| word.starts_with('-')) {
-            station.first_stop_id().to_owned()
-        } else {
-            shell_words(query)
+        // The words typed, if they mean this station with the lines of any of the entries.
+        let still_means_it = |saved: &&Stop| {
+            station_to_remove(query, Some(&saved.known_lines()), &key, favorite)
+                .is_ok_and(|named| named.first_stop_id() == station.first_stop_id())
         };
+        let typed = if matching.iter().all(still_means_it) {
+            station_words(query, station)
+        } else {
+            station.first_stop_id().to_owned()
+        };
+        let example = with_options(
+            "subway fav rm",
+            &name_argument(&key),
+            &format!(" --station {typed} -l {pick}"),
+        );
         return Err(CliError::SeveralEntries {
-            example: with_options(
-                "subway fav rm",
-                &name_argument(&key),
-                &format!(" --station {typed} -l {pick}"),
-            ),
+            // As in `station_to_remove`, it could name another favorite.
+            example: hidden_characters(&key).is_empty().then_some(example),
             lineless: matching.iter().any(|saved| saved.known_lines().is_empty()),
             name: key,
             station: station.name.clone(),
@@ -646,16 +652,18 @@ fn entry_label(station: &str, lines: &[String]) -> String {
 /// (`hidden_characters`), be a [reserved name](config::RESERVED_NAMES), be a stop ID,
 /// in any case, since a stop ID always means its station ([`station_by_stop_id`]), or
 /// start with `-`, which `subway` would read as an option. The station is resolved as
-/// a station only, never as another favorite. Lines that don't normally stop there
-/// are saved anyway, after a note on stderr, since trains are sometimes rerouted. The
-/// favorite keeps the station's first stop ID, which names it exactly, and its name,
-/// for people reading the config file. The config file is [locked](config::lock) from
-/// reading it until it's written back, so changes made at the same time aren't lost.
+/// a station only, never as another favorite, and with the lines given, as on the board
+/// ([`resolve_station_on`]), so the favorite shows what `subway` shows for the same
+/// words. Lines that don't normally stop there are saved anyway, after a note on stderr,
+/// since trains are sometimes rerouted. The favorite keeps the station's first stop ID,
+/// which names it exactly, and its name, for people reading the config file. The config
+/// file is [locked](config::lock) from reading it until it's written back, so changes
+/// made at the same time aren't lost.
 ///
 /// # Errors
 ///
 /// [`CliError::EmptyName`], [`CliError::HiddenCharacters`], [`CliError::ReservedName`],
-/// [`CliError::StopIdName`], [`CliError::OptionName`], [`resolve_station`]'s errors,
+/// [`CliError::StopIdName`], [`CliError::OptionName`], [`resolve_station_on`]'s errors,
 /// [`CliError::Config`] if the config file can't be locked, read or written, and
 /// [`CliError::Output`].
 pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
@@ -666,8 +674,10 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     // The note about a station's name is for a name new to the favorites.
     let is_new = !config.favorites().contains_key(&key);
     let favorite = config.favorites().get(&key).filter(|_| args.append);
-    let station = resolve_among(&args.query(), favorite)?;
     let lines = args.filters.lines();
+    let query = args.query();
+    let station = resolve_among(&query, &lines, favorite)?;
+    let passed_over = favorite.and_then(|favorite| passed_over(&query, &lines, favorite));
     let direction = args.filters.direction.as_ref().and_then(|d| d.direction);
     let walk = args.walk.filter(|&minutes| minutes > 0);
 
@@ -705,6 +715,14 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
     config::save_config(&path, &config).map_err(|error| error.for_change(change))?;
     drop(lock);
 
+    // Replaced, it's the same station.
+    if matches!(put, Put::Added { .. })
+        && let Some(other) = passed_over
+    {
+        output
+            .stderr
+            .wrapped(&passed_over_note(&key, other, &lines))?;
+    }
     let named = stations::named_exactly(&key);
     if is_new && !named.is_empty() {
         output.stderr.wrapped(&station_name_note(&key, &named))?;
@@ -918,16 +936,14 @@ const IGNORABLE: [RangeInclusive<char>; 17] = [
     '\u{e0000}'..='\u{e0fff}',
 ];
 
-/// The station the favorite's station `saved` is: the one it's saved as a stop ID of, or
-/// as a name that resolves to it, as in a favorite edited by hand. `None` if its name
-/// fits no station, or several. Looking a name up compares it with every station's.
+/// The station that the board of the favorite's station `saved` shows
+/// ([`resolve_station_on`]): the one it's saved as a stop ID of, or as a name that means
+/// it with its lines, as in a favorite edited by hand. `None` if its name fits no
+/// station, or several. Looking a name up compares it with every station's.
 fn saved_station(saved: &Stop) -> Option<&'static Complex> {
     #[cfg(test)]
     LOOKED_UP.with(|count| count.set(count.get() + 1));
-    stations::complex_for_stop(&saved.station).or_else(|| match stations::resolve(&saved.station) {
-        Resolution::Found(found) => Some(found),
-        Resolution::NotFound | Resolution::Ambiguous(_) => None,
-    })
+    resolve_station_on(&saved.station, &saved.known_lines()).ok()
 }
 
 #[cfg(test)]
@@ -981,42 +997,158 @@ fn same_lines(a: &[String], b: &[String]) -> bool {
     a.iter().collect::<BTreeSet<&String>>() == b.iter().collect::<BTreeSet<&String>>()
 }
 
-/// The station `query` names (STN-8), or if it names several, the one of them that's
-/// a station of `favorite`, if exactly one is: `86 st` is the favorite's 86 St.
+/// The station `query` names with `lines`, as on the board (STN-8), or if it names
+/// several, the one of them that's a station of `favorite`, if exactly one is: `86 st` is
+/// the favorite's 86 St.
 ///
 /// # Errors
 ///
-/// [`resolve_station`]'s errors, but for a name that fits several stations of which
+/// [`resolve_station_on`]'s errors, but for a name that fits several stations of which
 /// `favorite` has exactly one.
-fn resolve_among(query: &str, favorite: Option<&Favorite>) -> Result<&'static Complex, CliError> {
-    match resolve_station(query) {
-        Err(CliError::AmbiguousStation {
-            query,
-            stations,
-            lines,
-        }) => {
-            let saved: Vec<&'static Complex> = stations
-                .iter()
-                .copied()
-                .filter(|station| {
-                    favorite.is_some_and(|favorite| {
-                        favorite
-                            .stations
-                            .iter()
-                            .any(|saved| is_station(saved, station))
+fn resolve_among(
+    query: &str,
+    lines: &[String],
+    favorite: Option<&Favorite>,
+) -> Result<&'static Complex, CliError> {
+    let named = resolve_station_on(query, lines);
+    if let Err(CliError::AmbiguousStation { stations, .. }) = &named
+        && let Some(favorite) = favorite
+    {
+        let is_saved = |station: &&&'static Complex| {
+            let mut saved = favorite.stations.iter();
+            saved.any(|saved| is_station(saved, station))
+        };
+        let mut saved = stations.iter().filter(is_saved);
+        if let (Some(station), None) = (saved.next(), saved.next()) {
+            return Ok(station);
+        }
+    }
+    named
+}
+
+/// The station of the favorite `name`, `favorite`, that `query` names for `fav rm
+/// --station`, with the `lines` given with `-l`, if any, which are also all the lines of
+/// the entry to remove. If it has none that the words could mean ([`stations_meant`]),
+/// it's the station they mean with those lines, as on the board.
+///
+/// # Errors
+///
+/// [`CliError::SeveralNamed`] if the words could mean several of the favorite's stations,
+/// or else [`resolve_station_on`]'s. A station that the favorite doesn't have, or not
+/// with those lines, isn't an error here.
+fn station_to_remove(
+    query: &str,
+    lines: Option<&[String]>,
+    name: &str,
+    favorite: &Favorite,
+) -> Result<&'static Complex, CliError> {
+    let meant = stations_meant(query, lines, favorite)?;
+    match meant[..] {
+        [] => resolve_station_on(query, lines.unwrap_or_default()),
+        [(station, _)] => Ok(station),
+        [(first, ref shown), ..] => {
+            // With -l, if every station's lines pick it, or else by stop ID, as where two
+            // have the same lines.
+            let by_lines = meant.iter().all(|(station, shown)| {
+                let picked = stations_meant(query, Some(shown), favorite);
+                picked.is_ok_and(|picked| matches!(picked[..], [(only, _)] if only == *station))
+            });
+            let station = if by_lines {
+                station_words(query, first)
+            } else {
+                first.first_stop_id().to_owned()
+            };
+            let with_lines = match (&shown[..], lines) {
+                ([], None) if !by_lines => String::new(),
+                ([], _) => " -l ''".to_owned(),
+                (shown, _) => format!(" -l {}", shown.join(",")),
+            };
+            let example = with_options(
+                "subway fav rm",
+                &name_argument(name),
+                &format!(" --station {station}{with_lines}"),
+            );
+            Err(CliError::SeveralNamed {
+                query: query.to_owned(),
+                name: name.to_owned(),
+                stations: meant
+                    .iter()
+                    .map(|(station, shown)| {
+                        let label = entry_label(&station.name, shown);
+                        format!("{} {label}", station.first_stop_id())
                     })
-                })
-                .collect();
-            match saved[..] {
-                [station] => Ok(station),
-                _ => Err(CliError::AmbiguousStation {
-                    query,
-                    stations,
-                    lines,
-                }),
+                    .collect(),
+                by_lines,
+                // The message drops characters that don't show, so the command would name
+                // another favorite.
+                example: hidden_characters(name).is_empty().then_some(example),
+            })
+        }
+    }
+}
+
+/// The stations of `favorite` that `query` could mean, each with the lines of its first
+/// entry, for [`station_to_remove`]; with `lines`, as `-l` gives them, only entries with
+/// exactly those lines.
+///
+/// With `lines`, they're those that the words mean with them, as on the board, if the
+/// favorite has any. Otherwise, they're those that the words mean by themselves, or with
+/// the lines of their own entry: `atlantic av` is the L's Atlantic Av, but also what a
+/// rider who saved Atlantic Av-Barclays Ctr with `-l Q` typed then.
+///
+/// # Errors
+///
+/// [`CliError::NoStation`] if the words mean no station at all.
+fn stations_meant(
+    query: &str,
+    lines: Option<&[String]>,
+    favorite: &Favorite,
+) -> Result<Vec<(&'static Complex, Vec<String>)>, CliError> {
+    let named = |lines: &[String]| match resolve_station_on(query, lines) {
+        Ok(station) => Ok(vec![station]),
+        Err(CliError::AmbiguousStation { stations, .. }) => Ok(stations),
+        Err(error) => Err(error),
+    };
+    let mut entries: Vec<(&'static Complex, Vec<String>)> = Vec::new();
+    for saved in &favorite.stations {
+        let shown = saved.known_lines();
+        if lines.is_none_or(|lines| same_lines(&shown, lines))
+            && let Some(station) = saved_station(saved)
+        {
+            entries.push((station, shown));
+        }
+    }
+    let on_the_board = named(lines.unwrap_or_default())?;
+    let alone = named(&[])?;
+    let shows_it = |(station, _): &(&'static Complex, _)| on_the_board.contains(station);
+    let mut meant = Vec::new();
+    if lines.is_some() && entries.iter().any(shows_it) {
+        entries.retain(shows_it);
+        meant = entries;
+    } else {
+        for (station, shown) in entries {
+            if alone.contains(&station) || named(&shown)?.contains(&station) {
+                meant.push((station, shown));
             }
         }
-        result => result,
+    }
+    let mut seen = Vec::new();
+    meant.retain(|(station, _)| {
+        let first = !seen.contains(station);
+        seen.push(*station);
+        first
+    });
+    Ok(meant)
+}
+
+/// The words `query` as a suggested `fav rm --station` can give them: quoted for the shell
+/// where they need it, or `station`'s stop ID if one starts with `-`, which would be read
+/// as an option, as it isn't as typed, `--station=union -sq`.
+fn station_words(query: &str, station: &Complex) -> String {
+    if query.split_whitespace().any(|word| word.starts_with('-')) {
+        station.first_stop_id().to_owned()
+    } else {
+        shell_words(query)
     }
 }
 
@@ -1066,6 +1198,48 @@ fn station_name_note(name: &str, stations: &[&Complex]) -> Text {
         text
     };
     text.push(".", plain);
+    text
+}
+
+/// The station that `query` means by itself, if `favorite` has it with `lines`. If those
+/// chose another instead, they don't normally stop at it: 0.2.0, which went by the words
+/// alone, saved `atlantic av -l Q` so, at the L's Atlantic Av.
+fn passed_over(query: &str, lines: &[String], favorite: &Favorite) -> Option<&'static Complex> {
+    let alone = resolve_station(query).ok()?;
+    let mut saved = favorite.stations.iter();
+    saved
+        .any(|saved| is_station(saved, alone) && same_lines(&saved.known_lines(), lines))
+        .then_some(alone)
+}
+
+/// The [note] that the favorite `name`, to which `fav add --append` has added the station
+/// that `lines` chose, still has `other` with them ([`passed_over`]), and how to remove it.
+///
+/// ```text
+/// Note: z still has Atlantic Av with the Q, which doesn't normally stop there. Remove it
+/// with subway fav rm z --station L24 -l Q.
+/// ```
+fn passed_over_note(name: &str, other: &Complex, lines: &[String]) -> Text {
+    let bold = Style::new().bold();
+    let plain = Style::new();
+    let labels: Vec<String> = lines.iter().map(|line| line_label(line)).collect();
+    let verb = if lines.len() == 1 { "doesn't" } else { "don't" };
+    let command = with_options(
+        "subway fav rm",
+        &name_argument(name),
+        &format!(
+            " --station {} -l {}",
+            other.first_stop_id(),
+            lines.join(",")
+        ),
+    );
+    let mut text = note(&format!(
+        "{name} still has {} with the {}, which {verb} normally stop there. Remove it \
+         with ",
+        other.name,
+        listed(&labels)
+    ));
+    text.push_span(Span::atomic(command, bold)).push(".", plain);
     text
 }
 

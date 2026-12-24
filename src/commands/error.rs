@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 0 | success |
 //! | 1 | not found, network failure, config error, a favorite's station that isn't there or is its last, a default favorite that's gone or hidden by a command or a stop ID, no train to follow, a trip that isn't in the feeds ([`EXIT_FAILURE`]) |
-//! | 2 | usage error, ambiguous station, a favorite's name that's empty, a command's name or a stop ID, that starts with `-` or that has a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
+//! | 2 | usage error, ambiguous station, a favorite's name that's empty, a command's name or a stop ID, that starts with `-` or that has a character that doesn't show as itself, no station and no default favorite, `--walk` with a favorite of several stations, `--bell` without `--watch` or where a station shows both directions, `-d` in `subway alerts` without a station, a favorite or `-l`, a station a favorite has more than once without `-l` to pick one, words that could mean several of its stations, `subway follow` at a station without one line and one direction to pick a train on, or with a favorite of several stations ([`EXIT_USAGE`]) |
 //!
 //! Every failure is a [`CliError`] variant, which knows its message and its code, so
 //! the wording of each message lives in one place.
@@ -15,17 +15,26 @@ use std::process::ExitCode;
 
 use super::fav::refused_name;
 use super::output::{name_argument, shell_word};
-use super::target::any_stops_at;
+use super::target::{any_stops_at, resolve_station_on};
 use super::{Output, Sink};
+use crate::arrivals::line_route;
 use crate::config::ConfigError;
 use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Span, Style, Text, terminal_safe};
-use crate::stations::Complex;
+use crate::stations::{Complex, Platform, best_where, complexes, normalize};
 
 /// The most of a favorite's stations [`CliError::NotInFavorite`]'s message lists; it
 /// says how many more there are.
 const MAX_LISTED: usize = 10;
+
+/// The most stations [`CliError::AmbiguousStation`]'s message says a line does stop at.
+const MAX_POINTED_AT: usize = 3;
+
+/// The longest name, in bytes, that [`CliError::AmbiguousStation`]'s message looks up again,
+/// for an example of a longer one and for stations that the list has no room for, which
+/// takes a few searches: longer than any station's.
+const MAX_EXAMPLE: usize = 100;
 
 /// The exit code for a command that couldn't do what was asked: something wasn't
 /// found, the network failed, or the config file is broken (OUT-5).
@@ -65,6 +74,18 @@ pub struct TrainChoices {
     /// The lines given with `-l`, or a favorite's, if none of them normally stops at the
     /// station; `None` if one does, or none was given.
     pub not_stopping: Option<NotStopping>,
+}
+
+/// A favorite written by hand whose station's name fits several stations, for
+/// [`CliError::AmbiguousStation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnclearFavorite {
+    /// The favorite's name, in lowercase.
+    pub name: String,
+    /// The command that saves it again with the stop ID of the first station listed, and
+    /// all else it has; `None` if `subway fav add` can't without dropping something, as
+    /// from a favorite of several stations, so it has to be fixed in the config file.
+    pub save_again: Option<String>,
 }
 
 /// Lines given that don't normally stop at the station, for [`TrainChoices`].
@@ -281,11 +302,12 @@ pub enum CliError {
         query: String,
         /// The stations that match, best first.
         stations: Vec<&'static Complex>,
-        /// The lines given for a train to follow: they stop at each of the stations, or
-        /// at none of them, as the stations where they don't are left out otherwise.
-        /// Empty if none was given, and for a command whose lines don't help to choose
-        /// the station.
+        /// The lines given with `-l`, or saved with the favorite: any of them stops at
+        /// each of the stations, or none at any, as the stations where they don't are
+        /// left out otherwise. Empty if there are none.
         lines: Vec<String>,
+        /// The favorite whose saved station `query` is, if it's one.
+        favorite: Option<UnclearFavorite>,
     },
     /// `subway search` found nothing (CLI-15).
     NoSearchResults {
@@ -394,10 +416,27 @@ pub enum CliError {
         station: String,
         /// The entries, as the config file names them, each with its lines.
         entries: Vec<String>,
-        /// The command that removes one of them, for the message.
-        example: String,
+        /// The command that removes one of them, for the message; `None` for a favorite
+        /// whose name has characters that don't show as themselves.
+        example: Option<String>,
         /// Whether one of them has no lines, which `-l ''` picks.
         lineless: bool,
+    },
+    /// `subway fav rm --station` was given words that could mean several of the favorite's
+    /// stations (CLI-17), as `atlantic av` is both the L's Atlantic Av and, for the Q,
+    /// Atlantic Av-Barclays Ctr.
+    SeveralNamed {
+        /// What was typed.
+        query: String,
+        /// The favorite's name, in lowercase.
+        name: String,
+        /// The stations, each with its stop ID and the lines the favorite has there.
+        stations: Vec<String>,
+        /// Whether `-l` can pick each of them, as the example does the first.
+        by_lines: bool,
+        /// The command that removes the first of them, for the message; `None` for a
+        /// favorite whose name has characters that don't show as themselves.
+        example: Option<String>,
     },
     /// `subway fav rm --station` was given a favorite's only station (CLI-17): a
     /// favorite can't be left without one.
@@ -518,6 +557,7 @@ impl CliError {
             | CliError::FavoriteOfSeveralStations { .. }
             | CliError::NoDefault { .. }
             | CliError::SeveralEntries { .. }
+            | CliError::SeveralNamed { .. }
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
             | CliError::EmptyName
@@ -578,7 +618,8 @@ impl CliError {
                 query,
                 stations,
                 lines,
-            } => ambiguous(query, stations, lines),
+                favorite,
+            } => ambiguous(query, stations, lines, favorite.as_ref()),
             CliError::NoSearchResults { accessible: false } => {
                 vec![Text::from("No matching stations.")]
             }
@@ -599,6 +640,7 @@ impl CliError {
             | CliError::SkippedFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::SeveralEntries { .. }
+            | CliError::SeveralNamed { .. }
             | CliError::WalkForSeveral { .. } => vec![self.station_message()],
             CliError::BellBothWays { .. } => self.bell_message(),
             CliError::BellWithoutWatch => vec![Text::from(
@@ -703,6 +745,29 @@ impl CliError {
                     ),
                 ])
             }
+            CliError::SeveralNamed {
+                query,
+                name,
+                stations,
+                by_lines,
+                example,
+            } => {
+                let how = if *by_lines {
+                    "with -l or by its stop ID"
+                } else {
+                    "by its stop ID"
+                };
+                let example = as_in(example.as_deref());
+                line(&[
+                    (query, bold),
+                    (" could mean several stations of ", plain),
+                    (name, bold),
+                    (
+                        &format!(": {}. Pick one {how}{example}.", listed(stations)),
+                        plain,
+                    ),
+                ])
+            }
             CliError::SeveralEntries {
                 name,
                 station,
@@ -715,12 +780,13 @@ impl CliError {
                 } else {
                     ""
                 };
+                let example = as_in(example.as_deref());
                 line(&[
                     (name, bold),
                     (
                         &format!(
                             " has {station} more than once, with other lines: {}. Pick one \
-                             with -l, as in `{example}`{lineless}.",
+                             with -l{example}{lineless}.",
                             listed(entries)
                         ),
                         plain,
@@ -1076,14 +1142,21 @@ fn feeds_unavailable(failures: &[(&FeedSource, FetchError)]) -> Text {
 }
 
 /// The message for [`CliError::AmbiguousStation`]: the `stations` that `query` matches,
-/// with their stop IDs, and how to pick one. With the `given` lines of a train to
-/// follow, it says whether they stop at the stations, and doesn't ask for a line.
-fn ambiguous(query: &str, stations: &[&Complex], given: &[String]) -> Vec<Text> {
+/// with their stop IDs, and how to pick one ([`how_to_pick`]). With `given` lines, it
+/// says whether they stop at the stations, and if not, where they do
+/// ([`stopping_elsewhere`]). For the station of a `favorite`, it names it.
+fn ambiguous(
+    query: &str,
+    stations: &[&Complex],
+    given: &[String],
+    favorite: Option<&UnclearFavorite>,
+) -> Vec<Text> {
     let bold = Style::new().bold();
     let plain = Style::new();
+    let on_the_lines = stations.iter().all(|station| any_stops_at(given, station));
     let several = if given.is_empty() {
         " matches several stations:".to_owned()
-    } else if stations.iter().all(|station| any_stops_at(given, station)) {
+    } else if on_the_lines {
         format!(" matches several stations on the {}:", listed(given))
     } else {
         format!(
@@ -1091,7 +1164,10 @@ fn ambiguous(query: &str, stations: &[&Complex], given: &[String]) -> Vec<Text> 
             dont(given)
         )
     };
-    let mut lines = vec![line(&[(query, bold), (&several, plain)])];
+    let saved = favorite.map_or_else(String::new, |favorite| {
+        format!(" (favorite `{}`)", favorite.name)
+    });
+    let mut lines = vec![line(&[(query, bold), (&saved, plain), (&several, plain)])];
     for station in stations {
         let stop_id = format!("{:>4}", station.first_stop_id());
         let description = station.describe();
@@ -1102,24 +1178,165 @@ fn ambiguous(query: &str, stations: &[&Complex], given: &[String]) -> Vec<Text> 
             (&description, plain),
         ]));
     }
-    let (before, after) = if given.is_empty() {
-        (
-            "Add a line, route or borough to narrow it down (e.g. ",
-            "), or use the stop ID on the left.",
-        )
-    } else {
-        (
-            "Use the stop ID on the left, or add a word that comes after the station's name \
-             (e.g. ",
-            ").",
-        )
-    };
-    lines.push(line(&[
-        (before, plain),
-        ("86 st lex", bold),
-        (after, plain),
-    ]));
+    if !given.is_empty() && !on_the_lines {
+        lines.extend(stopping_elsewhere(query, given));
+    }
+    lines.push(match favorite {
+        Some(favorite) => how_to_fix(favorite),
+        None => how_to_pick(query, stations, given),
+    });
     lines
+}
+
+/// How to pick one of the `stations` that `query` matches: by its stop ID or by adding a
+/// word, with an example. With `given` lines, the example is words that name one of the
+/// `stations` listed, since `86 st lex` would be one they don't stop at.
+fn how_to_pick(query: &str, stations: &[&Complex], given: &[String]) -> Text {
+    let bold = Style::new().bold();
+    let plain = Style::new();
+    if given.is_empty() {
+        return line(&[
+            (
+                "Add a line, route or borough to narrow it down (e.g. ",
+                plain,
+            ),
+            ("86 st lex", bold),
+            ("), or use the stop ID on the left.", plain),
+        ]);
+    }
+    match longer_name(query, stations, given) {
+        Some((what, example)) => line(&[
+            ("Use the stop ID on the left, or add ", plain),
+            (what, plain),
+            (" (e.g. ", plain),
+            (&example, bold),
+            (").", plain),
+        ]),
+        None => Text::from("Use the stop ID on the left."),
+    }
+}
+
+/// `query` with words added that name one of the `stations` it matches, with the `given`
+/// lines too, and what they are: the name of the line that the station is on, as the list
+/// shows it, or else the rest of the station's name. The first of the `stations` that
+/// has such words. `None` if none does, or `query` is no name to add to.
+fn longer_name(
+    query: &str,
+    stations: &[&Complex],
+    given: &[String],
+) -> Option<(&'static str, String)> {
+    if query.len() > MAX_EXAMPLE {
+        return None;
+    }
+    let typed = normalize(query);
+    let typed: Vec<&str> = typed.split(' ').collect();
+    stations.iter().find_map(|station| {
+        let names_it = |words: &String| {
+            resolve_station_on(words, given)
+                .is_ok_and(|named| named.first_stop_id() == station.first_stop_id())
+        };
+        // The last part of a line's name first, which is the most telling: the F's
+        // Bergen St is on the 6th Av - Culver.
+        let by_line = station
+            .platforms
+            .iter()
+            .flat_map(|platform| platform.line.rsplit(" - "))
+            .map(|part| format!("{query} {}", part.to_lowercase()))
+            .find(names_it)
+            .map(|words| ("the line's name after the station's", words));
+        by_line.or_else(|| {
+            let names = station.platforms.iter().map(|p| normalize(&p.name));
+            names
+                .map(|name| {
+                    let rest = name.split(' ').filter(|word| !typed.contains(word));
+                    format!("{query} {}", rest.collect::<Vec<_>>().join(" "))
+                })
+                .find(names_it)
+                .map(|words| ("more of the station's name", words))
+        })
+    })
+}
+
+/// Where the `given` lines, which stop at none of the stations that `query` matches, do
+/// stop, by a name with the same words: `116 st` with the A isn't Rockaway Park-Beach
+/// 116 St, but could be meant so. So could a station that the words fit as well as those
+/// listed, which had no room for it: `blv` with the E, Sutphin Blvd. A line of text for each of the lines, or for several
+/// that stop at the same ones.
+fn stopping_elsewhere(query: &str, given: &[String]) -> Vec<Text> {
+    let words = format!(" {} ", normalize(query));
+    let named = |platform: &&Platform| format!(" {} ", normalize(&platform.name)).contains(&words);
+    let mut elsewhere: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    for asked in given {
+        let route = line_route(asked);
+        let left_out = if query.len() > MAX_EXAMPLE {
+            Vec::new()
+        } else {
+            best_where(query, |complex| complex.has_route(route))
+        };
+        let mut stops: Vec<String> = complexes()
+            .iter()
+            .filter_map(|complex| {
+                let on_the_line = |platform: &&Platform| {
+                    let mut routes = platform.routes.iter();
+                    routes.any(|stopping| stopping == route)
+                };
+                let mut platforms = complex.platforms.iter().filter(on_the_line);
+                if left_out.contains(&complex) {
+                    platforms.next()
+                } else {
+                    platforms.find(named)
+                }
+            })
+            .map(|platform| format!("{} ({})", platform.name, platform.stop_id))
+            .collect();
+        if stops.len() > MAX_POINTED_AT {
+            let more = stops.len() - MAX_POINTED_AT;
+            stops.truncate(MAX_POINTED_AT);
+            stops.push(format!("{more} more"));
+        }
+        if stops.is_empty() {
+            continue;
+        }
+        match elsewhere.iter_mut().find(|(_, others)| *others == stops) {
+            Some((lines, _)) => lines.push(asked.clone()),
+            None => elsewhere.push((vec![asked.clone()], stops)),
+        }
+    }
+    elsewhere
+        .iter()
+        .map(|(lines, stops)| {
+            let verb = if lines.len() == 1 { "stops" } else { "stop" };
+            Text::from(format!(
+                "The {} {verb} at {}.",
+                listed(lines),
+                listed(stops)
+            ))
+        })
+        .collect()
+}
+
+/// How to fix `favorite`, whose station's name fits the several stations listed: by saving
+/// it again by stop ID, or in the config file.
+fn how_to_fix(favorite: &UnclearFavorite) -> Text {
+    let bold = Style::new().bold();
+    let plain = Style::new();
+    let Some(command) = &favorite.save_again else {
+        return line(&[
+            (
+                "Give it the stop ID of the one you mean, on the left, as its station in the \
+                 config file (",
+                plain,
+            ),
+            ("subway fav list", bold),
+            (" shows where).", plain),
+        ]);
+    };
+    let mut text = Text::from(
+        "Save the favorite again with the stop ID of the one you mean, on the left, as in ",
+    );
+    text.push_span(Span::atomic(command.as_str(), bold))
+        .push(".", plain);
+    text
 }
 
 /// `lines` as the subject of what they don't do: `G doesn't`, `G and 7 don't`.
@@ -1135,9 +1352,14 @@ fn does(lines: &[String]) -> String {
     format!("{} {verb}", lines.join(" "))
 }
 
+/// The `example` command, if there's one, to end a sentence with.
+fn as_in(example: Option<&str>) -> String {
+    example.map_or_else(String::new, |command| format!(", as in `{command}`"))
+}
+
 /// `items` as a message lists them: `a`, `a and b`, `a, b and c`, or past
 /// [`MAX_LISTED`] of them, the first that many and how many more there are.
-fn listed(items: &[String]) -> String {
+pub(super) fn listed(items: &[String]) -> String {
     if items.len() > MAX_LISTED {
         return format!(
             "{} and {} more",
@@ -1234,7 +1456,10 @@ mod tests {
     use std::io::Write;
     use std::path::PathBuf;
 
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::commands::target::resolve_station;
     use crate::feeds::FEEDS;
     use crate::render::ColorMode;
 
@@ -1302,6 +1527,7 @@ mod tests {
             query: "86 st".to_owned(),
             stations: stations.to_vec(),
             lines: Vec::new(),
+            favorite: None,
         };
         assert_eq!(error.exit_code(), EXIT_USAGE);
         assert_eq!(
@@ -1314,8 +1540,9 @@ mod tests {
         );
     }
 
-    /// CLI-10: with the lines of a train to follow, an ambiguous name says that they stop
-    /// at every station listed, or at none, and doesn't ask for a line.
+    /// CLI-10: with lines given, an ambiguous name says that they stop at every station
+    /// listed, or at none, and doesn't ask for a line, but gives an example of a longer
+    /// name of one of those.
     #[test]
     fn ambiguous_station_with_lines() {
         let first = |lines: &[&str]| {
@@ -1324,12 +1551,13 @@ mod tests {
                 query: "bergen st".to_owned(),
                 stations: stations.to_vec(),
                 lines: lines.iter().map(|&line| line.to_owned()).collect(),
+                favorite: None,
             }
             .message();
             assert_eq!(
                 message.last().unwrap().plain(),
-                "Use the stop ID on the left, or add a word that comes after the station's \
-                 name (e.g. 86 st lex)."
+                "Use the stop ID on the left, or add the line's name after the station's \
+                 (e.g. bergen st culver)."
             );
             assert_eq!(message.len(), 4);
             message[0].plain()
@@ -1348,6 +1576,98 @@ mod tests {
             "bergen st matches several stations, and the L and 7 don't normally stop at any \
              of them:"
         );
+    }
+
+    /// CLI-10: for every name that several stations share, with the lines of two of them
+    /// and with a line that stops at none, the example in the message is a longer name
+    /// that means one of the stations listed, with the same lines.
+    #[test]
+    fn examples_name_a_station_listed() {
+        let names: BTreeSet<&str> = complexes()
+            .iter()
+            .flat_map(|complex| &complex.platforms)
+            .flat_map(|platform| platform.name.split(['-', '/']))
+            .collect();
+        let (mut by_line, mut by_name) = (0, 0);
+        for name in names {
+            let Err(CliError::AmbiguousStation { stations, .. }) = resolve_station(name) else {
+                continue;
+            };
+            let two = stations[..2]
+                .iter()
+                .map(|station| station.routes[0].clone());
+            let routes = crate::stations::routes().iter();
+            let mut none = routes.filter(|route| !stations.iter().any(|s| s.has_route(route)));
+            let none = vec![(*none.next().unwrap()).to_owned()];
+            for lines in [two.collect(), none] {
+                let Err(error) = resolve_station_on(name, &lines) else {
+                    continue;
+                };
+                let CliError::AmbiguousStation { stations, .. } = &error else {
+                    panic!("{name}: {error:?}");
+                };
+                let last = error.message().last().unwrap().plain();
+                let (what, example) = last
+                    .strip_suffix(").")
+                    .and_then(|last| last.split_once(" (e.g. "))
+                    .unwrap_or_else(|| panic!("{name} {lines:?}: {last}"));
+                if what.ends_with("or add the line's name after the station's") {
+                    by_line += 1;
+                } else {
+                    assert!(
+                        what.ends_with("or add more of the station's name"),
+                        "{what}"
+                    );
+                    by_name += 1;
+                }
+                let meant = resolve_station_on(example, &lines).unwrap();
+                assert!(
+                    stations.contains(&meant),
+                    "{example} {lines:?}: {}",
+                    meant.describe()
+                );
+            }
+        }
+        assert!(by_line > 50 && by_name > 0, "{by_line} {by_name}");
+        // Not searched for with a name longer than any station's.
+        let long = format!("bay pkwy{}", " ".repeat(MAX_EXAMPLE));
+        let message = resolve_station_on(&long, &["7".to_owned()]).unwrap_err();
+        assert_eq!(
+            message.message().last().unwrap().plain(),
+            "Use the stop ID on the left."
+        );
+    }
+
+    /// CLI-10: lines that stop at none of the stations listed, but at one whose name has
+    /// the words after others, are said to stop there, which the words alone don't choose;
+    /// with many such, the first three are named.
+    #[test]
+    fn where_the_lines_do_stop() {
+        let said = |query: &str, lines: &[&str]| -> Vec<String> {
+            let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
+            let texts = stopping_elsewhere(query, &lines);
+            texts.iter().map(Text::plain).collect()
+        };
+        assert_eq!(said("36 st", &["A"]), ["The A stops at Beach 36 St (H09)."]);
+        assert_eq!(
+            said("116 st", &["A", "S", "7"]),
+            ["The A and S stop at Rockaway Park-Beach 116 St (H15)."]
+        );
+        assert_eq!(
+            said("beach", &["B", "S"]),
+            [
+                "The B stops at Brighton Beach (D40).",
+                "The S stops at Beach 90 St (H12), Beach 98 St (H13), Beach 105 St (H14) and 1 \
+                 more.",
+            ]
+        );
+        // One that the ten `Blvd`s listed leave out.
+        assert_eq!(
+            said("blv", &["E"]),
+            ["The E stops at Sutphin Blvd-Archer Av-JFK Airport (G06)."]
+        );
+        // Only the platforms the line is at count, and only whole words.
+        assert_eq!(said("8 st", &["1"]), Vec::<String>::new());
     }
 
     /// CLI-9, CLI-10: the query and stop IDs are bold, where the stream has colors.
@@ -1422,7 +1742,7 @@ mod tests {
                 name: "usq".to_owned(),
                 station: "14 St-Union Sq".to_owned(),
                 entries: stations(&["14 St-Union Sq (4 5 6)", "14 St-Union Sq (L)"]),
-                example: "subway fav rm usq --station union sq -l 4,5,6".to_owned(),
+                example: Some("subway fav rm usq --station union sq -l 4,5,6".to_owned()),
                 lineless,
             };
             assert_eq!(error.exit_code(), EXIT_USAGE);
