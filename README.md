@@ -685,7 +685,8 @@ variation selector where it isn't part of an emoji, and spaces other than the pl
 one, such as the no-break space, which would make `home` and a `home` with one look
 the same; it's a usage error (exit 2) that names them, and nothing is saved. The
 zero-width joiner and non-joiner are fine, as emoji and Persian and Indic words need
-them.
+them. The invisible characters are those Unicode calls default ignorable, and a few
+more that show blank.
 
 `subway fav list` shows where the config file is:
 

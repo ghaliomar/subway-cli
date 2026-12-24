@@ -221,8 +221,8 @@ versions may change the command-line interface.
 - `subway fav add` refuses a name with a character that doesn't show as itself: a
   control character, a line break, a bidi control, an invisible character, such as
   the zero-width space, a Hangul filler, the soft hyphen, a variation selector where
-  it isn't part of an emoji, as after a letter, or a space other than the plain one,
-  such as the no-break space.
+  it isn't part of an emoji, as after a letter, or any other that Unicode calls default
+  ignorable, or a space other than the plain one, such as the no-break space.
   `home` and `home` with a zero-width space showed as two identical rows in `subway
   fav list`, and `subway fav rm` couldn't say which it removed. It's a usage error
   (exit 2) that names each such character by its code point, as in `U+200B`, rather

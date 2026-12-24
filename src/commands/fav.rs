@@ -7,6 +7,7 @@
 //! `[settings]`.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use super::error::code_points;
@@ -841,18 +842,17 @@ fn hidden_characters(name: &str) -> Vec<char> {
 /// Whether `c`, between `previous` and `next` in a favorite's name, doesn't show as
 /// itself:
 ///
-/// - what the terminal output takes out of text ([`is_unsafe`]): control characters,
-///   bidi controls and invisible characters such as the zero-width space, but not the
-///   zero-width non-joiner and joiner, which join emoji and shape Persian and Indic
-///   words, so names that need them can be saved;
-/// - line breaks ([`is_line_break`]), as a name is one line;
+/// - what the terminal output takes out of text ([`is_unsafe`]), such as control
+///   characters, and line breaks ([`is_line_break`]), as a name is one line;
 /// - spaces other than the plain space, such as the no-break space, which look like
 ///   it: `my home` with one would look like `my home`;
-/// - characters that show nothing or nearly nothing in a name of letters: the
-///   combining grapheme joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164,
-///   U+FFA0), which make a name that shows blank, the Mongolian free variation
-///   selectors (U+180B to U+180D), the variation selectors but the last (U+FE00 to
-///   U+FE0E) and the soft hyphen (U+00AD);
+/// - characters that show nothing, or nearly nothing in a name of letters: those Unicode
+///   says to ignore where they can't be shown ([`IGNORABLE`]), such as the zero-width
+///   space, the bidi controls, the Hangul fillers, which make a name that shows blank,
+///   the variation selectors and the soft hyphen; and beside them, the blank braille
+///   pattern (U+2800) and the interlinear annotation characters (U+FFF9 to U+FFFB). But
+///   not the zero-width non-joiner and joiner (U+200C and U+200D), which join emoji and
+///   shape Persian and Indic words, so names that need them can be saved;
 /// - the emoji variation selector (U+FE0F) where it can't be part of an emoji: at the
 ///   start of the name, or after a letter or digit of any script, a combining accent,
 ///   a space, ASCII punctuation or another U+FE0F, as in `café` or `home.` with one,
@@ -864,31 +864,59 @@ fn hidden_characters(name: &str) -> Vec<char> {
 ///   another tag character, where they spell the flags of England, Scotland and
 ///   Wales.
 fn is_hidden(c: char, previous: Option<char>, next: Option<char>) -> bool {
-    let after_text = previous.is_none_or(|p| {
-        let letter_like_emoji = matches!(p, 'ℹ' | 'Ⓜ' | '🅰' | '🅱' | '🅾' | '🅿');
-        (p.is_alphanumeric() && !letter_like_emoji)
-            || p.is_whitespace()
-            || p.is_ascii_punctuation()
-            || matches!(p, '\u{300}'..='\u{36f}' | '\u{fe0f}')
-    });
-    let in_flag = previous.is_some_and(|p| matches!(p, '\u{1f3f4}' | '\u{e0020}'..='\u{e007f}'));
-    is_unsafe(c)
-        || is_line_break(c)
-        || (c.is_whitespace() && c != ' ')
-        || matches!(
-            c,
-            '\u{34f}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{3164}'
-                | '\u{ffa0}'
-                | '\u{180b}'..='\u{180d}'
-                | '\u{fe00}'..='\u{fe0e}'
-                | '\u{ad}'
-        )
-        || (c == '\u{fe0f}' && after_text && next != Some('\u{20e3}'))
-        || (matches!(c, '\u{e0020}'..='\u{e007f}') && !in_flag)
+    let after_text = || {
+        previous.is_none_or(|p| {
+            let letter_like_emoji = matches!(p, 'ℹ' | 'Ⓜ' | '🅰' | '🅱' | '🅾' | '🅿');
+            (p.is_alphanumeric() && !letter_like_emoji)
+                || p.is_whitespace()
+                || p.is_ascii_punctuation()
+                || matches!(p, '\u{300}'..='\u{36f}' | '\u{fe0f}')
+        })
+    };
+    let in_flag = || previous.is_some_and(|p| matches!(p, '\u{1f3f4}' | '\u{e0020}'..='\u{e007f}'));
+    match c {
+        ' ' | '\u{200c}' | '\u{200d}' => false,
+        '\u{fe0f}' => after_text() && next != Some('\u{20e3}'),
+        '\u{e0020}'..='\u{e007f}' => !in_flag(),
+        '\u{2800}' | '\u{fff9}'..='\u{fffb}' => true,
+        c => {
+            is_unsafe(c)
+                || is_line_break(c)
+                || c.is_whitespace()
+                || IGNORABLE.iter().any(|range| range.contains(&c))
+        }
+    }
 }
+
+/// The characters that show nothing by themselves, those with Unicode's
+/// `Default_Ignorable_Code_Point` property, in order: what a program that can't show
+/// them should leave out rather than show as a box. It has those reserved for such
+/// characters to come.
+///
+/// From `DerivedCoreProperties.txt` of Unicode 18.0.0, with adjacent ranges joined.
+///
+/// The characters that [`is_invisible`](crate::alerts::is_invisible) finds, to take them
+/// out of the MTA's text, are all here, but it has its own, shorter list: it leaves the
+/// variation selectors and tag characters, which emoji need, and the soft hyphen.
+const IGNORABLE: [RangeInclusive<char>; 17] = [
+    '\u{ad}'..='\u{ad}',
+    '\u{34f}'..='\u{34f}',
+    '\u{61c}'..='\u{61c}',
+    '\u{115f}'..='\u{1160}',
+    '\u{17b4}'..='\u{17b5}',
+    '\u{180b}'..='\u{180f}',
+    '\u{200b}'..='\u{200f}',
+    '\u{202a}'..='\u{202e}',
+    '\u{2060}'..='\u{206f}',
+    '\u{3164}'..='\u{3164}',
+    '\u{fe00}'..='\u{fe0f}',
+    '\u{feff}'..='\u{feff}',
+    '\u{ffa0}'..='\u{ffa0}',
+    '\u{fff0}'..='\u{fff8}',
+    '\u{1bca0}'..='\u{1bca3}',
+    '\u{1d173}'..='\u{1d17a}',
+    '\u{e0000}'..='\u{e0fff}',
+];
 
 /// The station the favorite's station `saved` is: the one it's saved as a stop ID of, or
 /// as a name that resolves to it, as in a favorite edited by hand. `None` if its name
@@ -1160,6 +1188,16 @@ mod tests {
             assert_eq!(hidden_characters(&format!("home{c}")), [c], "{c:?}");
             assert_eq!(hidden_characters(&format!("{c}home")), [c], "{c:?}");
         }
+        for c in IGNORABLE
+            .into_iter()
+            .flatten()
+            .filter(|&c| !matches!(c, '\u{200c}' | '\u{200d}'))
+        {
+            assert_eq!(hidden_characters(&format!("home{c}")), [c], "{c:?}");
+        }
+        for c in ['\u{2800}', '\u{fff9}', '\u{fffa}', '\u{fffb}'] {
+            assert_eq!(hidden_characters(&format!("home{c}")), [c], "{c:?}");
+        }
         assert_eq!(hidden_characters("my \u{fe0f}home"), ['\u{fe0f}']);
         assert_eq!(hidden_characters("\u{3164}"), ['\u{3164}']);
         // The emoji selector after a letter of any script, punctuation or another
@@ -1189,6 +1227,38 @@ mod tests {
             "🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
         ] {
             assert_eq!(hidden_characters(name), [], "{name}");
+        }
+    }
+
+    /// The table of characters that show nothing is in order, without overlaps, and has
+    /// as many as `DerivedCoreProperties.txt` counts. Those taken out of the MTA's text,
+    /// and out of what's shown on a terminal but control characters, are among them.
+    #[test]
+    fn ignorable_characters() {
+        assert!(
+            IGNORABLE
+                .windows(2)
+                .all(|pair| pair[0].end() < pair[1].start())
+        );
+        assert_eq!(IGNORABLE.into_iter().flatten().count(), 4174);
+        // Beyond the BMP, where the ranges start and end.
+        let beyond: Vec<(u32, u32)> = IGNORABLE
+            .iter()
+            .map(|range| (u32::from(*range.start()), u32::from(*range.end())))
+            .filter(|&(start, _)| start > 0xffff)
+            .collect();
+        assert_eq!(
+            beyond,
+            [
+                (0x1_bca0, 0x1_bca3),
+                (0x1_d173, 0x1_d17a),
+                (0xe_0000, 0xe_0fff)
+            ]
+        );
+        for c in ('\0'..='\u{10ffff}')
+            .filter(|&c| !c.is_control() && (is_unsafe(c) || crate::alerts::is_invisible(c)))
+        {
+            assert!(IGNORABLE.iter().any(|range| range.contains(&c)), "{c:?}");
         }
     }
 

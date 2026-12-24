@@ -1345,6 +1345,11 @@ fn fav_add_hidden_characters() {
         ("дом\u{e0067}", "U+E0067"),
         ("home\u{ad}", "U+00AD"),
         ("\u{3164}", "U+3164"),
+        ("home\u{e0100}", "U+E0100"),
+        ("home\u{206a}", "U+206A"),
+        ("home\u{180f}", "U+180F"),
+        ("home\u{2800}", "U+2800"),
+        ("home\u{fff9}", "U+FFF9"),
     ] {
         sandbox
             .run(&["fav", "add", name, "635"])
@@ -1392,6 +1397,48 @@ fn fav_add_hidden_characters() {
         .run(&["fav", "rm", "home Ⓜ\u{fe0f}"])
         .success()
         .stderr("");
+}
+
+/// CFG-5, CLI-16, CLI-17: a favorite saved with a name that `subway fav add` refuses
+/// for a character that shows nothing, by an earlier release or by hand, still shows
+/// its board, can be the default, and can be removed.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorites_with_hidden_characters_still_work() {
+    for hidden in [
+        "home\u{e0100}",
+        "home\u{206a}",
+        "home\u{180f}",
+        "home\u{2800}",
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!(
+            "[favorites.home]\nstation = \"635\"\n\n[favorites.\"{hidden}\"]\nstation = \"L08\"\n"
+        ));
+        let names = || {
+            let run = sandbox.run(&["fav", "list", "--json"]).success().stderr("");
+            let json: serde_json::Value =
+                serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+            let favorites = json["favorites"].as_array().unwrap().clone();
+            let names = favorites
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_owned());
+            names.collect::<Vec<String>>()
+        };
+        assert_eq!(names(), ["home", hidden]);
+        sandbox
+            .run(&[hidden, "--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"))
+            .stderr("");
+        sandbox.run(&["fav", "default", hidden]).success();
+        sandbox
+            .run(&["--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"));
+        sandbox.run(&["fav", "rm", hidden]).success();
+        assert_eq!(names(), ["home"]);
+    }
 }
 
 /// CLI-16, CLI-17, CFG-4: whitespace around a name is dropped, before checking for a
