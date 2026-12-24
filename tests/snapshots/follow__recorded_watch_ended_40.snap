@@ -2,8 +2,7 @@
 source: tests/follow.rs
 description: "subway follow --trip 023950_6..S --watch, ended, at 40 columns"
 ---
- 6   Brooklyn           updated 04:59:19
-Bridge-City Hall
+ 6   Brooklyn Bridge-City Hall  04:59:19
 This train's trip is over · it was due
 at Brooklyn Bridge-City Hall at 4:59 AM
 

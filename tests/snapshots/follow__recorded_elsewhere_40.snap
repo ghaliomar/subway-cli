@@ -2,8 +2,7 @@
 source: tests/follow.rs
 description: "follow w 4 st -l A -d down --no-alerts at 40 columns, sent elsewhere"
 ---
- A   Ozone              updated 07:11:09
-Park-Lefferts Blvd
+ A   Ozone Park-Lefferts Blvd   07:11:09
 Maybe 34 min to W 4 St-Wash Sq
 scheduled to leave in 1 min
 ⚠ No train is assigned to this trip yet,

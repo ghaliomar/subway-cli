@@ -1022,22 +1022,31 @@ impl TripView<'_> {
         }
     }
 
-    /// The route's badge and where the train is going, in bold, with `updated
-    /// HH:MM:SS` (dim, New York time) on the right. A destination too long for the line
-    /// wraps beside the time.
+    /// The route's badge and where the train is going, in bold, with `updated HH:MM:SS` (dim,
+    /// New York time) on the right, or if they don't fit beside each other, only the time. If
+    /// that doesn't either, where it's going is under the badge, so that its name stays whole.
     fn header(&self, width: usize) -> Vec<Text> {
         let trip = self.trip();
-        let mut title = Text::from(badge(&trip.route, trip.express));
-        title.push("  ", Style::new());
-        title.push(trip.headsign, Style::new().bold());
-        let updated = Text::styled(
-            format!("updated {}", clock(self.now)),
-            Style::new().dimmed(),
-        );
-        let mut lines = wrap(&title, width.saturating_sub(updated.width() + 1), None);
-        if let Some(first) = lines.first_mut() {
-            first.pad_to(width.saturating_sub(updated.width()).max(first.width() + 1));
-            first.append(updated);
+        let badge = badge(&trip.route, trip.express);
+        let indent = badge.width() + 2;
+        let going = Text::styled(trip.headsign, Style::new().bold());
+        let time = clock(self.now);
+        let updated = format!("updated {time}");
+        let stamp = [&updated, &time]
+            .into_iter()
+            .find(|stamp| indent + going.width() + 1 + stamp.len() <= width);
+        let mut first = Text::from(badge);
+        if stamp.is_some() {
+            first.push("  ", Style::new());
+            first.append(going.clone());
+        }
+        let right = stamp.unwrap_or(&updated);
+        first.pad_to(width.saturating_sub(right.len()).max(first.width() + 1));
+        first.push(right, Style::new().dimmed());
+        let mut lines = vec![first];
+        if stamp.is_none() {
+            let indent = Text::from(" ".repeat(indent));
+            lines.extend(wrap_hanging(&indent, &going, width, None));
         }
         lines
     }
@@ -1270,6 +1279,40 @@ mod tests {
   ●   Parkchester                 41       last stop
 ",
         );
+    }
+
+    /// Where the train is going is whole in the header: on a narrow terminal, the time beside it
+    /// loses its word, or it's under the badge.
+    #[test]
+    fn destination_in_one_piece() {
+        let mut followed = six_near("Astor Pl", ON_THE_WAY);
+        for (headsign, width, expected) in [
+            ("Parkchester", 33, " 6   Parkchester updated 20:25:15"),
+            ("Parkchester", 32, " 6   Parkchester        20:25:15"),
+            (
+                "Ozone Park-Lefferts Blvd",
+                40,
+                " 6   Ozone Park-Lefferts Blvd   20:25:15",
+            ),
+            (
+                "Jamaica Center-Parsons/Archer",
+                43,
+                " 6   Jamaica Center-Parsons/Archer 20:25:15",
+            ),
+            (
+                "Jamaica Center-Parsons/Archer",
+                42,
+                " 6                        updated 20:25:15\n     Jamaica Center-Parsons/Archer",
+            ),
+        ] {
+            followed.trip.headsign = headsign;
+            let lines: Vec<String> = view(&followed)
+                .header(width)
+                .iter()
+                .map(Text::plain)
+                .collect();
+            assert_eq!(lines.join("\n"), expected, "{width}");
+        }
     }
 
     /// An express has its diamond in the header as on the track.
@@ -4405,7 +4448,7 @@ left Bleecker St, next Astor Pl
         );
         // Below 25 columns, there's no room for that.
         assert_eq!(
-            above(&there, Some("636"), 24)[2..],
+            above(&there, Some("636"), 24)[1..],
             ["At Astor Pl now", "", ""]
         );
         let mut left = six_near("23 St-Baruch College", ON_THE_WAY);

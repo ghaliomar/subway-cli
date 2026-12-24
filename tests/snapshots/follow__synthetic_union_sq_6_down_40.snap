@@ -2,8 +2,7 @@
 source: tests/follow.rs
 description: subway follow union sq -l 6 -d down at 40 columns
 ---
- 6   Brooklyn           updated 21:47:32
-Bridge-City Hall
+ 6   Brooklyn Bridge-City Hall  21:47:32
 10 min to 14 St-Union Sq
 at Grand Central-42 St
 

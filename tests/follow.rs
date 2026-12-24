@@ -400,11 +400,13 @@ fn truecolor(lines: &[Text]) -> String {
 }
 
 /// The views in `output`, from watch mode off a terminal, each after a blank line: a view
-/// has blank lines of its own, so they're split where each starts, at its header.
+/// has blank lines of its own, so they're split where each starts, at its header, the only
+/// line that ends with a time to the second.
 fn frames(output: &str) -> Vec<String> {
+    let is_time = |word: &str| word.len() == 8 && word.matches(':').count() == 2;
     let mut frames: Vec<String> = Vec::new();
     for line in output.lines() {
-        if line.contains(" updated ") {
+        if line.rsplit(' ').next().is_some_and(is_time) {
             // The blank line before it is between the two.
             if let Some(last) = frames.last_mut() {
                 assert_eq!(last.pop(), Some('\n'), "{output}");
