@@ -169,8 +169,12 @@ versions may change the command-line interface.
   `next 6 there, maybe in 5 min`, and one that's late has a `+`, with the minutes that
   following it would show. With a favorite's walking time, it's the next one you can walk
   to in time, by those minutes, so a late one its board dims can be; the train followed is
-  still the next due, and a `walk` that isn't valid gets the board's note. Nothing is said
-  when the line's feed couldn't be loaded, rather than something old.
+  still the next due, and a `walk` that isn't valid gets the board's note. Whenever the next
+  train is in the summary, the command that follows it is under the track, as in `subway
+  follow --trip 027200_1..N03R`, or `--trip` and the ID alone on a narrow terminal, for a
+  trip ID that every shell takes as it is; also in the last view of `--watch`, which never
+  switches trains by itself. Nothing is said when the line's feed couldn't be loaded,
+  rather than something old.
 - `subway follow --json` prints the train as JSON, one line per refresh with
   `--watch`, as the README describes: its `position`, `at_stop` at the first of its
   `stops`, `on_the_way` to it, or `not_started`, or `null` when the MTA doesn't say;

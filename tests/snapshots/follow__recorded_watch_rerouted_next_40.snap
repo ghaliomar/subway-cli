@@ -18,3 +18,6 @@ description: "subway follow jay st -l F -d down --next 3 --watch, rerouted, with
   ●   W 4 St-Wash Sq              4
   ●   Broadway-Lafayette St       6
   ●   2 Av                        8
+
+To follow the next one:
+subway follow --trip 041250_F..S54R

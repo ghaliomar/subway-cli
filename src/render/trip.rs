@@ -50,7 +50,9 @@
 //! in 7 min`, as this train is still the answer. Once it has left, or may not come, or won't stop
 //! there, the next one is the answer, so it's in the headline instead, where the train was
 //! (`Left 14 St-Union Sq 2 min ago · next 6 there in 5 min`); the track has where the train is.
-//! One that may not come itself is `maybe` so, as the train followed would be.
+//! One that may not come itself is `maybe` so, as the train followed would be. Whenever the next
+//! train is in the headline, the command that follows it is under the track, as the view never
+//! switches trains by itself.
 
 use std::iter;
 
@@ -145,6 +147,9 @@ pub struct NextTrain {
     pub likely_ghost: bool,
     /// Whether no train is assigned to its trip ([`Trip::assigned`]).
     pub unassigned: bool,
+    /// The command that follows it, `subway follow --trip 063100_6..S01R`; `None` if its trip
+    /// ID, which comes from a feed, isn't one that every shell takes as it is.
+    pub command: Option<String>,
 }
 
 impl NextTrain {
@@ -214,9 +219,10 @@ impl TripView<'_> {
         });
         lines.push(Text::new());
         lines.extend(self.track().draw(width));
-        if let Some(next) = self.under_track() {
+        let under = self.under_track(width);
+        if !under.is_empty() {
             lines.push(Text::new());
-            lines.extend(wrap(&together(&next, Style::new().dimmed()), width, None));
+            lines.extend(under);
         }
         for block in [
             self.data_warnings()
@@ -797,13 +803,44 @@ impl TripView<'_> {
             .filter(|_| self.station.is_some() && !self.is_coming())
     }
 
-    /// The line under the track: while the train is [coming](Self::is_coming), when the [next
-    /// one](TripView::next) is due at the rider's stop, `Next 6 at your stop in 7 min`.
-    fn under_track(&self) -> Option<String> {
-        let next = self
-            .next
-            .filter(|_| self.station.is_some() && self.is_coming())?;
-        Some(self.next_words(next, "Next", "at your stop"))
+    /// The lines under the track, dim: while the train is [coming](Self::is_coming), when the
+    /// [next one](TripView::next) is due at the rider's stop, `Next 6 at your stop in 7 min`;
+    /// once that's in the headline, the command that follows it, after what it's for, on the
+    /// same line where that fits in `width` columns, or else on the line above. Where the
+    /// command doesn't fit, `--trip` and the trip ID, which `subway follow` takes; nothing if
+    /// even that doesn't fit, as a command cut short would follow nothing, or worse; nor if the
+    /// trip ID isn't one to print ([`NextTrain::command`]).
+    fn under_track(&self, width: usize) -> Vec<Text> {
+        let Some(next) = self.next.filter(|_| self.station.is_some()) else {
+            return Vec::new();
+        };
+        let dim = Style::new().dimmed();
+        if self.is_coming() {
+            let words = self.next_words(next, "Next", "at your stop");
+            return vec![together(&words, dim)];
+        }
+        let Some(command) = next.command.as_deref() else {
+            return Vec::new();
+        };
+        let label = "To follow the next one:";
+        let fits = |line: &str| display_width(line) <= width;
+        let one_line = format!("{label} {command}");
+        let trip = format!("--trip {}", next.trip_id);
+        let lines: Vec<&str> = if fits(&one_line) {
+            vec![&one_line]
+        } else if let Some(line) = [command, trip.as_str()].into_iter().find(|line| fits(line)) {
+            if fits(label) {
+                vec![label, line]
+            } else {
+                vec![line]
+            }
+        } else {
+            Vec::new()
+        };
+        lines
+            .into_iter()
+            .map(|line| Text::styled(line, dim))
+            .collect()
     }
 
     /// The [headline](TripView::headline) without a station: about the next stop, then the
@@ -5068,6 +5105,7 @@ left Bleecker St, next Astor Pl
             overdue: None,
             likely_ghost: false,
             unassigned: false,
+            command: Some("subway follow --trip 122550_6..N01R".to_owned()),
         }
     }
 
@@ -5377,6 +5415,79 @@ left Bleecker St, next Astor Pl
                 assert!(headline[1].ends_with(" in 15 min"), "{stop}: {headline:?}");
             }
         }
+    }
+
+    /// Whenever the next train is in the headline, as the train has left the rider's stop,
+    /// won't stop there, may not come, is missing or lost, or its trip is over with no train
+    /// ever having run it, the command that follows it is under the track, dim: after what it's
+    /// for where that fits, or under it, or where the command doesn't fit, `--trip` and the
+    /// trip ID; nothing where even that doesn't fit, nor for a trip ID that isn't one to print.
+    /// Not while the train is coming. The track is where it would be without it.
+    #[test]
+    fn command_to_follow_the_next_train() {
+        let next = next_six(5 * 60 + 10);
+        let command = "subway follow --trip 122550_6..N01R";
+        let label = "To follow the next one:";
+        let under_with = |followed: &Followed, next: &NextTrain, width: usize| {
+            let shown = with_next(followed, next);
+            if width >= 40 {
+                assert_eq!(track_at(&shown, width), track_at(&view(followed), width));
+            }
+            let lines = shown.draw(width);
+            let last_blank = lines
+                .iter()
+                .rposition(|line| line.plain().is_empty())
+                .unwrap();
+            let under = &lines[last_blank + 1..];
+            let said = |line: &Text| {
+                let line = line.plain();
+                ["subway", "--trip", "Next 6", "To follow"]
+                    .iter()
+                    .any(|words| line.contains(words))
+            };
+            if !under.iter().any(said) {
+                return Vec::new();
+            }
+            under
+                .iter()
+                .map(|line| {
+                    let dim = Style::new().dimmed();
+                    assert!(line.spans().iter().all(|span| span.style() == dim));
+                    assert!(line.width() <= width);
+                    line.plain()
+                })
+                .collect::<Vec<String>>()
+        };
+        let under = |followed: &Followed, width| under_with(followed, &next, width);
+        let left = six_near("23 St-Baruch College", ON_THE_WAY);
+        assert_eq!(under(&left, 80), [format!("{label} {command}")]);
+        assert_eq!(under(&left, 40), [label, command]);
+        assert_eq!(under(&left, 30), [label, "--trip 122550_6..N01R"]);
+        assert_eq!(under(&left, 22), ["--trip 122550_6..N01R"]);
+        assert_eq!(under(&left, 20), [""; 0]);
+        let mut gone = six_near("Astor Pl", ON_THE_WAY);
+        let union = gone.trip.stops.remove(1);
+        gone.dropped.insert(union.stop_id, now() - REROUTED_AFTER);
+        assert_eq!(under(&gone, 40), [label, command]);
+        let mut never = six_near("Astor Pl", None);
+        never.trip.assigned = Some(false);
+        never.status = Status::Ended;
+        assert_eq!(under(&never, 40), [label, command]);
+        assert_eq!(
+            under(&six_near("Astor Pl", ON_THE_WAY), 40),
+            ["Next 6 at your stop in 5 min"]
+        );
+        for change in [unassigned as Change, missing, is_lost, ghost] {
+            let mut doubtful = six_near("Astor Pl", ON_THE_WAY);
+            change(&mut doubtful);
+            assert_eq!(under(&doubtful, 80), [format!("{label} {command}")]);
+        }
+        let unprintable = NextTrain {
+            trip_id: "1&calc".to_owned(),
+            command: None,
+            ..next.clone()
+        };
+        assert_eq!(under_with(&left, &unprintable, 80), [""; 0]);
     }
 
     /// A headline with the next train that's longer than the view counts on, as once the trip

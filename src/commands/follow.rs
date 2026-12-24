@@ -32,7 +32,8 @@
 //!
 //! At a station, the view also says when the next train on the line, going the same way, is
 //! due there ([`next_train`]), by the same rules as the train picked, worked out again at each
-//! refresh. The train followed is never switched for it.
+//! refresh. The train followed is never switched for it: once it has left the station, or
+//! won't stop there, the view gives the command that follows the next one instead.
 //!
 //! The service alerts that concern it ([`relevant_to_train`]) come under it, as under a
 //! board: fetched beside the feeds and kept between refreshes the same way
@@ -473,8 +474,23 @@ pub fn next_train<S: BuildHasher>(
             overdue: trip.overdue,
             likely_ghost: trip.likely_ghost,
             unassigned: trip.unassigned,
+            command: follow_command(trip_id),
         })
     })
+}
+
+/// The command that follows the trip `trip_id`: `subway follow --trip 063100_6..S01R`. The ID
+/// comes from a feed, so there's a command only for one of ASCII letters, digits, `_` and `.`
+/// that starts with a letter or a digit, as every recorded trip ID does: every shell takes it
+/// as it is, cmd.exe and PowerShell too, and it can't be taken for an option. `None` for any
+/// other, which is left to the JSON.
+fn follow_command(trip_id: &str) -> Option<String> {
+    let mut chars = trip_id.chars();
+    let plain = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    plain.then(|| format!("subway follow --trip {trip_id}"))
 }
 
 /// The trips in `feeds` at `now` whose trains have still to leave one of `platforms`, by
@@ -1920,7 +1936,8 @@ mod tests {
     /// snapshots: on its way there, then stopped there, then gone on. The headline and the
     /// train's row say each. As it arrives, nothing else moves: every stop is on its row.
     /// Once it has left, the rider's stop stays on that row too, with when. Until then, the
-    /// next 1 there, which has no train yet, is under the track; then it's in the headline.
+    /// next 1 there, which has no train yet, is under the track; then it's in the headline,
+    /// and the command that follows it is under the track.
     #[test]
     fn arrives_at_the_stop_and_leaves() {
         let station = complex_for_stop("128").unwrap();
@@ -1974,7 +1991,13 @@ mod tests {
             gone[1],
             "Left 34 St-Penn Station just now · next 1 there, maybe in 17 min"
         );
-        assert!(gone.last().unwrap().ends_with("last stop"), "{gone:?}");
+        assert_eq!(
+            gone[gone.len() - 2..],
+            [
+                "",
+                "To follow the next one: subway follow --trip 027200_1..N03R"
+            ]
+        );
         assert_eq!(
             gone[stop..stop + 3],
             [
@@ -2767,6 +2790,47 @@ mod tests {
         with_ace.failures.push((&FEEDS[1], FetchError::TimedOut));
         session.refresh(with_ace, later, Duration::from_secs(30));
         assert_eq!(next_of(&session, later), Some(("120400_6..S", 6)));
+    }
+
+    /// There's a command that follows the next train only for a trip ID that every shell takes
+    /// as it is, cmd.exe included, and `subway` takes as that trip ID, split at its spaces; any
+    /// other has none, rather than one quoted for some shells and not others.
+    #[test]
+    fn commands_that_follow_the_next_train() {
+        for trip_id in ["063100_6..S01R", "049700_F..S78X002", "1", "a.b_c"] {
+            let command = follow_command(trip_id).unwrap();
+            assert_eq!(command, format!("subway follow --trip {trip_id}"));
+            let cli = Cli::try_parse_from(command.split(' ')).unwrap();
+            match cli.command {
+                Command::Follow(follow) => {
+                    assert_eq!(follow.trip.as_deref(), Some(trip_id), "{command}");
+                    assert!(!follow.json && !follow.watch, "{command}");
+                }
+                other => panic!("{command}: {other:?}"),
+            }
+        }
+        for trip_id in [
+            "1&calc",
+            "a;b",
+            "it's",
+            r"back\slash",
+            "$(rm)`x`",
+            "%PATH%",
+            "^x",
+            "~home",
+            "=ls",
+            "-w",
+            "--json",
+            "_x",
+            ".x",
+            "a-b",
+            "a/b",
+            "#!*?[a]{b,c}&|<>",
+            "\"quoted\"",
+            "",
+        ] {
+            assert_eq!(follow_command(trip_id), None, "{trip_id}");
+        }
     }
 
     /// A feed generated at `time` with a D trip `trip_id` due at its stops from

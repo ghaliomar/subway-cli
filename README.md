@@ -400,8 +400,15 @@ followed it, and one that's late has a `+`: at least that many. Its minutes are 
 follow` shows them once you follow it. With a favorite's walking time, it's the next one you
 can walk to in time, due in that many minutes or more as `subway follow` shows it: a late
 train counts from now, so it can be one that its board dims, by the MTA's time, though it
-can't be there that soon. The train followed is still the next due. It's worked out again
-at each refresh, and when the MTA's data for the line can't be loaded, nothing is said
+can't be there that soon. The train followed is still the next due.
+
+Whenever the next train is in the summary, the command that follows it is under the track,
+dim: `To follow the next one: subway follow --trip 027200_1..N03R`, with what it's for on
+the line above where both don't fit on one, or on a narrow terminal, `--trip` and the trip
+ID alone. It's there only for a trip ID of letters, digits, `_` and `.`, as all of the MTA's
+are, which every shell takes as it is; the JSON has any other. `subway follow` never
+switches to another train by itself, not even with `--watch`. The next train is worked out
+again at each refresh, and when the MTA's data for the line can't be loaded, nothing is said
 rather than something old. Without a station, as with `--trip`, there's no next train to
 say.
 

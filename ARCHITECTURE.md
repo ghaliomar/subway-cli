@@ -430,7 +430,10 @@ how late it is up to now, as the view does once it's followed (`render::late_kno
 though the trains are put in order by the feed's clock, as for the train picked. It's worked
 out again at each refresh, from the feeds just
 loaded, and when the line's feed doesn't load, nothing is said rather than something old.
-`follow` never switches to it.
+`follow` never switches to it: once the train followed has left the station, won't stop
+there, or may not come, the view prints the command that follows it. Only for a trip ID of
+letters, digits, `_` and `.`, which every shell takes as it is, cmd.exe included, as it comes
+from a feed: there's no quoting that's right for all of them.
 
 ### How alerts are grouped
 

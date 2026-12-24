@@ -414,6 +414,50 @@ fn truecolor(lines: &[Text]) -> String {
         .collect()
 }
 
+/// The views watch mode shows with `args`, `width` columns wide, of the refreshes from the
+/// feeds in each of `fixtures` at each of `times`, as [`run_sequence`] runs it, for a train
+/// whose trip doesn't end there: once it has shown one more, as from the last feeds again,
+/// it's stopped. Fails the test if a view takes longer than [`RUN_LIMIT`].
+fn watch_frames(fixtures: &[&Path], times: &[i64], args: &[&str], width: usize) -> Vec<String> {
+    let config = tempfile::tempdir().unwrap();
+    let times: Vec<String> = times.iter().map(ToString::to_string).collect();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_subway"))
+        .args(args)
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("APPDATA", config.path())
+        .env("SUBWAY_FIXTURES", std::env::join_paths(fixtures).unwrap())
+        .env("SUBWAY_NOW", times.join(","))
+        .env("NO_COLOR", "1")
+        .env("COLUMNS", width.to_string())
+        .env_remove("COLORTERM")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let _ = send.send(line.unwrap() + "\n");
+        }
+    });
+    let mut output = String::new();
+    loop {
+        let Ok(line) = lines.recv_timeout(RUN_LIMIT) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{args:?}: no more views within {RUN_LIMIT:?}:\n{output}");
+        };
+        output.push_str(&line);
+        if frames(&output).len() > times.len() {
+            child.kill().unwrap();
+            let _ = child.wait();
+            let mut views = frames(&output);
+            views.truncate(times.len());
+            return views;
+        }
+    }
+}
+
 /// The views in `output`, from watch mode off a terminal, each after a blank line: a view
 /// has blank lines of its own, so they're split where each starts, at its header, the only
 /// line that ends with a time to the second.
@@ -1318,6 +1362,53 @@ fn recorded_next_train_when_one_may_not_come() {
             omit_expression => true,
         }, {
             insta::assert_snapshot!(format!("recorded_next_may_not_come_{width}"), text);
+        });
+    }
+}
+
+/// Watch mode follows the uptown 1 picked at 34 St-Penn Station over the recorded snapshots in
+/// `fixtures/follow/`: once it has left, the headline says when the next one is due there,
+/// and the command that follows that one is under the track, at 80 and 40 columns; the train
+/// followed is still the same.
+#[test]
+fn watch_gives_the_command_once_the_train_has_left() {
+    let dirs = ["1", "2", "3"].map(|dir| fixtures("follow").join(dir));
+    let dirs = dirs.each_ref().map(std::path::PathBuf::as_path);
+    let args = [
+        "follow",
+        "34 st penn",
+        "-l",
+        "1",
+        "-d",
+        "up",
+        "--watch",
+        "--interval",
+        "10",
+        "--no-alerts",
+    ];
+    let views = std::thread::scope(|scope| {
+        [80, 40]
+            .map(|width| {
+                (
+                    width,
+                    scope.spawn(move || watch_frames(&dirs, &RECORDED, &args, width)),
+                )
+            })
+            .map(|(width, views)| (width, views.join().unwrap()))
+    });
+    for (width, views) in views {
+        let gone = &views[2];
+        let command = "subway follow --trip 027200_1..N03R";
+        assert!(gone.ends_with(&format!("{command}\n")), "{gone}");
+        assert!(gone.contains("\n  1   on its way\n"), "{gone}");
+        for view in &views[..2] {
+            assert!(!view.contains("subway follow"), "{view}");
+        }
+        insta::with_settings!({
+            description => format!("subway follow 34 st penn -l 1 -d up --watch, once the train has left, at {width} columns"),
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("recorded_watch_left_{width}"), gone);
         });
     }
 }

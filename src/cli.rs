@@ -579,7 +579,8 @@ pub struct FollowArgs {
     /// does, is followed under its new ID, as is a new train found to continue it, or the
     /// trip in another line's feed. One that goes missing is shown where it was last seen
     /// for up to 5 minutes, with when it was expected at your station, in case it comes
-    /// back or a train takes over, then watching ends.
+    /// back or a train takes over, then watching ends. It never switches to another train:
+    /// once yours has left your station, the view gives the command that follows the next.
     #[arg(short = 'w', long = "watch")]
     pub watch: bool,
 
