@@ -248,6 +248,8 @@ versions may change the command-line interface.
   name is used and in `subway fav list`, until it's fixed.
 - A line break in the name of a favorite written by hand is shown as a space in the notes
   about it, so it can't start a line that looks like another note.
+- Notes about the config file show at most 60 characters of a value, or of a setting's
+  key, with `…` where it's cut, rather than all of a huge one.
 - A favorite whose `station` isn't text in quotes, such as `station = 5` or `station =
   ["L08"]`, is still skipped, but now with a note on stderr, and in the JSON's notes,
   when its name is used and in `subway fav list`, saying what it has instead of a

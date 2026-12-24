@@ -12,6 +12,7 @@
 //! ([`read_config`]). A config file that can't be read doesn't stop `show` or
 //! `alerts`: they say so and go on without favorites or settings (CFG-3).
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::io;
@@ -512,6 +513,26 @@ fn station_label(stop: &config::Stop) -> &str {
     }
 }
 
+/// How many characters of a value a note shows: enough to know it by.
+const VALUE_SHOWN: usize = 60;
+
+/// `value`, or a key, of the config file, as a note shows it: whole, or if it's longer
+/// than [`VALUE_SHOWN`] characters, its start and `…`, so that a huge one, such as a whole
+/// file pasted in, doesn't bury what the note says about it. One in quotes keeps the
+/// closing one, so it's clear where it ends: `"northbound and th…"`.
+fn shown_value(value: &str) -> Cow<'_, str> {
+    if value.chars().nth(VALUE_SHOWN).is_none() {
+        return Cow::Borrowed(value);
+    }
+    let end = if value.starts_with('"') && value.ends_with('"') {
+        "…\""
+    } else {
+        "…"
+    };
+    let start = value.chars().take(VALUE_SHOWN - end.chars().count());
+    Cow::Owned(start.chain(end.chars()).collect())
+}
+
 /// How a note about the favorite `name` starts: `Favorite "name"`, or for one of its
 /// several stations, `at`, `At Nassau Av, favorite "name"`.
 fn favorite_subject(name: &str, at: Option<&str>) -> String {
@@ -551,9 +572,10 @@ fn unknown_lines_note(
     fix: &Fix,
 ) -> Option<Text> {
     let unknown = stop.unknown_lines();
+    let unknown: Vec<Cow<'_, str>> = unknown.iter().map(|line| shown_value(line)).collect();
     let (last, rest) = unknown.split_last()?;
     let names = if rest.is_empty() {
-        last.clone()
+        last.to_string()
     } else {
         format!("{} and {last}", rest.join(", "))
     };
@@ -593,6 +615,7 @@ fn invalid_direction_note(
     fix: &Fix,
 ) -> Text {
     let subject = favorite_subject(name, at);
+    let value = shown_value(value);
     let there = if at.is_some() { " there" } else { "" };
     let mut text = note(&format!(
         "{subject} has direction = {value}, which isn't N/up/uptown or S/down/downtown, so \
@@ -620,6 +643,7 @@ fn invalid_walk_note(
     fix: &Fix,
 ) -> Text {
     let subject = favorite_subject(name, at);
+    let value = shown_value(value);
     let mut text = note(&format!(
         "{subject} has walk = {value}, which isn't a whole number of minutes from 0 to \
          {MAX_WALK}, so it's ignored."
@@ -767,13 +791,22 @@ pub(crate) fn stationless_note(key: &str, why: &Stationless, taken: bool, path: 
         Stationless::EmptyList => "has no station in stations".to_owned(),
         Stationless::Missing => "has no station".to_owned(),
         Stationless::NotATable(value) => {
-            format!("is {value}, which isn't a table with a station")
+            format!(
+                "is {}, which isn't a table with a station",
+                shown_value(value)
+            )
         }
         Stationless::List(value) => {
-            format!("has station = {value}, which is a list, not one station in quotes")
+            format!(
+                "has station = {}, which is a list, not one station in quotes",
+                shown_value(value)
+            )
         }
         Stationless::NotText(value) => {
-            format!("has station = {value}, which isn't a station's name or stop ID in quotes")
+            format!(
+                "has station = {}, which isn't a station's name or stop ID in quotes",
+                shown_value(value)
+            )
         }
     };
     let mut fix = Fix::favorite(key);
@@ -950,15 +983,18 @@ fn setting_note(problem: &SettingProblem, path: &Path) -> Text {
     let path = path.display();
     let message = match problem {
         SettingProblem::NotATable { value } => format!(
-            "settings = {value} isn't a table of settings, so the defaults apply; fix it \
-             in {path}."
+            "settings = {} isn't a table of settings, so the defaults apply; fix it in \
+             {path}.",
+            shown_value(value)
         ),
         SettingProblem::Unknown { key, value } => {
             let keys: Vec<&str> = Setting::ALL.iter().map(|setting| setting.key()).collect();
             let (last, rest) = keys.split_last().expect("there are settings");
             format!(
-                "the setting {key} = {value} isn't one of subway's settings ({} and \
-                 {last}), so it's ignored; fix it in {path}.",
+                "the setting {} = {} isn't one of subway's settings ({} and {last}), so \
+                 it's ignored; fix it in {path}.",
+                shown_value(key),
+                shown_value(value),
                 rest.join(", ")
             )
         }
@@ -982,8 +1018,9 @@ fn setting_note(problem: &SettingProblem, path: &Path) -> Text {
                 ),
             };
             format!(
-                "the setting {} = {value} isn't {expected}, so {instead}; fix it in {path}.",
-                setting.key()
+                "the setting {} = {} isn't {expected}, so {instead}; fix it in {path}.",
+                setting.key(),
+                shown_value(value)
             )
         }
     };

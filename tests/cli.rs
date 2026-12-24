@@ -4751,6 +4751,83 @@ fn line_breaks_in_names_dont_split_notes() {
     );
 }
 
+/// CFG-2, CLI-11: a note that shows a value of the config file shows 60 characters of it
+/// at most, `…` included, so a huge one doesn't bury what the note says: a `station`,
+/// `direction` and `walk` that can't be read, a line that doesn't exist, a default
+/// favorite that isn't a table, and a setting, with its key. One in quotes keeps the
+/// closing one, and a value of 60 is whole.
+#[test]
+fn long_values_in_notes_are_cut() {
+    let sandbox = Sandbox::new();
+    let long = "x".repeat(10_000);
+    let in_quotes = format!("\"{}…\"", "x".repeat(57));
+    sandbox.write_config(&format!(
+        "[favorites.a]\nstation = [\"{long}\"]\n\n\
+         [favorites.b]\nstation = {{ x = \"{long}\" }}\n\n\
+         [favorites.c]\nstation = \"L08\"\nlines = [\"{long}\"]\ndirection = \"{long}\"\n\
+         walk = \"{long}\"\n\n\
+         [favorites.d]\nstation = \"L08\"\ndirection = \"{}\"\n",
+        "y".repeat(58)
+    ));
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    let json: serde_json::Value =
+        serde_json::from_str(&json_line(&list.get_output().stdout)).unwrap();
+    let notes: Vec<String> = serde_json::from_value(json["warnings"]["notes"].clone()).unwrap();
+    let starts = [
+        format!("Favorite \"c\" names {}…, which isn't", "X".repeat(59)),
+        format!("Favorite \"c\" has direction = {in_quotes}, which isn't"),
+        format!("Favorite \"c\" has walk = {in_quotes}, which isn't"),
+        format!(
+            "Favorite \"d\" has direction = \"{}\", which isn't",
+            "y".repeat(58)
+        ),
+        format!(
+            "Favorite \"a\" has station = [\"{}…, which is a list",
+            "x".repeat(57)
+        ),
+        format!(
+            "Favorite \"b\" has station = {{ x = \"{}…, which isn't",
+            "x".repeat(52)
+        ),
+    ];
+    assert_eq!(notes.len(), starts.len(), "{notes:?}");
+    for (note, start) in notes.iter().zip(&starts) {
+        assert!(note.starts_with(start), "{start}: {note}");
+    }
+
+    for (settings, start) in [
+        (
+            format!("[settings]\nwindow = \"{long}\"\n"),
+            format!("Note: the setting window = {in_quotes} isn't"),
+        ),
+        (
+            format!("[settings]\ncolor = \"{long}\"\n"),
+            format!("Note: the setting color = {in_quotes} isn't"),
+        ),
+        (
+            format!("[settings]\n{long} = 1\n"),
+            format!("Note: the setting {}… = 1 isn't", "x".repeat(59)),
+        ),
+        (
+            format!("[settings]\n\"{long} \" = 1\n"),
+            format!("Note: the setting {in_quotes} = 1 isn't"),
+        ),
+        (
+            format!("[settings]\ndefault = \"xyzzy\"\n\n[favorites]\nxyzzy = \"{long}\"\n"),
+            format!("Note: Favorite \"xyzzy\" is {in_quotes}, which isn't"),
+        ),
+        (
+            format!("settings = \"{long}\"\n"),
+            format!("Note: settings = {in_quotes} isn't"),
+        ),
+    ] {
+        sandbox.write_config(&settings);
+        let run = sandbox.run(&["xyzzy"]).code(1);
+        let stderr = words(&text(&run.get_output().stderr)).join(" ");
+        assert!(stderr.starts_with(&start), "{start}: {stderr}");
+    }
+}
+
 /// CFG-2: where several skipped favorites have a name, in other cases, every command
 /// that's given it says of the same one why it's skipped.
 #[cfg(feature = "test-hooks")]
