@@ -13,7 +13,8 @@
 use std::io::{self, Write as _};
 use std::process::ExitCode;
 
-use super::output::shell_word;
+use super::fav::refused_name;
+use super::output::{name_argument, shell_word};
 use super::target::any_stops_at;
 use super::{Output, Sink};
 use crate::config::ConfigError;
@@ -329,6 +330,15 @@ pub enum CliError {
         /// The name as typed.
         name: String,
     },
+    /// The favorite to remove, or to make the default, is one the reader skips for
+    /// having no station (CFG-2), as the note before this error says.
+    SkippedFavorite {
+        /// The name as typed.
+        name: String,
+        /// Whether it was to be removed whole, which takes its entry out of the config
+        /// file by hand, rather than needing it fixed first.
+        removing: bool,
+    },
     /// `--walk` was given with a favorite of several stations (CLI-11): each station
     /// has its own walking time, so one for all of them would mean nothing.
     WalkForSeveral {
@@ -421,10 +431,19 @@ pub enum CliError {
         name: String,
         /// Whether there are any favorites, one of which could be the default instead.
         any_favorites: bool,
+        /// Whether the file has some that the reader skips for having no station, which
+        /// `subway fav list` says how to fix.
+        any_skipped: bool,
         /// Whether the favorites can't be read, because the config file's `favorites`
         /// isn't a table, so the default may well be among them: the note about the
         /// file then comes just before this error.
         favorites_unreadable: bool,
+    },
+    /// The default favorite is one the reader skips for having no station (CFG-2), as
+    /// the note before this error says.
+    DefaultSkipped {
+        /// The default's name, in lowercase.
+        name: String,
     },
     /// The default favorite is hidden by a command (CFG-4), or a stop ID, as the note
     /// before this error says.
@@ -511,6 +530,8 @@ impl CliError {
             CliError::NoStation { .. }
             | CliError::NoSearchResults { .. }
             | CliError::NoFavorite { .. }
+            | CliError::SkippedFavorite { .. }
+            | CliError::DefaultSkipped { .. }
             | CliError::NotInFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::HiddenFavorite { .. }
@@ -575,6 +596,7 @@ impl CliError {
                 (".", plain),
             ])],
             CliError::NotInFavorite { .. }
+            | CliError::SkippedFavorite { .. }
             | CliError::OnlyStation { .. }
             | CliError::SeveralEntries { .. }
             | CliError::WalkForSeveral { .. } => vec![self.station_message()],
@@ -590,6 +612,7 @@ impl CliError {
             CliError::HiddenFavorite { .. }
             | CliError::NoDefault { .. }
             | CliError::DefaultGone { .. }
+            | CliError::DefaultSkipped { .. }
             | CliError::DefaultHidden { .. } => vec![self.default_message()],
             CliError::PickOneTrain(choices) => choices.message(),
             CliError::FavoriteOfSeveralStations { .. }
@@ -653,6 +676,15 @@ impl CliError {
         let bold = Style::new().bold();
         let plain = Style::new();
         match self {
+            CliError::SkippedFavorite { name, removing } => {
+                let why = if *removing {
+                    "\" can't be removed while it's skipped (see the note above); delete it \
+                     from the config file."
+                } else {
+                    "\" can't be used until it's fixed (see the note above)."
+                };
+                line(&[("The favorite \"", plain), (name, bold), (why, plain)])
+            }
             CliError::NotInFavorite {
                 name,
                 station,
@@ -699,7 +731,7 @@ impl CliError {
                 (&format!("{station} is the only station of "), plain),
                 (name, bold),
                 ("; remove the favorite with ", plain),
-                (&format!("`subway fav rm {}`", shell_word(name)), plain),
+                (&format!("`subway fav rm {}`", name_argument(name)), plain),
                 (" instead.", plain),
             ]),
             CliError::WalkForSeveral { name, stations } => line(&[
@@ -708,11 +740,8 @@ impl CliError {
                 (
                     &format!(
                         ", which has {stations} stations, each with its own walking time. \
-                         Leave it out, or change a station's with `subway fav add {} \
-                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
-                         replaces that station's entry, so give its lines and direction \
-                         again.",
-                        shell_word(name)
+                         Leave it out, or change a station's {}.",
+                        change_station(name, "direction")
                     ),
                     plain,
                 ),
@@ -783,12 +812,9 @@ impl CliError {
                 (
                     &format!(
                         " shows trains both ways at {}. Pick one for all of them with -d up \
-                         or -d down, or save one for a station with `subway fav add {} \
-                         <station> -l <lines> -d <direction> --walk <minutes> --append`, which \
-                         replaces that station's entry, so give its lines and walking time \
-                         again.",
+                         or -d down, or save one for a station {}.",
                         listed(stations),
-                        shell_word(name)
+                        change_station(name, "walking time")
                     ),
                     plain,
                 ),
@@ -846,11 +872,17 @@ impl CliError {
             CliError::DefaultGone {
                 name,
                 any_favorites,
+                any_skipped,
                 favorites_unreadable: false,
             } => {
                 let fix = if *any_favorites {
                     "\" isn't one of your favorites. Make another one the default with \
                      `subway fav default <name>`, or clear it with \
+                     `subway fav default --clear`."
+                } else if *any_skipped {
+                    "\" isn't one of your favorites, and those in the config file are skipped \
+                     (`subway fav list` says why). Fix one, then make it the default with \
+                     `subway fav default <name>`, or clear the default with \
                      `subway fav default --clear`."
                 } else {
                     "\" isn't one of your favorites, and there are none yet. Save one with \
@@ -864,6 +896,15 @@ impl CliError {
                     (fix, plain),
                 ])
             }
+            CliError::DefaultSkipped { name } => line(&[
+                ("The default favorite \"", plain),
+                (name, bold),
+                (
+                    "\" can't be shown until it's fixed (see the note above). Name a station, \
+                     as in `subway union sq -w`, or fix the favorite.",
+                    plain,
+                ),
+            ]),
             CliError::DefaultHidden { name, station } => line(&[
                 ("The default favorite \"", plain),
                 (name, bold),
@@ -937,6 +978,20 @@ impl CliError {
     }
 }
 
+/// How to change one of the several stations of the favorite `name`: with `subway fav
+/// add --append`, giving its lines and its `other` setting again, or in the config file
+/// for a name `fav add` refuses ([`refused_name`]).
+fn change_station(name: &str, other: &str) -> String {
+    if refused_name(name).is_some() {
+        return "in the config file (`subway fav list` shows where)".to_owned();
+    }
+    format!(
+        "with `subway fav add {} <station> -l <lines> -d <direction> --walk <minutes> \
+         --append`, which replaces that station's entry, so give its lines and {other} again",
+        shell_word(name)
+    )
+}
+
 /// What hides the favorite `name`, for [`CliError::HiddenFavorite`] and
 /// [`CliError::DefaultHidden`]: the command of that name, or if it's the stop ID of a
 /// `station`, the stop ID, which always means its station.
@@ -954,17 +1009,22 @@ fn hider(name: &str, station: Option<&str>) -> String {
 /// and which of them this one has, `found`, by code point, since they don't show as
 /// themselves, or would make the message misleading.
 fn hidden_characters(found: &[char]) -> Text {
-    let codes: Vec<String> = found
-        .iter()
-        .map(|&c| format!("U+{:04X}", u32::from(c)))
-        .collect();
     let them = if found.len() == 1 { "it" } else { "them" };
     Text::from(format!(
         "A favorite's name can't have control characters, line breaks, bidi controls, \
          invisible characters or spaces other than the plain one, which let names that look \
          the same differ; this one has {}. Type the name again without {them}.",
-        listed(&codes)
+        code_points(found)
     ))
+}
+
+/// The characters `found` in a name, listed by code point, as in `U+200B and U+00AD`.
+pub(super) fn code_points(found: &[char]) -> String {
+    let codes: Vec<String> = found
+        .iter()
+        .map(|&c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    listed(&codes)
 }
 
 /// The message for [`CliError::DirectionWithoutTarget`]: what `-d` needs, and an
@@ -1668,12 +1728,19 @@ mod tests {
     /// set one, or to fix the config file if it was skipped, and exits 2 as a usage
     /// error. A default that's gone or hidden by a command says how to fix it, with
     /// the favorite's name in quotes, and exits 1, as `fav default` with a hidden
-    /// favorite does. With no favorites at all, it says to save one first, unless the
-    /// favorites can't be read, when it points to the note about the file instead.
+    /// favorite does. With no favorites at all, it says to save one first, or if
+    /// there are some but they're skipped, to fix one, unless the favorites can't be
+    /// read, when it points to the note about the file instead.
     #[test]
     fn default_favorite_errors() {
         let name = || "home".to_owned();
         let search = || "search".to_owned();
+        let gone = |any_favorites, any_skipped, favorites_unreadable| CliError::DefaultGone {
+            name: name(),
+            any_favorites,
+            any_skipped,
+            favorites_unreadable,
+        };
         for (error, code, expected) in [
             (
                 CliError::NoDefault {
@@ -1694,22 +1761,14 @@ mod tests {
                  `subway union sq -w`, or fix the file.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: true,
-                    favorites_unreadable: false,
-                },
+                gone(true, false, false),
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites. Make another one \
                  the default with `subway fav default <name>`, or clear it with \
                  `subway fav default --clear`.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: false,
-                    favorites_unreadable: false,
-                },
+                gone(false, false, false),
                 EXIT_FAILURE,
                 "The default favorite \"home\" isn't one of your favorites, and there are none \
                  yet. Save one with `subway fav add <name> <station>`, then make it the \
@@ -1717,15 +1776,25 @@ mod tests {
                  `subway fav default --clear`.",
             ),
             (
-                CliError::DefaultGone {
-                    name: name(),
-                    any_favorites: false,
-                    favorites_unreadable: true,
-                },
+                gone(false, true, false),
+                EXIT_FAILURE,
+                "The default favorite \"home\" isn't one of your favorites, and those in the \
+                 config file are skipped (`subway fav list` says why). Fix one, then make it \
+                 the default with `subway fav default <name>`, or clear the default with \
+                 `subway fav default --clear`.",
+            ),
+            (
+                gone(false, false, true),
                 EXIT_FAILURE,
                 "The default favorite \"home\" can't be shown, since the favorites in the \
                  config file can't be read (see the note above). Name a station, as in \
                  `subway union sq -w`, or fix the file.",
+            ),
+            (
+                CliError::DefaultSkipped { name: name() },
+                EXIT_FAILURE,
+                "The default favorite \"home\" can't be shown until it's fixed (see the note \
+                 above). Name a station, as in `subway union sq -w`, or fix the favorite.",
             ),
             (
                 CliError::DefaultHidden {
@@ -1754,12 +1823,7 @@ mod tests {
             assert_eq!(lines[0].plain(), expected);
         }
         // The favorite's name is bold too, where the stream has colors.
-        let lines = CliError::DefaultGone {
-            name: name(),
-            any_favorites: true,
-            favorites_unreadable: false,
-        }
-        .message();
+        let lines = gone(true, false, false).message();
         assert!(
             lines[0]
                 .render(ColorMode::TrueColor)

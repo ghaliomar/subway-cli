@@ -1345,6 +1345,11 @@ fn fav_add_hidden_characters() {
         ("дом\u{e0067}", "U+E0067"),
         ("home\u{ad}", "U+00AD"),
         ("\u{3164}", "U+3164"),
+        ("home\u{e0100}", "U+E0100"),
+        ("home\u{206a}", "U+206A"),
+        ("home\u{180f}", "U+180F"),
+        ("home\u{2800}", "U+2800"),
+        ("home\u{fff9}", "U+FFF9"),
     ] {
         sandbox
             .run(&["fav", "add", name, "635"])
@@ -1392,6 +1397,48 @@ fn fav_add_hidden_characters() {
         .run(&["fav", "rm", "home Ⓜ\u{fe0f}"])
         .success()
         .stderr("");
+}
+
+/// CFG-5, CLI-16, CLI-17: a favorite saved with a name that `subway fav add` refuses
+/// for a character that shows nothing, by an earlier release or by hand, still shows
+/// its board, can be the default, and can be removed.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorites_with_hidden_characters_still_work() {
+    for hidden in [
+        "home\u{e0100}",
+        "home\u{206a}",
+        "home\u{180f}",
+        "home\u{2800}",
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!(
+            "[favorites.home]\nstation = \"635\"\n\n[favorites.\"{hidden}\"]\nstation = \"L08\"\n"
+        ));
+        let names = || {
+            let run = sandbox.run(&["fav", "list", "--json"]).success().stderr("");
+            let json: serde_json::Value =
+                serde_json::from_str(&json_line(&run.get_output().stdout)).unwrap();
+            let favorites = json["favorites"].as_array().unwrap().clone();
+            let names = favorites
+                .iter()
+                .map(|f| f["name"].as_str().unwrap().to_owned());
+            names.collect::<Vec<String>>()
+        };
+        assert_eq!(names(), ["home", hidden]);
+        sandbox
+            .run(&[hidden, "--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"))
+            .stderr("");
+        sandbox.run(&["fav", "default", hidden]).success();
+        sandbox
+            .run(&["--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"));
+        sandbox.run(&["fav", "rm", hidden]).success();
+        assert_eq!(names(), ["home"]);
+    }
 }
 
 /// CLI-16, CLI-17, CFG-4: whitespace around a name is dropped, before checking for a
@@ -1548,10 +1595,16 @@ fn fav_changes_keep_what_favorites_hold() {
         assert!(removed.contains(entry), "{entry}: {removed}");
     }
     sandbox.run(&["fav", "rm", "GYM"]).success().stderr("");
+    // What's left is skipped, for having no station, as the notes say.
     sandbox
         .run(&["fav", "list"])
         .success()
-        .stdout("No favorites yet. Add one with subway fav add home bedford av.\n");
+        .stdout(format!(
+            "No favorites to list; see the notes below.\n{}\n",
+            sandbox.config_path().display()
+        ))
+        .stderr(contains("Favorite \"office\" has no station"))
+        .stderr(contains("Favorite \"old\" has station = 635,"));
 }
 
 /// A favorite's name and its station's `name` show as typed, zero-width joiners and
@@ -1645,7 +1698,7 @@ fn favorite_names_are_quoted_in_suggested_commands() {
         stderr.contains(
             "At L08, favorite \"a;b\" names ZZ, which isn't a subway line; it's left \
              out. Fix the favorite in the config file (subway fav list shows where), or save \
-             the station again with subway fav add 'a;b' <station> --append."
+             the station again with subway fav add 'a;b' L08 -l L --append."
         ),
         "{stderr}"
     );
@@ -1699,6 +1752,74 @@ fn favorite_names_are_quoted_in_suggested_commands() {
         stderr.contains("save one for a station with `subway fav add 'a;b' <station> -l"),
         "{stderr}"
     );
+}
+
+/// CFG-2, CLI-12, CLI-17: a command that `subway` suggests for a favorite whose name
+/// starts with `-`, as one written by hand can, has `--` before the name, with the
+/// options ahead of it, so it runs as it is: under the board, in `subway follow`'s
+/// errors and in `subway fav rm`'s. So has one for a station typed that way.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn suggested_commands_for_names_like_options() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.-x]\nstation = \"635\"\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\nlines = [\"4\"]\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\nlines = [\"L\"]\n",
+    );
+    let flat = |stream: &[u8]| words(&text(stream)).join(" ");
+    // Runs the command `output` suggests, up to `end`, which must be `expected`.
+    let suggested = |output: &str, end: &str, expected: &str| {
+        let start = output.find(expected).unwrap_or_else(|| panic!("{output}"));
+        assert!(
+            output[start + expected.len()..].starts_with(end),
+            "{output}"
+        );
+        let args: Vec<&str> = expected.split(' ').skip(1).collect();
+        sandbox.run(&args).success().stderr("")
+    };
+
+    for (args, command) in [
+        (&["--", "-x"][..], "subway alerts -- -x"),
+        (
+            &["-l", "4,6", "-d", "up", "--", "-x"],
+            "subway alerts -l 4,6 -d up -- -x",
+        ),
+        (
+            &["-l", "6", "--", "union", "-sq"],
+            "subway alerts -l 6 -- union -sq",
+        ),
+    ] {
+        let board = sandbox.run(args).success().stderr("");
+        let board = text(&board.get_output().stdout);
+        suggested(&board, "\n", command).stdout(contains("Alerts · 14 St-Union Sq"));
+    }
+
+    let follow = sandbox.run(&["follow", "--", "-x"]).code(2).stdout("");
+    let stderr = flat(&follow.get_output().stderr);
+    suggested(&stderr, "`", "subway follow -l N -d up -- -x");
+
+    let rm = sandbox
+        .run(&["fav", "rm", "--station", "635", "--", "-y"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    let example = "subway fav rm --station 635 -l 4 -- -y";
+    assert!(stderr.contains(example), "{stderr}");
+    // A station with a word like an option is named by its stop ID.
+    let rm = sandbox
+        .run(&["fav", "rm", "--station=union -sq", "--", "-y"])
+        .code(2)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    suggested(&stderr, "`", "subway fav rm --station R20 -l 4 -- -y")
+        .stdout("Removed 14 St-Union Sq (4) from -y, which has 1 station left.\n");
+    let rm = sandbox
+        .run(&["fav", "rm", "--station", "635", "--", "-y"])
+        .code(1)
+        .stdout("");
+    let stderr = flat(&rm.get_output().stderr);
+    suggested(&stderr, "`", "subway fav rm -- -y").stdout("Removed -y.\n");
 }
 
 /// CFG-2, CFG-5: favorites that list their stations are kept as they are when `fav
@@ -3465,7 +3586,10 @@ fn direction_note(name: &str, value: &str, at: Option<&str>, path: &str) -> Stri
         Some(station) => (
             format!("At {station}, favorite \"{name}\""),
             " there",
-            format!("save the station again with subway fav add {name} <station> --append."),
+            format!(
+                "save the station again with subway fav add {name} L08 --append (with -d up or \
+                 -d down for one direction)."
+            ),
         ),
         None => (
             format!("Favorite \"{name}\""),
@@ -3583,6 +3707,363 @@ fn several_stations_with_unreadable_direction() {
     ] {
         let run = sandbox.run(args).success().get_output().clone();
         assert_eq!(json_notes(&run), serde_json::json!([note]), "{args:?}");
+    }
+}
+
+/// The commands in `notes` that save a favorite's station again, as they'd be copied,
+/// each as its arguments. None has anything a shell would read otherwise.
+#[cfg(feature = "test-hooks")]
+fn saving_again(notes: &serde_json::Value) -> Vec<Vec<String>> {
+    let notes = notes.as_array().unwrap().iter();
+    notes
+        .filter_map(|note| {
+            let (_, command) = note
+                .as_str()
+                .unwrap()
+                .split_once("save the station again with subway ")?;
+            let (command, _) = command.split_once(" --append").unwrap();
+            assert!(!command.contains(['<', '>', '\'', '"']), "{command}");
+            let mut args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            args.push("--append".to_owned());
+            Some(args)
+        })
+        .collect()
+}
+
+/// CFG-2, CLI-16: the command a note gives for one of a favorite's several stations
+/// fixes it as it is: it replaces that station's entry, lines and all, rather than add
+/// another, and keeps the rest of what its board shows, so the note is gone. So for a
+/// `direction` that can't be read, a `walk` that isn't valid and lines that don't
+/// exist.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn commands_in_notes_save_stations_again() {
+    let other = "\n[[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\", \"G\"]\n\n\
+                 [[favorites.commute.stations]]\nstation = \"G28\"\ndirection = \"S\"\n";
+    for (entry, command, saved) in [
+        (
+            "station = \"L08\"\nlines = [\"L\"]\ndirection = \"nroth\"\nwalk = 6\n",
+            "fav add commute L08 -l L --walk 6 --append",
+            serde_json::json!([["L"], null, 6]),
+        ),
+        (
+            "station = \"bedford av\"\nlines = [\"L\"]\ndirection = \"up\"\nwalk = 90\n",
+            "fav add commute L08 -l L -d up --append",
+            serde_json::json!([["L"], "N", null]),
+        ),
+        (
+            "station = \"L08\"\nlines = [\"ZZ\", \"L\"]\ndirection = \"S\"\nwalk = 6\n",
+            "fav add commute L08 -l L -d down --walk 6 --append",
+            serde_json::json!([["L"], "S", 6]),
+        ),
+        (
+            "station = \"L08\"\nlines = [\"ZZ\"]\n",
+            "fav add commute L08 --append",
+            serde_json::json!([[], null, null]),
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(&format!("[[favorites.commute.stations]]\n{entry}{other}"));
+        let listed = || {
+            let run = sandbox.run(&["fav", "list", "--json"]).success();
+            serde_json::from_str::<serde_json::Value>(&json_line(&run.get_output().stdout)).unwrap()
+        };
+        let before = listed();
+        let commands = saving_again(&before["warnings"]["notes"]);
+        assert_eq!(commands.len(), 1, "{before}");
+        assert_eq!(commands[0].join(" "), command);
+        // The board's note says the same.
+        let board = sandbox.run(&["commute", "--no-alerts", "--json"]).success();
+        assert_eq!(saving_again(&json_notes(board.get_output())), commands);
+        let board = sandbox.run(&["commute", "--no-alerts"]).success();
+        assert!(
+            text(&board.get_output().stderr).contains(&format!("subway {command}")),
+            "{}",
+            text(&board.get_output().stderr)
+        );
+
+        let args: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+        sandbox
+            .run(&args)
+            .success()
+            .stdout(contains("Replaced Bedford Av"))
+            .stdout(contains(" (station 1 of 3)"));
+        let after = listed();
+        assert_eq!(after["warnings"]["notes"], serde_json::json!([]));
+        let stations =
+            |json: &serde_json::Value| json["favorites"][0]["stations"].as_array().unwrap().clone();
+        let (before, after) = (stations(&before), stations(&after));
+        assert_eq!(after[1..], before[1..]);
+        let first = &after[0];
+        assert_eq!(
+            serde_json::json!([first["lines"], first["direction"], first["station"]["walk"]]),
+            saved
+        );
+        sandbox
+            .run(&["commute", "--no-alerts"])
+            .success()
+            .stderr("");
+    }
+}
+
+/// CFG-2, CLI-16: a favorite whose list has one station, beside an entry without one,
+/// which is left out, isn't saved again whole, as that would drop the entry, kept as
+/// written in case it's a slip: its notes say to save the station again, which keeps it,
+/// or to fix the file.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn commands_in_notes_keep_entries_left_out() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[[favorites.commute.stations]]\nstation = \"L08\"\nlines = [\"L\"]\n\
+         direction = \"nroth\"\n\n[[favorites.commute.stations]]\nstaton = \"G28\"\n",
+    );
+    let listed = sandbox.run(&["fav", "list", "--json"]).success();
+    let notes = json_notes(listed.get_output());
+    assert!(
+        notes[0].as_str().unwrap().ends_with(
+            " it's left out. Fix the favorite in the config file (its path is in the JSON's \
+             config_file)."
+        ),
+        "{notes}"
+    );
+    let commands = saving_again(&notes);
+    let args: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+    assert_eq!(args.join(" "), "fav add commute L08 -l L --append");
+    sandbox
+        .run(&args)
+        .success()
+        .stdout(contains("Replaced Bedford Av"));
+    let config = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(config.contains("staton = \"G28\""), "{config}");
+    let listed = sandbox.run(&["fav", "list", "--json"]).success();
+    let left = json_notes(listed.get_output());
+    assert_eq!(left, serde_json::json!([notes[0]]));
+}
+
+/// CFG-2, CFG-4, CLI-16: a note about a favorite whose name `subway fav add` refuses, as
+/// one written by hand can have, says to rename it and why, rather than to save it
+/// again: in `subway fav list` and its JSON, and where the name is used.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn notes_say_to_rename_what_fav_add_refuses() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.635]\nstations = []\n\n[favorites.Search]\nstations = []\n\n\
+         [favorites.gym]\nstations = []\n\n\
+         [favorites.-x]\nstation = \"L08\"\ndirection = 1\n\n\
+         [favorites.\" pad\"]\nstation = \"L08\"\nwalk = 90\n\n\
+         [favorites.\"home\\u200b\"]\nstation = \"L08\"\nlines = [\"ZZ\"]\n\n\
+         [[favorites.-y.stations]]\nstation = \"L08\"\nwalk = 90\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\n",
+    );
+    let endings = [
+        (
+            "Favorite \"-x\" has direction",
+            Some("a name can't start with -"),
+        ),
+        (
+            "At L08, favorite \"-y\" has walk",
+            Some("a name can't start with -"),
+        ),
+        (
+            "Favorite \" pad\" has walk",
+            Some("a name can't have spaces around it"),
+        ),
+        (
+            "Favorite \"home\" names ZZ",
+            Some("a name can't have characters that don't show as themselves (U+200B)"),
+        ),
+        (
+            "Favorite \"635\" has no station",
+            Some("635 is a stop ID, which always means its station"),
+        ),
+        (
+            "Favorite \"Search\" has no station",
+            Some("Search is a subway command"),
+        ),
+        ("Favorite \"gym\" has no station", None),
+    ];
+    let ends = |notes: &[String], start: &str, path: &str, why: Option<&str>| {
+        let note = notes
+            .iter()
+            .find(|note| note.starts_with(start))
+            .unwrap_or_else(|| panic!("{start}: {notes:?}"));
+        let end = match why {
+            Some(why) => {
+                format!(" Fix the favorite and rename it in the config file{path}, since {why}.")
+            }
+            None => format!(
+                " Fix the favorite in the config file{path}, or save it again with subway fav \
+                 add."
+            ),
+        };
+        assert!(note.ends_with(&end), "{note}");
+    };
+    let json = sandbox.run(&["fav", "list", "--json"]).success();
+    let notes: Vec<String> = serde_json::from_value(json_notes(json.get_output())).unwrap();
+    let list = sandbox.run(&["fav", "list"]).success();
+    let stderr = joined_stderr(list.get_output());
+    let listed: Vec<String> = stderr
+        .trim_end()
+        .split("Note: ")
+        .map(|note| note.trim_end().to_owned())
+        .collect();
+    for (start, why) in endings {
+        ends(
+            &notes,
+            start,
+            " (its path is in the JSON's config_file)",
+            why,
+        );
+        ends(&listed, start, " above", why);
+    }
+    // `subway fav add` does refuse them, or saves another.
+    for name in ["635", "Search", "-x", "home\u{200b}"] {
+        sandbox
+            .run(&["fav", "add", "--", name, "L08"])
+            .code(2)
+            .stdout("");
+    }
+
+    let elsewhere = " (subway fav list shows where)";
+    for (args, which) in [
+        (&["--no-alerts", "--json", "--", "-x"][..], 0),
+        (&["--no-alerts", "--json", "home\u{200b}"], 3),
+        (&["--no-alerts", "--json", "--", "-y"], 1),
+    ] {
+        let run = sandbox.run(args).success();
+        let notes: Vec<String> = serde_json::from_value(json_notes(run.get_output())).unwrap();
+        ends(&notes, endings[which].0, elsewhere, endings[which].1);
+    }
+    let search = sandbox.run(&["alerts", "search"]).code(2);
+    assert!(
+        joined_stderr(search.get_output()).starts_with(
+            "Note: Favorite \"Search\" has no station in stations, so it's skipped. Fix the \
+             favorite and rename it in the config file (subway fav list shows where), since \
+             Search is a subway command. "
+        ),
+        "{}",
+        text(&search.get_output().stderr)
+    );
+}
+
+/// CFG-2, CFG-5: a favorite whose `station` isn't text is skipped, after a note that
+/// says what it has instead, where its name is used and in `subway fav list`, in the
+/// JSON too. It's kept as written when the file is rewritten, and saving it again
+/// fixes it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn favorite_whose_station_isnt_text() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.\"Union Sq\"]\nstation = 5\n\n[favorites.gym]\nstation = [\"L08\"]\n\n\
+         [favorites.ok]\nstation = \"L08\"\n",
+    );
+    let note = |name: &str, has: &str, path: &str| {
+        format!(
+            "Favorite \"{name}\" has station = {has}, so it's skipped. Fix the favorite in \
+             the config file{path}, or save it again with subway fav add."
+        )
+    };
+    let five = "5, which isn't a station's name or stop ID in quotes";
+    let list = "[\"L08\"], which is a list, not one station in quotes";
+    let elsewhere = note("Union Sq", five, " (subway fav list shows where)");
+    // The name is then looked up as a station.
+    for args in [
+        &["union sq", "--no-alerts", "--json"][..],
+        &["alerts", "union sq", "--json"],
+    ] {
+        let run = sandbox.run(args).success().get_output().clone();
+        assert_eq!(joined_stderr(&run), format!("Note: {elsewhere} "));
+        assert_eq!(json_notes(&run), serde_json::json!([elsewhere]));
+    }
+    let expected = |path| [note("Union Sq", five, path), note("gym", list, path)];
+    let list = sandbox.run(&["fav", "list"]).success();
+    let [union_sq, gym] = expected(" above");
+    assert_eq!(
+        joined_stderr(list.get_output()),
+        format!("Note: {union_sq} Note: {gym} ")
+    );
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    assert_eq!(
+        json_notes(list.get_output()),
+        serde_json::json!(expected(" (its path is in the JSON's config_file)"))
+    );
+
+    sandbox.run(&["fav", "add", "union sq", "L08"]).success();
+    let written = std::fs::read_to_string(sandbox.config_path()).unwrap();
+    assert!(written.contains("station = [\"L08\"]"), "{written}");
+    sandbox
+        .run(&["union sq", "--no-alerts"])
+        .success()
+        .stderr("");
+}
+
+/// CFG-2, CLI-16: where a skipped favorite's name is that of one that works, in another
+/// case, `subway fav add` would replace the one that works, so the note about the other
+/// says to rename it instead; the one that works is used without a note.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn skipped_favorite_named_like_another() {
+    let sandbox = Sandbox::new();
+    for (entry, has) in [
+        ("stations = []", "no station in stations"),
+        (
+            "station = 5",
+            "station = 5, which isn't a station's name or stop ID in quotes",
+        ),
+    ] {
+        sandbox.write_config(&format!(
+            "[favorites.Home]\n{entry}\n\n[favorites.home]\nstation = \"L08\"\n"
+        ));
+        let list = sandbox.run(&["fav", "list"]).success();
+        assert_eq!(
+            joined_stderr(list.get_output()),
+            format!(
+                "Note: Favorite \"Home\" has {has}, so it's skipped. Fix the favorite and \
+                 rename it in the config file above, since there's another favorite named \
+                 home. "
+            )
+        );
+        sandbox
+            .run(&["home", "--no-alerts"])
+            .success()
+            .stdout(contains("Bedford Av"))
+            .stderr("");
+    }
+}
+
+/// CFG-4, CLI-16: the errors about a favorite that would suggest saving it, or one of
+/// its stations, with `subway fav add` point to the config file instead when it has a
+/// name `subway fav add` refuses.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn errors_suggest_no_name_fav_add_refuses() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[favorites.-x]\nstation = \"L08\"\n\n\
+         [[favorites.-y.stations]]\nstation = \"L08\"\n\n\
+         [[favorites.-y.stations]]\nstation = \"635\"\n",
+    );
+    let in_file = "in the config file (`subway fav list` shows where).";
+    for (args, end) in [
+        (
+            &["--walk", "3", "--", "-y"][..],
+            format!("Leave it out, or change a station's {in_file}"),
+        ),
+        (
+            &["-w", "--bell", "2", "--", "-y"],
+            format!("or save one for a station {in_file}"),
+        ),
+        (
+            &["-w", "--bell", "2", "--", "-x"],
+            "Pick one with -d up or -d down.".to_owned(),
+        ),
+    ] {
+        let run = sandbox.run(args).code(2).stdout("");
+        let stderr = joined_stderr(run.get_output());
+        assert!(stderr.trim_end().ends_with(&end), "{args:?}: {stderr}");
     }
 }
 
@@ -4040,6 +4521,15 @@ fn default_favorite_gone() {
          `subway fav default <name>`, or clear the default with `subway fav default\n\
          --clear`.\n",
     );
+    // With some that are skipped, it doesn't say there are none.
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n");
+    sandbox.run(&[]).code(1).stdout("").stderr(
+        "The default favorite \"gone\" isn't one of your favorites, and those in the config\n\
+         file are skipped (`subway fav list` says why). Fix one, then make it the default\n\
+         with `subway fav default <name>`, or clear the default with `subway fav default\n\
+         --clear`.\n",
+    );
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n");
     let note = "the default favorite \"gone\" isn't one of your favorites; clear it with \
                 subway fav default --clear, or make one the default with subway fav default \
                 <name> once you've added it.";
@@ -4061,6 +4551,308 @@ fn default_favorite_gone() {
     let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
     assert_eq!(json["warnings"]["notes"], serde_json::json!([note]));
     assert_eq!(json["favorites"], serde_json::json!([]));
+}
+
+/// CLI-3, CLI-17, CFG-2, OUT-5: a default favorite that's skipped, as its `stations` has
+/// no station or its `station` isn't text, can't be shown: `subway` alone gives the
+/// note that says why, as its name does, then says so, exiting 1. `fav default` and
+/// `fav rm` with its name give the note too, and leave the file as it was, `fav rm`
+/// saying to delete it there, and `fav list` and its JSON note both why it's skipped and that it's the default, with or
+/// without other favorites. Fixing it as the note says brings its board back.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_favorite_skipped() {
+    for (entry, has) in [
+        ("stations = []", "no station in stations"),
+        (
+            "station = 5",
+            "station = 5, which isn't a station's name or stop ID in quotes",
+        ),
+    ] {
+        let note = |path: &str| {
+            format!(
+                "Favorite \"Home\" has {has}, so it's skipped. Fix the favorite in the config \
+                 file{path}, or save it again with subway fav add."
+            )
+        };
+        let elsewhere = note(" (subway fav list shows where)");
+        let default = "the default favorite \"home\" is skipped, so subway alone can't show \
+                       it. Fix it, or clear the default with subway fav default --clear.";
+        for (others, listed) in [
+            ("", "No favorites to list; see the note below.\n".to_owned()),
+            (
+                "\n[favorites.work]\nstation = \"635\"\n",
+                "Name  Station  Lines  Direction\nwork  635      all    both\n".to_owned(),
+            ),
+        ] {
+            let sandbox = Sandbox::new();
+            let config =
+                format!("[settings]\ndefault = \"home\"\n\n[favorites.Home]\n{entry}\n{others}");
+            sandbox.write_config(&config);
+            for args in [&[][..], &["-w"], &["--json"]] {
+                let run = sandbox.run(args).code(1).stdout("");
+                assert_eq!(
+                    joined_stderr(run.get_output()),
+                    format!(
+                        "Note: {elsewhere} The default favorite \"home\" can't be shown until \
+                         it's fixed (see the note above). Name a station, as in `subway union \
+                         sq -w`, or fix the favorite. "
+                    )
+                );
+            }
+            let unusable = "can't be used until it's fixed (see the note above).";
+            let kept = "can't be removed while it's skipped (see the note above); delete it \
+                        from the config file.";
+            for (args, error) in [
+                (&["fav", "default", "home"][..], unusable),
+                (&["fav", "rm", "home"], kept),
+                (&["fav", "rm", "home", "--station", "L08"], unusable),
+            ] {
+                let run = sandbox.run(args).code(1).stdout("");
+                assert_eq!(
+                    joined_stderr(run.get_output()),
+                    format!("Note: {elsewhere} The favorite \"home\" {error} ")
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(sandbox.config_path()).unwrap(),
+                config
+            );
+            let path = sandbox.config_path().display().to_string();
+            let run = sandbox
+                .run(&["fav", "list"])
+                .success()
+                .stdout(format!("{listed}{path}\n"));
+            assert_eq!(
+                joined_stderr(run.get_output()),
+                format!("Note: {} Note: {default} ", note(" above"))
+            );
+            let run = sandbox.run(&["fav", "list", "--json"]).success();
+            assert_eq!(
+                json_notes(run.get_output()),
+                serde_json::json!([note(" (its path is in the JSON's config_file)"), default])
+            );
+
+            sandbox.run(&["fav", "add", "home", "L08"]).success();
+            sandbox
+                .run(&["--no-alerts"])
+                .success()
+                .stdout(contains("Bedford Av"))
+                .stderr("");
+        }
+    }
+}
+
+/// CLI-3, CFG-2: an entry with no `station` or `stations` at all, as with a slip in the
+/// key, is skipped without a word, as it may be a later release's, unless it's the
+/// default favorite: then `subway` alone, `fav default` with its name and `fav list` say
+/// that it has no station, or for one that isn't a table, what it is instead, rather
+/// than that there's no such favorite. A favorite that works and has the default's name
+/// is the default, whatever else has it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_favorite_without_a_station() {
+    for (entry, problem) in [
+        ("[favorites.Home]\nStation = \"L08\"\n", "has no station"),
+        ("[favorites.Home]\nlines = [\"L\"]\n", "has no station"),
+        (
+            "[favorites]\nHome = \"L08\"\n",
+            "is \"L08\", which isn't a table with a station",
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(entry);
+        sandbox
+            .run(&["fav", "list"])
+            .success()
+            .stdout(contains("No favorites yet."))
+            .stderr("");
+        sandbox
+            .run(&["fav", "default", "home"])
+            .code(1)
+            .stderr("No favorite named home.\n");
+
+        sandbox.write_config(&format!("{entry}\n[settings]\ndefault = \"home\"\n"));
+        let note = |path: &str| {
+            format!(
+                "Note: Favorite \"Home\" {problem}, so it's skipped. Fix the favorite in the \
+                 config file{path}, or save it again with subway fav add. "
+            )
+        };
+        let elsewhere = note(" (subway fav list shows where)");
+        for (args, error) in [
+            (
+                &[][..],
+                "The default favorite \"home\" can't be shown until",
+            ),
+            (
+                &["fav", "default", "home"],
+                "The favorite \"home\" can't be used until",
+            ),
+        ] {
+            let run = sandbox.run(args).code(1).stdout("");
+            let stderr = joined_stderr(run.get_output());
+            assert!(
+                stderr.starts_with(&format!("{elsewhere}{error}")),
+                "{args:?}: {stderr}"
+            );
+        }
+        let list = sandbox.run(&["fav", "list"]).success();
+        let stderr = joined_stderr(list.get_output());
+        assert!(
+            stderr.starts_with(&format!(
+                "{}Note: the default favorite \"home\" is skipped,",
+                note(" above")
+            )),
+            "{stderr}"
+        );
+    }
+
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.Home]\nlines = [\"L\"]\n\n\
+         [favorites.home]\nstation = \"L08\"\n\n[favorites.gym]\nlines = [\"G\"]\n",
+    );
+    for args in [&["--no-alerts"][..], &["fav", "list"]] {
+        sandbox.run(args).success().stderr("");
+    }
+}
+
+/// CFG-2, CFG-4: a line break in the name of a favorite written by hand can't pass for a
+/// note of its own: every note that shows the name shows it as a space, in the JSON too.
+#[test]
+fn line_breaks_in_names_dont_split_notes() {
+    let sandbox = Sandbox::new();
+    let fake = "\\nNote: fake\\u2028";
+    sandbox.write_config(&format!(
+        "[settings]\ndefault = \"gone{fake}\"\n\n[favorites.\"empty{fake}\"]\nstations = []\n\n\
+         [favorites.\"lines{fake}\"]\nstation = \"L08\"\nlines = [\"ZZ\"]\n\n\
+         [favorites.\"\\nsearch\"]\nstation = \"L08\"\nwalk = 90\n\n\
+         [favorites.\"L08\\n\"]\nstation = \"L08\"\n"
+    ));
+    let list = sandbox.run(&["fav", "list"]).success();
+    let stderr = text(&list.get_output().stderr);
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("Note:"))
+            .count(),
+        5,
+        "{stderr}"
+    );
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    let json: serde_json::Value =
+        serde_json::from_str(&json_line(&list.get_output().stdout)).unwrap();
+    let notes: Vec<String> = serde_json::from_value(json["warnings"]["notes"].clone()).unwrap();
+    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert!(
+        notes.iter().all(|note| !note.contains(['\n', '\u{2028}'])),
+        "{notes:?}"
+    );
+}
+
+/// CFG-2, CLI-11: a note that shows a value of the config file shows 60 characters of it
+/// at most, `…` included, so a huge one doesn't bury what the note says: a `station`,
+/// `direction` and `walk` that can't be read, a line that doesn't exist, a default
+/// favorite that isn't a table, and a setting, with its key. One in quotes keeps the
+/// closing one, and a value of 60 is whole.
+#[test]
+fn long_values_in_notes_are_cut() {
+    let sandbox = Sandbox::new();
+    let long = "x".repeat(10_000);
+    let in_quotes = format!("\"{}…\"", "x".repeat(57));
+    sandbox.write_config(&format!(
+        "[favorites.a]\nstation = [\"{long}\"]\n\n\
+         [favorites.b]\nstation = {{ x = \"{long}\" }}\n\n\
+         [favorites.c]\nstation = \"L08\"\nlines = [\"{long}\"]\ndirection = \"{long}\"\n\
+         walk = \"{long}\"\n\n\
+         [favorites.d]\nstation = \"L08\"\ndirection = \"{}\"\n",
+        "y".repeat(58)
+    ));
+    let list = sandbox.run(&["fav", "list", "--json"]).success();
+    let json: serde_json::Value =
+        serde_json::from_str(&json_line(&list.get_output().stdout)).unwrap();
+    let notes: Vec<String> = serde_json::from_value(json["warnings"]["notes"].clone()).unwrap();
+    let starts = [
+        format!("Favorite \"c\" names {}…, which isn't", "X".repeat(59)),
+        format!("Favorite \"c\" has direction = {in_quotes}, which isn't"),
+        format!("Favorite \"c\" has walk = {in_quotes}, which isn't"),
+        format!(
+            "Favorite \"d\" has direction = \"{}\", which isn't",
+            "y".repeat(58)
+        ),
+        format!(
+            "Favorite \"a\" has station = [\"{}…, which is a list",
+            "x".repeat(57)
+        ),
+        format!(
+            "Favorite \"b\" has station = {{ x = \"{}…, which isn't",
+            "x".repeat(52)
+        ),
+    ];
+    assert_eq!(notes.len(), starts.len(), "{notes:?}");
+    for (note, start) in notes.iter().zip(&starts) {
+        assert!(note.starts_with(start), "{start}: {note}");
+    }
+
+    for (settings, start) in [
+        (
+            format!("[settings]\nwindow = \"{long}\"\n"),
+            format!("Note: the setting window = {in_quotes} isn't"),
+        ),
+        (
+            format!("[settings]\ncolor = \"{long}\"\n"),
+            format!("Note: the setting color = {in_quotes} isn't"),
+        ),
+        (
+            format!("[settings]\n{long} = 1\n"),
+            format!("Note: the setting {}… = 1 isn't", "x".repeat(59)),
+        ),
+        (
+            format!("[settings]\n\"{long} \" = 1\n"),
+            format!("Note: the setting {in_quotes} = 1 isn't"),
+        ),
+        (
+            format!("[settings]\ndefault = \"xyzzy\"\n\n[favorites]\nxyzzy = \"{long}\"\n"),
+            format!("Note: Favorite \"xyzzy\" is {in_quotes}, which isn't"),
+        ),
+        (
+            format!("settings = \"{long}\"\n"),
+            format!("Note: settings = {in_quotes} isn't"),
+        ),
+    ] {
+        sandbox.write_config(&settings);
+        let run = sandbox.run(&["xyzzy"]).code(1);
+        let stderr = words(&text(&run.get_output().stderr)).join(" ");
+        assert!(stderr.starts_with(&start), "{start}: {stderr}");
+    }
+}
+
+/// CFG-2: where several skipped favorites have a name, in other cases, every command
+/// that's given it says of the same one why it's skipped.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn skipped_favorites_with_the_same_name() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.HOME]\nstation = 5\n\n\
+         [favorites.Home]\nstations = []\n",
+    );
+    for args in [
+        &[][..],
+        &["home"],
+        &["fav", "default", "home"],
+        &["fav", "rm", "home"],
+        &["fav", "rm", "home", "--station", "L08"],
+    ] {
+        let run = sandbox.run(args).code(1).stdout("");
+        let stderr = joined_stderr(run.get_output());
+        assert!(
+            stderr.starts_with("Note: Favorite \"Home\" has no station in stations,"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stderr.matches("Note:").count(), 1, "{args:?}: {stderr}");
+    }
 }
 
 /// CLI-3, CFG-4, OUT-5: a default favorite hidden by a command, as one written by
