@@ -50,8 +50,8 @@ use super::watch::{Frame, watch, watch_json};
 use super::{CliError, LineEnd, NoTrain, NotStopping, Output, Sink, TrainChoices, source};
 use crate::alerts::{Alert, AlertCache, Relevant, line_routes, relevant_to_train};
 use crate::arrivals::{
-    Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route, feed_trips,
-    is_line, last_stop, line_matches, line_route, stale_minutes, trip_stops, upcoming,
+    Arrival, Filter, GRACE, NEXT_HORIZON, PassedStop, Trip, TripStop, feed_clock, feed_route,
+    feed_trips, is_line, last_stop, line_matches, line_route, stale_minutes, trip_stops, upcoming,
 };
 use crate::cli::{Filters, FollowArgs};
 use crate::direction::Direction;
@@ -246,14 +246,8 @@ impl Pick {
         }
     }
 
-    /// The trip ID of the train picked, in `feeds` at `now`.
-    ///
-    /// At a station, the trains are those due there on the line and in the direction
-    /// within [`NEXT_HORIZON`], soonest first, by the times the view shows, which can be
-    /// later than a board's for a late train or a trip that never left. A trip
-    /// the feeds list twice counts once, and a train that has already left the station
-    /// doesn't count ([`trips_at`]): the board lists it for [`GRACE`] after it was due,
-    /// as it could still be there. One that's standing there does.
+    /// The trip ID of the train picked, in `feeds` at `now`: at a station, the `next`th of
+    /// those due there on the line and in the direction ([`trains_at`]).
     ///
     /// # Errors
     ///
@@ -270,29 +264,7 @@ impl Pick {
                 next,
             } => (station, line, *direction, *next),
         };
-        let platforms: Vec<&str> = station.stop_ids().collect();
-        let filter = Filter {
-            lines: vec![line.clone()],
-            direction: Some(direction),
-        };
-        let coming = trips_at(feeds, &platforms, now);
-        let mut seen = HashSet::new();
-        let mut trains: Vec<_> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
-            .into_iter()
-            .filter(|train| {
-                train.trip_id.as_ref().is_none_or(|trip_id| {
-                    coming.contains_key(trip_id) && seen.insert(trip_id.clone())
-                })
-            })
-            .collect();
-        // A train that's late, or a trip that never left, can come after one the board has
-        // under it.
-        trains.sort_by_key(|train| {
-            let trip_id = train.trip_id.as_ref();
-            *trip_id
-                .and_then(|trip_id| coming.get(trip_id))
-                .unwrap_or(&train.time)
-        });
+        let trains = trains_at(feeds, station, line, direction, now);
         let index = usize::try_from(next.saturating_sub(1)).unwrap_or(usize::MAX);
         let Some(train) = trains.get(index) else {
             let end = trains
@@ -324,8 +296,65 @@ impl Pick {
                 failures: failures(&feeds.failures),
             })));
         };
-        train.trip_id.clone().ok_or(CliError::NoTripId)
+        train.arrival.trip_id.clone().ok_or(CliError::NoTripId)
     }
+}
+
+/// A train due at a station, as [`trains_at`] lists them.
+#[derive(Debug, Clone)]
+struct Train {
+    /// The train, as a board has it.
+    arrival: Arrival,
+    /// When it's due at the station, as the view shows it: later than
+    /// [`arrival`](Train::arrival) says if it's late for what it does next ([`Trip::due`]).
+    due: Timestamp,
+}
+
+/// The trains due at `station` on `line`, going `direction`, in `feeds` at `now`, within
+/// [`NEXT_HORIZON`], soonest first, by the times the view shows, which can be later than a
+/// board's for a late train or a trip that never left. A trip the feeds list twice counts
+/// once, and a train that has already left the station doesn't count ([`trips_at`]): the
+/// board lists it for [`GRACE`] after it was due, as it could still be there. One that's
+/// standing there does.
+///
+/// Each feed is read once for all of them, as an untrusted one can list any number of trips.
+fn trains_at(
+    feeds: &FeedSet,
+    station: &Complex,
+    line: &str,
+    direction: Direction,
+    now: Timestamp,
+) -> Vec<Train> {
+    let platforms: Vec<&str> = station.stop_ids().collect();
+    let filter = Filter {
+        lines: vec![line.to_owned()],
+        direction: Some(direction),
+    };
+    let coming = trips_at(feeds, &platforms, now);
+    let mut seen = HashSet::new();
+    let mut trains: Vec<Train> = upcoming(feeds.messages(), &platforms, now, NEXT_HORIZON, &filter)
+        .into_iter()
+        .filter(|train| {
+            train
+                .trip_id
+                .as_ref()
+                .is_none_or(|trip_id| coming.contains_key(trip_id) && seen.insert(trip_id.clone()))
+        })
+        .map(|arrival| {
+            let due = arrival
+                .trip_id
+                .as_ref()
+                .and_then(|trip_id| coming.get(trip_id));
+            Train {
+                due: *due.unwrap_or(&arrival.time),
+                arrival,
+            }
+        })
+        .collect();
+    // A train that's late, or a trip that never left, can come after one the board has
+    // under it.
+    trains.sort_by_key(|train| train.due);
+    trains
 }
 
 /// The trips in `feeds` at `now` whose trains have still to leave one of `platforms`, by
