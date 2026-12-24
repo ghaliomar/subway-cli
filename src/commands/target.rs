@@ -748,7 +748,7 @@ fn skipped_stations_note(name: &str, count: usize, path: PathShown, fix: &Fix) -
 }
 
 /// The [note] that the entry `key` of `[favorites]`, as written, isn't a favorite, for
-/// having no station, and `why`, which is that its `stations` has none or its `station`
+/// having no station, and `why`, such as that its `stations` has none or its `station`
 /// isn't text; and how to fix it, in the config file whose path is where `path` says. If
 /// its name is `taken`, in another case, by a favorite that isn't skipped, `subway fav
 /// add` would replace that one, so the note says to rename the entry.
@@ -762,13 +762,17 @@ fn skipped_stations_note(name: &str, count: usize, path: PathShown, fix: &Fix) -
 /// where), or save it again with subway fav add.
 /// ```
 pub(crate) fn stationless_note(key: &str, why: &Stationless, taken: bool, path: PathShown) -> Text {
-    let has = match why {
-        Stationless::EmptyList => "no station in stations".to_owned(),
+    let problem = match why {
+        Stationless::EmptyList => "has no station in stations".to_owned(),
+        Stationless::Missing => "has no station".to_owned(),
+        Stationless::NotATable(value) => {
+            format!("is {value}, which isn't a table with a station")
+        }
         Stationless::List(value) => {
-            format!("station = {value}, which is a list, not one station in quotes")
+            format!("has station = {value}, which is a list, not one station in quotes")
         }
         Stationless::NotText(value) => {
-            format!("station = {value}, which isn't a station's name or stop ID in quotes")
+            format!("has station = {value}, which isn't a station's name or stop ID in quotes")
         }
     };
     let mut fix = Fix::favorite(key);
@@ -778,7 +782,7 @@ pub(crate) fn stationless_note(key: &str, why: &Stationless, taken: bool, path: 
             key.to_lowercase()
         ));
     }
-    let mut text = note(&format!("Favorite \"{key}\" has {has}, so it's skipped."));
+    let mut text = note(&format!("Favorite \"{key}\" {problem}, so it's skipped."));
     push_fix_favorite(&mut text, path, &fix);
     text
 }

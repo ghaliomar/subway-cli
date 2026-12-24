@@ -519,6 +519,13 @@ pub enum Stationless {
     /// Its `station` is neither text nor a list, as in `station = 5`: the value, as TOML,
     /// like a list's.
     NotText(String),
+    /// It has neither `station` nor `stations`, as with only `lines`, or a slip such as
+    /// `Station = "L08"`. It may be something a later release reads, so it's only among
+    /// them if it's the default favorite.
+    Missing,
+    /// It isn't a table, as in `home = "L08"`: the value, as TOML, like a list's. Like
+    /// [`Stationless::Missing`], it's only among them if it's the default favorite.
+    NotATable(String),
 }
 
 /// What the config file holds ([`load_config`]), and what [`save_config`] writes.
@@ -778,21 +785,29 @@ impl Config {
     /// The keys of the entries of `[favorites]` skipped because they list `stations`
     /// without a station in it, such as `stations = []`, or have a `station` that isn't
     /// text, such as `station = 5`, in sorted order, each with which it is: favorites
-    /// someone meant to have, which get a warning (CFG-2).
+    /// someone meant to have, which get a warning (CFG-2). Any other entry without a
+    /// station is skipped without a word, as a later release may read it, but for one
+    /// that the settings name as the default, in any case, where none of the favorites
+    /// has its name: that one's meant as a favorite too.
     #[must_use]
     pub fn stationless(&self) -> Vec<(&str, Stationless)> {
+        let default = self.settings.default.as_ref();
+        let default = default.filter(|name| !self.favorites.contains_key(*name));
+        let is_default = |key: &str| default.is_some_and(|name| key.to_lowercase() == *name);
         self.skipped
             .iter()
             .filter(|(_, entry)| parse_favorite(entry).is_none())
             .filter_map(|(key, entry)| {
-                let entry = entry.as_table()?;
-                let why = if entry.contains_key(STATIONS_KEY) {
-                    Stationless::EmptyList
-                } else {
-                    match entry.get("station")? {
-                        list @ toml::Value::Array(_) => Stationless::List(toml_value(list)),
-                        value => Stationless::NotText(toml_value(value)),
+                let has = |field| entry.as_table().and_then(|entry| entry.get(field));
+                let why = match (has(STATIONS_KEY), has("station")) {
+                    (Some(_), _) => Stationless::EmptyList,
+                    (None, Some(list @ toml::Value::Array(_))) => {
+                        Stationless::List(toml_value(list))
                     }
+                    (None, Some(value)) => Stationless::NotText(toml_value(value)),
+                    (None, None) if is_default(key) && entry.is_table() => Stationless::Missing,
+                    (None, None) if is_default(key) => Stationless::NotATable(toml_value(entry)),
+                    (None, None) => return None,
                 };
                 Some((key.as_str(), why))
             })

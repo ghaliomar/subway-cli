@@ -4634,6 +4634,81 @@ fn default_favorite_skipped() {
     }
 }
 
+/// CLI-3, CFG-2: an entry with no `station` or `stations` at all, as with a slip in the
+/// key, is skipped without a word, as it may be a later release's, unless it's the
+/// default favorite: then `subway` alone, `fav default` with its name and `fav list` say
+/// that it has no station, or for one that isn't a table, what it is instead, rather
+/// than that there's no such favorite. A favorite that works and has the default's name
+/// is the default, whatever else has it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_favorite_without_a_station() {
+    for (entry, problem) in [
+        ("[favorites.Home]\nStation = \"L08\"\n", "has no station"),
+        ("[favorites.Home]\nlines = [\"L\"]\n", "has no station"),
+        (
+            "[favorites]\nHome = \"L08\"\n",
+            "is \"L08\", which isn't a table with a station",
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.write_config(entry);
+        sandbox
+            .run(&["fav", "list"])
+            .success()
+            .stdout(contains("No favorites yet."))
+            .stderr("");
+        sandbox
+            .run(&["fav", "default", "home"])
+            .code(1)
+            .stderr("No favorite named home.\n");
+
+        sandbox.write_config(&format!("{entry}\n[settings]\ndefault = \"home\"\n"));
+        let note = |path: &str| {
+            format!(
+                "Note: Favorite \"Home\" {problem}, so it's skipped. Fix the favorite in the \
+                 config file{path}, or save it again with subway fav add. "
+            )
+        };
+        let elsewhere = note(" (subway fav list shows where)");
+        for (args, error) in [
+            (
+                &[][..],
+                "The default favorite \"home\" can't be shown until",
+            ),
+            (
+                &["fav", "default", "home"],
+                "The favorite \"home\" can't be used until",
+            ),
+        ] {
+            let run = sandbox.run(args).code(1).stdout("");
+            let stderr = joined_stderr(run.get_output());
+            assert!(
+                stderr.starts_with(&format!("{elsewhere}{error}")),
+                "{args:?}: {stderr}"
+            );
+        }
+        let list = sandbox.run(&["fav", "list"]).success();
+        let stderr = joined_stderr(list.get_output());
+        assert!(
+            stderr.starts_with(&format!(
+                "{}Note: the default favorite \"home\" is skipped,",
+                note(" above")
+            )),
+            "{stderr}"
+        );
+    }
+
+    let sandbox = Sandbox::new();
+    sandbox.write_config(
+        "[settings]\ndefault = \"home\"\n\n[favorites.Home]\nlines = [\"L\"]\n\n\
+         [favorites.home]\nstation = \"L08\"\n\n[favorites.gym]\nlines = [\"G\"]\n",
+    );
+    for args in [&["--no-alerts"][..], &["fav", "list"]] {
+        sandbox.run(args).success().stderr("");
+    }
+}
+
 /// CFG-2: where several skipped favorites have a name, in other cases, every command
 /// that's given it says of the same one why it's skipped.
 #[cfg(feature = "test-hooks")]
