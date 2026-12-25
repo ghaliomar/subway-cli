@@ -145,4 +145,4 @@ The note about elevator outages also goes to stderr, as without `--json`.
 Accessibility is how each station was built: `subway` can't see elevator or escalator
 outages, so an elevator may be out of service. Check the
 [MTA's elevator and escalator status](https://www.mta.info/elevator-escalator-status)
-before you travel. [The board chapter](../board.md) says more about accessibility.
+before you travel. [Accessibility](../board/accessibility.md) says more about it.

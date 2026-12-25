@@ -187,15 +187,15 @@ A train, in `arrivals` or `next`:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `line` | string or null | The line, as riders name it (`"6"`, `"S"`, `"SIR"`), or `null` if the MTA's data names a route that isn't one (`?` on the board) |
+| `line` | string or null | The line, as riders name it (`"6"`, `"S"`, `"SIR"`), or `null` if the MTA's route ID isn't 1 to 4 ASCII letters and digits (`?` on the board) |
 | `express` | boolean | Whether it runs as its line's express (◆ on the board), such as the 6 express |
 | `headsign` | string or null | Where it's going, such as `"8 Av"`, or `null` if neither the MTA's schedule nor the train's last stop says (`?` on the board) |
 | `stop_id` | string | The platform and direction it arrives at, such as `"L08N"` |
-| `trip_id` | string or null | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`, as `--trips` shows it and [`subway follow --trip`](follow.md) takes it. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
+| `trip_id` | string or null | The MTA's ID for its trip, which normally stays the same from one refresh to the next, such as `"063100_6..S01R"`, as `--trips` shows it and [`subway follow --trip`](../follow/picking.md#by-trip-id) takes it. `null` if the data has none, or one that isn't 1 to 64 printable ASCII characters (`!` to `~`), which `subway` doesn't trust. |
 | `time` | string (time) | When it's predicted to arrive |
 | `minutes` | integer | Whole minutes until then, rounded down as on the board's rows: `0` is the board's `now`. The board's `next in 52 min` rounds up instead, so for `next` it can say a minute more. |
 | `catchable` | boolean | Whether you can walk to it in time: `true` when `minutes` is at least the board's walking time, `false` for the trains the board dims for it. For `next` too, which the board doesn't mark, as its `next in 52 min` is dimmed anyway; there `minutes`, and so `catchable`, is rounded down. Always `true` without a walking time, or with `--walk 0`, even for a train due `now`. |
-| `likely_ghost` | boolean | `true` when the train hasn't left its first stop on time, so it may not come, which the board marks with `?` (`9?`, `next in 52 min?`): it's still at its first stop 5 minutes after it was due to leave with no train assigned to it, or 10 minutes after in any case, counting by the time of the MTA's data. Otherwise `false`. For `next` too. It says nothing about `catchable`: a likely ghost can be either. See [the board](../board.md) for more. |
+| `likely_ghost` | boolean | `true` when the train hasn't left its first stop on time, so it may not come, which the board marks with `?` (`9?`, `next in 52 min?`): it's still at its first stop 5 minutes after it was due to leave with no train assigned to it, or 10 minutes after in any case, counting by the time of the MTA's data. Otherwise `false`. For `next` too. It says nothing about `catchable`: a likely ghost can be either. See [Trains that may not come](../board/reading.md#trains-that-may-not-come) for more. |
 
 Use `catchable` rather than colors: without colors (`NO_COLOR`, a file, a pipe) the
 text board doesn't dim anything, and the JSON never has colors.

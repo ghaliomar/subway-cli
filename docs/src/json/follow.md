@@ -139,7 +139,7 @@ prompt: none
 | Field | Type | Meaning |
 |---|---|---|
 | `trip.trip_id` | string | The MTA's ID for the trip, as `--trip` takes it. Never `null`: a train without a usable trip ID can't be followed. |
-| `trip.line` | string or null | The line, as riders name it, or `null` if the MTA's data names a route that isn't one (`?` in the text) |
+| `trip.line` | string or null | The line, as riders name it, or `null` if the MTA's route ID isn't 1 to 4 ASCII letters and digits (`?` in the text) |
 | `trip.express` | boolean | Whether it runs as its line's express |
 | `trip.direction` | string or null | `"N"` or `"S"`, the railroad direction, as with `-d`; `null` if its stops don't say |
 | `trip.headsign` | string or null | Where it's going, or `null` if nothing says (`?` in the text). For a train the MTA has sent somewhere else, where it goes now. |
@@ -168,9 +168,9 @@ prompt: none
 | `"ended"` | Gone, and last seen with one or two stops to go, with its last stop due no more than 2 minutes after that, or since, within 5 minutes. |
 | `"lost"` | Gone over 5 minutes without a train found to continue it. |
 
-Only `--watch` finds a trip anything but `"running"`. It ends after `"ended"`, `"lost"`
-or `"rerouted"`, with exit code 0. [Following a train](../follow.md) says more about
-each.
+Only `--watch` finds a trip anything but `"running"`. It ends after `"ended"`,
+`"lost"` or `"rerouted"`, with exit code 0.
+[How watching ends](../follow/watching.md#how-watching-ends) says more about each.
 
 ## `successor_of`
 

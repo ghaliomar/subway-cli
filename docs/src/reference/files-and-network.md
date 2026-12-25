@@ -126,8 +126,8 @@ with a reason that says to install them.
 ### Why a feed fails
 
 When a feed can't be loaded, the board says which and why, as in
-`⚠ Couldn't load A C E (timed out)`, and the [JSON](../json.md) gives the reason in
-`warnings.failed_feeds`. The reasons:
+`⚠ Couldn't load A C E (timed out)`, and the [JSON](../json.md#failed-feeds) gives the
+reason in `warnings.failed_feeds`. The reasons:
 
 | Reason | What happened |
 |---|---|

@@ -43,13 +43,14 @@ on has changed. [CONTRIBUTING.md](https://github.com/ghaliomar/subway-cli/blob/m
 explains both.
 
 Accessibility is shown as the MTA's station data has it: how each station was built.
-`subway` can't see elevator or escalator outages; see [The board](../board.md) and the
-MTA's [elevator and escalator status](https://www.mta.info/elevator-escalator-status).
+`subway` can't see elevator or escalator outages; see
+[Accessibility](../board/accessibility.md#what-the-data-doesnt-say) and the MTA's
+[elevator and escalator status](https://www.mta.info/elevator-escalator-status).
 
 ## The MTA's predictions
 
 Arrival times are the MTA's predictions, and can be wrong or change. A train `subway`
 marks with `?` is one the MTA's data lists but that may not come; see
-[The board](../board.md).
+[Trains that may not come](../board/reading.md#trains-that-may-not-come).
 
 This project isn't affiliated with or endorsed by the MTA.

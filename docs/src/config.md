@@ -8,8 +8,8 @@ gets a note rather than an error.
 This page covers where the file is and everything that can go in it. Two more pages
 cover the rest:
 
-- [When something's wrong](config/mistakes.md): every note `subway` gives about the
-  file, and what it does instead.
+- [Mistakes in the config file](config/mistakes.md): every note `subway` gives about
+  the file, and what it does instead.
 - [How `subway fav` rewrites the file](config/rewrites.md): what's kept, what's lost,
   how the file is kept safe, and moving between versions of `subway`.
 
@@ -149,12 +149,14 @@ Each station has its own lines, direction and walking time. A favorite with a li
 uses only the list: a `station`, `name`, `lines`, `direction` or `walk` beside it in
 `[favorites.commute]` itself is ignored, with a note. An entry of the list without a
 `station` is left out, with a note, and a favorite whose list has no station at all,
-such as `stations = []`, is skipped. [When something's wrong](config/mistakes.md)
+such as `stations = []`, is skipped. [Mistakes in the config file](config/mistakes.md)
 lists these notes.
 
-A list of one station is fine too, and `subway fav` keeps it a list. How these
-favorites behave on the board, with `-l`, `-d`, `--walk` and alerts, is in
-[Favorites](favorites.md).
+A list of one station is fine too, and stays a list unless `subway fav` changes that
+favorite: saved again with `subway fav add`, or left with one station by `subway fav
+rm --station`, it's written as a favorite of one station, which means the same. How
+these favorites behave on the board, with `-l`, `-d`, `--walk` and alerts, is in
+[Favorites of several stations](favorites/several-stations.md#the-boards).
 
 ### Names
 
@@ -166,10 +168,10 @@ The key in the table's header is the favorite's name.
   tables: `[favorites.my.place]` is an entry `my` with no station, which is skipped
   without a note. `subway fav add` quotes every name it writes.
 - **Case.** Names are read in lowercase, so `[favorites.Home]` is `home`, and
-  `subway home`, `subway Home` and `subway HOME` all show it. If two names differ only
-  in case, the one that sorts last is the favorite (usually the all-lowercase one,
-  since capitals sort first), and the others are kept in the file but skipped,
-  without a note.
+  `subway home`, `subway Home` and `subway HOME` all show it. If two names differ
+  only in case, the one that sorts last among those with a station is the favorite
+  (usually the all-lowercase one, since capitals sort first), and the others are kept
+  in the file but skipped, without a note.
 - **Words.** A name with spaces works as typed, without quotes on the command line:
   `subway my place`.
 - **Hidden names.** A favorite named like a command (`show`, `alerts`, `follow`,
@@ -179,9 +181,9 @@ The key in the table's header is the favorite's name.
 - **Names `subway fav add` refuses**, such as one that starts with `-` or has
   characters that don't show as themselves, still work if you write them by hand.
   Notes about such a favorite say to rename it, since saving it again under that name
-  isn't possible. [Favorites](favorites.md) lists which names `subway fav add`
-  refuses and why. A line break in a name shows as a space in notes and in
-  `subway fav list`.
+  isn't possible. [Naming a favorite](favorites/names.md#names-that-are-refused)
+  lists which names `subway fav add` refuses and why. A line break in a name shows as
+  a space in notes and in `subway fav list`.
 
 ### `station`
 
@@ -192,11 +194,11 @@ both Bedford Av.
   stop ID. `subway search <words>` lists stations with their stop IDs.
 - **A name**, such as `"bedford av"` or `"86 st"`, is looked up each time the
   favorite is used, as if you'd typed it on the command line, so loose matching
-  applies (see [The board](board.md)). Where several stations have the name, the
-  favorite's own `lines` choose among them, as `-l` does for a name you type:
-  `station = "86 st"` with `lines = ["4"]` is 86 St on Lexington Av. If that still
-  leaves several, `subway` lists them, with the command that saves the favorite
-  again by stop ID.
+  applies (see [Naming a station](board/stations.md#names)). Where several stations
+  have the name, the favorite's own `lines` choose among them, as `-l` does for a
+  name you type: `station = "86 st"` with `lines = ["4"]` is 86 St on Lexington Av.
+  If that still leaves several, `subway` lists them, with the command that saves the
+  favorite again by stop ID.
 
 `-l` on the command line never changes a favorite's station, only the trains shown
 there.
@@ -252,9 +254,9 @@ both directions, with a note whenever its direction is used (without `-d`) and i
 
 How many minutes it takes you to get to the station's platform, as a whole number
 from 0 to 60. The board dims the trains due sooner, which you can't catch, and says
-`6 min walk` in its header (see [The board](board.md)); `subway follow` and `--bell`
-count it too. `--walk` on the command line overrides it, and `--walk 0` turns it off
-for one run.
+`6 min walk` in its header (see [Walking time](board/options.md#walking-time));
+`subway follow` and `--bell` count it too. `--walk` on the command line overrides it,
+and `--walk 0` turns it off for one run.
 
 `walk = 0` means no walking time on the board, as does leaving it out. `subway fav
 add` with `--walk 0`, or without `--walk`, writes no `walk`.
@@ -281,7 +283,7 @@ default = "home"
 | `window` | whole number, 1 to 90 | 30 | `--window` | `subway <station>` and `subway show`: how many minutes ahead the board looks |
 | `interval` | whole number, 10 or more | 30 | `--interval` | `--watch`, on a board and in `subway follow`: seconds between refreshes |
 | `alerts` | `true` or `false` | `true` | `--alerts`, `--no-alerts` | a board and `subway follow`: `false` leaves the alerts out, as `--no-alerts` does |
-| `default` | a favorite's name, in quotes | none | | `subway` alone, and `subway` with only options, shows this favorite (see [Favorites](favorites.md)) |
+| `default` | a favorite's name, in quotes | none | | `subway` alone, and `subway` with only options, shows this favorite (see [The default favorite](favorites.md#the-default-favorite)) |
 
 An option on the command line always wins over its setting: with `alerts = false`,
 `subway union sq --alerts` shows the alerts, and `--window 45` looks 45 minutes ahead
@@ -294,12 +296,12 @@ the favorite, then `[settings]`, then the built-in default.
 it, and removing that favorite with `subway fav rm` removes it too.
 
 The settings don't apply to `subway alerts` or `subway search`, and `subway alerts`
-never notes a problem with them. `subway --help` names the setting beside each option
-it changes.
+never notes a problem with them. `subway show --help` and `subway follow --help` name
+the setting beside each option it changes.
 
 A setting with the wrong type or out of range, such as `window = "20"` or
 `window = 200`, and a key that isn't a setting, get a note, and the built-in default
-applies; see [When something's wrong](config/mistakes.md#a-setting-with-a-problem).
+applies; see [Mistakes in the config file](config/mistakes.md#a-setting-with-a-problem).
 
 ## Example files
 

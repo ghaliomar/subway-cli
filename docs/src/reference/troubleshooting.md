@@ -106,7 +106,7 @@ See [HTTPS and certificates](files-and-network.md#https-and-certificates).
   loads.
 - Arrival times are the MTA's predictions, and can change. A time with a `?` is a
   train that hasn't left its first stop on time, so it may not come. See
-  [The board](../board.md).
+  [Trains that may not come](../board/reading.md#trains-that-may-not-come).
 
 ## The wrong station
 
@@ -114,14 +114,14 @@ Station names are matched loosely, so a few words can find a station you didn't 
 
 - A name several stations share gives a list, with each one's lines, line name and
   borough. Add a line, a route or a borough (`86 st lex`, `86 st 6`,
-  `86 st brooklyn`), or use the stop ID on the left.
+  `86 st sea beach`), or use the stop ID on the left.
 - `-l` picks among stations of the same name: `subway bergen st -l F` is the F's
   Bergen St, not the 2 and 3's.
 - A favorite's name comes before a station's, so a favorite called `work` shows that
   favorite, not York St. A stop ID comes before both.
 - In scripts, use stop IDs. `subway search <words>` lists them.
 
-See [The board](../board.md) for how names are matched.
+See [Naming a station](../board/stations.md) for how names are matched.
 
 ## A favorite is skipped or ignored
 
@@ -157,7 +157,8 @@ No station matches gym. Try a stop ID, or `subway search <words>`.
   that gives the line and column. `subway fav` refuses to change the file until it's
   fixed, so it never overwrites what you wrote.
 
-See [Favorites](../favorites.md) and [The config file](../config.md).
+See [When a favorite has a problem](../favorites/problems.md) and
+[Mistakes in the config file](../config/mistakes.md).
 
 ## No colors, or the wrong colors
 

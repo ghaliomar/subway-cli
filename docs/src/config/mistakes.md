@@ -1,4 +1,4 @@
-# When something's wrong
+# Mistakes in the config file
 
 People edit the config file by hand, so `subway` reads it leniently. A mistake in one
 favorite or setting doesn't lose the others, and a file it can't read at all doesn't
@@ -24,9 +24,9 @@ are also in the JSON's `warnings.notes` (see [JSON output](../json.md)).
 Notes that name the file stay on one line, however wide the terminal, so you can copy
 the path whole; the others are wrapped to fit.
 
-A note shows at most 60 characters of a value or key, then `…`, so a value that's a
-whole pasted file doesn't bury the note. A line break in a favorite's name shows as a
-space.
+A note shows about 60 characters of a long value or key, ending in `…`, so a value
+that's a whole pasted file doesn't bury the note. A line break in a favorite's name
+shows as a space.
 
 Each note about a favorite ends with how to fix it: "Fix the favorite in the config
 file (subway fav list shows where), or save it again with subway fav add." It varies:
@@ -77,7 +77,9 @@ error 13)`.
 - **`subway fav`** stops with the error and exits 1, with `--json` too, so it never
   overwrites a file it couldn't read.
 - **`subway` alone** gives the note, then says the file, which may name a default
-  favorite, was skipped, and exits 2, rather than print the help.
+  favorite, was skipped, and exits 2, rather than print the help. A `config.toml`
+  that's a folder, which can't name a default, is the exception: `subway` alone then
+  prints the help, with no note, and exits 2, as with no file.
 
 The same goes for a config folder that can't be found at all (see
 [The variables that move it](../config.md#the-variables-that-move-it)), except that
@@ -151,7 +153,8 @@ A `default` that isn't a name in quotes, `default = ""` included, means there's 
 default favorite. `subway` alone then gives the note and says there's no default to
 show (exit 2), rather than print the help. A `default` that names a favorite that
 isn't there, is skipped, or is hidden by a command or stop ID is covered in
-[Favorites](../favorites.md): `subway` alone says why it can't show it (exit 1).
+[Problems with the default favorite](../favorites/problems.md#problems-with-the-default-favorite):
+`subway` alone says why it can't show it (exit 1).
 
 ## A favorite with a problem
 

@@ -6,7 +6,8 @@ from text before it reaches your terminal.
 ## Colors
 
 On a terminal, each line's badge is in its official color, warnings and notes are
-yellow, and the times of trains you can't [walk](../board.md) to in time are dimmed.
+yellow, and the times of trains you can't [walk](../board/options.md#walking-time) to
+in time are dimmed.
 
 `subway` uses colors on a stream only when:
 
@@ -20,8 +21,8 @@ does.
 Without colors, nothing is lost but the colors themselves, and the dimming:
 
 - Dimmed times look like the others. The board's header still says the walking
-  time, as `6 min walk`, and in the [JSON](../json.md) each train's `catchable` says
-  whether you can make it.
+  time, as `6 min walk`, and in the [JSON](../json/show.md#trains) each train's
+  `catchable` says whether you can make it.
 - A train that may not come still has its `?`.
 
 Nothing can turn colors on where `subway` wouldn't use them: there's no option for
@@ -82,9 +83,10 @@ Bedford Av              updated 11:23:55
 ```
 
 A `…` at the end of a row means it has more trains than fit. At 120 columns or more,
-the board puts the two directions side by side; on a narrow terminal,
-`subway search` leaves out the Borough column first. See [The board](../board.md) for
-both.
+the board puts the two directions side by side; on a narrow terminal, `subway search`
+leaves out the Borough column first. See
+[Wide terminals](../board/reading.md#wide-terminals) and
+[Narrow terminals](../board/accessibility.md#narrow-terminals).
 
 Messages on stderr are wrapped to its width too, except those that name a file, such
 as a note about the config file, which stay on one line so the path can be copied
@@ -94,8 +96,8 @@ whole.
 
 Every time `subway` shows, from the board's `updated` clock to an alert's dates, is
 New York time, whatever your computer's time zone. `TZ` isn't read: the time zone
-rules are built into `subway`. The [JSON](../json.md)'s times carry their offset from
-UTC, as in `2026-11-14T11:23:55-05:00`.
+rules are built into `subway`. The [JSON](../json.md#times)'s times carry their
+offset from UTC, as in `2026-11-14T11:23:55-05:00`.
 
 ## Windows
 
@@ -119,6 +121,8 @@ Alert text from the MTA:
 - Each part is cut, with a `…`, to a length no real alert comes near: 1,500
   characters for the header, 15,000 for the description, 1,000 for when it applies,
   and 250 for its kind.
+- Of the lines, stations and trips an alert says it's about, only the first 2,000 are
+  read. The most any alert named in a day of real ones was 22.
 
 Route and trip IDs from the feeds are used only if they're a few printable ASCII
 characters; a trip ID can be at most 64.
@@ -129,5 +133,6 @@ sequences or bidi controls from your arguments, and a line break in a favorite's
 or station, written by hand in the config file, shows as a space in notes and in
 `subway fav list`.
 
-In the [JSON](../json.md), any control, bidi or invisible character left in a string
-is escaped, as `\u001b` or `\u200b`, so the JSON is safe to print on a terminal.
+In the [JSON](../json.md#text-from-the-mtas-feeds), any control, bidi or invisible
+character left in a string is escaped, as `\u001b` or `\u200b`, so the JSON is safe to
+print on a terminal.

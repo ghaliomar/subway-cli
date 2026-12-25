@@ -26,7 +26,8 @@ crate isn't public either, and can change in any release.
 
 A newer version reads the config files older ones wrote. Where an upgrade changes how
 something in the file is read, the changelog says so, and
-[The config file](../config.md) lists the changes since 0.2.0.
+[From 0.2.0 or 0.1.0](../config/rewrites.md#from-020-or-010) lists the changes since
+0.2.0.
 
 ## The JSON schema
 
@@ -55,9 +56,9 @@ version tag, `vX.Y.Z`, does:
    provenance attestations for its files, then updates the Homebrew tap and publishes
    the crate to [crates.io](https://crates.io/crates/subway-cli).
 
-A tag such as `v0.4.0-rc.1` makes a pre-release on GitHub only; Homebrew and crates.io
-get full releases. This book is published from each release too, so it describes the
-latest version.
+A tag such as `v0.4.0-rc.1` makes a pre-release, on GitHub only: Homebrew, crates.io
+and this book get only full releases. The book is published from each one, so it
+describes the latest full release.
 
 While `subway` is on 0.x, only the latest release gets security fixes; see
 [SECURITY.md](https://github.com/ghaliomar/subway-cli/blob/main/SECURITY.md). The

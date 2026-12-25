@@ -2,9 +2,11 @@
 
 Three commands change the config file: `subway fav add`, `subway fav rm` and
 `subway fav default` (with a name or `--clear`). Each reads the whole file, makes its
-change, and writes the whole file again. Nothing else ever writes it, and they don't
-write it when nothing changes: `subway fav default home` when `home` is already the
-default, `subway fav default --clear` with no default, or an error.
+change, and writes the whole file again. Nothing else ever writes it.
+`subway fav add` always writes it, even to save a favorite exactly as it was, so the
+file's comments are lost then too. The others don't write it when nothing changes:
+`subway fav default home` when `home` is already the default, `subway fav default
+--clear` with no default, or an error.
 
 ## What's lost: comments and layout
 
@@ -47,7 +49,9 @@ Nothing but the change you made changes meaning. The rewrite keeps:
    doesn't have, then any other keys. A favorite that lists its stations gets a
    `[[favorites."commute".stations]]` table for each, in order, written the same way.
    A favorite of one station stays in its own table and one with a list keeps its
-   list, even of one station.
+   list, even of one station, unless the command changes that favorite: saved again
+   with `subway fav add`, or left with one station by `subway fav rm --station`, it's
+   written in its own table, which means the same.
 
 Strings are written in plain ASCII: a character outside ASCII is written as a TOML
 escape, so a name `"Café"` becomes `"Caf\u00e9"`, which reads back as `Café`. Arrays
@@ -114,7 +118,7 @@ What a command saves is written whole, from the command alone: `subway fav add`
 replaces the favorite, and `--append` replaces the station's entry, with only what's
 given, so keys you added to it by hand go too. That's also how to clear a note about
 a favorite's `walk` or `direction` without editing the file (see
-[Favorites](../favorites.md)).
+[What the suggested fixes do](../favorites/problems.md#what-the-suggested-fixes-do)).
 
 ## How the file is kept safe
 
@@ -150,8 +154,9 @@ In a few cases the file couldn't be written back in this layout and still say th
 same, so `subway fav` leaves it as it was, says why and how to make the change by
 hand, and exits 1:
 
-- `favorites` isn't a table (see [When something's wrong](mistakes.md#favorites-isnt-a-table)):
-  `subway fav add` has nowhere to save.
+- `favorites` isn't a table (see
+  [Mistakes in the config file](mistakes.md#favorites-isnt-a-table)): `subway fav add`
+  has nowhere to save.
 - `settings` isn't a table: `subway fav default` has nowhere to save.
 - Written in this layout, the file would be more than 16 times as long as it is now,
   plus 64 KiB. That happens only with a table with a long name holding many tables,
@@ -172,8 +177,8 @@ Couldn't save home: ~/.config/subway/config.toml would grow more than 16 times b
 ## Older and newer versions
 
 The config file's format is part of `subway`'s public interface (see
-[Reference](../reference.md)): changes to it are listed in the CHANGELOG, and files
-written by every earlier release still read.
+[Versioning and the public interface](../reference/versioning.md)): changes to it
+are listed in the CHANGELOG, and files written by every earlier release still read.
 
 ### From 0.2.0 or 0.1.0
 

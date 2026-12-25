@@ -10,7 +10,7 @@ in the [config file](../config.md).
 |---|---|
 | `NO_COLOR` | Set to anything but an empty string, no colors on any stream. |
 | `COLORTERM` | `truecolor` or `24bit`, in any case, gives the lines' exact colors; otherwise the nearest of the standard 256. |
-| `COLUMNS` | The width to lay output out for when it doesn't go to a terminal: a whole number above 0, at most 1000. |
+| `COLUMNS` | The width to lay output out for when it doesn't go to a terminal: a whole number above 0; one over 1000 counts as 1000. |
 
 See [Colors, width and text](terminal.md) for the whole rule.
 

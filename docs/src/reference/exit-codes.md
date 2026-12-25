@@ -9,7 +9,9 @@
 | 1 | It couldn't: nothing matched, the MTA couldn't be reached, or the config file couldn't be read or written. |
 | 2 | The command was wrong: a usage error, or not enough to go on. |
 
-Whatever the code, an error's message goes to stderr, and nothing goes to stdout.
+Whatever the code, an error's message goes to stderr, and nothing goes to stdout. The
+exception is `subway`, `subway follow` and `subway fav` alone: they print their help
+to stdout, and exit with 2.
 
 ## 0: success
 
@@ -58,8 +60,9 @@ Favorites and the config file:
 Other:
 
 - Writing the output failed, other than the reader stopping early (a full disk, for
-  example).
-- `--watch` couldn't arrange to catch Ctrl-C, so it didn't start.
+  example): `Couldn't write output:` and why.
+- `--watch` couldn't arrange to catch Ctrl-C, so it didn't start: `Couldn't start
+  watching: Ctrl-C can't be caught` and why.
 
 ## 2: the command was wrong
 
@@ -73,9 +76,10 @@ Usage errors, which start with `error:` and end with `For more information, try
   [Values](commands.md#values).
 - Options that don't go together: `--bell` with `--json`, `--days` without
   `--upcoming`, `--trip` with `-l`, `-d` or `--next`, `fav rm -l` without `--station`,
-  `fav default` with a name and `--clear`. See
+  `fav default` with both a name and `--clear`, or neither. See
   [Options that go together](commands.md#options-that-go-together).
 - `-V` after a command, as in `subway show -V`.
+- An argument that isn't valid UTF-8.
 
 Not enough to go on:
 

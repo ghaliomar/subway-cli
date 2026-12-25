@@ -30,9 +30,25 @@ $ subway bedford av -d up --window 4 --json
 {"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
 
-Pipe it to a JSON tool to read it or pick out what you need, such as
-`subway bedford av --json | jq .` to lay it out over several lines. Parse it as JSON
-rather than matching its text.
+Pipe it to a JSON tool to read it or pick out what you need. With
+[jq](https://jqlang.org/), `subway bedford av --json | jq .` lays it out over several
+lines, and this prints how many minutes away the next train down the L, to Canarsie,
+is:
+
+<!-- example
+skip: uses jq
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d down --json | jq '.directions[0].arrivals[0].minutes'
+-->
+```text
+$ subway bedford av -d down --json | jq '.directions[0].arrivals[0].minutes'
+1
+```
+
+With a walking time, from `--walk` or a favorite, a train you can't reach in time has
+`catchable` `false`, so `jq 'first(.directions[0].arrivals[] | select(.catchable)) |
+.minutes'` gives the first one you can catch: `6`, with `--walk 4` here.
+
+Parse the output as JSON rather than matching its text.
 
 ## The schema and what changes it
 
@@ -200,6 +216,8 @@ object:
 | `lines` | array of strings | The lines a trip feed carries, as below; empty for `alerts` |
 | `reason` | string | Why, in a few words, as the board says it |
 
+The feeds' names, and the lines each one carries:
+
 | `feed` | `lines` |
 |---|---|
 | `"gtfs"` | `["1", "2", "3", "4", "5", "6", "7", "S"]` |
@@ -244,7 +262,7 @@ is 0.
 | Exit code | With `--json` |
 |---|---|
 | 0 | The JSON was printed. Also when watching ends with Ctrl-C, SIGTERM or SIGHUP, when `subway follow --watch` ends by itself, and when the reader closes the pipe early, as `head` does |
-| 1 | Nothing printed. No station matches, `subway search` finds nothing, the trip can't be found, no trip feed loads, the alerts can't be loaded (`subway alerts`), or the config file can't be read (`subway fav list`); and the other failures in the [exit code table](reference.md) |
+| 1 | Nothing printed. No station matches, `subway search` finds nothing, the trip can't be found, no trip feed loads, the alerts can't be loaded (`subway alerts`), or the config file can't be read (`subway fav list`); and the other failures in the [exit code table](reference/exit-codes.md) |
 | 2 | Nothing printed. A usage error, such as an option out of range, `--bell` with `--json`, or a name that matches several stations |
 
 A name that matches several stations is exit 2 even with `--json`, as without. Give

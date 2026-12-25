@@ -8,8 +8,8 @@ a longer description of each.
 
 | Form | What it does |
 |---|---|
-| `subway <station>...` | Short for `subway show <station>...`. Whenever the first word isn't a command's name or `-h`, `--help`, `-V` or `--version`, `show` is put in front of it: `subway -l L bedford av` is `subway show -l L bedford av`. |
-| `subway` | Shows your [default favorite](../favorites.md), if the config file names one. With no default, it prints the help and exits with code 2. |
+| `subway <station>...` | Short for `subway show <station>...`. Whenever the first word isn't a command's name or `-h`, `--help`, `-V` or `--version`, `show` is put in front of it: `subway -l L bedford av` is `subway show -l L bedford av`. So does a first word that isn't valid UTF-8, which `show` then refuses as a usage error (exit code 2), as every command refuses an argument that isn't UTF-8. |
+| `subway` | Shows your [default favorite](../favorites.md#the-default-favorite), if the config file names one. With no default, it prints the help and exits with code 2. |
 | `subway -h`, `subway --help` | The help: a summary with `-h`, the long form with `--help`. Every command and subcommand takes them too. |
 | `subway -V`, `subway --version` | Prints the version, as `subway 0.3.0`. Only at the top level: `subway show -V` is a usage error. |
 | `subway help [<command>...]` | The long help of a command, as in `subway help show` or `subway help fav add`. |
@@ -40,7 +40,7 @@ There are no aliases or hidden options.
 | `--alerts` | | Shows service alerts under the board (the default). |
 | `--no-alerts` | | Leaves the alerts out. |
 | `--trips` | | Gives each train its own row with its trip ID. Ignored with `--json`, which always has the trip IDs. |
-| `--json` | | Prints the board as [JSON](../json.md); one line per refresh with `--watch`. |
+| `--json` | | Prints the board as [JSON](../json/show.md); one line per refresh with `--watch`. |
 
 ### `subway alerts`
 
@@ -54,7 +54,7 @@ There are no aliases or hidden options.
 | `-d`, `--direction <DIRECTION>` | [direction](#directions) | Only one direction. `up` or `down` needs a station, a favorite or `-l`; `both` is accepted anywhere. |
 | `--upcoming` | | Lists the alerts starting in the coming days instead, each at its next start. |
 | `--days <DAYS>` | 1 to 30; default 7 | How far ahead `--upcoming` looks. Only with `--upcoming`; a usage error without it. |
-| `--json` | | Prints the alerts as [JSON](../json.md). |
+| `--json` | | Prints the alerts as [JSON](../json/alerts.md). |
 
 ### `subway follow`
 
@@ -73,20 +73,21 @@ station and follows it along its trip; `subway follow [<STATION>...] --trip <TRI
 | `--interval <SECONDS>` | 10 or more; default 30 | Seconds between refreshes. Only with `--watch`; ignored without it. |
 | `--all-stops` | | Shows every stop, even those far from the train. Ignored with `--json`, which always has every stop. |
 | `--alerts`, `--no-alerts` | | As for `show`. |
-| `--json` | | Prints the trip as [JSON](../json.md); one line per refresh with `--watch`. |
+| `--json` | | Prints the trip as [JSON](../json/follow.md); one line per refresh with `--watch`. |
 
 `subway follow` alone prints its help and exits with code 2.
 
 ### `subway search`
 
 `subway search [OPTIONS] <WORDS>...` finds stations, their stop IDs and their
-accessibility, at most 10, best first. See [The board](../board.md).
+accessibility, at most 10, best first. See
+[Finding stations with search](../board/stations.md#finding-stations-with-search).
 
 | Option | What it does |
 |---|---|
 | `<WORDS>...` | What to search for. Needed. |
 | `--accessible` | Only stations accessible on at least one line. |
-| `--json` | Prints the stations as [JSON](../json.md). |
+| `--json` | Prints the stations as [JSON](../json/search.md). |
 
 It always writes a note to stderr that it can't see elevator outages. With no match, it
 says so and exits with code 1.
@@ -100,14 +101,25 @@ help and exits with code 2.
 |---|---|---|
 | `subway fav add <NAME> <STATION>...` | `-l <LINES>`, `-d <DIRECTION>`, `--walk <MINUTES>` (0 to 60; `0` saves none), `--append` | Saves a favorite, replacing one of the same name whole. With `--append`, adds the station to it instead. The station is a name or a stop ID, not another favorite. `-d both` saves no direction. |
 | `subway fav rm <NAME>` | `--station <STATION>...`, `-l <LINES>` | Removes the favorite, or with `--station`, one of its stations. `-l` picks among entries for the same station with other lines, and needs `--station`; `-l ''` picks the entry without lines. |
-| `subway fav list` | `--json` | Lists the favorites, marks the default, and gives the config file's path. |
+| `subway fav list` | `--json` | Lists the favorites, marks the default, and gives the config file's path. With `--json`, as [JSON](../json/fav-list.md). |
 | `subway fav default [NAME]` | `--clear` | Makes a favorite the default, which `subway` alone shows. `--clear` clears it. Give a name or `--clear`, not both. |
 
 ### `subway completions`
 
 `subway completions <SHELL>` prints a completion script for `bash`, `elvish`, `fish`,
 `powershell` or `zsh`. Where to save it is in [Installing](../install.md), with the man
-page.
+page. Any other shell is a usage error that lists them:
+
+<!-- example: subway completions tcsh -->
+```text
+$ subway completions tcsh
+error: invalid value 'tcsh' for '<SHELL>'
+  [possible values: bash, elvish, fish, powershell, zsh]
+
+  tip: a similar value exists: 'zsh'
+
+For more information, try '--help'.
+```
 
 ## Values
 
@@ -164,7 +176,22 @@ words.
 | `--next` | 1 to 10 | 1 |
 | `--days` | 1 to 30 days | 7 |
 
-All are whole numbers.
+All are whole numbers. A value that isn't one, or is out of range, gets the range:
+
+<!-- example
+run: subway alerts --upcoming --days 40
+run: subway follow union sq -l L -d up --next 11
+-->
+```text
+$ subway alerts --upcoming --days 40
+error: invalid value '40' for '--days <DAYS>': use a whole number of days from 1 to 30
+
+For more information, try '--help'.
+$ subway follow union sq -l L -d up --next 11
+error: invalid value '11' for '--next <N>': use a whole number from 1 to 10
+
+For more information, try '--help'.
+```
 
 ### Trip IDs
 
