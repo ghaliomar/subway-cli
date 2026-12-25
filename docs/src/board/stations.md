@@ -37,7 +37,7 @@ Bedford Av                                                      updated 11:23:55
 A station's name is matched along with its context: the names of its lines (such
 as `lex` for Lexington Av, or `sea beach`), the routes that stop there (`6`), and
 its borough (`brooklyn`). Name words count for more, so the context only tells
-stations of the same name apart. That's how `86 st lex` and `86 st 6` both find the
+stations of the same name apart, as when `86 st lex` and `86 st 6` both find the
 86 St on the Lexington Av line.
 
 ## Stop IDs
@@ -111,9 +111,9 @@ ID on the left.
 
 ## Picking a station by its lines
 
-`-l` does more than filter the board's trains: it also says which station you mean,
-on the board, in `subway alerts`, in `subway follow`, and in `subway fav add`, so
-a favorite shows what `subway` shows for the same words. `subway bergen st` lists
+Besides filtering the board's trains, `-l` says which station you mean, on the
+board, in `subway alerts`, in `subway follow`, and in `subway fav add`, so a
+favorite shows what `subway` shows for the same words. `subway bergen st` lists
 two stations:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bergen st -->
@@ -142,7 +142,7 @@ Atlantic Av-Barclays Ctr   Q                                    updated 11:23:55
    Q   Coney Island-Stillwell …   2   9  17  25
 ```
 
-Here's how `-l` decides:
+`-l` decides in these steps:
 
 - It starts from the stations the words alone would find or list. Those where one
   of the lines normally stops are kept; with several lines, any of them counts.

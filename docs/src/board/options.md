@@ -1,7 +1,7 @@
 # Board options
 
-Every option of `subway show`, which is also what `subway <station>` takes. Options
-can come before or after the station's words.
+`subway show` takes these options, and so does `subway <station>`. They can come
+before or after the station's words.
 
 ## Only some lines
 
@@ -148,8 +148,8 @@ code 2).
 Dimming needs colors. Without them (`NO_COLOR`, or output to a file or a pipe), the
 dimmed times look like the others, though the header still says the walking time.
 Scripts should read the [JSON](../json/show.md#the-board) instead: `walk` gives the
-walking time,
-and each train's `catchable` says whether it's due in that many minutes or more.
+walking time, and each train's `catchable` says whether it's due in that many minutes
+or more.
 
 ## How far ahead
 
@@ -227,8 +227,7 @@ A train whose ID in the MTA's data isn't usable has none.
 A trip ID names exactly one train, so you can follow it with
 `subway follow --trip 068150_L..S` (see [By trip ID](../follow/picking.md#by-trip-id)). The
 [JSON](../json/show.md#trains) always has trip IDs, as `trip_id`, so `--trips` changes
-nothing
-there.
+nothing there.
 
 ## Alerts on or off
 

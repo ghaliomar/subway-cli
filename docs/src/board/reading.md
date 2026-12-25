@@ -1,7 +1,7 @@
 # Reading the board
 
-Here's a board with most of its parts: a heading for each direction, rows of
-trains, a ⚠ on a heading, and the alerts under it all.
+This board has most of the parts a board can have: a heading for each direction,
+rows of trains, a ⚠ on a heading, and the alerts under it all.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway 86 st lex -->
 ```text
@@ -67,8 +67,8 @@ for the line wraps, beside the time.
 ↑ is the "northbound" platform and ↓ the "southbound" one, in the MTA's railroad
 sense, which isn't always compass north. ↑ on the L goes west to 8 Av, ↑ on the 7
 goes east to Flushing, and at most Brooklyn stations ↑ means towards Manhattan.
-That's why each arrow is followed by what the station's own platform signs say for
-that way, such as `↑ Uptown & The Bronx`. A station with several platforms, such as
+So each arrow is followed by what the station's own platform signs say for that
+way, such as `↑ Uptown & The Bronx`. A station with several platforms, such as
 14 St-Union Sq, lists each platform's words once, separated by `·`. With `-l`, only
 the platforms of those lines count, which is why the board above says `↑ 8 Av`
 and `↓ Brooklyn`.
@@ -257,9 +257,8 @@ Marked trains aren't hidden, since a few real trains a day leave that late and s
 come. Nor are all such trips marked: one can't be told from a real train until it's
 late, so near its first stop it may be marked only in its last minutes, or not at
 all. It's mostly the 1 2 3 4 5 6 7 trains: the L and the A C E drop the trips they
-won't run. The `?` shows without colors too. In the [JSON](../json/show.md#trains), a
-marked
-train has `likely_ghost` set.
+won't run. The `?` shows without colors too. In the
+[JSON](../json/show.md#trains), a marked train has `likely_ghost` set.
 
 For a favorite of several stations, what `?` means is said once, under the last
 board.
@@ -357,8 +356,8 @@ the MTA's alerts feed, as on the board at the top of this page:
 - **When:** planned work and notices give the MTA's words for when they apply;
   an urgent alert that's under way needs none. An alert about to start is dimmed
   and says when it starts instead: `from 9:45 PM` today, or with the day, such as
-  `from Sat 9:45 PM`. Here is the same station on
-  Friday evening, before the weekend's work began:
+  `from Sat 9:45 PM`. On Friday evening, before the weekend's work began, the
+  same station showed:
 
 <!-- example
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794621600 subway 86 st lex

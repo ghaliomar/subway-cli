@@ -172,10 +172,10 @@ with code 1.
 
 ## What the data doesn't say
 
-This is how each station was built. Whether an elevator is working today is another
-matter: `subway` can't see the MTA's elevator and escalator outages yet, since the
-MTA's feed of them needs an API key, which `subway` does without. So every search
-says so first, on stderr, in yellow, whatever it finds, and its JSON repeats the
-note in `warnings.notes`. Nothing turns the note off. Check the MTA's
-[elevator and escalator status](https://www.mta.info/elevator-escalator-status)
+The Access column says how each station was built, not whether an elevator is
+working today. `subway` can't see the MTA's elevator and escalator outages yet,
+since the MTA's feed of them needs an API key, which `subway` does without. So every
+search starts with a note saying so, on stderr, in yellow, whatever it finds, and
+its JSON repeats the note in `warnings.notes`. Nothing turns the note off. Check the
+MTA's [elevator and escalator status](https://www.mta.info/elevator-escalator-status)
 before you travel.
