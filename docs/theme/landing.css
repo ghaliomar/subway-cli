@@ -1,8 +1,9 @@
 /*
- * The front page (docs/src/index.md). Every rule is scoped to a page that
- * contains <div class="landing"></div>, so the rest of the book keeps mdBook's
- * default theme. Colors come from the theme's own variables, so the page
- * follows the light and dark themes.
+ * The front page (docs/src/index.md). Only index.md uses these classes, so the
+ * rest of the book keeps mdBook's default theme. print.html holds every page,
+ * the front page included, so they apply there too; the buttons aren't
+ * printed. Colors come from the theme's own variables, so the page follows the
+ * light and dark themes.
  *
  * Classes for index.md:
  *   .landing          empty marker div, first thing on the page
@@ -30,12 +31,21 @@ html:has(.landing) #mdbook-content main {
     margin-block-start: 0;
 }
 
-.landing-actions {
+/* Markdown puts the links in one <p>, so the row is laid out on it too. */
+.landing-actions,
+.landing-actions > p {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
     gap: 0.75em;
+}
+
+.landing-actions {
     margin-block: 1.5em;
+}
+
+.landing-actions > p {
+    margin: 0;
 }
 
 .landing-actions a,
@@ -51,6 +61,11 @@ html:has(.landing) #mdbook-content main {
 
 .landing-actions a:first-child {
     background: var(--links);
+    color: #fff;
+}
+
+/* Ayu's link color is light, so its first button takes the dark background. */
+.ayu .landing-actions a:first-child {
     color: var(--bg);
 }
 
@@ -68,5 +83,12 @@ html:has(.landing) #mdbook-content main {
 .landing-demo img {
     max-width: 100%;
     height: auto;
+    border: 1px solid var(--table-border-color);
     border-radius: 6px;
+}
+
+@media print {
+    .landing-actions {
+        display: none;
+    }
 }
