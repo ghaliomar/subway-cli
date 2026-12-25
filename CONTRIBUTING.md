@@ -1,9 +1,9 @@
 # Contributing
 
 Thanks for your interest in `subway`. This page covers setting up, running the
-checks, working with the tests and their fixtures, and how commits and pull requests
-are put together. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the code is
-organized and why.
+checks, working with the tests and their fixtures, writing the user guide, and how
+commits and pull requests are put together. [ARCHITECTURE.md](ARCHITECTURE.md)
+explains how the code is organized and why.
 
 To report a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).
 
@@ -283,6 +283,58 @@ worth using, with a note in CHANGELOG.md. The MSRV job in CI tests with exactly 
 version, so the number stays honest. You can use anything the current minimum supports.
 If your change needs a newer release, raise `rust-version` in the same pull request,
 with a CHANGELOG note, and say why.
+
+## Docs
+
+The user guide is a book made with [mdBook](https://rust-lang.github.io/mdBook/),
+published at <https://ghaliomar.com/subway-cli/>. Its chapters are Markdown files in
+`docs/src/`, in the order `docs/src/SUMMARY.md` lists them. `book.toml` configures
+the book, and `docs/theme/landing.css` styles its front page, `docs/src/index.md`.
+The README stays a short introduction that links into the book; this file and
+ARCHITECTURE.md stay where they are, and the book links to them.
+
+To preview it, install mdBook 0.5.4, the version CI uses, then build the book and
+open `book/index.html` in a browser:
+
+```sh
+cargo install --locked --version =0.5.4 mdbook
+mdbook build && cp demo/demo.gif book/
+```
+
+mdBook copies only what's in `docs/src/`, so the demo GIF, kept once in `demo/`, is
+copied in after each build. `mdbook serve` rebuilds the book as you edit it, but each
+rebuild drops the GIF.
+
+CI builds the book on every pull request, and checks every link between its pages,
+and every `#anchor`, with [lychee](https://lychee.cli.rs/). Links to other sites
+aren't checked. To run the same check after a build:
+
+```sh
+cargo install --locked --version =0.24.2 lychee
+lychee --offline --include-fragments --exclude-path 'book/404\.html' book
+```
+
+Every example of the program's output in the book is real output, made from the
+saved feeds in `tests/fixtures` with the test hooks (see "Test hooks for the
+command-line tests" above), never typed or edited by hand. An HTML comment above each
+example gives the command that made it, so anyone can make it again:
+
+```markdown
+<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq -->
+```
+
+Unless the comment says otherwise, examples are made with `COLUMNS=80` and
+`NO_COLOR=1`. Make `fav` examples with the config directory (`XDG_CONFIG_HOME`, or
+`APPDATA` on Windows) pointed at a temporary directory, so they never touch your own
+favorites.
+
+The site is published by `.github/workflows/pages.yml` when the release workflow
+succeeds for a release tag, `vX.Y.Z` (pre-releases publish no book), and it's built
+from the tagged commit. So a change to the book merged to `main` goes live with the
+next release. The maintainer can also
+publish `main`'s book in between, by running the workflow by hand. The mdBook and
+lychee versions are pinned, with checksums, in `ci.yml` and `pages.yml`; Dependabot
+doesn't update them.
 
 ## Commits
 
