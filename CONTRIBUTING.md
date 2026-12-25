@@ -317,6 +317,39 @@ cargo install --locked --version =0.24.2 lychee
 lychee --offline --include-fragments --exclude-path 'book/404\.html' book
 ```
 
+### Keeping the book up to date
+
+The book documents everything a user can rely on, so it changes with the code:
+
+- **Update it in the same commit as the code**, as with the CHANGELOG entry, for any
+  change a user would notice. That means the chapter that explains the feature, and
+  the page that lists what changed:
+  - an option: `reference/commands.md`;
+  - an exit code, environment variable, file, URL or limit: its page under
+    `reference/`;
+  - a JSON field: the command's page under `json/`;
+  - a config key or setting: `config.md`.
+- **Give each fact one home.** Chapters explain how to do things; the reference pages,
+  `json/` and `config.md` list every option, field and key. A page that needs a fact
+  from another page links to it.
+- **Keep the README an introduction**: what `subway` is, how to install it, a quick
+  start, a line or two per chapter, and the data's attribution. A new feature gets a
+  line there at most; the rest goes in the book.
+- **Document the whole public interface** before it merges (see
+  [Releases](#releases)): every option, setting, exit code and JSON field. Removing or
+  renaming one needs a CHANGELOG entry, and for JSON, a new `schema`.
+- **Show new output in an example** where a reader would want to see it, made as
+  [Examples in the book](#examples-in-the-book) says. Skip an example only with a
+  reason.
+- **Fix the links when you rename a heading.** Other pages link to its anchor, and the
+  link check finds the ones you miss.
+- **Change help and the man page too.** `--help` comes from `src/cli.rs`, and the man
+  page's ENVIRONMENT, FILES, EXIT STATUS and SEE ALSO sections from
+  `xtask/src/man.rs`.
+- **Write plainly**: short, specific sentences in the second person, headings in
+  sentence case, and no marketing words. Use bold only for labels a reader scans for,
+  and a contrast ("X, not Y") only where a reader would otherwise assume Y.
+
 ### Examples in the book
 
 Every example of the program's output in the book and the README is real output, made
@@ -445,6 +478,8 @@ Small, focused commits make the history easy to review, bisect and revert.
 - Update the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for anything a user
   would notice. It follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   and becomes the release notes.
+- Update the book for anything a user would notice, in the same commits as the code
+  (see [Keeping the book up to date](#keeping-the-book-up-to-date)).
 - Pull requests are merged with a **merge commit or a rebase, never squashed**, so the
   small commits survive in `main`'s history. (Squash merging is turned off.)
 - The `CI passed` check must be green before a merge.
