@@ -36,7 +36,7 @@ as on the 7, where the train was going when `subway follow` found it. The warnin
 away if the train gets its old last stop back. It's still followed either way, and as
 long as it stops at your station, nothing else changes.
 
-In the [JSON](../json.md), `trip.headsign` is where it goes now and
+In the [JSON](../json/follow.md#trip), `trip.headsign` is where it goes now and
 `trip.rerouted_from` where it normally goes.
 
 ## A train that stops at another platform
@@ -162,7 +162,8 @@ answer for you: where the data has one, the headline says when it's due, as in `
 won't stop at Jay St-MetroTech · next F there in 2 min`, and the command that follows it
 is under the track.
 
-In the [JSON](../json.md), `status` is `"rerouted"` once the train won't stop at your
+In the [JSON](../json/follow.md#status), `status` is `"rerouted"` once the train won't
+stop at your
 station.
 
 ## The night L's last stop

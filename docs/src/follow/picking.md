@@ -12,7 +12,7 @@ follows the next train due there on that line, going that way:
 $ subway follow union sq -l L -d down
 ```
 
-The station can be anything a [board](../board.md) takes: a name, with no quotes
+The station can be anything a [board](../board/stations.md) takes: a name, with no quotes
 needed, a stop ID, or a [favorite](#favorites) of one station.
 
 ### What the station settles
@@ -77,7 +77,8 @@ Downtown & Brooklyn · Brooklyn)
 doesn't pick a direction either, so where trains leave both ways it's the error too.
 `-d` takes `up` or `down`, and also `n`, `north`, `uptown`, `s`, `south` and
 `downtown`, in any case. These are the MTA's railroad directions, the board's `↑` and `↓`:
-see [the board](../board.md) for which way each line's "up" goes.
+see [Directions and platform signs](../board/reading.md#directions-and-platform-signs)
+for which way each line's "up" goes.
 
 ### Which train is next
 
@@ -147,7 +148,8 @@ A number outside 1 to 10 is a usage error (exit 2).
 
 ### Same-named stations
 
-The line also tells stations of the same name apart, [as on a board](../board.md):
+The line also tells stations of the same name apart,
+[as on a board](../board/stations.md#picking-a-station-by-its-lines):
 `subway follow bergen st -l F` is the F's Bergen St, not the 2 and 3's. If the line stops
 at none of the stations the name could mean, the error (exit 2) lists them and says
 where the line does stop:
@@ -263,13 +265,16 @@ commute has 2 stations; follow a train at one of them, as in `subway follow L08
 `subway follow` alone never follows the default favorite: it prints its help (exit 2).
 
 `follow` is a command, so a favorite called `follow`, which versions before 0.3.0
-accepted, is hidden by it; the [note about hidden favorites](../favorites.md) names it.
+accepted, is hidden by it; the
+[note about hidden favorites](../favorites/names.md#favorites-hidden-by-a-command-or-a-stop-id)
+names it.
 
 ## By trip ID
 
 `--trip` follows the train on one trip, by the MTA's trip ID. Copy it exactly as
 `subway <station> --trips` shows it on a board, or from the `trip_id` of the board's
-[JSON](../json.md). Every feed is searched, so any train on any board can be followed.
+[JSON](../json/show.md#trains). Every feed is searched, so any train on any board can be
+followed.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow --trip 068150_L..S -->
 ```text

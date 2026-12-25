@@ -228,11 +228,11 @@ The columns are:
 - **Station**: its name.
 - **Lines**: the routes that normally stop there, in the MTA's data order.
 - **Borough**: left out first on a narrow terminal, so other words can stay whole.
-  The [JSON](../json.md) always has it.
+  The [JSON](../json/search.md#the-results) always has it.
 - **Access**: whether riders who need step-free access can use the station. See
   [Accessibility](accessibility.md) for what each word means, for the note every
   search starts with, and for `--accessible`.
 
 The note goes to stderr, in yellow, so `subway search bedford > stations.txt`
 writes only the table. `--json` prints the results as one line of JSON for scripts;
-[JSON output](../json.md) describes its fields.
+[`subway search --json`](../json/search.md) describes its fields.

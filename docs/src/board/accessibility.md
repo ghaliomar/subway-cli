@@ -20,7 +20,7 @@ R16      Times Sq-42 St   N   Q   R   W   A   C   E   Manhattan  accessible
 ```
 
 The board itself doesn't say; search for the station to find out, or read its
-`accessibility` in [`subway search --json`](../json.md).
+`accessibility` in [`subway search --json`](../json/search.md#the-results).
 
 ## What the Access column says
 
@@ -33,7 +33,7 @@ The MTA's data says it platform by platform, and direction by direction:
 - `partial`: partly accessible, in a way the MTA's data doesn't spell out.
 - `no`: not accessible.
 - `unknown`: the MTA's data has a value its documentation doesn't list. It's `null`
-  in the [JSON](../json.md).
+  in the [JSON](../json/search.md#the-results).
 
 In the station data bundled with this release, every platform is `accessible`,
 `↑ only`, `↓ only` or `no`; `partial` and `unknown` are there for when the MTA's

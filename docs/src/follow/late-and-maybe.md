@@ -58,7 +58,7 @@ A warning in yellow, under the headline, says when a train may not come:
 
 - `It should have left by now, so it may not come`: the train is still at its first
   stop after it should have left, the case a board marks with
-  [`?`](../board.md).
+  [`?`](../board/reading.md#trains-that-may-not-come).
 - `No train is assigned to this trip yet, so it may not come`: the MTA's data says no
   train has been given the trip yet, as for a trip that hasn't started.
 
@@ -92,7 +92,8 @@ headline says when it's due, and the command that follows it is under the track.
 
 A train gets the first warning by the board's rule for `?`: still at its first stop 5
 minutes after it was due to leave with no train assigned, or 10 minutes after with one,
-counted by the time of the MTA's data. [The board](../board.md) has more on it.
+counted by the time of the MTA's data.
+[Reading the board](../board/reading.md#trains-that-may-not-come) has more on it.
 
 ### Trips with no train assigned
 

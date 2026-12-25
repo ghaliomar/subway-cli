@@ -8,15 +8,16 @@ $ subway follow union sq -l L -d down --watch
 ```
 
 It refreshes every 30 seconds, or every `--interval` seconds (10 or more), or as often as
-the `interval` [setting](../config.md) says. The service alerts under it are refreshed
+the `interval` [setting](../config.md#settings) says. The service alerts under it are
+refreshed
 less often, as on a board. When the trip is over, it leaves the last view on the screen
 and exits 0. Ctrl-C stops it sooner, also with exit 0 and the last view left on the
 screen, as do SIGTERM and, on Unix, SIGHUP. [Watch mode](../watch.md) has what's common to boards and trains: terminals,
 redrawing, and output that isn't a terminal, where each view is printed after the last,
 as in the examples below.
 
-With `--json`, it prints one line of JSON for each refresh instead. See [JSON
-output](../json.md).
+With `--json`, it prints one line of JSON for each refresh instead. See
+[`subway follow --json`](../json/follow.md).
 
 While the train is near your stop, the stops hold their places on the screen and the
 train moves down along them, so you find it further down the same track each time you
@@ -143,7 +144,8 @@ it, or drops it for a moment. `subway follow --watch` keeps up:
 - **A trip renamed in the usual way**, keeping its start time, line and direction, as
   `105400_2..N14R` becoming `105400_2..N`, is followed under its new ID at once, even if
   its schedule's copy stays under the old one. The view says nothing of it, as nothing
-  changes for you. The [JSON](../json.md) has both IDs, the old one in `successor_of`.
+  changes for you. The [JSON](../json/follow.md#successor_of) has both IDs, the old one
+  in `successor_of`.
 - **A new train that continues it**: if a new train on the same line, express or not
   alike, going the same way, is due at one of its stops within 2 minutes of when it was,
   that train is taken to continue it, as when the MTA gives a train a new trip mid-line.

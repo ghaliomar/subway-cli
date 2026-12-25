@@ -147,14 +147,15 @@ code 2).
 
 Dimming needs colors. Without them (`NO_COLOR`, or output to a file or a pipe), the
 dimmed times look like the others, though the header still says the walking time.
-Scripts should read the [JSON](../json.md) instead: `walk` gives the walking time,
+Scripts should read the [JSON](../json/show.md#the-board) instead: `walk` gives the
+walking time,
 and each train's `catchable` says whether it's due in that many minutes or more.
 
 ## How far ahead
 
 `--window` says how many minutes ahead to look, from 1 to 90. It's 30 unless you
 give it, or the config file sets another default with `window` in its
-[settings](../config.md):
+[settings](../config.md#settings):
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av --window 10 -->
 ```text
@@ -224,15 +225,16 @@ W 4 St-Wash Sq   E                                              updated 08:25:36
 A train whose ID in the MTA's data isn't usable has none.
 
 A trip ID names exactly one train, so you can follow it with
-`subway follow --trip 068150_L..S` (see [Following a train](../follow.md)). The
-[JSON](../json.md) always has trip IDs, as `trip_id`, so `--trips` changes nothing
+`subway follow --trip 068150_L..S` (see [By trip ID](../follow/picking.md#by-trip-id)). The
+[JSON](../json/show.md#trains) always has trip IDs, as `trip_id`, so `--trips` changes
+nothing
 there.
 
 ## Alerts on or off
 
 `--no-alerts` leaves the alerts out from under the board; the board above under
 [One direction](#one-direction) has none. `subway` then doesn't fetch them either.
-`alerts = false` in the config file's [settings](../config.md) does the same every
+`alerts = false` in the config file's [settings](../config.md#settings) does the same every
 time, and `--alerts` turns them back on for one run. If you give both options, the
 last one counts. In the JSON, `alerts` is then `null`.
 
@@ -242,7 +244,7 @@ last one counts. In the JSON, `alerts` is then `null`.
 train with its trip ID, `catchable` and `likely_ghost`, every alert in full rather
 than the board's first four, and the notes and warnings. With `--watch`, it prints
 one line per refresh (JSON Lines). Errors are still text, on stderr, with the same
-exit codes. [JSON output](../json.md) describes every field.
+exit codes. [`subway show --json`](../json/show.md) describes every field.
 
 ## Watching and the bell
 

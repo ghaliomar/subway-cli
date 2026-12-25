@@ -68,16 +68,16 @@ bottom says when the next L after it is due at 1 Av.
 | `--next <N>` | Follow the Nth train due, counting from the next (1 to 10; default 1). |
 | `--trip <TRIP_ID>` | Follow the train on this trip. Doesn't go with `-l`, `-d` or `--next`. |
 | `-w`, `--watch` | Keep following the train until its trip ends. See [Watching a train](follow/watching.md). |
-| `--interval <SECONDS>` | Seconds between refreshes with `--watch` (10 or more; default 30, or the `interval` [setting](config.md)). Ignored without `--watch`. |
+| `--interval <SECONDS>` | Seconds between refreshes with `--watch` (10 or more; default 30, or the `interval` [setting](config.md#settings)). Ignored without `--watch`. |
 | `--all-stops` | Show every stop, even those far from the train. Ignored with `--json`, which always has every stop. |
-| `--alerts`, `--no-alerts` | Show or leave out the service alerts under the train. The last one given wins. The `alerts` [setting](config.md) sets the default. |
-| `--json` | Print the trip as JSON, one line per refresh with `--watch`. See [JSON output](json.md). |
+| `--alerts`, `--no-alerts` | Show or leave out the service alerts under the train. The last one given wins. The `alerts` [setting](config.md#settings) sets the default. |
+| `--json` | Print the trip as JSON, one line per refresh with `--watch`. See [`subway follow --json`](json/follow.md). |
 
 There's no `--walk` for `follow`. A favorite's walking time counts only for the
 [next train](follow/next-train.md#walking-time), not for the one you follow.
 
 `subway follow` with nothing after it prints its help and exits 2. It doesn't follow
-the [default favorite](favorites.md), as `subway` alone shows it.
+the [default favorite](favorites.md#the-default-favorite), as `subway` alone shows it.
 
 `follow` reads the config file as a board does, with the same notes on stderr (and in
 the JSON's `warnings.notes`) about anything in it that it skips. The `alerts` setting
@@ -91,4 +91,4 @@ applies, and with `--watch`, `interval`. See [The config file](config.md).
 | 1 | No station matches; the MTA's data lists no such train; the line's trains end at that station; the trip isn't in the feeds, or doesn't stop at the station given with it; no trip feed could be loaded. |
 | 2 | A usage error: a bad option or value, `-l` or `-d` missing where the station doesn't settle them, several lines given, a favorite of several stations, a trip ID that can't be one, `--trip` with `-l`, `-d` or `--next`, or `subway follow` alone. |
 
-[Exit codes](reference.md) in the reference has every command's.
+[Exit codes](reference/exit-codes.md) in the reference has every command's.

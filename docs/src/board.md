@@ -55,7 +55,8 @@ This chapter covers:
 ## Without a station
 
 Leave the station out and `subway` shows your default favorite, as if you'd typed
-its name; [Favorites](favorites.md) says how to set one. Until you do, `subway`
+its name; [The default favorite](favorites.md#the-default-favorite) says how to set one.
+Until you do, `subway`
 alone prints the help, and options without a station are an error that says how to
 set one. Both exit with code 2:
 

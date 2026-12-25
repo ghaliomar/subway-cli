@@ -36,8 +36,9 @@ each line and destination. Under the trains come what any `?` means, then
 
 In a terminal, each line's badge is in its official color, urgent alerts and
 warnings are yellow, and some times are dimmed. Without colors (`NO_COLOR`, or
-output to a file or a pipe), the text is the same. [Reference](../reference.md)
-says when `subway` uses colors and how wide it draws.
+output to a file or a pipe), the text is the same.
+[Colors, width and text](../reference/terminal.md) says when `subway` uses colors and
+how wide it draws.
 
 ## The header
 
@@ -243,7 +244,8 @@ Marked trains aren't hidden, since a few real trains a day leave that late and s
 come. Nor are all such trips marked: one can't be told from a real train until it's
 late, so near its first stop it may be marked only in its last minutes, or not at
 all. It's mostly the 1 2 3 4 5 6 7 trains: the L and the A C E drop the trips they
-won't run. The `?` shows without colors too. In the [JSON](../json.md), a marked
+won't run. The `?` shows without colors too. In the [JSON](../json/show.md#trains), a
+marked
 train has `likely_ghost` set.
 
 For a favorite of several stations, what `?` means is said once, under the last
@@ -322,8 +324,9 @@ A feed that couldn't be loaded is named by its lines and why, as in
 keeps the last board counting down, with
 `Couldn't reach the MTA's realtime feeds; retrying every 30 s` (see
 [Watch mode](../watch.md)). Without it, if no feed loads at all, there's no board:
-`subway` says why on stderr and exits with code 1. [Reference](../reference.md) lists
-the reasons and what to do about them.
+`subway` says why on stderr and exits with code 1.
+[Troubleshooting](../reference/troubleshooting.md#feeds-fail-to-load) lists the reasons
+and what to do about them.
 
 ## Alerts under the board
 
@@ -333,8 +336,8 @@ the MTA's alerts feed, as on the board at the top of this page:
 - **Which alerts:** the ones that name this station, and line-wide ones, such as
   delays or reduced service, for the lines you're looking at, including any train
   rerouted through the station. Alerts for one direction respect `-d`. Planned work
-  elsewhere on your lines is only counted, in the last line. [Service
-  alerts](../alerts.md) has the rules in full.
+  elsewhere on your lines is only counted, in the last line. [How alerts are
+  chosen](../alerts/how-it-works.md) has the rules in full.
 - **Order:** delays and other disruptions (⚠, yellow) come before planned work and
   notices (•, dim). At most 4 are shown, each cut to 2 lines, ending in `…` if it's
   cut.

@@ -166,7 +166,8 @@ $ subway follow 125 st lex -l 6 -d down --all-stops --no-alerts
 Next 6 at your stop in 11 min
 ```
 
-The [JSON](../json.md) always has every stop, so `--all-stops` makes no difference to it.
+The [JSON](../json/follow.md#trip) always has every stop, so `--all-stops` makes no
+difference to it.
 
 ### When the train is near your stop
 
@@ -329,10 +330,12 @@ Next 6 at your stop in 10 min
   + 2 more alerts on these lines · subway alerts -l 6 -d down
 ```
 
-`--no-alerts`, or `alerts = false` in the [settings](../config.md), leaves them out
+`--no-alerts`, or `alerts = false` in the [settings](../config.md#settings), leaves them
+out
 (and `subway` doesn't fetch them); `--alerts` brings them back. Of the two options, the
-last one given wins. [Service alerts](../alerts.md) explains how alerts are chosen and
-shown.
+last one given wins.
+[How alerts are chosen](../alerts/how-it-works.md#alerts-for-a-followed-train)
+explains how alerts are chosen and shown.
 
 ## Warnings about the data
 
@@ -346,5 +349,6 @@ wrong:
 - `Couldn't load service alerts (no connection)`: the alerts couldn't be loaded.
 
 Every feed is fetched, to find the train, but a feed that carries other lines says
-nothing about this one, so its warnings are left out. The [JSON](../json.md) names every
+nothing about this one, so its warnings are left out. The
+[JSON](../json/follow.md#the-trip) names every
 feed that failed, in `warnings.failed_feeds`.

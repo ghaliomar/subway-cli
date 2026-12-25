@@ -179,7 +179,8 @@ To follow the next one:
 ```
 
 The command is given only for a trip ID of letters, digits, `_` and `.`, as all of the
-MTA's are, which every shell takes as it is. The [JSON](../json.md) has the trip ID of
+MTA's are, which every shell takes as it is. The
+[JSON](../json/follow.md#next_at_station) has the trip ID of
 the next train in any case, in `next_at_station.trip_id`.
 
 With `--watch`, the command is also in the last view, the one left on the screen when
