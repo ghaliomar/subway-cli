@@ -1,6 +1,6 @@
 # subway alerts --json
 
-`subway alerts --json` prints the [service alerts](../alerts.md) that `subway alerts`
+`subway alerts --json` prints the [service alerts](../alerts/the-alerts-command.md) that `subway alerts`
 lists, in full and in the same order, as one object.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l E --json -->

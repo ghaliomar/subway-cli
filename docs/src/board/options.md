@@ -263,7 +263,7 @@ $ subway bedford av -d up --bell 5
 train gets close.
 ```
 
-[Watch mode](../watch.md) has the details.
+[The bell](../watch/bell.md) has the details.
 
 ## Where settings come from
 

@@ -183,7 +183,7 @@ See [Width](terminal.md#width).
 
 `--bell` needs `--watch` and one direction, and rings only on a terminal. What a bell
 does is up to your terminal, which may play a sound, flash, show a notification or do
-nothing; check its settings. See [Watching](../watch.md).
+nothing; check its settings. See [What you hear](../watch/bell.md#what-you-hear).
 
 ## A suggested command doesn't work when pasted
 

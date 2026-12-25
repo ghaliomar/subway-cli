@@ -36,7 +36,7 @@ There are no aliases or hidden options.
 | `--interval <SECONDS>` | 10 or more; default 30 | Seconds between refreshes. Only with `--watch`; ignored without it. |
 | `--window <MINUTES>` | 1 to 90; default 30 | How many minutes ahead to show. |
 | `--walk <MINUTES>` | 0 to 60 | Minutes to walk to the platform; sooner trains are dimmed. Overrides a favorite's; `0` turns it off. An error with a favorite of several stations. |
-| `--bell <MINUTES>` | 1 to 60 | Rings the terminal bell when a train gets this close. Needs `--watch` and one direction; can't be used with `--json`. See [Watching](../watch.md). |
+| `--bell <MINUTES>` | 1 to 60 | Rings the terminal bell when a train gets this close. Needs `--watch` and one direction; can't be used with `--json`. See [The bell](../watch/bell.md). |
 | `--alerts` | | Shows service alerts under the board (the default). |
 | `--no-alerts` | | Leaves the alerts out. |
 | `--trips` | | Gives each train its own row with its trip ID. Ignored with `--json`, which always has the trip IDs. |
@@ -45,7 +45,7 @@ There are no aliases or hidden options.
 ### `subway alerts`
 
 `subway alerts [OPTIONS] [STATION]...` shows service alerts in full. See
-[Service alerts](../alerts.md).
+[subway alerts](../alerts/the-alerts-command.md).
 
 | Option | Values | What it does |
 |---|---|---|
