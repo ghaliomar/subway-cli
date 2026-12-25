@@ -76,8 +76,8 @@ notes and in `subway fav list`, a line break in its name shows as a space.
 
 A favorite's name can be a station's, for your own Union Sq with your lines. Names
 are looked up as favorites before stations, so `subway union sq` then shows the
-favorite. `subway fav add` says so in a note, with how to reach the station still,
-by its stop ID, or for a name of several stations, by the stop IDs
+favorite. `subway fav add` says so in a note, and tells you how to still reach the
+station: by its stop ID, or, for a name of several stations, by the stop IDs
 `subway search` lists:
 
 <!-- example

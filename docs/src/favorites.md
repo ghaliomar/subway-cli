@@ -227,8 +227,8 @@ To remove one station from a favorite of several, use
 
 ## The default favorite
 
-Most runs are for the same station, so one favorite can be the default, which
-`subway` alone shows:
+One favorite can be the default, which `subway` alone shows, for the station you
+check most:
 
 <!-- example
 env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435

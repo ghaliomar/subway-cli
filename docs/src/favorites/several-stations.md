@@ -100,8 +100,9 @@ Lorimer St   L                                     9 min walk · updated 11:23:5
 
 ## The same station with other lines
 
-The same station with other lines is a board of its own. At 14 St-Union Sq, for
-example, you might want the downtown 4, 5 and 6 and the L towards 8 Av:
+A favorite can have the same station twice, with other lines, and each shows as a
+board of its own. At 14 St-Union Sq, for example, you might want the downtown 4, 5
+and 6 and the L towards 8 Av:
 
 <!-- example
 env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
