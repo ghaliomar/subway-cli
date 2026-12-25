@@ -89,7 +89,8 @@ command uses the groups its own way:
 
 Alerts don't tell a line's express from its local, so an express line's alerts are
 its line's: `-l FX` means the F here, `-l 6X` the 6, `-l 7X` the 7. Lines are
-named as `-l` names them everywhere ([Naming stations](../board.md)).
+named as `-l` names them everywhere ([Only some
+lines](../board/options.md#only-some-lines)).
 
 ## Directions
 
