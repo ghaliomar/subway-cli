@@ -15,7 +15,9 @@
 #
 # A manual run publishes the branch or tag it's run on: main, for the first
 # publish or a docs fix between releases, or a release tag, to publish that
-# release's book again. Other branches are refused.
+# release's book again. Other branches are refused, and so is a tag whose
+# commit isn't on main. Only the maintainer can create release tags (the
+# Release tags ruleset), so that check is a second line of defense.
 #
 # GitHub always takes this file from main, for both triggers, so a change to
 # it applies to the next run, whatever the tag.
@@ -101,10 +103,22 @@ jobs:
       # SHA-256 of mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
       MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
     steps:
+      # All of the history, so the next step can see main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
+      # Whatever started the run, the book is only ever built from a commit
+      # that's on main: a release tag must point into main's history.
+      - name: Check the commit is on main
+        env:
+          COMMIT: ${{ needs.release.outputs.commit }}
+        run: |
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "::error::$COMMIT isn't on main, so its book isn't published."
+            exit 1
+          fi
       - name: Install mdBook
         run: |
           url="https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
