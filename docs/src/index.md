@@ -18,8 +18,8 @@ NYC Subway arrivals and service alerts in your terminal.
 
 Name a station and `subway` shows the next trains in each direction, under the
 station's own platform signs, followed by the service alerts that affect them. It
-reads the MTA's public realtime feeds, so it works out of the box, with no API keys or
-accounts. It runs on macOS, Linux and Windows.
+reads the MTA's public realtime feeds, so it works as soon as it's installed, with no
+API key or account. It runs on macOS, Linux and Windows.
 
 <div class="landing-demo">
 
@@ -53,24 +53,26 @@ irm https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-
 cargo install --locked subway-cli
 ```
 
-[Installing](install.md) has the other ways (cargo-binstall, archives, the latest
-code), how to verify a download, and shell completions and the man page.
+[Installing](install.md) has the other ways to install it (cargo-binstall, archives,
+the latest code), how to verify a download, and how to set up shell completions and the
+man page.
 
 ## What it does
 
-- **[The board](board.md):** the next trains at any station, by name or stop ID, matched
-  loosely, for some lines or one direction, with the trains you can't walk to in time
-  dimmed. [`subway search`](board/stations.md#finding-stations-with-search) finds
-  stations and their accessibility.
-- **[Favorites](favorites.md):** the stations you ride saved under a short name, with
-  your lines, direction and walking time, one station or several. A default favorite
-  shows with `subway` alone.
-- **[Following a train](follow.md):** one train's trip along its line, where it is
+- **[The board](board.md):** the next trains at any station. Give its name, matched
+  loosely, or its stop ID, and narrow it to some lines or one direction. Trains you
+  can't walk to in time are dimmed.
+  [`subway search`](board/stations.md#finding-stations-with-search) finds stations and
+  their accessibility.
+- **[Favorites](favorites.md):** the stations you ride, saved under a short name with
+  your lines, direction and walking time. A favorite can hold one station or several,
+  and the default one shows with `subway` alone.
+- **[Following a train](follow.md):** one train's trip along its line: where it is
   now, the stops it has left, and when the next one comes.
 - **[Service alerts](alerts.md):** delays and service changes in full, for a station,
   some lines or the whole system, now or in the coming days.
-- **[Watch mode](watch.md):** a board redrawn every 30 seconds, with the terminal's
-  bell when a train gets close, or a train followed to the end of its trip.
+- **[Watch mode](watch.md):** a board redrawn every 30 seconds, which can ring the
+  terminal's bell when a train gets close, or a train followed to the end of its trip.
 - **[JSON output](json.md):** boards, trains, alerts, searches and favorites as JSON
   for scripts, in a versioned format.
 
@@ -80,7 +82,7 @@ code), how to verify a download, and shell completions and the man page.
   followed train.
 - [The config file](config.md) and its settings, for the default look-ahead window,
   refresh interval and alerts.
-- Something wrong? [Troubleshooting](reference/troubleshooting.md).
+- [Troubleshooting](reference/troubleshooting.md), when something goes wrong.
 - [Reference](reference.md): exit codes, colors and width, environment variables,
   and the data sources.
 - [Changes in each version](https://github.com/ghaliomar/subway-cli/blob/main/CHANGELOG.md)

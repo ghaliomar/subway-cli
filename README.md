@@ -1,17 +1,17 @@
 # subway-cli
 
-NYC Subway arrivals and service alerts in your terminal. It works out of the box, with
-no API keys or accounts required: `subway` reads the MTA's public realtime feeds. Name
-a station and it shows the next trains in each direction, under the station's own
-platform signs, followed by the service alerts that affect them. It runs on macOS,
-Linux and Windows.
+NYC Subway arrivals and service alerts in your terminal. Name a station and `subway`
+shows the next trains in each direction, under the station's own platform signs,
+followed by the service alerts that affect them. It reads the MTA's public realtime
+feeds, so it works as soon as it's installed, with no API key or account. It runs on
+macOS, Linux and Windows.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ghaliomar/subway-cli/main/demo/demo.gif" width="800" alt="subway showing the next trains at 14 St-Union Sq, the six stations called 86 St, a favorite with only the 4, 5 and 6 trains, and the service alerts across the system">
 </p>
 
-**Documentation:** the [subway-cli book](https://ghaliomar.com/subway-cli/) covers
-every command, option, setting and JSON field. This page is the short version.
+This page is the short version. The [subway-cli book](https://ghaliomar.com/subway-cli/)
+covers every command, option, setting and JSON field.
 
 ## Install
 
@@ -25,8 +25,8 @@ every command, option, setting and JSON field. This page is the short version.
 You can also use cargo-binstall, download an archive from the
 [releases page](https://github.com/ghaliomar/subway-cli/releases), or build the latest
 code from source. [Installing](https://ghaliomar.com/subway-cli/install.html) covers
-each of them, with verifying a download, updating, uninstalling, shell completions and
-the man page.
+each of these, and also how to verify a download, update, uninstall, and set up shell
+completions and the man page.
 
 ## Quick start
 
@@ -37,9 +37,9 @@ subway follow union sq -l L -d down  # where the next downtown L is, and its sto
 subway --help                        # the commands; `subway help <command>` explains each
 ```
 
-In a terminal, each line's badge is in its official color. The
-[quick start](https://ghaliomar.com/subway-cli/quick-start.html) takes you from here to
-a favorite and a followed train in five minutes.
+In a terminal, each line's badge shows in its official color. The
+[quick start](https://ghaliomar.com/subway-cli/quick-start.html) gets you from here to
+a saved favorite and a followed train in five minutes.
 
 ## A short tour
 
@@ -55,8 +55,8 @@ subway union sq -l 4,5,6 -d up --window 15
 
 **[Favorites](https://ghaliomar.com/subway-cli/favorites.html).** A favorite saves a
 station, or several, with the lines, direction and walking time you want, under a short
-name. The default favorite is what `subway` shows on its own, and trains you can't walk
-to in time are dimmed:
+name. `subway` on its own shows the default favorite, and it dims the trains you can't
+walk to in time:
 
 ```sh
 subway fav add home bedford av -l L --walk 6   # save Bedford Av's L as "home"
@@ -90,8 +90,9 @@ subway bedford av -d up -w --bell 5   # rings when a train is 5 minutes away
 ```
 
 **[JSON for scripts](https://ghaliomar.com/subway-cli/json.html).** `--json` prints
-JSON instead of text, for scripts, status bars and launchers; with `--watch`, one line
-per refresh. The format has a `schema` version and is part of the public interface:
+JSON instead of text, for scripts, status bars and launchers. With `--watch`, it prints
+one line per refresh. The format has a `schema` version and is part of the public
+interface:
 
 ```sh
 subway bedford av -d down --json | jq '.directions[0].arrivals[0].minutes'
@@ -104,10 +105,10 @@ Exit codes, colors, environment variables and troubleshooting are in the
 
 `subway` uses the MTA's open data, listed on the
 [MTA's developer pages](https://www.mta.info/developers) and subject to the MTA's
-[terms and conditions](https://www.mta.info/developers/terms-and-conditions): the
-eight GTFS-realtime subway feeds and the subway alerts feed, fetched live, and the
+[terms and conditions](https://www.mta.info/developers/terms-and-conditions). It
+fetches the eight GTFS-realtime subway feeds and the subway alerts feed live. The
 [Subway Stations](https://data.ny.gov/Transportation/MTA-Subway-Stations/39hk-dx4f/about_data)
-dataset and the static GTFS subway schedule, bundled with `subway`.
+dataset and the static GTFS subway schedule are bundled with `subway`.
 [Data sources and attribution](https://ghaliomar.com/subway-cli/reference/data.html)
 says what comes from each.
 
@@ -123,8 +124,8 @@ isn't affiliated with or endorsed by the MTA.
 - To report a security problem, see
   [SECURITY.md](https://github.com/ghaliomar/subway-cli/blob/main/SECURITY.md). Please
   don't open a public issue for it.
-- Changes in each version are listed in
-  [CHANGELOG.md](https://github.com/ghaliomar/subway-cli/blob/main/CHANGELOG.md).
+- [CHANGELOG.md](https://github.com/ghaliomar/subway-cli/blob/main/CHANGELOG.md)
+  lists the changes in each version.
 
 `subway` is released under the
 [MIT license](https://github.com/ghaliomar/subway-cli/blob/main/LICENSE).
