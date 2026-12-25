@@ -56,8 +56,8 @@ Bell in 1 min, for the 6 to Brooklyn Bridge-City Hall
 Bell rang just now! The 6 to Brooklyn Bridge-City Hall is due in 2 min
 ```
 
-The train was 2 minutes away by the third refresh, past 3, and rang then: a train
-that's within reach rings, whatever it showed before.
+By the third refresh the train was 2 minutes away, without ever showing 3, and it
+rang then: a train within reach rings, whatever it showed before.
 
 ## With a walking time
 

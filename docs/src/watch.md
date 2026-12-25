@@ -28,8 +28,8 @@ The `interval` [setting](config.md#settings) changes the default, as `interval =
 in the config file's `[settings]`; `--interval` overrides it. A setting under 10, or
 one that isn't a whole number, is ignored with a note, and 30 applies.
 
-`--interval` does something only with `--watch`. Without it, a valid value is accepted
-and ignored, so `subway union sq --interval 15` shows one board. A value under 10 is a
+`--interval` only matters with `--watch`. Without it, a valid value is accepted and
+ignored, so `subway union sq --interval 15` shows one board. A value under 10 is a
 usage error (exit 2) either way:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway bedford av -w --interval 9 -->
@@ -56,9 +56,9 @@ so it doesn't flicker across the board. The board isn't drawn on the terminal's
 alternate screen, so when you stop watching, the last board stays where it is, and
 the cursor comes back.
 
-Each board is laid out for the terminal's size at the time it's drawn: its own width,
-whatever `COLUMNS` says. If you resize the terminal, the next refresh is laid out for
-the new size, on a cleared screen, starting from the top.
+Each board is laid out for the terminal's size at the time it's drawn: the
+terminal's own width, whatever `COLUMNS` says. If you resize the terminal, the next
+refresh is laid out for the new size, on a cleared screen, starting from the top.
 
 A board taller than the terminal is cut to fit, ending in a `…` (dim, in color), so
 the station's name stays on the top row. It takes one row less than the terminal has,
@@ -96,13 +96,13 @@ refresh, even when no new data came in; the board then says so (see
 Press Ctrl-C to stop. The last board stays on the screen, the cursor comes back, and
 `subway` exits with code 0. If the board is being drawn when you press it, it's
 finished first, so it's never left half drawn; `subway` doesn't wait for feeds being
-fetched. `SIGTERM`, which `kill` and `timeout` send, and on Unix `SIGHUP`, sent when
-the terminal is closed, stop it the same way, with exit code 0.
+fetched. `SIGTERM` (which `kill` and `timeout` send) and, on Unix, `SIGHUP` (sent
+when the terminal is closed) stop it the same way, with exit code 0.
 
 Ctrl-Z suspends it as usual, with the cursor shown for the shell. When you bring it
 back with `fg`, the screen is cleared and the board drawn again from the top.
 
-A watched board never ends by itself. Other ways it ends:
+A watched board never stops on its own, but it can end in these other ways:
 
 - **No feed has loaded since watching began:** the first refresh fails as a single
   board would, with `Couldn't load the MTA's realtime feeds (…)` on stderr, and exit
@@ -110,16 +110,16 @@ A watched board never ends by itself. Other ways it ends:
 - **Ctrl-C can't be caught**, which shouldn't happen: watching doesn't start, with
   `Couldn't start watching: Ctrl-C can't be caught (…)`, and exit code 1.
 - **The program reading its output stops,** as `head` does in
-  `subway union sq -w | head -5`: `subway` exits quietly, with code 0.
+  `subway union sq -w | head -5`: `subway` exits without a message, with code 0.
 
 All exit codes are in [Exit codes](reference/exit-codes.md).
 
 ## Into a file or a pipe
 
-When the output isn't a terminal, nothing is redrawn: each board is written after the
-last, with a blank line between them, and no control codes. The width is what it is
-for a single board: `COLUMNS`, or else the width of the terminal on another stream,
-or else 80. Here, two refreshes 10 seconds apart:
+When the output isn't a terminal, nothing is redrawn: each board is written after
+the last, with a blank line between them, and no control codes. The width is chosen
+as for a single board: `COLUMNS`, or else the width of the terminal on another
+stream, or else 80. Here, two refreshes 10 seconds apart:
 
 <!-- example
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435,1794673495 COLUMNS=80 NO_COLOR=1 subway bedford av -w --interval 10
@@ -152,8 +152,8 @@ If none of the MTA's trip feeds can be reached on a refresh, watching goes on. T
 board is drawn from the last data that loaded, with the minutes counted from the
 current time, so trains that have left drop off, and a warning says the feeds are
 being retried. Once that data is more than 2 minutes old, another warning says how
-old. Here the feeds load for the first board and fail from the second on, two refreshes
-a minute and then two minutes apart:
+old. Here the feeds load for the first board and fail from the second on; the second
+board comes a minute after the first, and the third two minutes after that:
 
 <!-- example
 run: SUBWAY_FIXTURES=tests/fixtures:tests/fixtures/alerts.json SUBWAY_NOW=1794673435,1794673495,1794673615 COLUMNS=80 NO_COLOR=1 subway bedford av -d up -w --interval 10
@@ -194,10 +194,10 @@ cut at the bottom like a long board, and drawn in full when you stop.
 ## Windows
 
 Windows Terminal, and recent versions of the console window, redraw the board in
-place. The old console window can't: there each board is written after the last, as
-into a file, though in color, and the bell still rings. So it is on a console that
-can redraw if stderr is redirected, as in `subway union sq -w 2> log`, since Windows
-switches on cursor control for stdout and stderr together.
+place. The old console window can't, so there each board is written after the last,
+as into a file, but in color, and the bell still rings. The same happens on a
+console that can redraw if stderr is redirected, as in `subway union sq -w 2> log`,
+since Windows switches on cursor control for stdout and stderr together.
 
 On a Windows console, a watched board is laid out a column narrower than the window,
 leaving its last column empty: a line that fills a whole row would take two there.
@@ -207,10 +207,11 @@ More on terminals and Windows is in [Colors, width and text](reference/terminal.
 
 With `--json`, watch mode prints one JSON object per refresh, each on a line of its
 own ([JSON Lines](https://jsonlines.org/)), even on a terminal. Nothing is redrawn,
-cut or colored, and nothing rings: `--bell` can't be used with `--json`. Each line is
-the same object `subway <station> --json` prints, with the same fields (see [subway
-show --json](json/show.md)). Ctrl-C waits for the line being written to be finished,
-so a program reading the lines never gets half of one, and exits with code 0.
+cut or colored, and nothing rings: `--bell` can't be used with `--json`. Each line
+is the same object `subway <station> --json` prints, with the same fields (see
+[subway show --json](json/show.md)). Ctrl-C waits until the current line is written
+in full, so a program reading the lines never gets half of one, and exits with code
+0.
 
 When the feeds can't be reached, each line has the trains from the last data that
 loaded, every feed that failed on that refresh in `warnings.failed_feeds`, and the
