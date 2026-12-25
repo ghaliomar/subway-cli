@@ -90,6 +90,7 @@ as arguments, so most tests just call them with saved data.
 | Golden-file tests | `tests/*_golden.rs`, checking many cases against `tests/golden/` |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
 | Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
+| Book examples | `tests/book_examples.rs`, running every example in the book and the README again (see [Examples in the book](#examples-in-the-book)) |
 
 ### Fixtures
 
@@ -314,19 +315,78 @@ cargo install --locked --version =0.24.2 lychee
 lychee --offline --include-fragments --exclude-path 'book/404\.html' book
 ```
 
-Every example of the program's output in the book is real output, made from the
-saved feeds in `tests/fixtures` with the test hooks (see "Test hooks for the
+### Examples in the book
+
+Every example of the program's output in the book and the README is real output, made
+from the saved feeds in `tests/fixtures` with the test hooks (see "Test hooks for the
 command-line tests" above), never typed or edited by hand. An HTML comment above each
-example gives the command that made it, so anyone can make it again:
+example says how it was made, and `tests/book_examples.rs` runs every example again and
+fails if the program's output no longer matches its block, byte for byte, naming the
+file and line where they differ. It runs with the other tests under `--all-features`,
+so CI checks the examples on Linux, macOS and Windows.
+
+The comment is one command, as you'd type it in the repository's root:
 
 ```markdown
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq -->
 ```
 
-Unless the comment says otherwise, examples are made with `COLUMNS=80` and
-`NO_COLOR=1`. Make `fav` examples with the config directory (`XDG_CONFIG_HOME`, or
-`APPDATA` on Windows) pointed at a temporary directory, so they never touch your own
-favorites.
+The block right under it holds `$ ` and the command, without its variables, and on the
+lines after that everything the command wrote to stdout and stderr, in the order it
+wrote them. Words are quoted as in a POSIX shell: `'union sq'`, `"..."`, and
+`$'ho\u200bme'` for a character you can't see.
+
+For anything more, the comment is `<!-- example` alone on its line, then a
+`key: value` on each line, then `-->` on a line of its own:
+
+```markdown
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home
+-->
+```
+
+| Key | What it does |
+|---|---|
+| `run: <command>` | A command whose output the block shows, after its `$` line. Several run in order, each with its `$` line. |
+| `setup: <command>` | A command run first, whose output isn't shown. It must succeed. |
+| `env: NAME=value ...` | Variables for every command of the example. |
+| `config-file: above` | The config file holds the last `toml` block above the comment, before the first command runs. |
+| `config-line: <text>` | A line of the config file, for a file the page doesn't show. One per line of the file, in order. |
+| `views: <n>` | A watch run, stopped after its first `n` views (lines, with `--json`). |
+| `shows: stdout`, `stderr` or `config-file` | The block holds only stdout, only stderr, or the config file as the commands left it, rather than both streams (`output`, the default). |
+| `prompt: none` | No `$` lines: the block is only output. `prompt: <line>` shows that line in place of the command (with one `run:` only), as in `$ COLUMNS=40 subway bedford av \| cat`. |
+| `filter: jq .` | Each line of output is JSON, shown laid out as `jq .` lays it out. |
+| `tail: <n>` | Only the last `n` lines of output. |
+| `path: <text>` | How the config file's path is shown (see below). |
+| `skip: <reason>` | The example isn't checked, and why: output on a terminal, through `jq`, or from another program. Its other keys still say how it was made, for people. |
+| `note: <text>` | Anything else a reader should know. The test ignores it. |
+
+Every command runs in the repository's root with `COLUMNS=80` and `NO_COLOR=1`, unless
+its variables say otherwise, and with a config directory of its own: `HOME`,
+`XDG_CONFIG_HOME` and `APPDATA` all point at a new temporary directory, so examples
+never see or change your favorites. Without `SUBWAY_FIXTURES`, the feeds are read from
+an empty directory, so no example reaches the network. Wherever the config file's path
+is printed, it's shown as `~/.config/subway/config.toml`, or as `path:` says.
+`SUBWAY_FIXTURES` separates its folders with `:` on every system; the test changes that
+to `;` on Windows.
+
+The test lists the examples it skips, with their reasons, when it fails or when run
+with `-- --nocapture`. Keep them few: an example the test runs can't go stale.
+
+When a change alters output the book shows, have the test rewrite the blocks from what
+the program now prints, as with the golden files, then review the diff and commit it
+with the change:
+
+```sh
+SUBWAY_UPDATE_GOLDEN=1 cargo test --all-features --test book_examples
+git diff README.md docs/src/
+```
+
+To add an example, write its comment and an empty block under it, a ` ```text ` line
+and a ` ``` ` line, and fill the block the same way.
+
+### Publishing
 
 The site is published by `.github/workflows/pages.yml` when the release workflow
 succeeds for a release tag, `vX.Y.Z` (pre-releases publish no book), and it's built
