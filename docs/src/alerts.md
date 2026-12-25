@@ -4,13 +4,13 @@ The MTA publishes service alerts for the subway: delays, planned work, skipped
 stops, reduced service, station notices. `subway` reads them from the MTA's public
 alerts feed, which needs no key, and shows them in four places:
 
-- **under every board**, the few that matter for the station and lines you're
+- under every board, the few that matter for the station and lines you're
   looking at, each cut to 2 lines;
-- **under a train you follow**, those for its line and direction and the stops
+- under a train you follow, those for its line and direction and the stops
   still ahead of it;
-- **in full with `subway alerts`**, for a station, a favorite, some lines, or the
+- in full with `subway alerts`, for a station, a favorite, some lines, or the
   whole system;
-- **for the days ahead with `subway alerts --upcoming`**, such as planned weekend
+- for the days ahead with `subway alerts --upcoming`, such as planned weekend
   work.
 
 ```sh
@@ -37,9 +37,10 @@ subway alerts --upcoming     # what starts in the next 7 days
 
 The alerts come from their own feed, so they can fail on their own. A board or a
 followed train still shows its trains, ends with `⚠ Couldn't load service alerts`
-and the reason, and exits 0; `subway alerts` has nothing to show, so it's an error
-(exit 1). `subway alerts` exits 2 for a usage error, such as `-d` with neither a
-station nor `-l`; [Exit codes](reference/exit-codes.md) has every case.
+and the reason, and exits 0. Without them `subway alerts` has nothing to show, so
+for it this is an error (exit 1). `subway alerts` exits 2 for a usage error, such as
+`-d` with neither a station nor `-l`; [Exit codes](reference/exit-codes.md) has
+every case.
 
 For scripts, `subway alerts --json` prints the list as one object ([subway alerts
 --json](json/alerts.md)), and the JSON of a board ([subway show

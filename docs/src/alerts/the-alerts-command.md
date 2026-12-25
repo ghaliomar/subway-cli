@@ -13,7 +13,7 @@ subway alerts -l 7 -d down       # for some lines, one direction
 subway alerts                    # the delays and disruptions under way across the system
 ```
 
-It names a station as the board does: by name, stop ID or favorite, with `-l` to
+You name a station as on the board: by name, stop ID or favorite, with `-l` to
 choose among stations of the same name ([Naming a station](../board/stations.md)).
 There's no `--watch`: alerts change slowly, so run it again when you want a fresh
 list.
@@ -73,7 +73,7 @@ The alerts come in three groups, each left out when it's empty:
 
 The groups always come in this order, so an urgent line-wide delay comes after
 planned work at the station, as above. Within each group, urgent alerts come first,
-then those in effect before those about to start, then they go by kind and text.
+then those in effect before those about to start, then by kind and text.
 
 The lines are the station's, or those you give with `-l`; `-d` narrows the alerts
 to one direction. The title says what the list is for: the station's name, then the
@@ -170,8 +170,8 @@ The default favorite is only for the board: `subway alerts` without a station is
 always the whole system, even with a default set.
 
 `-d` narrows the alerts for a station, a favorite or lines to one direction, so it
-needs one of them. Without, it's a usage error (exit 2), with `--upcoming` and
-`--json` too, rather than the whole system's list with `-d` ignored:
+needs one of them. Without one, it's a usage error (exit 2), also with `--upcoming`
+and `--json`, rather than the whole system's list with `-d` ignored:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -d up -->
 ```text
@@ -186,8 +186,8 @@ favorite, it undoes the favorite's saved direction.
 
 ## Reading an alert in full
 
-Each alert starts as under the board: the mark, the label, and the MTA's summary
-with lines as badges. Then, each on lines of its own, under the label:
+Each alert starts as it does under the board: the mark, the label, and the MTA's
+summary with lines as badges. Then, each on lines of its own, under the label:
 
 - **when it applies**, in dim italics: the MTA's own words for planned work and
   notices, such as `Nov 14 - 15, Sat 3:45 AM to Sun 10:00 PM`, or `from 12:01 PM`

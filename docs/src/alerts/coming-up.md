@@ -1,7 +1,7 @@
 # Alerts coming up
 
-`subway alerts --upcoming` lists what's coming over the next days instead of what's
-in effect now, such as planned weekend work, for planning a trip ahead:
+`subway alerts --upcoming` lists the alerts that start in the days ahead, such as
+planned weekend work, instead of those in effect now, so you can plan a trip:
 
 ```sh
 subway alerts --upcoming              # across the system, starting in the next 7 days
@@ -41,13 +41,13 @@ Sun Nov 15
   isn't under way already. An alert in effect now is in `subway alerts` instead,
   even if it happens again later. Urgent kinds count too, if the MTA plans them,
   such as `Delays` from fallen leaves on the Staten Island Railway.
-- **For what:** without a station or `-l`, the whole system, which makes a long list
-  (about 150 lines in the saved alerts); pipe it to `less`. A station or favorite, or
-  `-l` with `-d` for one direction, narrows it as for [`subway
-  alerts`](the-alerts-command.md), but a station's alerts aren't grouped.
-- **Order:** under the day each alert next starts, in New York time, then by when
-  it starts that day; alerts starting at the same time go urgent first, then by kind
-  and text.
+- **What it covers:** without a station or `-l`, the whole system, which makes a
+  long list (about 150 lines in the saved alerts); pipe it to `less`. A station or
+  favorite, or `-l` with `-d` for one direction, narrows it as for
+  [`subway alerts`](the-alerts-command.md), but a station's alerts aren't grouped.
+- **Order:** alerts are listed under the day each next starts, in New York time,
+  and by start time within that day. Alerts that start at the same time go urgent
+  first, then by kind and text.
 - **When:** each alert says when it next starts, `from 4:45 AM`, followed by the
   MTA's own words for when it applies, which cover the rest of its periods. An
   alert that recurs, such as every weekend, is listed once, at its next start.
@@ -76,9 +76,9 @@ Sun Nov 15
 
 ## How far ahead
 
-`--days N` looks from 1 to 30 days ahead instead of 7, to the same time of day in
-New York, so a day is 23 or 25 hours long across a change of clocks. `--days 1`
-says "the next 24 hours":
+`--days N` looks N days ahead instead of 7, from 1 to 30. Each day runs to the same
+time of day in New York, so a day that crosses a change of clocks is 23 or 25 hours
+long. With `--days 1`, the list says "the next 24 hours":
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l 7 --upcoming --days 1 -->
 ```text

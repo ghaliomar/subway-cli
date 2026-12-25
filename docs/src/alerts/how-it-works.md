@@ -53,7 +53,7 @@ Planned work and station changes
 ```
 
 The planned express run is attached to the Coney Island-bound F only, so it stays
-with `-d down`, and would go with `-d up`.
+with `-d down` and would be left out with `-d up`.
 
 ## At the station, line-wide, elsewhere
 
@@ -95,10 +95,10 @@ lines](../board/options.md#only-some-lines)).
 ## Directions
 
 `-d`, or a favorite's saved direction, keeps the alerts attached to that direction
-and those attached to no direction; it leaves out those for the other direction
-only. These are the MTA's railroad directions, which the board shows as `↑` and `↓`
-with each platform's signs. For a favorite of several stations, each station keeps
-its own direction.
+and those attached to no direction; it leaves out the alerts attached only to the
+other direction. These are the MTA's railroad directions, which the board shows as
+`↑` and `↓` with each platform's signs. For a favorite of several stations, each
+station keeps its own direction.
 
 ## The mark on a heading
 
@@ -111,8 +111,8 @@ A board puts `⚠` after a direction's heading when an alert at the station:
   shown.
 
 The mark is for the direction, not for one line. Myrtle-Wyckoff Avs is a station
-of the L and the M, and the M's planned suspension, which names the station, marks both directions, though
-only L trains are listed (the saved data has no M trains):
+of the L and the M. The M's planned suspension names the station, so it marks both
+directions, even though only L trains are listed (the saved data has no M trains):
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway myrtle-wyckoff avs -->
 ```text
@@ -131,8 +131,7 @@ Myrtle-Wyckoff Avs                                              updated 11:23:55
   + 2 more alerts on these lines · subway alerts myrtle-wyckoff avs
 ```
 
-With `-l L`, only the L's alerts count, and neither the marks nor the alerts are
-there:
+With `-l L`, only the L's alerts count, so the marks and the alerts are gone:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway myrtle-wyckoff avs -l L -->
 ```text
@@ -154,7 +153,7 @@ A followed train's alerts are those for its line, in its direction:
 - **shown**: those that name a stop still ahead of it, and line-wide ones;
 - **also shown**: a service change in effect for its line and direction that names
   stops the train doesn't make, such as "Coney Island-bound F runs express from
-  Smith-9 Sts to Kings Hwy". The real-time data just leaves skipped stops out of the
+  Smith-9 Sts to Kings Hwy". The real-time data leaves skipped stops out of the
   train's list, so the alert is all there is to tell you. It's shown if a stop it
   names lies ahead of the train; if subway can't tell where some of its stops are,
   it's shown unless another is known to be behind;
@@ -212,7 +211,7 @@ The JSON gives the MTA's kind as it is, in `kind`, and the class in `urgent`.
 ## The MTA's text
 
 The alerts feed is text from the internet that ends up on your terminal, so subway
-doesn't take it as it comes:
+cleans it first:
 
 - **Language:** the English text, or if there's none, the first translation.
 - **Control characters** are removed, so an alert can't send your terminal escape
@@ -229,10 +228,10 @@ doesn't take it as it comes:
   joiner, such as a family, shows as the emoji it's made of. The soft hyphen and
   the tag characters that spell the flags of England, Scotland and Wales are kept.
   What you type, such as a favorite's name, isn't cleaned this way.
-- **Picture placeholders**, such as `[shuttle bus icon]` and `[accessibility
-  icon]`, are removed, as anything in brackets ending with the word "icon" is.
-  That's why `subway alerts -l 7` says "Transfer between the  7  and at
-  Mets-Willets Point": the MTA's text has a shuttle bus picture there.
+- **Picture placeholders**, such as `[shuttle bus icon]` and
+  `[accessibility icon]`, are removed: so is anything else in brackets that ends
+  with the word "icon". That's why `subway alerts -l 7` says "Transfer between the  7
+  and at Mets-Willets Point": the MTA's text has a shuttle bus picture there.
 - **Lines** written `[6]` show as badges, and `[6X]` as the express badge `6◆`;
   anything else in brackets stays as written. The JSON keeps `[6]`.
 - **Spaces:** runs of spaces and line breaks become one space in the summary and in

@@ -8,7 +8,7 @@ are chosen](how-it-works.md) has the rules behind them.
 
 ## Alerts under the board
 
-A board ends with the alerts that matter for what it shows:
+Here is the board for 86 St on the Lexington Av line:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway 86 st lex -->
 ```text
@@ -56,7 +56,7 @@ at another station is counted, not shown.
 - At most 4 alerts, each cut to 2 lines. A cut alert ends with `…`.
 - Delays and other disruptions (`⚠`, yellow) come first, then planned work and
   notices (`•`, dim). Among each, the alerts at the station come before line-wide
-  ones, those in effect before those about to start, then they go by kind and text.
+  ones, those in effect before those about to start, then by kind and text.
 
 ### What each line says
 
@@ -73,7 +73,7 @@ The full list of kinds and labels is in
 
 Then comes the MTA's summary, with lines drawn as badges, as on the board. It's
 dim unless the alert is urgent and in effect now, so what's changing your trip
-right now stands out. After a `·` comes when it applies, if that isn't simply now:
+right now stands out. After a `·` comes when it applies:
 
 - an alert about to start is dimmed and says when: `from 12:01 PM` if it starts
   today, or with the day, such as `from Sat 9:45 PM`, if it doesn't;
@@ -127,13 +127,13 @@ $ subway 125 st -l 1
   + 2 more alerts on these lines · subway alerts 125 st -l 1
 ```
 
-Notices, boarding changes and extra service never add a `⚠`. Neither does an alert
-that hasn't started yet. The mark is for the direction, not for one line: at a
+Notices, boarding changes and extra service never add a `⚠`, and neither does an
+alert that hasn't started yet. The mark is for the direction, not for one line: at a
 station of several lines, an alert about another line that stops there can put it
 over trains of yours ([an example](how-it-works.md#the-mark-on-a-heading)).
 
-With `-d up`, the alerts for downtown trains only go, from the list and from the
-count:
+With `-d up`, the alerts that apply only to downtown trains drop out of the list and
+the count:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway 125 st -l 1 -d up -->
 ```text
@@ -148,16 +148,16 @@ $ subway 125 st -l 1 -d up
 
 ### More alerts
 
-The last line, `+ 2 more alerts on these lines · subway alerts 125 st -l 1`, says how
-many alerts the board didn't show: those past the first 4, and those elsewhere on
-your lines. The command after it lists them all, in full (see [subway
+The last line, `+ 2 more alerts on these lines · subway alerts 125 st -l 1`, says
+how many alerts the board didn't show: those past the first 4, and those elsewhere
+on your lines. The command after it lists them all, in full (see [subway
 alerts](the-alerts-command.md)), with the station, `-l` and `-d` you gave, or the
 favorite's name. It's written so you can paste it into your shell as it is: a
 favorite's name that isn't a plain word is quoted (`subway alerts 'a;b'`), and a
 station's words are quoted where they need it (`subway alerts w 4 st '&' wash sq`).
 [Commands `subway` suggests](../reference/commands.md#commands-subway-suggests) has
 the quoting rules. On a narrow terminal, the command moves to a line of its own
-rather than split in two, so it still pastes as one.
+rather than being split in two, so it still pastes as one.
 
 There's no `+ N more` line when every alert is shown, and no alerts at all when
 none apply.
@@ -209,7 +209,7 @@ Next 6 at your stop in 11 min
 
 The alerts shown are those that name a stop still ahead of the train, line-wide
 ones for its line, and service changes under way that make it pass stops ahead, as
-when it runs express: the realtime data just leaves skipped stops out of the
+when it runs express: the realtime data leaves skipped stops out of the
 train's list, so the alert is all there is to tell you. Here the downtown 6 is still
 listed at 86 St, but the MTA says it skips it this weekend. Alerts about stops the
 train has already passed, or that are elsewhere on its line, are only counted. The
@@ -268,13 +268,13 @@ In the JSON, `alerts` is `null` and `warnings.failed_feeds` has an entry for the
 feed `alerts`. (The `?` marks are explained in [Trains that may not
 come](../board/reading.md#trains-that-may-not-come).)
 
-With `--watch`, a board or a followed train fetches the alerts only every 2½ minutes,
-not on every refresh, since they change slowly. If a later fetch fails, the board
-keeps the last alerts that loaded, says nothing about it, and tries again at the next
-refresh. Only when no fetch has worked since watching began does it say `Couldn't
-load service alerts`. Whether each alert is in effect or about to start is worked
-out again on every refresh, so an alert comes and goes on time even between fetches.
-See [Watch mode](../watch.md).
+With `--watch`, a board or a followed train fetches the alerts only every 2½
+minutes, not on every refresh, since they change slowly. If a later fetch fails, the
+board keeps the last alerts that loaded, says nothing about it, and tries again at
+the next refresh. Only when no fetch has worked since watching began does it say
+`Couldn't load service alerts`. On every refresh, subway works out again whether
+each alert is in effect or about to start, so an alert comes and goes on time even
+between fetches. See [Watch mode](../watch.md).
 
 ## As JSON
 
