@@ -19,7 +19,8 @@
 //!   To make a source fail, a test changes its file: a feed file that isn't a feed,
 //!   or an `alerts.json` that isn't the alerts feed's JSON, fails as `bad data`, the
 //!   same way a garbled download does; a directory without `alerts.json` fails the
-//!   alerts as `no connection`, as when the MTA can't be reached.
+//!   alerts as `no connection`, as when the MTA can't be reached. A file given in
+//!   place of a directory fails every trip feed.
 //! - `SUBWAY_NOW=<unix seconds>`: "now" is frozen at that time, usually the newest
 //!   feed's timestamp, so the trains in saved feeds are still to come. A value that
 //!   isn't a whole number of seconds stops the program with a panic, since it can
@@ -143,10 +144,15 @@ const NOW_VAR: &str = "SUBWAY_NOW";
 
 /// The trip feeds saved in `dir`, in [`FEEDS`] order. Feeds without a file are left
 /// out; a file that can't be read or isn't a feed is a failure, as a download would
-/// be.
+/// be. A file in place of the directory fails every feed: checked here, since
+/// Windows reports a path through a file as not found, not as "not a directory".
 #[cfg(feature = "test-hooks")]
 fn feeds_from(dir: &Path) -> FeedSet {
+    let not_a_directory = dir.is_file();
     FeedSet::from_responses(FEEDS.iter().filter_map(|source| {
+        if not_a_directory {
+            return Some((source, Err(FetchError::Other)));
+        }
         match std::fs::read(dir.join(format!("{}.pb", source.name))) {
             Ok(bytes) => Some((source, Ok(bytes))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -225,6 +231,16 @@ mod tests {
         let set = feeds_from(dir.path());
         assert_eq!(set.feeds, []);
         assert_eq!(set.failures, [(&FEEDS[6], FetchError::BadData)]);
+        assert!(set.all_failed());
+    }
+
+    /// Test hooks: a file in place of the directory fails every feed, on Windows too,
+    /// where reading through it is "not found".
+    #[test]
+    fn file_in_place_of_a_directory() {
+        let set = feeds_from(&fixtures().join("alerts.json"));
+        assert_eq!(set.feeds, []);
+        assert_eq!(set.failures.len(), FEEDS.len());
         assert!(set.all_failed());
     }
 
