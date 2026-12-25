@@ -114,8 +114,8 @@ command, and `subway L08` shows Bedford Av. Every board, `subway follow`,
 rename the favorite in the file.
 
 A favorite whose name starts with `-`, written by hand, isn't hidden. Put it after
-`--`, which ends the options, so `subway` doesn't read it as one. With this config
-file:
+`--`, which ends the options, so `subway` doesn't read it as one. With this
+[config file](../config.md):
 
 ```toml
 [favorites.follow]

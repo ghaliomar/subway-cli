@@ -2,7 +2,8 @@
 
 A favorite can show several stations, one board under another, such as the two
 stations you choose between on the way to work. Each station has its own lines,
-direction and walking time.
+direction and walking time. In the config file, its stations are a list; [A favorite
+of several stations](../config.md#a-favorite-of-several-stations) has the format.
 
 ## Adding a station
 
@@ -72,10 +73,10 @@ Lorimer St   L                                     9 min walk · updated 11:23:5
 
 - Where a station's name doesn't fit beside both the walking time and the time
   of the update, as on a narrow terminal, the walking time moves to the line below.
-  See [the board](../board.md).
+  See [Walking time](../board/options.md#walking-time).
 - `subway alerts commute` shows the alerts for all the stations, each alert once. Its
   title names each station, with its lines and direction. See
-  [Service alerts](../alerts.md).
+  [subway alerts](../alerts/the-alerts-command.md#for-a-station).
 - `subway follow commute` can't tell which station you mean, so it's an error
   (exit 2) that lists the stations and shows how to follow a train at one:
 
@@ -95,7 +96,7 @@ Lorimer St   L                                     9 min walk · updated 11:23:5
   terminal's height, the frame is cut at the bottom. `--bell` needs a direction at
   every station, from `-d` for all of them or saved for each. Each station counts
   its own walking time, and a train rings once, at whichever station it first comes
-  within reach of. See [Watch mode](../watch.md).
+  within reach of. See [Watch mode](../watch.md) and [The bell](../watch/bell.md).
 
 ## The same station with other lines
 
@@ -248,7 +249,8 @@ Removed Atlantic Av-Barclays Ctr (Q) from work, which has 2 stations left.
 atlantic av -l Q` saved the L's Atlantic Av, where the Q doesn't stop. Since 0.3.0
 those words with `-l Q` mean Atlantic Av-Barclays Ctr. `--append` with them adds
 that station and leaves the old one alone, with a note giving the command that
-removes it. With this favorite, as 0.2.0 saved it:
+removes it. With this favorite, as 0.2.0 saved it in the [config
+file](../config.md#a-favorite-of-one-station):
 
 ```toml
 [favorites.work]

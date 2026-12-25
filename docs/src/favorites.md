@@ -41,12 +41,12 @@ station's platform signs put it, and the walking time, then the config file's pa
 The path above is the default one, `~/.config/subway/config.toml`; `subway fav list`
 shows yours.
 
-- **The station** is a name or a stop ID, looked up as the [board](board.md) looks
-  it up, with the lines you give: `subway fav add gym bergen st -l F` saves the F's
-  Bergen St, not the 2 and 3's. So a favorite shows what `subway` shows for the same
-  words. If the name fits several stations, you get the same list as on the board
-  (exit 2): add a line, route or borough, or use a stop ID from the list. It can't
-  be another favorite. The favorite keeps the station's stop ID, which names it
+- **The station** is a name or a stop ID, looked up as the [board](board/stations.md)
+  looks it up, with the lines you give: `subway fav add gym bergen st -l F` saves the
+  F's Bergen St, not the 2 and 3's. So a favorite shows what `subway` shows for the
+  same words. If the name fits several stations, you get the same list as on the
+  board (exit 2): add a line, route or borough, or use a stop ID from the list. It
+  can't be another favorite. The favorite keeps the station's stop ID, which names it
   exactly, and its name, for you to read in the file.
 - **`-l`** takes lines as on the board: several separated by commas or spaces, in
   any case, and `6X`, `7X` or `FX` for an express alone. A line that doesn't
@@ -64,7 +64,7 @@ shows yours.
   `downtown`, in any case). `-d both`, like no `-d`, saves no direction.
 - **`--walk`** takes 0 to 60 minutes. On the board, the trains you can't walk to in
   time are dimmed, and the header says the walking time; see
-  [the board](board.md). `--walk 0` saves no walking time.
+  [Walking time](board/options.md#walking-time). `--walk 0` saves no walking time.
 - **The name** is saved in lowercase, without spaces around it, and you can type it
   in any case: `Home` and `home` are the same favorite. It can't be one of
   `subway`'s commands, a stop ID, start with `-`, or have characters that don't
@@ -120,10 +120,11 @@ $ subway work -l L
    L   Canarsie-Rockaway Pkwy now   4   9  13  18  22  27
 ```
 
-So does `-l` with a favorite in `subway alerts` and `subway follow`.
+The same holds in `subway alerts` and `subway follow`: the favorite keeps its
+station; `-l` only filters.
 
 - **`subway alerts home`** shows the alerts for the favorite's station, with its
-  lines and direction. See [Service alerts](alerts.md).
+  lines and direction. See [subway alerts](alerts/the-alerts-command.md).
 - **`subway follow home`** follows the next train at the favorite's station, by its
   line and direction. `-l` and `-d` override them, and you need them if the favorite
   doesn't settle on one line and one direction. With a walking time saved, the next
@@ -131,13 +132,14 @@ So does `-l` with a favorite in `subway alerts` and `subway follow`.
   `subway follow home --trip <id>` follows that trip with the favorite's station as
   your stop. A favorite of several stations can't be followed either way, since
   `subway follow` can't tell which station you mean (exit 2). See
-  [Following a train](follow.md).
+  [Picking a train](follow/picking.md#favorites).
 - **`--watch`** keeps a favorite's board up, as for a station. See
   [Watch mode](watch.md).
 
 Names are looked up as favorites before stations, so a favorite called `work` is
 shown rather than York St. A stop ID always means its station, which is why a
-favorite can't be named like one. [Naming a station](board.md) has the whole lookup.
+favorite can't be named like one. [What comes
+first](board/stations.md#what-comes-first) has the whole lookup.
 
 ## Listing your favorites
 
@@ -170,7 +172,8 @@ work            14 St-Union Sq            4   5   6   both
 - The [default favorite](#the-default-favorite) has `(default)` after its name.
 - The last line is the config file's path, whether or not the file exists yet.
 
-With no favorites, it says how to add one:
+With no favorites, it says how to add one, and gives no path; `subway fav list --json`
+always gives it, in `config_file`:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list -->
 ```text
@@ -183,8 +186,8 @@ after the table; see [When a favorite has a problem](favorites/problems.md). If 
 config file isn't valid TOML, or can't be read, `subway fav list` says what's wrong
 and exits 1.
 
-`subway fav list --json` prints the same as JSON, for scripts; [JSON output](json.md)
-describes its fields.
+`subway fav list --json` prints the same as JSON, for scripts; [subway fav list
+--json](json/fav-list.md) describes its fields.
 
 ## Removing a favorite
 
@@ -256,7 +259,7 @@ Without a station, options apply to the default favorite: `subway -d up` is
   `subway fav rm`. So is a favorite that a command or a stop ID hides, which
   `subway` alone couldn't show; see [Naming a favorite](favorites/names.md#favorites-hidden-by-a-command-or-a-stop-id).
 - The default is kept in the config file's `[settings]` table, as
-  `default = "home"`. See [The config file](config.md).
+  `default = "home"`. See [Settings](config.md#settings).
 
 `subway fav default --clear` clears the default; `subway fav default` takes a name or
 `--clear`, not both. With no default to clear, it says so and leaves the file as it
@@ -313,7 +316,8 @@ is fine. [The config file](config.md)
 describes every key of a favorite and what happens to values `subway` can't use.
 
 `subway fav add`, `subway fav rm` and `subway fav default` rewrite the whole file.
-They keep everything in it but comments, in their own layout; the config chapter says
-how. If the file isn't valid TOML, or can't be read, they stop with an error (exit 1)
-and change nothing, so they never overwrite a file they couldn't read. Boards,
-alerts and `subway follow` then carry on without favorites, after a note.
+They keep everything in it but comments, in their own layout; [How `subway fav`
+rewrites the file](config/rewrites.md) says how. If the file isn't valid TOML, or
+can't be read, they stop with an error (exit 1) and change nothing, so they never
+overwrite a file they couldn't read. Boards, alerts and `subway follow` then carry on
+without favorites, after a note.

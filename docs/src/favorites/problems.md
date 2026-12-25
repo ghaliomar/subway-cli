@@ -4,8 +4,8 @@ A favorite edited by hand, or saved by an earlier release, can have something
 `subway` can't use, such as a line that doesn't exist or a typo in its direction.
 `subway` reads favorites leniently: it uses what it can, and says what it left out in
 a note on stderr, each time you use the favorite and in `subway fav list`. Each note
-says how to fix the favorite. [The config file](../config.md) lists every value
-`subway` checks and what it does with one it can't use.
+says how to fix the favorite. [Mistakes in the config file](../config/mistakes.md)
+lists every value `subway` checks and what it does with one it can't use.
 
 ## What the notes look like
 
@@ -76,8 +76,9 @@ Bedford Av   L                                                  updated 11:23:55
    L   8 Av now   3  11  16  23  26
 ```
 
-With `--json`, the notes are in the JSON's `warnings.notes` too; see
-[JSON output](../json.md).
+With `--json`, the notes are in the JSON's `warnings.notes` too; see [subway fav list
+--json](../json/fav-list.md#notes) and, for a board, [subway show
+--json](../json/show.md).
 
 ## What the suggested fixes do
 
@@ -104,7 +105,7 @@ saving it again.
   (see [Naming a favorite](names.md)), or another favorite has the same name in
   another case.
 
-A note shows at most 60 characters of a value, with `…` where it's cut.
+A note shows only the first 60 characters or so of a value, with `…` where it's cut.
 
 ## Favorites that are skipped
 
@@ -260,35 +261,7 @@ default (exit 2), rather than print the help.
 
 ## When the file can't be used
 
-If the config file isn't valid TOML, or can't be read, `subway` says where the
-problem is. `subway fav` stops (exit 1), so it never overwrites a file it couldn't
-read. Boards, `subway alerts` and `subway follow` carry on without favorites or
-settings, after a note. Since the file may name a default favorite, `subway` alone
-says what's wrong too (exit 2), rather than print the help. With this file, whose
-first table's `]` is missing:
-
-```toml
-[favorites.home
-station = "L08"
-```
-
-<!-- example
-config-file: above
-env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
-run: subway fav list
-run: subway
--->
-```text
-$ subway fav list
-~/.config/subway/config.toml isn't valid TOML at line 1, column 16: unclosed table, expected `]`
-$ subway
-Note: ~/.config/subway/config.toml isn't valid TOML at line 1, column 16: unclosed table, expected `]`. Skipping favorites and settings.
-No station given, and the config file, which may name a default favorite, was
-skipped (see the note above). Name a station, as in `subway union sq -w`, or fix
-the file.
-```
-
-If the file's `favorites` isn't a table, as with `favorites = 3` or `[[favorites]]`,
-none of its favorites can be read: a note says so wherever favorites are read, with
-how a favorite should look, and `subway fav add` leaves the file alone. See
-[The config file](../config.md).
+If the config file isn't valid TOML, can't be read, or its `favorites` isn't a table,
+no favorite in it can be used, and `subway fav add` changes nothing;
+[Mistakes in the config file](../config/mistakes.md#the-file-cant-be-read) shows
+what each command does then.
