@@ -4,14 +4,39 @@
 to set up, no API key and no account. The package is called `subway-cli`; the command it installs is
 `subway`.
 
-| Channel | Command |
-|---|---|
-| Homebrew (macOS, Linux) | `brew install ghaliomar/tap/subway-cli` |
-| Shell installer (macOS, Linux) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.sh \| sh` |
-| PowerShell installer (Windows) | `irm https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.ps1 \| iex` |
-| Prebuilt binary with cargo-binstall | `cargo binstall subway-cli` |
-| crates.io, built from source | `cargo install --locked subway-cli` |
-| Direct download | archives for macOS, Linux and Windows on the [releases page](https://github.com/ghaliomar/subway-cli/releases) |
+**Homebrew** (macOS, Linux)
+
+```sh
+brew install ghaliomar/tap/subway-cli
+```
+
+**Shell installer** (macOS, Linux)
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.sh | sh
+```
+
+**PowerShell installer** (Windows)
+
+```powershell
+irm https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-installer.ps1 | iex
+```
+
+**cargo-binstall**, a prebuilt program
+
+```sh
+cargo binstall subway-cli
+```
+
+**crates.io**, built from source
+
+```sh
+cargo install --locked subway-cli
+```
+
+**Direct download:** archives for macOS, Linux and Windows are on the
+[releases page](https://github.com/ghaliomar/subway-cli/releases); see
+[Direct download](#direct-download).
 
 What each one puts on your computer:
 
@@ -64,9 +89,13 @@ irm https://github.com/ghaliomar/subway-cli/releases/latest/download/subway-cli-
 ```
 
 Each downloads the archive for your system from the latest release and puts `subway`
-in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). The shell installer checks
-the archive's SHA-256 checksum before installing it. Neither installs the man page or
-the completions.
+in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). Neither installs the man
+page or the completions.
+
+The shell installer checks the archive's SHA-256 checksum before installing it, but
+only if your system has the `sha256sum` command; without it, the installer says it's
+skipping the check and installs anyway. The PowerShell installer doesn't check the
+checksum. To check a download yourself, see [Verifying a download](#verifying-a-download).
 
 The installer also makes sure that folder is in your `PATH`:
 
@@ -123,6 +152,9 @@ Every archive holds:
   `subway.fish`, `_subway.ps1` (PowerShell) and `subway.elv` (Elvish);
 - `README.md`, `CHANGELOG.md` and `LICENSE`.
 
+Before you unpack an archive, check that it's the one the release built: see
+[Verifying a download](#verifying-a-download).
+
 A `.tar.xz` archive unpacks into a folder of its own name; the Windows `.zip` holds the
 files directly. Put the program in a folder in your `PATH`, for example:
 
@@ -134,12 +166,9 @@ mv subway-cli-aarch64-apple-darwin/subway ~/.local/bin/
 
 On macOS, an archive downloaded with a web browser is marked as downloaded from the
 internet, and macOS may then refuse to run `subway`, which isn't signed by an
-identified developer. Removing the mark lets it run:
+identified developer. Once you've checked the archive, removing the mark lets it run:
 `xattr -d com.apple.quarantine ~/.local/bin/subway`. Homebrew and the shell installer
 download with their own tools, so they don't need this.
-
-To check that an archive is the one the release built, see
-[Verifying a download](#verifying-a-download).
 
 ## From source
 
@@ -167,7 +196,10 @@ repository can build the man page (see [The man page](#the-man-page)).
 ## Verifying a download
 
 Every release file comes with two ways to check it: a SHA-256 checksum, and GitHub's
-build provenance attestation.
+build provenance attestation. They check different things. A checksum catches a
+download that was damaged or isn't the file the release page lists, but it comes from
+the same page as the archive, so it can't show who built it. The attestation shows
+where the file came from.
 
 **Checksums.** Next to each archive on the release page is a `.sha256` file with its
 checksum, and `sha256.sum` lists them all. Download the archive and its `.sha256` file
@@ -192,14 +224,16 @@ was built by `subway-cli`'s release workflow from the tagged commit. With the
 [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify subway-cli-aarch64-apple-darwin.tar.xz --repo ghaliomar/subway-cli
+gh attestation verify subway-cli-aarch64-apple-darwin.tar.xz --repo ghaliomar/subway-cli \
+  --signer-workflow ghaliomar/subway-cli/.github/workflows/release.yml
 ```
 
-It exits with an error if the file doesn't match an attestation made by the
-repository.
+It exits with an error if the file doesn't match an attestation signed by the
+repository's release workflow.
 
-Homebrew and the shell installer check each archive's checksum themselves, against the
-ones written into the formula and the installer.
+Homebrew checks each archive's checksum itself, against the one written into the
+formula. The shell installer does the same, against the checksum written into it, when
+`sha256sum` is there (see [Shell and PowerShell installers](#shell-and-powershell-installers)).
 
 ## Updating
 
@@ -213,7 +247,8 @@ ones written into the formula and the installer.
 
 [CHANGELOG.md](https://github.com/ghaliomar/subway-cli/blob/main/CHANGELOG.md) lists
 the changes in each version. Your config file carries over;
-[The config file](config.md) notes what changed in it between versions.
+[Older and newer versions](config/rewrites.md#older-and-newer-versions) notes what
+changed in it between versions.
 
 If you saved the completions to a file, save them again after updating, so they offer
 the new version's options. Homebrew does this for you.
@@ -240,7 +275,7 @@ installer's receipt folder, `%LOCALAPPDATA%\subway-cli`. If nothing else is in
 None of these deletes your favorites and settings. They're in `subway`'s own config
 folder, `~/.config/subway` (`%APPDATA%\subway` on Windows), which isn't the
 installer's `subway-cli` folder; delete it too if you want them gone.
-[The config file](config.md) says exactly where it is.
+[The config file](config.md#where-it-is) says exactly where it is.
 
 ## Shell completions
 
