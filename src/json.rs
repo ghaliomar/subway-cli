@@ -2,7 +2,8 @@
 //! the text, whose layout changes with the terminal's width.
 //!
 //! The JSON is part of `subway`'s public interface, like the command line, and is
-//! documented field by field in the README; the Rust library isn't. So the JSON has
+//! documented field by field in the book's JSON chapter (docs/src/json.md); the Rust
+//! library isn't. So the JSON has
 //! its own types here, built from the core's, rather than `Serialize` on the core's
 //! types: the library can change without changing the format.
 //!

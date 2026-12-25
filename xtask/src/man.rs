@@ -13,7 +13,8 @@
 //! - EXAMPLES is the top-level help's examples.
 //!
 //! ENVIRONMENT, FILES, EXIT STATUS and SEE ALSO have no counterpart in `--help`, so
-//! their text is here. Keep them in step with the README when behavior changes.
+//! their text is here. Keep them in step with the book (docs/src) when behavior
+//! changes.
 //!
 //! The page is dated from `SOURCE_DATE_EPOCH` if it's set, as reproducible builds
 //! expect, and otherwise today, in UTC.
@@ -32,6 +33,9 @@ const FILE_NAME: &str = "subway.1";
 
 /// The project's home page.
 const HOME_PAGE: &str = "https://github.com/ghaliomar/subway-cli";
+
+/// The user guide, the book built from `docs/src`.
+const BOOK: &str = "https://ghaliomar.com/subway-cli/";
 
 /// The ENVIRONMENT section: each variable and what it does.
 const ENVIRONMENT: &[(&str, &str)] = &[
@@ -180,7 +184,11 @@ fn render() -> anyhow::Result<String> {
     definitions(&mut roff, "EXIT STATUS", EXIT_STATUS, roman);
     roff.control("SH", ["SEE ALSO"]);
     roff.text([roman(format!(
-        "The project's home page, with the README and the issue tracker: {HOME_PAGE}"
+        "The user guide, with every command, option, setting and JSON field: {BOOK}"
+    ))]);
+    roff.control("PP", []);
+    roff.text([roman(format!(
+        "The project's home page, with the source and the issue tracker: {HOME_PAGE}"
     ))]);
     roff.control("PP", []);
     roff.text([roman(

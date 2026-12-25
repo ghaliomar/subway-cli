@@ -427,7 +427,8 @@ change that breaks a release build shows up before a tag does.
 
 Versions follow [Semantic Versioning](https://semver.org/). Until 1.0, minor versions
 may change the command line. The command line, the config file format, the exit codes
-and the JSON output (`--json`, documented field by field in the README) are the public
+and the JSON output (`--json`, documented field by field in the book's
+[JSON chapter](https://ghaliomar.com/subway-cli/json.html)) are the public
 interface; the Rust library inside the crate isn't, and can change in any release. The
 JSON has a `schema` version of its own: adding a field keeps it, while removing or
 renaming one, or changing what one means, raises it, with a CHANGELOG entry.
