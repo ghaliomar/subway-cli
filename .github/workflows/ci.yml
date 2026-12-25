@@ -222,12 +222,60 @@ jobs:
             exit 1
           fi
 
+  # The user guide (book.toml, docs/src): it must build, and every link
+  # between its pages, and every #anchor, must lead somewhere. External links
+  # aren't checked (--offline): sites that rate-limit bots would make the check
+  # flaky. The release workflow runs this too, so a release's book is checked
+  # before pages.yml publishes it.
+  book:
+    name: Book
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Downloaded tools are pinned by version and checksum. Dependabot doesn't
+    # see these: bump them by hand, here and in pages.yml, from the SHA-256
+    # GitHub shows for each release file.
+    env:
+      MDBOOK_VERSION: 0.5.4
+      # SHA-256 of mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+      MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+      LYCHEE_VERSION: 0.24.2
+      # SHA-256 of lychee-x86_64-unknown-linux-gnu.tar.gz
+      LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mdBook
+        run: |
+          url="https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/mdbook.tar.gz" "$url"
+          echo "${MDBOOK_SHA256}  $RUNNER_TEMP/mdbook.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$RUNNER_TEMP/bin" mdbook
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install lychee
+        run: |
+          url="https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/lychee.tar.gz" "$url"
+          echo "${LYCHEE_SHA256}  $RUNNER_TEMP/lychee.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/lychee.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: mdbook build
+      # The demo GIF is kept once, in demo/; the book shows it from the site's
+      # root. mdbook build empties book/ first, so this comes after it.
+      - run: cp demo/demo.gif book/demo.gif
+      # 404.html is left out: its <base href="/subway-cli/"> makes its links
+      # relative to the live site, which can't be resolved offline.
+      - name: Check the links
+        run: lychee --offline --no-progress --include-fragments --exclude-path 'book/404\.html' book
+
   # The one check branch protection requires. Jobs can be added or renamed
   # above without touching the protection settings; just keep `needs` complete.
   ci-passed:
     name: CI passed
     if: always()
-    needs: [fmt, clippy, test, no-features, docs, msrv, deny, package, release-guard]
+    needs: [fmt, clippy, test, no-features, docs, msrv, deny, package, release-guard, book]
     runs-on: ubuntu-latest
     steps:
       - name: Check that every job succeeded
