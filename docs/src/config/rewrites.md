@@ -78,7 +78,11 @@ alpha = 2
 
 after `subway fav add home L08 -l L`:
 
-<!-- example: the config file above; subway fav add home L08 -l L; cat ~/.config/subway/config.toml -->
+<!-- example
+config-file: above
+run: subway fav add home L08 -l L
+shows: config-file
+-->
 ```toml
 # subway's config file: favorites and [settings]. Edit freely, but
 # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.
@@ -156,7 +160,11 @@ hand, and exits 1:
 - Its tables are nested so deeply that, in this layout, they'd be nested too deeply
   to read back.
 
-<!-- example: a config file of one key 3,000 characters long holding 300 empty inline tables; subway fav add home L08 (the path is the default one) -->
+<!-- example
+skip: its config file, one line of 3,000 characters, is too long to give here
+note: a config file of one key 3,000 characters long holding 300 empty inline tables
+run: subway fav add home L08
+-->
 ```text
 Couldn't save home: ~/.config/subway/config.toml would grow more than 16 times bigger written back, since a table in it with a long name holds many tables, so the file is left as it was. Add [favorites.home] to it by hand instead.
 ```

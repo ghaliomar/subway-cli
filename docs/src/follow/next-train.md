@@ -44,7 +44,10 @@ min ago` or `This train's trip is over`, it's `next 1 at your stop`.
 Here an uptown 1 is followed from a minute before it reaches 34 St-Penn Station until it
 has left:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2:tests/fixtures/follow/3 SUBWAY_NOW=1797672514,1797672544,1797672634 subway follow 34 st penn -l 1 -d up --watch --interval 10 --no-alerts (views 3) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2:tests/fixtures/follow/3 SUBWAY_NOW=1797672514,1797672544,1797672634 subway follow 34 st penn -l 1 -d up --watch --interval 10 --no-alerts
+views: 3
+-->
 ```text
 $ subway follow 34 st penn -l 1 -d up --watch --interval 10 --no-alerts
  1   Van Cortlandt Park-242 St                                  updated 04:28:34
@@ -217,7 +220,10 @@ it. The train you follow is still the next one due, whatever the walk.
 With a 12-minute walk saved, the 6 due at 14 St-Union Sq in 10 minutes is too soon, so the
 next train is the one after it:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow lex --no-alerts (config: after `subway fav add lex union sq -l 6 -d down --walk 12`) -->
+<!-- example
+setup: subway fav add lex union sq -l 6 -d down --walk 12
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow lex --no-alerts
+-->
 ```text
 $ subway follow lex --no-alerts
  6   Brooklyn Bridge-City Hall                                  updated 11:23:55

@@ -173,7 +173,10 @@ lines = ["L", "ZZ"]
 direction = "N"
 ```
 
-<!-- example: config file above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home --window 4 --json -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home --window 4 --json
+-->
 ```
 $ subway home --window 4 --json
 Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix

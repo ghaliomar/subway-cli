@@ -307,7 +307,10 @@ applies; see [When something's wrong](config/mistakes.md#a-setting-with-a-proble
 
 The file `subway fav add home bedford av -l L -d up --walk 6` writes, from no file:
 
-<!-- example: no config file; subway fav add home bedford av -l L -d up --walk 6; cat ~/.config/subway/config.toml -->
+<!-- example
+run: subway fav add home bedford av -l L -d up --walk 6
+shows: config-file
+-->
 ```toml
 # subway's config file: favorites and [settings]. Edit freely, but
 # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.
@@ -342,7 +345,13 @@ subway fav add commute nassau av -l G --append
 subway fav default home
 ```
 
-<!-- example: no config file; the four commands above; cat ~/.config/subway/config.toml -->
+<!-- example
+run: subway fav add home bedford av -l L -d up --walk 6
+run: subway fav add commute bedford av -l L --walk 6
+run: subway fav add commute nassau av -l G --append
+run: subway fav default home
+shows: config-file
+-->
 ```toml
 # subway's config file: favorites and [settings]. Edit freely, but
 # `subway fav add`, `fav rm` and `fav default` rewrite it without comments.
@@ -371,7 +380,11 @@ walk = 6
 
 `subway fav list` then shows:
 
-<!-- example: the config file above; subway fav list (the path is the default one) -->
+<!-- example
+config-file: above
+run: subway fav list
+prompt: none
+-->
 ```text
 Name            Station                  Lines  Direction
 commute         Bedford Av (6 min walk)   L     both

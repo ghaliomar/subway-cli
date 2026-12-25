@@ -87,7 +87,10 @@ To add a station to a favorite instead, or change one of its stations, use
 A favorite works wherever you'd name a station: on the board, in `subway alerts` and
 in `subway follow`.
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6 | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home -->
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home
+-->
 ```text
 $ subway home
 Bedford Av   L                                     6 min walk · updated 11:23:55
@@ -103,7 +106,10 @@ a walk of 3 minutes.
 A favorite always means its saved station, whatever `-l` says. `-l` changes only the
 trains shown there:
 
-<!-- example: config: subway fav add work union sq -l 4,5,6 | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway work -l L -->
+<!-- example
+setup: subway fav add work union sq -l 4,5,6
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway work -l L
+-->
 ```text
 $ subway work -l L
 14 St-Union Sq   L                                              updated 11:23:55
@@ -138,7 +144,14 @@ favorite can't be named like one. [Naming a station](board.md) has the whole loo
 `subway fav list` shows each favorite's station, lines and direction, sorted by name,
 and then where the config file is:
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6; subway fav add work union sq -l 4,5,6; subway fav add commute bedford av -l L -d up --walk 6; subway fav add commute lorimer st -l L -d up --walk 9 --append; subway fav default home | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list -->
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+setup: subway fav add work union sq -l 4,5,6
+setup: subway fav add commute bedford av -l L -d up --walk 6
+setup: subway fav add commute lorimer st -l L -d up --walk 9 --append
+setup: subway fav default home
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list
+-->
 ```text
 $ subway fav list
 Name            Station                  Lines        Direction
@@ -178,7 +191,13 @@ describes its fields.
 `subway fav rm <name>` removes a favorite, named in any case. A name that isn't one
 of your favorites is an error (exit 1):
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6; subway fav add work union sq -l 4,5,6 | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav rm work; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav rm work -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+setup: subway fav add home bedford av -l L -d up --walk 6
+setup: subway fav add work union sq -l 4,5,6
+run: subway fav rm work
+run: subway fav rm work
+-->
 ```text
 $ subway fav rm work
 Removed work.
@@ -188,7 +207,11 @@ No favorite named work.
 
 Removing the default favorite clears the default too, with a note:
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6; subway fav default home | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav rm home -->
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+setup: subway fav default home
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav rm home
+-->
 ```text
 $ subway fav rm home
 Removed home.
@@ -204,7 +227,12 @@ To remove one station from a favorite of several, use
 Most runs are for the same station, so one favorite can be the default, which
 `subway` alone shows:
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6 | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav default home; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -d both -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+setup: subway fav add home bedford av -l L -d up --walk 6
+run: subway fav default home
+run: subway -d both
+-->
 ```text
 $ subway fav default home
 Made home the default: subway alone shows it.
@@ -234,7 +262,13 @@ Without a station, options apply to the default favorite: `subway -d up` is
 `--clear`, not both. With no default to clear, it says so and leaves the file as it
 was:
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6; subway fav default home | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav default --clear; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav default --clear -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+setup: subway fav add home bedford av -l L -d up --walk 6
+setup: subway fav default home
+run: subway fav default --clear
+run: subway fav default --clear
+-->
 ```text
 $ subway fav default --clear
 Cleared the default favorite: subway alone prints the help.
@@ -245,7 +279,10 @@ There's no default favorite to clear.
 Without a default, `subway` alone prints the help and exits 2, and options alone are
 a usage error (exit 2) that says how to set one:
 
-<!-- example: config: subway fav add home bedford av -l L -d up --walk 6 | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -w -->
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -w
+-->
 ```text
 $ subway -w
 No station given, and there's no default favorite to show. Name a station, as in

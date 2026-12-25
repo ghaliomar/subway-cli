@@ -12,7 +12,11 @@ $ subway alerts -l E --json
 <details>
 <summary>The same, indented with <code>jq .</code></summary>
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l E --json | jq . -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l E --json
+filter: jq .
+prompt: none
+-->
 ```json
 {
   "schema": 1,

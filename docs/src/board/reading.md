@@ -344,7 +344,11 @@ the MTA's alerts feed, as on the board at the top of this page:
   `from Sat 9:45 PM`. Here is the same station on
   Friday evening, before the weekend's work began:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794621600 subway 86 st lex (its last four lines, the alerts) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794621600 subway 86 st lex
+tail: 4
+prompt: none
+-->
 ```text
 • Planned   In Manhattan, downtown  4  local and  6  skip 116 St, 110 St, 103
             St, 96 St, 77 St, 68 St and 51 St · from 9:45 PM

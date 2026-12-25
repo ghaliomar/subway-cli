@@ -13,7 +13,11 @@ $ subway bedford av -d up --window 4 --json
 <details>
 <summary>The same, indented with <code>jq .</code></summary>
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d up --window 4 --json | jq . -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d up --window 4 --json
+filter: jq .
+prompt: none
+-->
 ```json
 {
   "schema": 1,
@@ -213,7 +217,11 @@ first's. This favorite was saved with `subway fav add commute 86 st lex -d down
 --walk 4` and `subway fav add commute union sq -l 4,5,6 --append`. The two trains due
 at 86 St in under 4 minutes aren't `catchable`:
 
-<!-- example: config from `subway fav add commute 86 st lex -d down --walk 4` and `subway fav add commute union sq -l 4,5,6 --append`; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway commute --window 5 --no-alerts --json -->
+<!-- example
+setup: subway fav add commute 86 st lex -d down --walk 4
+setup: subway fav add commute union sq -l 4,5,6 --append
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway commute --window 5 --no-alerts --json
+-->
 ```
 $ subway commute --window 5 --no-alerts --json
 {"schema":1,"station":{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},"updated":"2026-11-14T11:23:55-05:00","walk":4,"directions":[{"direction":"S","label":"Downtown & Brooklyn","service_change":false,"arrivals":[{"line":"6","express":false,"headsign":"Brooklyn Bridge-City Hall","stop_id":"626S","trip_id":"064850_6..S01X035","time":"2026-11-14T11:24:50-05:00","minutes":0,"catchable":false,"likely_ghost":false},{"line":"4","express":false,"headsign":"Crown Hts-Utica Av","stop_id":"626S","trip_id":"065550_4..S06R","time":"2026-11-14T11:27:24-05:00","minutes":3,"catchable":false,"likely_ghost":false}],"next":null}],"boards":[{"station":{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},"walk":4,"directions":[{"direction":"S","label":"Downtown & Brooklyn","service_change":false,"arrivals":[{"line":"6","express":false,"headsign":"Brooklyn Bridge-City Hall","stop_id":"626S","trip_id":"064850_6..S01X035","time":"2026-11-14T11:24:50-05:00","minutes":0,"catchable":false,"likely_ghost":false},{"line":"4","express":false,"headsign":"Crown Hts-Utica Av","stop_id":"626S","trip_id":"065550_4..S06R","time":"2026-11-14T11:27:24-05:00","minutes":3,"catchable":false,"likely_ghost":false}],"next":null}]},{"station":{"name":"14 St-Union Sq","stop_ids":["R20","L03","635"],"lines":["N","Q","R","W","L","4","5","6"],"borough":"Manhattan"},"walk":null,"directions":[{"direction":"N","label":"Uptown & The Bronx","service_change":false,"arrivals":[{"line":"4","express":false,"headsign":"Woodlawn","stop_id":"635N","trip_id":"066000_4..N06R","time":"2026-11-14T11:24:04-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"6","express":false,"headsign":"Pelham Bay Park","stop_id":"635N","trip_id":"067750_6..N01R","time":"2026-11-14T11:24:12-05:00","minutes":0,"catchable":true,"likely_ghost":false}],"next":null},{"direction":"S","label":"Downtown & Brooklyn","service_change":false,"arrivals":[{"line":"4","express":false,"headsign":"Crown Hts-Utica Av","stop_id":"635S","trip_id":"063950_4..S06R","time":"2026-11-14T11:24:15-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"6","express":false,"headsign":"Brooklyn Bridge-City Hall","stop_id":"635S","trip_id":"063250_6..S01X035","time":"2026-11-14T11:25:06-05:00","minutes":1,"catchable":true,"likely_ghost":false}],"next":null}]}],"alerts":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}

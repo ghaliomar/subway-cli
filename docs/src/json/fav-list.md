@@ -8,7 +8,15 @@ These favorites were saved with `subway fav add home bedford av -d up --walk 6`,
 --walk 4`, `subway fav add commute union sq -l 4,5,6 --append` and
 `subway fav default home`:
 
-<!-- example: empty config, then subway fav add home bedford av -d up --walk 6; subway fav add work union sq -l 4,5,6; subway fav add commute 86 st lex -d down --walk 4; subway fav add commute union sq -l 4,5,6 --append; subway fav default home; then subway fav list --json (config_file, a scratch path, replaced by /home/me/.config/subway/config.toml) -->
+<!-- example
+setup: subway fav add home bedford av -d up --walk 6
+setup: subway fav add work union sq -l 4,5,6
+setup: subway fav add commute 86 st lex -d down --walk 4
+setup: subway fav add commute union sq -l 4,5,6 --append
+setup: subway fav default home
+run: subway fav list --json
+path: /home/me/.config/subway/config.toml
+-->
 ```
 $ subway fav list --json
 {"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"commute","station":{"name":"86 St","stop_id":"626","walk":4},"lines":[],"unknown_lines":[],"direction":"S","default":false,"stations":[{"station":{"name":"86 St","stop_id":"626","walk":4},"lines":[],"unknown_lines":[],"direction":"S"},{"station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null}]},{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N","default":true,"stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N"}]},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false,"stations":[{"station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null}]}],"warnings":{"notes":[]}}
@@ -17,7 +25,17 @@ $ subway fav list --json
 <details>
 <summary>The same, indented with <code>jq .</code></summary>
 
-<!-- example: as above, | jq . -->
+<!-- example
+setup: subway fav add home bedford av -d up --walk 6
+setup: subway fav add work union sq -l 4,5,6
+setup: subway fav add commute 86 st lex -d down --walk 4
+setup: subway fav add commute union sq -l 4,5,6 --append
+setup: subway fav default home
+run: subway fav list --json
+path: /home/me/.config/subway/config.toml
+filter: jq .
+prompt: none
+-->
 ```json
 {
   "schema": 1,

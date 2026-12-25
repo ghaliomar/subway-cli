@@ -153,7 +153,10 @@ it, or drops it for a moment. `subway follow --watch` keeps up:
 Here a downtown 1 at 96 St leaves the MTA's data, and a new trip, `020700_1..S03R`,
 starting at 96 St a minute later, takes over from it:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/4:tests/fixtures/follow/5 SUBWAY_NOW=1797668731,1797668761 subway follow --trip 008600_1..S03R --watch --interval 10 --no-alerts (views 2) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures/follow/4:tests/fixtures/follow/5 SUBWAY_NOW=1797668731,1797668761 subway follow --trip 008600_1..S03R --watch --interval 10 --no-alerts
+views: 2
+-->
 ```text
 $ subway follow --trip 008600_1..S03R --watch --interval 10 --no-alerts
  1   South Ferry                                                updated 03:25:31
@@ -208,7 +211,10 @@ Otherwise, and when no train takes over, the train is missing. The headline says
 was then, or with a station, when it was expected at your stop. The train stays on the track where it was, marked `last seen
 here`, and the stops lose their minutes, as nothing updates them:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/lost/1:tests/fixtures/follow/lost/2:tests/fixtures/follow/lost/3 SUBWAY_NOW=1797641456,1797641666,1797641696 subway follow --trip 114200_E..N72R --watch --interval 10 --no-alerts (views 3) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures/follow/lost/1:tests/fixtures/follow/lost/2:tests/fixtures/follow/lost/3 SUBWAY_NOW=1797641456,1797641666,1797641696 subway follow --trip 114200_E..N72R --watch --interval 10 --no-alerts
+views: 3
+-->
 ```text
 $ subway follow --trip 114200_E..N72R --watch --interval 10 --no-alerts
  E   Jamaica Center-Parsons/Archer                              updated 19:50:56

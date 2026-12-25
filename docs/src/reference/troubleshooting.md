@@ -134,7 +134,10 @@ station = ["G22"]
 lines = ["G"]
 ```
 
-<!-- example: the config file above, in a scratch config directory; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway gym -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway gym
+-->
 ```
 $ subway gym
 Note: Favorite "gym" has station = ["G22"], which is a list, not one station in

@@ -173,7 +173,10 @@ build provenance attestation.
 checksum, and `sha256.sum` lists them all. Download the archive and its `.sha256` file
 into the same folder, then:
 
-<!-- example: in a folder holding the v0.3.0 release's subway-cli-aarch64-apple-darwin.tar.xz and its .sha256 file, on macOS -->
+<!-- example
+skip: checks a release's download, not subway's output
+note: shasum, in a folder holding the v0.3.0 release's subway-cli-aarch64-apple-darwin.tar.xz and its .sha256 file, on macOS
+-->
 ```text
 $ shasum -a 256 -c subway-cli-aarch64-apple-darwin.tar.xz.sha256
 subway-cli-aarch64-apple-darwin.tar.xz: OK

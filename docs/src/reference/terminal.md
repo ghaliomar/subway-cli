@@ -67,7 +67,10 @@ The board fits widths down to 40 columns, and narrower still: destinations are c
 short and rows show fewer times. Here it's laid out for 40 columns, from a wider
 terminal, so through a pipe:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=40 NO_COLOR=1 subway bedford av | cat -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=40 NO_COLOR=1 subway bedford av
+prompt: $ COLUMNS=40 subway bedford av | cat
+-->
 ```
 $ COLUMNS=40 subway bedford av | cat
 Bedford Av              updated 11:23:55

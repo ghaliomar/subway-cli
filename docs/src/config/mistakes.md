@@ -48,7 +48,13 @@ file (subway fav list shows where), or save it again with subway fav add." It va
 If the file isn't valid TOML, isn't valid UTF-8, or can't be read (for lack of
 permission, say), `subway` says where the problem is.
 
-<!-- example: config file `[favorites.home]` / `station = "L08` (no closing quote); subway fav list; subway home --no-alerts (the path is the default one) -->
+<!-- example
+config-line: [favorites.home]
+config-line: station = "L08
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav list
+run: subway home --no-alerts
+-->
 ```text
 $ subway fav list
 ~/.config/subway/config.toml isn't valid TOML at line 2, column 15: invalid basic string, expected `"`
@@ -83,7 +89,14 @@ Each favorite is a table of its own, named in its header. If `favorites` itself 
 a table, as with `favorites = 3`, `favorites = ["home"]` or `[[favorites]]` (an easy
 slip beside `[[favorites.commute.stations]]`), none of the favorites can be read:
 
-<!-- example: config file `[[favorites]]` / `name = "home"` / `station = "L08"`; subway fav list; subway home (the path is the default one) -->
+<!-- example
+config-line: [[favorites]]
+config-line: name = "home"
+config-line: station = "L08"
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav list
+run: subway home
+-->
 ```text
 $ subway fav list
 Note: the favorites in ~/.config/subway/config.toml can't be read, since favorites isn't a table; each favorite should be a table of its own, named in its header, such as [favorites.home].
@@ -115,7 +128,17 @@ A key in `[settings]` that isn't a setting, and a setting whose value is of the 
 type or out of range, are left out, and the built-in default applies; the other
 settings still apply. The notes come in the order of their keys:
 
-<!-- example: config file `[settings]` with window = "20", interval = 5, alerts = "no", default = 3, colour = true; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq --no-alerts, stderr only (the path is the default one) -->
+<!-- example
+config-line: [settings]
+config-line: window = "20"
+config-line: interval = 5
+config-line: alerts = "no"
+config-line: default = 3
+config-line: colour = true
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq --no-alerts
+shows: stderr
+prompt: none
+-->
 ```text
 Note: the setting alerts = "no" isn't true or false, so the default, true, applies; fix it in ~/.config/subway/config.toml.
 Note: the setting colour = true isn't one of subway's settings (window, interval, alerts and default), so it's ignored; fix it in ~/.config/subway/config.toml.
@@ -195,7 +218,11 @@ stations = []
 
 `subway fav list` notes everything about the favorites, though not the setting:
 
-<!-- example: the config file above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list 2>&1 (the path is the default one) -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list
+prompt: none
+-->
 ```text
 Name     Station     Lines     Direction
 commute  Bedford Av   L        both
@@ -222,7 +249,11 @@ favorite in the config file above, or save it again with subway fav add.
 `subway home` gives the setting's note and those about `home`, then the board, with
 both directions and no walking time:
 
-<!-- example: the config file above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home 2>&1 (the path is the default one) -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home
+prompt: none
+-->
 ```text
 Note: the setting window = 200 isn't a whole number of minutes from 1 to 90, so the default, 30, applies; fix it in ~/.config/subway/config.toml.
 Note: Favorite "home" names Q9, which isn't a subway line; it's left out. Fix

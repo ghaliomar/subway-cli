@@ -215,7 +215,10 @@ A [favorite](../favorites.md) of one station picks the train on the line and in 
 direction it saves, as its board shows them. After `subway fav add usq union sq -l L
 -d down`, `subway follow usq` is the same as `subway follow union sq -l L -d down`:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow usq --no-alerts (config: after `subway fav add usq union sq -l L -d down`) -->
+<!-- example
+setup: subway fav add usq union sq -l L -d down
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow usq --no-alerts
+-->
 ```text
 $ subway follow usq --no-alerts
  L   Canarsie-Rockaway Pkwy                                     updated 11:23:55
@@ -245,7 +248,11 @@ Next L at your stop in 4 min
 - A favorite of several stations is a usage error (exit 2) that lists them, with a
   command that follows a train at the first:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow commute (config: after `subway fav add commute bedford av -l L -d up` and `subway fav add commute --append court sq -l G`) -->
+<!-- example
+setup: subway fav add commute bedford av -l L -d up
+setup: subway fav add commute --append court sq -l G
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow commute
+-->
 ```text
 $ subway follow commute
 commute has 2 stations; follow a train at one of them, as in `subway follow L08

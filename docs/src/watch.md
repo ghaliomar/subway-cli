@@ -65,7 +65,11 @@ the station's name stays on the top row. It takes one row less than the terminal
 leaving the bottom row for the cursor. This is the first board of `subway union sq
 -w` on a terminal 80 columns wide and 12 rows high:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway union sq -w (stdout an 80×12 terminal; the first frame, control codes removed) -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway union sq -w
+note: stdout an 80×12 terminal; the first frame, control codes removed
+-->
 ```text
 14 St-Union Sq                                                  updated 11:23:55
 ↑ Uptown & Queens · 8 Av · Uptown & The Bronx
@@ -117,7 +121,13 @@ last, with a blank line between them, and no control codes. The width is what it
 for a single board: `COLUMNS`, or else the width of the terminal on another stream,
 or else 80. Here, two refreshes 10 seconds apart:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435,1794673495 COLUMNS=80 NO_COLOR=1 subway bedford av -w --interval 10 > out.txt (SIGINT after the second board; cat out.txt) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435,1794673495 COLUMNS=80 NO_COLOR=1 subway bedford av -w --interval 10
+views: 2
+shows: stdout
+prompt: none
+note: as with `> out.txt`, stopped after the second board
+-->
 ```text
 Bedford Av                                                      updated 11:23:55
 ↑ Manhattan
@@ -145,7 +155,13 @@ being retried. Once that data is more than 2 minutes old, another warning says h
 old. Here the feeds load for the first board and fail from the second on, two refreshes
 a minute and then two minutes apart:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures:tests/fixtures/alerts.json SUBWAY_NOW=1794673435,1794673495,1794673615 COLUMNS=80 NO_COLOR=1 subway bedford av -d up -w --interval 10 > out.txt (SIGINT after the third board; cat out.txt). The second path isn't a directory, so every feed fails from the second refresh on. -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures:tests/fixtures/alerts.json SUBWAY_NOW=1794673435,1794673495,1794673615 COLUMNS=80 NO_COLOR=1 subway bedford av -d up -w --interval 10
+views: 3
+shows: stdout
+prompt: none
+note: as with `> out.txt`, stopped after the third board. The second path isn't a directory, so every feed fails from the second refresh on.
+-->
 ```text
 Bedford Av                                                      updated 11:23:55
 ↑ Manhattan
@@ -201,7 +217,11 @@ loaded, every feed that failed on that refresh in `warnings.failed_feeds`, and t
 data's age in `warnings.stale_minutes` once it's more than 2 minutes old. The same
 refreshes as above, through `jq`:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures:tests/fixtures/alerts.json SUBWAY_NOW=1794673435,1794673615 subway bedford av -d up -w --interval 10 --json --no-alerts | jq -c '{updated, minutes: [.directions[].arrivals[].minutes], stale_minutes: .warnings.stale_minutes, failed_feeds: (.warnings.failed_feeds | length)}' (SIGINT to subway after the second line) -->
+<!-- example
+skip: uses jq
+run: SUBWAY_FIXTURES=tests/fixtures:tests/fixtures/alerts.json SUBWAY_NOW=1794673435,1794673615 subway bedford av -d up -w --interval 10 --json --no-alerts | jq -c '{updated, minutes: [.directions[].arrivals[].minutes], stale_minutes: .warnings.stale_minutes, failed_feeds: (.warnings.failed_feeds | length)}'
+note: subway stopped with SIGINT after the second line
+-->
 ```text
 $ subway bedford av -d up -w --interval 10 --json --no-alerts | jq -c '{updated, minutes: [.directions[].arrivals[].minutes], stale_minutes: .warnings.stale_minutes, failed_feeds: (.warnings.failed_feeds | length)}'
 {"updated":"2026-11-14T11:23:55-05:00","minutes":[0,3,11,16,23,26],"stale_minutes":null,"failed_feeds":0}
@@ -235,7 +255,11 @@ Here, the downtown 6 at 103 St comes within reach of `--bell 3` on the third ref
 from recorded feeds. The countdown under the trains is the [status
 line](#the-status-line):
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2:tests/fixtures/follow/3 SUBWAY_NOW=1797672514,1797672544,1797672634 NO_COLOR=1 subway 103 st lex -d down --bell 3 -w --interval 10 --no-alerts (stdout an 80×24 terminal; the first frame, control codes removed) -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2:tests/fixtures/follow/3 SUBWAY_NOW=1797672514,1797672544,1797672634 NO_COLOR=1 subway 103 st lex -d down --bell 3 -w --interval 10 --no-alerts
+note: stdout an 80×24 terminal; the first frame, control codes removed
+-->
 ```text
 103 St                                                          updated 04:28:34
 ↓ Downtown
@@ -244,7 +268,11 @@ line](#the-status-line):
 Bell in 2 min, for the 6 to Brooklyn Bridge-City Hall
 ```
 
-<!-- example: the same run; the last line of each of the three frames, control codes removed; the bell rang with the third -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2:tests/fixtures/follow/3 SUBWAY_NOW=1797672514,1797672544,1797672634 NO_COLOR=1 subway 103 st lex -d down --bell 3 -w --interval 10 --no-alerts
+note: the run above; the last line of each of the three frames, control codes removed; the bell rang with the third
+-->
 ```text
 Bell in 2 min, for the 6 to Brooklyn Bridge-City Hall
 Bell in 1 min, for the 6 to Brooklyn Bridge-City Hall
@@ -262,7 +290,11 @@ can no longer walk to in time, under 6 minutes, doesn't ring; the board dims it.
 Here the L due in 3 minutes is too soon to reach, and the one in 11 will ring in 3
 minutes, at 8:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up --walk 6 --bell 2 -w --interval 10 --no-alerts (stdout an 80×24 terminal; the first frame, control codes removed) -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up --walk 6 --bell 2 -w --interval 10 --no-alerts
+note: stdout an 80×24 terminal; the first frame, control codes removed
+-->
 ```text
 Bedford Av                                         6 min walk · updated 11:23:55
 ↑ Manhattan
@@ -275,7 +307,11 @@ The bell looks as far ahead as it needs, past the board's window: `--walk 30
 the board shows 10 minutes, and the bell rings for a train 16 minutes away, with a
 13 minute walk:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up --window 10 --walk 13 --bell 3 -w --interval 10 --no-alerts (stdout an 80×24 terminal; the first frame, control codes removed; the bell rang) -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up --window 10 --walk 13 --bell 3 -w --interval 10 --no-alerts
+note: stdout an 80×24 terminal; the first frame, control codes removed; the bell rang
+-->
 ```text
 Bedford Av                                        13 min walk · updated 11:23:55
 ↑ Manhattan
@@ -333,9 +369,13 @@ bold once it has rung:
 | `Bell rang 4 min ago! The L to 8 Av is due now` | The train is due within the minute. |
 | `Bell rang 4 min ago! That train has left. Next bell in 1 min.` | The train has left; the next one rings in 1 minute. The last part only if a train will ring it. |
 
-<!-- example: the lines from frames of these runs, control codes removed, stdout an 80×24 terminal, NO_COLOR=1:
-  SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673735,1794673915,1794674035,1794674155,1794674185 subway bedford av -d up --walk 2 --bell 1 -w --interval 10 --no-alerts (frames 1 to 5: "Bell in 3 min", "just now", "2 min ago", "due now", "has left")
-  SUBWAY_FIXTURES=tests/fixtures/follow/1 SUBWAY_NOW=1797672514 subway 103 st lex -d down --walk 25 --bell 5 -w --interval 10 --no-alerts ("Bell set") -->
+<!-- example
+skip: the table above holds lines from frames on a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673735,1794673915,1794674035,1794674155,1794674185 NO_COLOR=1 subway bedford av -d up --walk 2 --bell 1 -w --interval 10 --no-alerts
+note: frames 1 to 5: "Bell in 3 min", "just now", "2 min ago", "due now", "has left"
+run: SUBWAY_FIXTURES=tests/fixtures/follow/1 SUBWAY_NOW=1797672514 NO_COLOR=1 subway 103 st lex -d down --walk 25 --bell 5 -w --interval 10 --no-alerts
+note: "Bell set"; on an 80×24 terminal, control codes removed
+-->
 
 When several trains rang it at once, the line names the soonest still coming, and
 once they've all left, says `Those trains have left.` With a walking time saved for
@@ -356,7 +396,11 @@ board rounds minutes down. Refreshes further apart than that can miss it: with
 minutes apart. On a terminal, `subway` says so on stderr when watching starts, if the
 interval (from `--interval` or the `interval` setting) is longer:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up -w --bell 1 --interval 180 --no-alerts (stdout an 80×24 terminal; stderr only) -->
+<!-- example
+skip: needs a pseudo-terminal
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 NO_COLOR=1 subway bedford av -d up -w --bell 1 --interval 180 --no-alerts
+note: stdout an 80×24 terminal; stderr only
+-->
 ```text
 Note: Refreshing every 180 s, a train can come within reach of --bell 1 and
 leave it between two refreshes, about 2 minutes, without ringing. Use --interval
@@ -383,7 +427,12 @@ terminal's settings. The status line shows whether it rang either way.
 
 Each is a usage error, exit 2, before anything is drawn:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1, each command in turn, stderr -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1
+run: subway bedford av -d up --bell 5
+run: subway bedford av -d up -w --json --bell 5
+run: subway bedford av -d up -w --bell 0
+-->
 ```text
 $ subway bedford av -d up --bell 5
 --bell works only with --watch (-w), which keeps the board up to ring when a

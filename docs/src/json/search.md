@@ -4,7 +4,10 @@
 accessibility, as one object. Scripts can use it to turn a name into a stop ID, which
 always names one station.
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway search 86 st lex --json -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway search 86 st lex --json
+shows: stdout
+-->
 ```
 $ subway search 86 st lex --json
 {"schema":1,"stations":[{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan","accessibility":{"access":"north_only","platforms":[{"stop_id":"626","lines":["4","5","6"],"access":"north_only","northbound":true,"southbound":false,"notes":"Uptown local only"}]}},{"name":"86 St","stop_ids":["N10"],"lines":["N"],"borough":"Brooklyn","accessibility":{"access":"no","platforms":[{"stop_id":"N10","lines":["N"],"access":"no","northbound":false,"southbound":false,"notes":null}]}},{"name":"86 St","stop_ids":["A20"],"lines":["C","B"],"borough":"Manhattan","accessibility":{"access":"no","platforms":[{"stop_id":"A20","lines":["C","B"],"access":"no","northbound":false,"southbound":false,"notes":null}]}}],"warnings":{"notes":["accessibility shows how each station was built. subway can't see elevator or escalator outages yet, so an elevator may be out of service. Check https://www.mta.info/elevator-escalator-status before you travel."]}}
@@ -13,7 +16,12 @@ $ subway search 86 st lex --json
 <details>
 <summary>The same, indented with <code>jq .</code></summary>
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway search 86 st lex --json | jq . -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway search 86 st lex --json
+filter: jq .
+prompt: none
+shows: stdout
+-->
 ```json
 {
   "schema": 1,

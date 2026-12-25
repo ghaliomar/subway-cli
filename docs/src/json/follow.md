@@ -14,7 +14,11 @@ $ subway follow union sq -l L -d up --json
 <details>
 <summary>The same, indented with <code>jq .</code></summary>
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow union sq -l L -d up --json | jq . -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway follow union sq -l L -d up --json
+filter: jq .
+prompt: none
+-->
 ```json
 {
   "schema": 1,
@@ -232,7 +236,11 @@ With `--watch`, a 6 renamed between two refreshes: the second line has the new I
 `successor_of`. The watching goes on until it's stopped; `head` stops it here, after
 two lines, with exit code 0.
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2 SUBWAY_NOW=1797672514,1797672544 subway follow 86 st lex -l 6 -d down --watch --interval 10 --no-alerts --json | head -n 2 -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures/follow/1:tests/fixtures/follow/2 SUBWAY_NOW=1797672514,1797672544 subway follow 86 st lex -l 6 -d down --watch --interval 10 --no-alerts --json
+views: 2
+prompt: $ subway follow 86 st lex -l 6 -d down --watch --interval 10 --no-alerts --json | head -n 2
+-->
 ```
 $ subway follow 86 st lex -l 6 -d down --watch --interval 10 --no-alerts --json | head -n 2
 {"schema":1,"updated":"2026-12-19T04:28:34-05:00","station":{"name":"86 St","stop_ids":["626"],"lines":["4","5","6"],"borough":"Manhattan"},"trip":{"trip_id":"023950_6..S01R","line":"6","express":false,"direction":"S","headsign":"Brooklyn Bridge-City Hall","rerouted_from":null,"position":"on_the_way","passed":[{"stop_id":"608S","name":"Parkchester","left_at":null},{"stop_id":"609S","name":"St Lawrence Av","left_at":null},{"stop_id":"610S","name":"Morrison Av-Soundview","left_at":null},{"stop_id":"611S","name":"Elder Av","left_at":null},{"stop_id":"612S","name":"Whitlock Av","left_at":null},{"stop_id":"613S","name":"Hunts Point Av","left_at":null},{"stop_id":"614S","name":"Longwood Av","left_at":null},{"stop_id":"615S","name":"E 149 St","left_at":null},{"stop_id":"616S","name":"E 143 St-St Mary's St","left_at":null},{"stop_id":"617S","name":"Cypress Av","left_at":null},{"stop_id":"618S","name":"Brook Av","left_at":null},{"stop_id":"619S","name":"3 Av-138 St","left_at":null}],"stops":[{"stop_id":"621S","name":"125 St","time":"2026-12-19T04:30:15-05:00","minutes":1,"picked":false},{"stop_id":"622S","name":"116 St","time":"2026-12-19T04:31:45-05:00","minutes":3,"picked":false},{"stop_id":"623S","name":"110 St","time":"2026-12-19T04:33:15-05:00","minutes":4,"picked":false},{"stop_id":"624S","name":"103 St","time":"2026-12-19T04:34:15-05:00","minutes":5,"picked":false},{"stop_id":"625S","name":"96 St","time":"2026-12-19T04:35:45-05:00","minutes":7,"picked":false},{"stop_id":"626S","name":"86 St","time":"2026-12-19T04:37:45-05:00","minutes":9,"picked":true},{"stop_id":"627S","name":"77 St","time":"2026-12-19T04:39:15-05:00","minutes":10,"picked":false},{"stop_id":"628S","name":"68 St-Hunter College","time":"2026-12-19T04:41:15-05:00","minutes":12,"picked":false},{"stop_id":"629S","name":"59 St","time":"2026-12-19T04:42:45-05:00","minutes":14,"picked":false},{"stop_id":"630S","name":"51 St","time":"2026-12-19T04:44:15-05:00","minutes":15,"picked":false},{"stop_id":"631S","name":"Grand Central-42 St","time":"2026-12-19T04:46:15-05:00","minutes":17,"picked":false},{"stop_id":"632S","name":"33 St","time":"2026-12-19T04:48:15-05:00","minutes":19,"picked":false},{"stop_id":"633S","name":"28 St","time":"2026-12-19T04:49:15-05:00","minutes":20,"picked":false},{"stop_id":"634S","name":"23 St-Baruch College","time":"2026-12-19T04:50:15-05:00","minutes":21,"picked":false},{"stop_id":"635S","name":"14 St-Union Sq","time":"2026-12-19T04:51:45-05:00","minutes":23,"picked":false},{"stop_id":"636S","name":"Astor Pl","time":"2026-12-19T04:53:15-05:00","minutes":24,"picked":false},{"stop_id":"637S","name":"Bleecker St","time":"2026-12-19T04:54:45-05:00","minutes":26,"picked":false},{"stop_id":"638S","name":"Spring St","time":"2026-12-19T04:55:45-05:00","minutes":27,"picked":false},{"stop_id":"639S","name":"Canal St","time":"2026-12-19T04:57:15-05:00","minutes":28,"picked":false},{"stop_id":"640S","name":"Brooklyn Bridge-City Hall","time":"2026-12-19T04:59:15-05:00","minutes":30,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"next_at_station":{"trip_id":"025950_6..S01R","time":"2026-12-19T04:56:00-05:00","minutes":27,"likely_ghost":false,"assigned":true},"alerts":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}

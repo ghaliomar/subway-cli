@@ -70,7 +70,7 @@ option, such as `--walk` to dim the trains you can't walk to in time.
 
 `subway fav add` saves a station under a short name, with its lines and direction.
 
-<!-- example: empty config; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav add work bedford av -l L -d up (the scratch config's path replaced by the default one) -->
+<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav add work bedford av -l L -d up -->
 ```text
 $ subway fav add work bedford av -l L -d up
 Saved work → Bedford Av (L) ↑ Manhattan  ~/.config/subway/config.toml
@@ -79,7 +79,10 @@ Saved work → Bedford Av (L) ↑ Manhattan  ~/.config/subway/config.toml
 The path at the end is the config file it saved to; this one is the default on macOS
 and Linux. Now the name works like a station:
 
-<!-- example: after the step above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway work -->
+<!-- example
+setup: subway fav add work bedford av -l L -d up
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway work
+-->
 ```text
 $ subway work
 Bedford Av   L                                                  updated 11:23:55
@@ -92,7 +95,10 @@ Bedford Av   L                                                  updated 11:23:55
 With `--append`, a favorite holds several stations, each with its own lines and
 direction: here the transfer to the uptown 4, 5 and 6 at Union Sq.
 
-<!-- example: after the steps above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav add work union sq -l 4,5,6 -d up --append (the scratch config's path replaced by the default one) -->
+<!-- example
+setup: subway fav add work bedford av -l L -d up
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav add work union sq -l 4,5,6 -d up --append
+-->
 ```text
 $ subway fav add work union sq -l 4,5,6 -d up --append
 Added 14 St-Union Sq (4 5 6) ↑ Uptown & The Bronx to work (station 2 of 2)  ~/.config/subway/config.toml
@@ -100,13 +106,22 @@ Added 14 St-Union Sq (4 5 6) ↑ Uptown & The Bronx to work (station 2 of 2)  ~/
 
 Make it your default favorite, and `subway` alone shows it:
 
-<!-- example: after the steps above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav default work -->
+<!-- example
+setup: subway fav add work bedford av -l L -d up
+setup: subway fav add work union sq -l 4,5,6 -d up --append
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav default work
+-->
 ```text
 $ subway fav default work
 Made work the default: subway alone shows it.
 ```
 
-<!-- example: after the steps above; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway -->
+<!-- example
+setup: subway fav add work bedford av -l L -d up
+setup: subway fav add work union sq -l 4,5,6 -d up --append
+setup: subway fav default work
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway
+-->
 ```text
 $ subway
 Bedford Av   L                                                  updated 11:23:55

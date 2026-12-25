@@ -19,7 +19,13 @@ emoji.
 - **A name with characters that don't show as themselves,** described
   [below](#characters-that-dont-show-as-themselves).
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add show union sq; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add L08 bedford av; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add -- -w bedford av; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add '' bedford av -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav add show union sq
+run: subway fav add L08 bedford av
+run: subway fav add -- -w bedford av
+run: subway fav add '' bedford av
+-->
 ```text
 $ subway fav add show union sq
 show is a subway command; pick another name.
@@ -49,7 +55,10 @@ as `home` and `home` with a zero-width space, or make a name look like another:
 
 The error names each by its code point:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add $'ho\u200bme' bedford av -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add $'ho\u200bme' bedford av
+prompt: none
+-->
 ```text
 A favorite's name can't have control characters, line breaks, bidi controls,
 invisible characters or spaces other than the plain one, which let names that
@@ -71,7 +80,11 @@ favorite. `subway fav add` says so in a note, with how to reach the station stil
 by its stop ID, or for a name of several stations, by the stop IDs
 `subway search` lists:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add 'union sq' union sq -l 4,5,6; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add '86 st' 86 st lex -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav add 'union sq' union sq -l 4,5,6
+run: subway fav add '86 st' 86 st lex
+-->
 ```text
 $ subway fav add 'union sq' union sq -l 4,5,6
 Note: union sq also names a station, 14 St-Union Sq, so subway 'union sq' will
@@ -118,7 +131,12 @@ station = "L08"
 lines = ["L"]
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq -l L -d up; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -d up -- -w -->
+<!-- example
+config-file: above
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway union sq -l L -d up
+run: subway -d up -- -w
+-->
 ```text
 $ subway union sq -l L -d up
 Note: the favorite "follow" is hidden by the command "subway follow"; rename it in ~/.config/subway/config.toml.
@@ -140,7 +158,10 @@ to `[favorites.home]`. `subway fav rm` removes a hidden favorite as any other.
 A hidden favorite can't be the default, since `subway` alone couldn't show it, so
 `subway fav default` refuses it (exit 1):
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav default follow -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav default follow
+-->
 ```text
 $ subway fav default follow
 The favorite "follow" is hidden by the command `subway follow`, so it can't be

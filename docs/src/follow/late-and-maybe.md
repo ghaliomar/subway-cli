@@ -107,7 +107,10 @@ Once a train is assigned, the view shows where that train is, which can be back 
 trip's first stop. Here an R with no train is due to leave Whitehall St at 4:55 AM; by
 5:02, a train has been assigned to it, and is at Court St:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/waiting/1:tests/fixtures/follow/waiting/2:tests/fixtures/follow/waiting/3 SUBWAY_NOW=1798019725,1798020056,1798020176 subway follow jay st --trip 029500_R..S27R --watch --interval 10 --no-alerts (views 3) -->
+<!-- example
+run: SUBWAY_FIXTURES=tests/fixtures/follow/waiting/1:tests/fixtures/follow/waiting/2:tests/fixtures/follow/waiting/3 SUBWAY_NOW=1798019725,1798020056,1798020176 subway follow jay st --trip 029500_R..S27R --watch --interval 10 --no-alerts
+views: 3
+-->
 ```text
 $ subway follow jay st --trip 029500_R..S27R --watch --interval 10 --no-alerts
  R   Bay Ridge-95 St                                            updated 04:55:25

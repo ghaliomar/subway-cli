@@ -117,7 +117,12 @@ Next L at your stop in 7 min
 A favorite saves a station, with the lines, direction and walking time you want, under
 a short name. The default favorite is what `subway` shows on its own.
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add home bedford av -l L --walk 6 && subway fav default home && subway (empty scratch config; its path shown as the default) -->
+<!-- example
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav add home bedford av -l L --walk 6
+run: subway fav default home
+run: subway
+-->
 ```
 $ subway fav add home bedford av -l L --walk 6
 Saved home → Bedford Av (L), 6 min walk  ~/.config/subway/config.toml
@@ -158,7 +163,10 @@ days instead, such as planned weekend work. More in
 `--watch`, one line per refresh. The format has a `schema` version and is part of the
 public interface.
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d down --json | jq -c '.directions[0].arrivals[0] | {line, headsign, minutes}' -->
+<!-- example
+skip: uses jq
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d down --json | jq -c '.directions[0].arrivals[0] | {line, headsign, minutes}'
+-->
 ```
 $ subway bedford av -d down --json | jq -c '.directions[0].arrivals[0] | {line, headsign, minutes}'
 {"line":"L","headsign":"Canarsie-Rockaway Pkwy","minutes":1}

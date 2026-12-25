@@ -35,7 +35,10 @@ walk = 90
 `subway fav list` lists the favorites as it can read them, then a note for each
 problem:
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list
+-->
 ```text
 $ subway fav list
 Name     Station                  Lines     Direction
@@ -59,7 +62,10 @@ A board, `subway alerts` and `subway follow` give the notes about the favorite y
 named, before what they show. A note about a direction is left out when you give
 `-d`, which takes its place, and one about a walking time when you give `--walk`:
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home -d up -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home -d up
+-->
 ```text
 $ subway home -d up
 Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix
@@ -119,7 +125,12 @@ station = "86 st"
 direction = "N"
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav rm commute -->
+<!-- example
+config-file: above
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav list
+run: subway fav rm commute
+-->
 ```text
 $ subway fav list
 Name  Station  Lines  Direction
@@ -142,7 +153,10 @@ A favorite whose `station` is a name rather than a stop ID, as `gym`'s above, is
 looked up each time, with its own `lines`, as `-l` would look it up. If that still
 fits several stations, the list says how to save it again by stop ID (exit 2):
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway gym -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway gym
+-->
 ```text
 $ subway gym
 86 st (favorite `gym`) matches several stations:
@@ -170,7 +184,12 @@ default = "gone"
 station = "L08"
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list -->
+<!-- example
+config-file: above
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway
+run: subway fav list
+-->
 ```text
 $ subway
 The default favorite "gone" isn't one of your favorites. Make another one the
@@ -199,7 +218,10 @@ default = "commute"
 stations = []
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway
+-->
 ```text
 $ subway
 Note: Favorite "commute" has no station in stations, so it's skipped. Fix the
@@ -220,7 +242,10 @@ default = "follow"
 station = "L08"
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -->
+<!-- example
+config-file: above
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway
+-->
 ```text
 $ subway
 Note: the favorite "follow" is hidden by the command "subway follow"; rename it in ~/.config/subway/config.toml.
@@ -247,7 +272,12 @@ first table's `]` is missing:
 station = "L08"
 ```
 
-<!-- example: config file: the TOML above | SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav list; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway -->
+<!-- example
+config-file: above
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway fav list
+run: subway
+-->
 ```text
 $ subway fav list
 ~/.config/subway/config.toml isn't valid TOML at line 1, column 16: unclosed table, expected `]`

@@ -327,7 +327,10 @@ A favorite uses its saved lines and direction, unless you give `-l` or `-d`. Her
 `home` was saved with `subway fav add home bedford av -l L -d up`, and the L has no
 alerts there:
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add home bedford av -l L -d up && subway alerts home -->
+<!-- example
+setup: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway fav add home bedford av -l L -d up
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts home
+-->
 ```text
 $ subway alerts home
 Alerts · Bedford Av (L) ↑

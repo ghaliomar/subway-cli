@@ -216,7 +216,10 @@ into fish:
 
 Here a favorite called `a;b`, which `subway fav add` accepts, gets its name quoted:
 
-<!-- example: scratch config; SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway fav add 'a;b' union sq -l 4,5,6 -d up, then the same environment: subway 'a;b' -->
+<!-- example
+setup: subway fav add 'a;b' union sq -l 4,5,6 -d up
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway 'a;b'
+-->
 ```
 $ subway 'a;b'
 14 St-Union Sq   4   5   6                                      updated 11:23:55
