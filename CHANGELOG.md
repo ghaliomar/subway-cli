@@ -7,6 +7,18 @@ versions may change the command-line interface.
 
 ## [Unreleased]
 
+### Added
+
+- A user guide at <https://ghaliomar.com/subway-cli/>, a book with every command,
+  option, setting, config key, exit code and JSON field, and examples of real output
+  throughout. It's published with each release.
+
+### Changed
+
+- The README is a short introduction that links into the guide, rather than the whole
+  manual. The `--json` help of each command points to the guide's JSON chapter, and the
+  man page's SEE ALSO to the guide.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
