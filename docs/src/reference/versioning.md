@@ -11,8 +11,8 @@ Versions follow [Semantic Versioning](https://semver.org/): a version is
 
 ## The public interface
 
-These are `subway`'s public interface, which versions change only as above, and
-whose changes the changelog lists:
+`subway`'s public interface is made up of these. Versions change them only as above,
+and the changelog lists the changes:
 
 - the command line: the [commands and options](commands.md) and what they accept;
 - the [config file](../config.md)'s format;

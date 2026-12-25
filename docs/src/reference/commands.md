@@ -1,14 +1,13 @@
 # Commands and options
 
-Every command and option `subway` has, in one place. Each links to the chapter that
-explains it. `subway --help` and `subway help <command>` print the same options, with
+Every command and option `subway` has, each linked to the chapter that explains it. `subway --help` and `subway help <command>` print the same options, with
 a longer description of each.
 
 ## The `subway` command
 
 | Form | What it does |
 |---|---|
-| `subway <station>...` | Short for `subway show <station>...`. Whenever the first word isn't a command's name or `-h`, `--help`, `-V` or `--version`, `show` is put in front of it: `subway -l L bedford av` is `subway show -l L bedford av`. So does a first word that isn't valid UTF-8, which `show` then refuses as a usage error (exit code 2), as every command refuses an argument that isn't UTF-8. |
+| `subway <station>...` | Short for `subway show <station>...`. Whenever the first word isn't a command's name or `-h`, `--help`, `-V` or `--version`, `show` is put in front of it: `subway -l L bedford av` is `subway show -l L bedford av`. The same goes for a first word that isn't valid UTF-8, which `show` then refuses as a usage error (exit code 2), as every command refuses an argument that isn't UTF-8. |
 | `subway` | Shows your [default favorite](../favorites.md#the-default-favorite), if the config file names one. With no default, it prints the help and exits with code 2. |
 | `subway -h`, `subway --help` | The help: a summary with `-h`, the long form with `--help`. Every command and subcommand takes them too. |
 | `subway -V`, `subway --version` | Prints the version, as `subway 0.3.0`. Only at the top level: `subway show -V` is a usage error. |
