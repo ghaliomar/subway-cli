@@ -1,8 +1,8 @@
 # Quick start
 
-Five minutes from nothing to a favorite and a followed train. Each step is one
-command; the chapter linked from it has the rest. If `subway` isn't installed yet, see
-[Installing](install.md).
+This page takes you from nothing to a saved favorite and a followed train in five
+minutes. Each step is one command, and the chapter it links to has the rest. If
+`subway` isn't installed yet, see [Installing](install.md).
 
 The examples come from saved snapshots of the MTA's feeds, taken at 11:23 one
 morning, so your times and alerts will differ.
@@ -43,11 +43,12 @@ $ subway union sq
   + 6 more alerts on these lines · subway alerts union sq
 ```
 
-Each direction is headed by the station's platform signs, and each row is a line and
-its destination, with the minutes until its next trains; the alerts that affect these
+The station's platform signs head each direction. Each row is a line and its
+destination, with the minutes until its next trains, and the alerts that affect these
 lines come last. [Reading the board](board/reading.md) explains every part of it.
-Not sure of a station's name? `subway search bedford` lists the stations that match,
-with their stop IDs. A stop ID works anywhere a name does, except in `subway search`.
+If you're not sure of a station's name, `subway search bedford` lists the stations
+that match, with their stop IDs. A stop ID works anywhere a name does, except in
+`subway search`.
 
 ## When a name fits several stations
 
@@ -227,20 +228,21 @@ Current disruptions
 
 ## Keep it on screen
 
-Add `-w` (`--watch`) to any board and it's redrawn in place every 30 seconds until
-you press Ctrl-C:
+Add `-w` (`--watch`) to any board to redraw it in place every 30 seconds until you
+press Ctrl-C:
 
 ```sh
 subway -w
 ```
 
-That's your default favorite, as above, kept up to date. To hear when a train is
-close, add [`--bell`](watch/bell.md) and a number of minutes: `subway -w --bell 5`
-rings the terminal's bell when a train is 5 minutes away. The bell needs one direction at each station, as
-this favorite has; on a board of both directions, add `-d up` or `-d down`.
+That shows your default favorite from above and keeps it up to date. To hear when a
+train is close, add [`--bell`](watch/bell.md) and a number of minutes:
+`subway -w --bell 5` rings the terminal's bell when a train is 5 minutes away. The bell
+needs one direction at each station, as this favorite has; on a board of both
+directions, add `-d up` or `-d down`.
 
-`subway follow -w` keeps following its train the same way, and stops by itself when the
-trip ends, or when the train is lost or rerouted so it won't stop at your station.
+`subway follow -w` keeps following its train the same way. It stops by itself when
+the trip ends, or when the train is lost or rerouted so it won't stop at your station.
 [Watch mode](watch.md) has the details.
 
 ## Where to next

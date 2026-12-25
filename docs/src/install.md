@@ -1,8 +1,8 @@
 # Installing
 
-`subway` is a single program: there's no runtime to install alongside it, and nothing
-to set up, no API key and no account. The package is called `subway-cli`; the command it installs is
-`subway`.
+`subway` is a single program. It needs no runtime installed alongside it, and there's
+nothing to set up: no API key and no account. The package is called `subway-cli`; the
+command it installs is `subway`.
 
 **Homebrew** (macOS, Linux)
 
@@ -48,8 +48,8 @@ What each one puts on your computer:
 | `cargo install` | yes | no | no | `~/.cargo/bin` |
 | Archive | yes | in the archive | in the archive, for all five shells | wherever you put it |
 
-Wherever the completions or the man page don't come with it, `subway` can print the
-completions itself, and the man page is in every archive: see
+Where the completions or the man page don't come with it, `subway` can print the
+completions itself, and every archive has the man page: see
 [Shell completions](#shell-completions) and [The man page](#the-man-page).
 
 Once it's installed, `subway --version` says which version you have:
@@ -99,17 +99,16 @@ checksum. To check a download yourself, see [Verifying a download](#verifying-a-
 
 The installer also makes sure that folder is in your `PATH`:
 
-- On macOS and Linux, it writes a small script that adds the folder to `PATH` when
-  it's missing, `~/.config/subway-cli/env.sh` (and `env.fish` for fish), and adds a
-  line that runs it to your shell's startup files: `.profile`, whichever of `.bashrc`,
-  `.bash_profile` and `.bash_login` you have, `.zshrc` (or `.zshenv`, if that's the one
-  you have), and fish's `~/.config/fish/conf.d/subway-cli.env.fish`. Open a new
-  terminal to pick it up.
+- On macOS and Linux, it writes a small script, `~/.config/subway-cli/env.sh` (and
+  `env.fish` for fish), that adds the folder to `PATH` when it's missing. Then it adds
+  a line that runs the script to your shell's startup files: `.profile`, whichever of
+  `.bashrc`, `.bash_profile` and `.bash_login` you have, `.zshrc` (or `.zshenv`, if
+  that's the one you have), and fish's `~/.config/fish/conf.d/subway-cli.env.fish`.
+  Open a new terminal to pick it up.
 - On Windows, it adds the folder to your user `Path` in the registry, if it isn't
   there already. Open a new terminal window to pick it up.
 
-Two environment variables change that, for the shell installer as for the PowerShell
-one:
+Two environment variables change this, for both installers:
 
 - `SUBWAY_CLI_NO_MODIFY_PATH=1` leaves `PATH` and your startup files alone.
 - `SUBWAY_CLI_INSTALL_DIR=<folder>` puts `subway` in that folder instead.
@@ -187,11 +186,11 @@ Or, for the latest unreleased code:
 cargo install --locked --git https://github.com/ghaliomar/subway-cli subway-cli
 ```
 
-Either puts `subway` in `~/.cargo/bin`. `--locked` builds with the exact versions of
-the dependencies recorded in the project's `Cargo.lock`, the ones it was tested
-with. A build from source has no man page
-or completions; `subway completions` prints the completions, and a clone of the
-repository can build the man page (see [The man page](#the-man-page)).
+Either puts `subway` in `~/.cargo/bin`. `--locked` builds with the exact dependency
+versions recorded in the project's `Cargo.lock`, which are the ones it was tested with.
+A build from source has no man page or completions: `subway completions` prints the
+completions, and a clone of the repository can build the man page (see
+[The man page](#the-man-page)).
 
 ## Verifying a download
 
@@ -218,10 +217,10 @@ On Linux, `sha256sum -c` does the same. In PowerShell, compare
 `(Get-FileHash subway-cli-x86_64-pc-windows-msvc.zip).Hash` with the checksum in the
 `.sha256` file (the comparison ignores case).
 
-**Attestations.** The release workflow attests every file it publishes, the archives,
-installers and checksum files included: a signed record, kept by GitHub, that the file
-was built by `subway-cli`'s release workflow from the tagged commit. With the
-[GitHub CLI](https://cli.github.com):
+**Attestations.** The release workflow attests every file it publishes, including the
+archives, installers and checksum files. An attestation is a signed record, kept by
+GitHub, that the file was built by `subway-cli`'s release workflow from the tagged
+commit. To verify one with the [GitHub CLI](https://cli.github.com):
 
 ```sh
 gh attestation verify subway-cli-aarch64-apple-darwin.tar.xz --repo ghaliomar/subway-cli \
@@ -261,11 +260,11 @@ the new version's options. Homebrew does this for you.
 | `cargo install` or cargo-binstall | `cargo uninstall subway-cli` |
 | Archive | delete the program, and any completions or man page you copied |
 
-For the shell installer, delete `~/.local/bin/subway`, then the installer's folder,
-`~/.config/subway-cli`, which holds the `PATH` scripts and an install receipt, and the
-lines that run `~/.config/subway-cli/env.sh` from your startup files (with fish,
-delete `~/.config/fish/conf.d/subway-cli.env.fish`). If `XDG_CONFIG_HOME` was set when
-you installed, the installer's folder is `$XDG_CONFIG_HOME/subway-cli`.
+For the shell installer, delete `~/.local/bin/subway` and the installer's folder,
+`~/.config/subway-cli`, which holds the `PATH` scripts and an install receipt. Then
+delete the lines that run `~/.config/subway-cli/env.sh` from your startup files (with
+fish, delete `~/.config/fish/conf.d/subway-cli.env.fish`). If `XDG_CONFIG_HOME` was
+set when you installed, the installer's folder is `$XDG_CONFIG_HOME/subway-cli`.
 
 For the PowerShell installer, delete `%USERPROFILE%\.local\bin\subway.exe` and the
 installer's receipt folder, `%LOCALAPPDATA%\subway-cli`. If nothing else is in
@@ -274,7 +273,7 @@ installer's receipt folder, `%LOCALAPPDATA%\subway-cli`. If nothing else is in
 
 None of these deletes your favorites and settings. They're in `subway`'s own config
 folder, `~/.config/subway` (`%APPDATA%\subway` on Windows), which isn't the
-installer's `subway-cli` folder; delete it too if you want them gone.
+installer's `subway-cli` folder. Delete it too if you want them gone;
 [The config file](config.md#where-it-is) says exactly where it is.
 
 ## Shell completions
@@ -336,8 +335,8 @@ Prebuilt programs are made for:
 | Linux, any distribution | ARM64 | `aarch64-unknown-linux-musl` |
 | Windows | x86-64 | `x86_64-pc-windows-msvc` |
 
-The Linux programs are statically linked, so they run on any distribution. Elsewhere,
-build from source, with Rust 1.100 or newer and a C compiler, as in
+The Linux programs are statically linked, so they run on any distribution. On any
+other system, build from source with Rust 1.100 or newer and a C compiler, as in
 [From source](#from-source).
 
 On Windows, use [Windows Terminal](https://aka.ms/terminal): the board's symbols
