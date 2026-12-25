@@ -45,9 +45,32 @@ $ subway union sq
 
 Each direction is headed by the station's platform signs, and each row is a line and
 its destination, with the minutes until its next trains; the alerts that affect these
-lines come last. [The board](board.md) explains every part of it. Not sure of a
-station's name? `subway search bedford` lists the stations that match, with their stop
-IDs, which work anywhere a name does.
+lines come last. [Reading the board](board/reading.md) explains every part of it.
+Not sure of a station's name? `subway search bedford` lists the stations that match,
+with their stop IDs. A stop ID works anywhere a name does, except in `subway search`.
+
+## When a name fits several stations
+
+Some names belong to several stations: there are six called 86 St. Then `subway`
+lists them, with their stop IDs, rather than guess:
+
+<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway 86 st -->
+```text
+$ subway 86 st
+86 st matches several stations:
+   R44  86 St [R] — 4th Av, Brooklyn
+   N10  86 St [N] — Sea Beach, Brooklyn
+   A20  86 St [C B] — 8th Av - Fulton St, Manhattan
+   121  86 St [1] — Broadway - 7Av, Manhattan
+   626  86 St [4 5 6] — Lexington Av, Manhattan
+   Q04  86 St [Q] — Second Av, Manhattan
+Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop
+ID on the left.
+```
+
+Add a line, a route or a borough to the name, as in `subway 86 st lex`, or use a stop
+ID from the list, as in `subway 626`. [Naming a station](board/stations.md) has the
+rest.
 
 ## Narrow it down
 
@@ -63,8 +86,8 @@ $ subway union sq -l L -d down
 ```
 
 `up` is the MTA's northbound: uptown in Manhattan, but towards 8 Av on the L, so the
-board names each direction by its platform signs. [The board](board.md) has every
-option, such as `--walk` to dim the trains you can't walk to in time.
+board names each direction by its platform signs. [Board options](board/options.md)
+has the rest, such as `--walk` to dim the trains you can't walk to in time.
 
 ## Save a favorite
 
@@ -170,8 +193,8 @@ Next L at your stop in 3 min
 ```
 
 Bedford Av has only the L, so `-d up` is enough to pick the train; at a station with
-several lines, add `-l` too. [Following a train](follow.md) explains the view, and how
-to pick a later train or one trip.
+several lines, add `-l` too. [Reading the view](follow/reading.md) explains what you
+see, and [Picking a train](follow/picking.md) how to pick a later train or one trip.
 
 ## Check the alerts
 
@@ -204,17 +227,21 @@ Current disruptions
 
 ## Keep it on screen
 
-Add `-w` (`--watch`) to any board, or to `subway follow`, and it's redrawn in place
-every 30 seconds until you press Ctrl-C:
+Add `-w` (`--watch`) to any board and it's redrawn in place every 30 seconds until
+you press Ctrl-C:
 
 ```sh
 subway -w
 ```
 
-That's your default favorite, as above, kept up to date. It has one direction at each
-station, so `subway -w --bell 5` can also ring the terminal's bell when a train is 5
-minutes away. [Watch mode](watch.md) has the
-details.
+That's your default favorite, as above, kept up to date. To hear when a train is
+close, add `--bell` and a number of minutes: `subway -w --bell 5` rings the terminal's
+bell when a train is 5 minutes away. The bell needs one direction at each station, as
+this favorite has; on a board of both directions, add `-d up` or `-d down`.
+
+`subway follow -w` keeps following its train the same way, and stops by itself when the
+trip ends, or when the train is lost or rerouted so it won't stop at your station.
+[Watch mode](watch.md) has the details.
 
 ## Where to next
 
