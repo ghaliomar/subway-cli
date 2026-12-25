@@ -88,7 +88,7 @@ applies, and with `--watch`, `interval`. See [The config file](config.md).
 | Code | When |
 |---|---|
 | 0 | The train was shown. With `--watch`: the trip ended, the train was lost, or it was sent where it won't stop at your station; or you pressed Ctrl-C. |
-| 1 | No station matches; the MTA's data lists no such train; the line's trains end at that station; the trip isn't in the feeds, or doesn't stop at the station given with it; no trip feed could be loaded. |
+| 1 | No station matches; the MTA's data lists no such train; the line's trains end at that station; the train picked has no trip ID `subway` can use; the trip isn't in the feeds, or doesn't stop at the station given with it; no trip feed could be loaded. |
 | 2 | A usage error: a bad option or value, `-l` or `-d` missing where the station doesn't settle them, several lines given, a favorite of several stations, a trip ID that can't be one, `--trip` with `-l`, `-d` or `--next`, or `subway follow` alone. |
 
 [Exit codes](reference/exit-codes.md) in the reference has every command's.

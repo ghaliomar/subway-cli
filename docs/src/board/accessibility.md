@@ -97,9 +97,10 @@ parenthesis first, so each line reads on its own.
 On a terminal too narrow for the table with every header and word whole, such as
 with a large font, the Borough column is left out first, so words like `accessible`
 stay whole and a screen reader reads them as words. Only a word too long even then
-is split, as `Clinton-Washington` is at 40 columns. The lines and names, or else the
-stop IDs, still tell stations of the same name apart, and the JSON always has the
-borough.
+is split, as `Clinton-Washington` is at 40 columns; the results for `times sq`,
+`court sq` and `union sq` fit there with every word whole. The lines and names, or
+else the stop IDs, still tell stations of the same name apart, and the JSON always
+has the borough.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=40 subway search fulton -->
 ```text
@@ -162,7 +163,12 @@ R44      86 St     R           Brooklyn   accessible
 Q04      86 St     Q           Manhattan  accessible
 ```
 
-When none matches, it says `No matching accessible stations.` and exits with code 1.
+It leaves the other stations out before it takes the best 10, so where no station of
+that name has step-free access, it lists the next-best matches that do, which can be
+other stations entirely. Neither Bergen St is accessible, so
+`subway search bergen st --accessible` lists Chambers St, St George, Bay Ridge-95 St
+and others. When none matches, it says `No matching accessible stations.` and exits
+with code 1.
 
 ## What the data doesn't say
 

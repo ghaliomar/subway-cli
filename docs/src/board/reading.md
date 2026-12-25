@@ -115,9 +115,22 @@ Rockaway Blvd                                                   updated 08:25:36
 ```
 
 At night, L trains to Manhattan say `8 Av`, where they end, though the MTA's data
-lists that stop out of order then. Trains to Jamaica Center all say
-`Jamaica Center-Parsons/Archer`, whichever of its names the data uses, so they share
-a row.
+then lists that stop out of order, or without a time. They're on the board at 6 Av,
+the stop before, even those for which it's the last stop with a time. The L's
+platform there is part of the station the MTA names 14 St, which heads its board:
+
+<!-- example: SUBWAY_FIXTURES=tests/fixtures/last-stops/night SUBWAY_NOW=1798007009 subway 6 av -l L -d up --window 90 --trips --no-alerts -->
+```text
+$ subway 6 av -l L -d up --window 90 --trips --no-alerts
+14 St   L                                                       updated 01:23:29
+↑ 8 Av
+   L   8 Av  24  006300_L..N
+   L   8 Av  47  008300_L..N
+   L   8 Av  62  010300_L..N
+```
+
+Trains to Jamaica Center all say `Jamaica Center-Parsons/Archer`, whichever of its
+names the data uses, so they share a row.
 
 If the data lists no stop `subway` knows for the end of the trip, the destination
 comes from the trip's ID, as the MTA's schedule names it; with neither, it's `?`. A

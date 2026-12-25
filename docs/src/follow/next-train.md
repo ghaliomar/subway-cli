@@ -124,31 +124,39 @@ command that follows the next one.
 Whenever the next train is in the headline, the command that follows it is under the
 track, dim: `To follow the next one: subway follow 128 --trip 027200_1..N03R`. It marks
 your station by the stop ID of the platform the train is due at, which always means its
-station. Run it, and you follow that train, with the same station as your stop:
+station. Run it, and you follow that train, with the same station as your stop.
 
-<!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/3 SUBWAY_NOW=1797672634 subway follow 128 --trip 027200_1..N03R --no-alerts -->
+That next 1 has no train assigned yet, so it [may not come](late-and-maybe.md) either, and
+its own view gives the one after it. The 6 in
+[Trains that may not come](late-and-maybe.md#trains-that-may-not-come), which should have
+left its first stop by now, gives `subway follow 635 --trip 130600_6..N` for the next 6.
+That one is real, at Canal St, 5 minutes from 14 St-Union Sq:
+
+<!-- example: SUBWAY_FIXTURES=tests/fixtures/ghosts SUBWAY_NOW=1797648452 subway follow 635 --trip 130600_6..N --no-alerts -->
 ```text
-$ subway follow 128 --trip 027200_1..N03R --no-alerts
- 1   Van Cortlandt Park-242 St                                  updated 04:30:34
-Maybe 17 min to 34 St-Penn Station · next 1 there, maybe in 36 min
-⚠ No train is assigned to this trip yet, so it may not come
+$ subway follow 635 --trip 130600_6..N --no-alerts
+ 6   Parkchester                                                updated 21:47:32
+5 min to 14 St-Union Sq · at Canal St
 
-  1   South Ferry                           no train yet
+  ○   Brooklyn Bridge-City Hall
   │
-  ●   Rector St                     3?
-  ┊   10 stops not shown
-  ◉   34 St-Penn Station           17? min  your stop
-  ●   Times Sq-42 St               18?
-  ●   50 St                        20?
-  ●   59 St-Columbus Circle        22?
-  ┊   21 stops not shown
-  ●   Van Cortlandt Park-242 St    56?      last stop
+  6   Canal St                             train is here
+  │
+  ●   Spring St                    1
+  │
+  ●   Bleecker St                  2
+  │
+  ●   Astor Pl                     3
+  │
+  ◉   14 St-Union Sq               5 min   your stop
+  ●   23 St-Baruch College         7
+  ●   28 St                        8
+  ●   33 St                        9
+  ┊   22 stops not shown
+  ●   Parkchester                 49       last stop
 
-To follow the next one: subway follow 128 --trip 029100_1..N03R
+Next 6 at your stop, maybe in 7+ min
 ```
-
-That 1 has no train assigned yet, so it [may not come](late-and-maybe.md), and the
-headline already gives the one after it.
 
 Where the words and the command don't fit on one line, the words go on the line above.
 On a narrow terminal, only what comes after `subway follow` is given, and if even that

@@ -345,7 +345,8 @@ wrong:
 - `Couldn't load A C E (timed out)`: the feed the train is in couldn't be loaded.
 - `Data is 3 min old; times may be off`: that feed is old.
 - `Couldn't reach the MTA's realtime feeds; retrying every 30 s`: with `--watch`, no
-  feed has loaded for a while, and the view counts down from the last data that did.
+  feed loaded on the last refresh, and the view counts down from the last data that
+  did.
 - `Couldn't load service alerts (no connection)`: the alerts couldn't be loaded.
 
 Every feed is fetched, to find the train, but a feed that carries other lines says

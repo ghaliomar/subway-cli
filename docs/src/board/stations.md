@@ -95,8 +95,8 @@ Add a line, route or borough to narrow it down (e.g. 86 st lex), or use the stop
 ID on the left.
 ```
 
-The same holds for the 14th Streets. `14th street` alone fits the stations called
-14 St, not 14 St-Union Sq:
+The same holds for the 14th Streets. `14th street` alone lists the two stations on
+14 St, which the MTA names 8 Av and 14 St, and not 14 St-Union Sq:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway 14th street -->
 ```text
@@ -218,13 +218,16 @@ G33      Bedford-Nostrand Avs               G       Brooklyn  no
 It lists up to 10 stations, best first, read as names are read on the board (see
 [Names](#names)), so a line's name, a route or a borough brings the station you
 mean to the top: `subway search 86 st lex` lists the 86 St on the Lexington Av line
-first. Weak matches
-are left out, and when nothing matches it says `No matching stations.` and exits
-with code 1.
+first. Matches too weak are left out, but stations that share little more than a
+word like `st` with what you typed can still fill the rest of the 10:
+`subway search bergen st` lists the two Bergen Sts, then Bushwick Av-Aberdeen St,
+Chambers St and others. When nothing matches, it says `No matching stations.` and
+exits with code 1.
 
 The columns are:
 
-- **Stop ID**: the station's first stop ID, which names it in any command.
+- **Stop ID**: the station's first stop ID, which names it anywhere a name does,
+  except in `subway search` itself.
 - **Station**: its name.
 - **Lines**: the routes that normally stop there, in the MTA's data order.
 - **Borough**: left out first on a narrow terminal, so other words can stay whole.
