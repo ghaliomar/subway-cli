@@ -284,8 +284,8 @@ Bell rang just now! The L to 8 Av is due in 16 min
 ```
 
 A favorite of several stations counts each station's own walking time, and a train
-rings once, at whichever station it first comes within reach of. Walking times are in
-[Favorites](favorites.md#walking-time).
+rings once, at whichever station it first comes within reach of. A walking time is given
+with [`--walk`](board/options.md#walking-time) or saved with a [favorite](favorites.md).
 
 ### Which trains count
 
