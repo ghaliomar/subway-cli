@@ -303,8 +303,10 @@ mdbook build && cp demo/demo.gif book/
 ```
 
 mdBook copies only what's in `docs/src/`, so the demo GIF, kept once in `demo/`, is
-copied in after each build. `mdbook serve` rebuilds the book as you edit it, but each
-rebuild drops the GIF.
+copied in after each build. For the same reason, the GIF on the front page shows only
+in the built book, not when you read `docs/src/index.md` on GitHub. `mdbook serve`
+rebuilds the book as you edit it, but each rebuild empties `book/` and drops the GIF:
+run `cp demo/demo.gif book/` again after a rebuild to see it.
 
 CI builds the book on every pull request, and checks every link between its pages,
 and every `#anchor`, with [lychee](https://lychee.cli.rs/). Links to other sites
@@ -395,6 +397,10 @@ next release. The maintainer can also
 publish `main`'s book in between, by running the workflow by hand. The mdBook and
 lychee versions are pinned, with checksums, in `ci.yml` and `pages.yml`; Dependabot
 doesn't update them.
+
+Re-running the release workflow for an older tag, to retry a job say, publishes that
+older release's book again, over the newest one. To put the newest back, run the Book
+workflow by hand on the newest release tag.
 
 ## Commits
 
