@@ -21,7 +21,7 @@ See [Favorites](../favorites.md).
 it knows of a later one, it says when:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway union sq -l 5 --window 5 --no-alerts -->
-```
+```text
 $ subway union sq -l 5 --window 5 --no-alerts
 14 St-Union Sq   5                                              updated 11:23:55
 ↑ Uptown & The Bronx
@@ -48,7 +48,7 @@ When some of the MTA's feeds can't be loaded, the board shows what did, and says
 didn't under the trains:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures/ghosts SUBWAY_NOW=1797648452 COLUMNS=80 NO_COLOR=1 subway bedford av -->
-```
+```text
 $ subway bedford av
 Bedford Av                                                      updated 21:47:32
 ↑ Manhattan
@@ -138,7 +138,7 @@ lines = ["G"]
 config-file: above
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway gym
 -->
-```
+```text
 $ subway gym
 Note: Favorite "gym" has station = ["G22"], which is a list, not one station in
 quotes, so it's skipped. Fix the favorite in the config file (subway fav list

@@ -4,7 +4,7 @@
 lists, in full and in the same order, as one object.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l E --json -->
-```
+```text
 $ subway alerts -l E --json
 {"schema":1,"station":null,"stations":null,"lines":["E"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Station Notice","urgent":false,"group":"elsewhere","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"}],"warnings":{"notes":[]}}
 ```
@@ -112,7 +112,7 @@ Urgent ones come first in each group.
 For a station:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts 5 av 53 --json -->
-```
+```text
 $ subway alerts 5 av 53 --json
 {"schema":1,"station":{"name":"5 Av/53 St","stop_ids":["F12"],"lines":["E","F"],"borough":"Manhattan"},"stations":[{"name":"5 Av/53 St","stop_ids":["F12"],"lines":["E","F"],"borough":"Manhattan"}],"lines":["E","F"],"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Station Notice","urgent":false,"group":"here","routes":["E","F"],"header":"Enter 5 Av/53 St [E][F] Station at 5 Av only Madison Av entrance will be exit only","starts":null,"when":"Through 2026","description":"What's happening?\nWe're replacing escalators"},{"kind":"Delays","urgent":true,"group":"line","routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Delays","urgent":true,"group":"line","routes":["F"],"header":"Uptown [F] trains are running with delays while we conduct track maintenance in Brooklyn.","starts":null,"when":null,"description":null},{"kind":"Planned - Stops Skipped","urgent":false,"group":"elsewhere","routes":["F"],"header":"In Brooklyn, Coney Island-bound [F] runs express from Smith-9 Sts to Kings Hwy","starts":null,"when":"Nov 13 - 16, Fri 9:45 PM to Mon 5:00 AM","description":"All trains at 18 Av and Kings Hwy board from the Manhattan-bound platform.\nTrains stop at 7 Av, Church Av and 18 Av.\nFor 4 Av-9 St, 15 St-Prospect Park and Fort Hamilton Pkwy, take the [F] to 7 Av or Church Av and transfer to a Manhattan-bound [F] or Court Square-bound [G].\nFor service from these stations, take the [F] or [G] to 7 Av or Smith-9 Sts and transfer to a Coney Island-bound [F].\nFor service to Ditmas Av, Avenue I, Bay Pkwy, Avenue N and Avenue P, take the [F] to 18 Av or Kings Hwy and transfer to a Manhattan-bound [F].\nFor service from these stations, take the [F] to 18 Av or Church Av and transfer to a Coney Island-bound [F].\nWhat's happening?\nWe're making communications improvements"}],"warnings":{"notes":[]}}
 ```
@@ -120,7 +120,7 @@ $ subway alerts 5 av 53 --json
 For the whole system:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts --json -->
-```
+```text
 $ subway alerts --json
 {"schema":1,"station":null,"stations":null,"lines":null,"direction":null,"updated":"2026-11-14T11:23:55-05:00","days":null,"alerts":[{"kind":"Delays","urgent":true,"group":null,"routes":["E","F","R"],"header":"Downtown [E][F][R] trains are running with delays while we conduct track maintenance in Queens.","starts":null,"when":null,"description":null},{"kind":"Delays","urgent":true,"group":null,"routes":["F"],"header":"Uptown [F] trains are running with delays while we conduct track maintenance in Brooklyn.","starts":null,"when":null,"description":null},{"kind":"Delays","urgent":true,"group":null,"routes":["7"],"header":"[7] trains are running with delays in both directions after we moved a train that had its brakes activated at Court Sq.","starts":null,"when":null,"description":null},{"kind":"Information Outage","urgent":true,"group":null,"routes":["1"],"header":"Downtown [1] trains are stopping at 116 St-Columbia University, Cathedral Pkwy-110 St, and 103 St, but real-time arrival information may be unavailable","starts":null,"when":"Nov 14 - 16, Sat 12:01 AM to Mon 5:00 AM","description":"What's happening?\nTechnical issue"}],"warnings":{"notes":[]}}
 ```
@@ -133,7 +133,7 @@ same order, by when they next start, each with `starts` set to that and `group`
 `null`:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway alerts -l 2 -d up --upcoming --json -->
-```
+```text
 $ subway alerts -l 2 -d up --upcoming --json
 {"schema":1,"station":null,"stations":null,"lines":["2"],"direction":"N","updated":"2026-11-14T11:23:55-05:00","days":7,"alerts":[{"kind":"Reduced Service","urgent":false,"group":null,"routes":["2"],"header":"[2] runs approximately every 15 minutes","starts":"2026-11-15T07:45:00-05:00","when":"Nov 15, Sunday, 7:45 AM to 10:00 AM","description":"[2] operates on a modified schedule because trains are running on a single track at 3 Av-149 St.\nWhat's happening?\nTrack maintenance"}],"warnings":{"notes":[]}}
 ```

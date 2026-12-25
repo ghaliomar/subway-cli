@@ -17,7 +17,7 @@ setup: subway fav default home
 run: subway fav list --json
 path: /home/me/.config/subway/config.toml
 -->
-```
+```text
 $ subway fav list --json
 {"schema":1,"config_file":"/home/me/.config/subway/config.toml","favorites":[{"name":"commute","station":{"name":"86 St","stop_id":"626","walk":4},"lines":[],"unknown_lines":[],"direction":"S","default":false,"stations":[{"station":{"name":"86 St","stop_id":"626","walk":4},"lines":[],"unknown_lines":[],"direction":"S"},{"station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null}]},{"name":"home","station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N","default":true,"stations":[{"station":{"name":"Bedford Av","stop_id":"L08","walk":6},"lines":[],"unknown_lines":[],"direction":"N"}]},{"name":"work","station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null,"default":false,"stations":[{"station":{"name":"14 St-Union Sq","stop_id":"R20","walk":null},"lines":["4","5","6"],"unknown_lines":[],"direction":null}]}],"warnings":{"notes":[]}}
 ```

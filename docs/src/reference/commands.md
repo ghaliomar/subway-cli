@@ -128,7 +128,7 @@ Railway). `6X`, `7X` and `FX` mean only the express. `-l 6` includes the 6 expre
 - A line that doesn't exist is an error that lists the lines there are:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway union sq -l AX -->
-```
+```text
 $ subway union sq -l AX
 error: invalid value 'AX' for '--line <LINES>': AX isn't a line; use 1 2 3 4 5 6 7 A B C D E F G J L M N Q R S W Z SIR, or 6X 7X FX for an express only
 
@@ -220,7 +220,7 @@ Here a favorite called `a;b`, which `subway fav add` accepts, gets its name quot
 setup: subway fav add 'a;b' union sq -l 4,5,6 -d up
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway 'a;b'
 -->
-```
+```text
 $ subway 'a;b'
 14 St-Union Sq   4   5   6                                      updated 11:23:55
 ↑ Uptown & The Bronx

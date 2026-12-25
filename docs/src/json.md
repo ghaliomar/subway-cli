@@ -25,7 +25,7 @@ colors and is the same whatever the terminal's width. The line is written in one
 and flushed at once, so a program reading it never gets half a line.
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway bedford av -d up --window 4 --json -->
-```
+```text
 $ subway bedford av -d up --window 4 --json
 {"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-11-14T11:23:55-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"065600_L..N","time":"2026-11-14T11:24:24-05:00","minutes":0,"catchable":true,"likely_ghost":false},{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"066200_L..N","time":"2026-11-14T11:27:40-05:00","minutes":3,"catchable":true,"likely_ghost":false}],"next":null}]}],"alerts":[],"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 ```
@@ -135,7 +135,7 @@ Here a train is followed by its trip ID through three refreshes: running, missin
 from the feed, then ended at its last stop:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures/follow/ending/1:tests/fixtures/follow/ending/2:tests/fixtures/follow/ending/3 SUBWAY_NOW=1798003707,1798003977,1798004007 subway follow --trip 143450_L..N --watch --interval 10 --no-alerts --json -->
-```
+```text
 $ subway follow --trip 143450_L..N --watch --interval 10 --no-alerts --json
 {"schema":1,"updated":"2026-12-23T00:28:27-05:00","station":null,"trip":{"trip_id":"143450_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","rerouted_from":null,"position":"at_stop","passed":[{"stop_id":"L14N","name":"Morgan Av","left_at":null},{"stop_id":"L13N","name":"Montrose Av","left_at":null},{"stop_id":"L12N","name":"Grand St","left_at":null},{"stop_id":"L11N","name":"Graham Av","left_at":null},{"stop_id":"L10N","name":"Lorimer St","left_at":null},{"stop_id":"L08N","name":"Bedford Av","left_at":null},{"stop_id":"L06N","name":"1 Av","left_at":null},{"stop_id":"L05N","name":"3 Av","left_at":null},{"stop_id":"L03N","name":"14 St-Union Sq","left_at":null}],"stops":[{"stop_id":"L02N","name":"6 Av","time":"2026-12-23T00:30:31-05:00","minutes":2,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-12-23T00:33:01-05:00","minutes":4,"picked":false}],"assigned":true,"likely_ghost":false},"status":"running","missing_since":null,"successor_of":null,"next_at_station":null,"alerts":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
 {"schema":1,"updated":"2026-12-23T00:32:57-05:00","station":null,"trip":{"trip_id":"143450_L..N","line":"L","express":false,"direction":"N","headsign":"8 Av","rerouted_from":null,"position":"at_stop","passed":[{"stop_id":"L14N","name":"Morgan Av","left_at":null},{"stop_id":"L13N","name":"Montrose Av","left_at":null},{"stop_id":"L12N","name":"Grand St","left_at":null},{"stop_id":"L11N","name":"Graham Av","left_at":null},{"stop_id":"L10N","name":"Lorimer St","left_at":null},{"stop_id":"L08N","name":"Bedford Av","left_at":null},{"stop_id":"L06N","name":"1 Av","left_at":null},{"stop_id":"L05N","name":"3 Av","left_at":null},{"stop_id":"L03N","name":"14 St-Union Sq","left_at":null}],"stops":[{"stop_id":"L02N","name":"6 Av","time":"2026-12-23T00:30:31-05:00","minutes":0,"picked":false},{"stop_id":"L01N","name":"8 Av","time":"2026-12-23T00:33:01-05:00","minutes":0,"picked":false}],"assigned":true,"likely_ghost":false},"status":"missing","missing_since":"2026-12-23T00:28:27-05:00","successor_of":null,"next_at_station":null,"alerts":null,"warnings":{"stale_minutes":null,"failed_feeds":[],"notes":[]}}
@@ -177,7 +177,7 @@ direction = "N"
 config-file: above
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home --window 4 --json
 -->
-```
+```text
 $ subway home --window 4 --json
 Note: Favorite "home" names ZZ, which isn't a subway line; it's left out. Fix
 the favorite in the config file (subway fav list shows where), or save it again
@@ -224,7 +224,7 @@ This board's data is 5 minutes old, and the alerts couldn't be loaded, so `alert
 `null`:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures/ghosts SUBWAY_NOW=1797648752 subway bedford av -d up --window 5 --json -->
-```
+```text
 $ subway bedford av -d up --window 5 --json
 {"schema":1,"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"updated":"2026-12-18T21:52:32-05:00","walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"128700_L..N","time":"2026-12-18T21:53:12-05:00","minutes":0,"catchable":true,"likely_ghost":false}],"next":null}],"boards":[{"station":{"name":"Bedford Av","stop_ids":["L08"],"lines":["L"],"borough":"Brooklyn"},"walk":null,"directions":[{"direction":"N","label":"Manhattan","service_change":false,"arrivals":[{"line":"L","express":false,"headsign":"8 Av","stop_id":"L08N","trip_id":"128700_L..N","time":"2026-12-18T21:53:12-05:00","minutes":0,"catchable":true,"likely_ghost":false}],"next":null}]}],"alerts":null,"warnings":{"stale_minutes":5,"failed_feeds":[{"feed":"alerts","lines":[],"reason":"no connection"}],"notes":[]}}
 ```

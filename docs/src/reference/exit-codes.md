@@ -102,7 +102,7 @@ Not enough to go on:
 A name that matches several stations is exit 2:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=80 NO_COLOR=1 subway 86 st -->
-```
+```text
 $ subway 86 st
 86 st matches several stations:
    R44  86 St [R] — 4th Av, Brooklyn

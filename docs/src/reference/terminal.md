@@ -71,7 +71,7 @@ terminal, so through a pipe:
 run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 COLUMNS=40 NO_COLOR=1 subway bedford av
 prompt: $ COLUMNS=40 subway bedford av | cat
 -->
-```
+```text
 $ COLUMNS=40 subway bedford av | cat
 Bedford Av              updated 11:23:55
 ↑ Manhattan
