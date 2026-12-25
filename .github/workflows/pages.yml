@@ -1,0 +1,146 @@
+# Publishes the user guide (book.toml, docs/src) to GitHub Pages, at
+# https://ghaliomar.com/subway-cli/, once a release is out.
+#
+# It runs when the release workflow finishes (workflow_run), and publishes
+# only if that run succeeded for a pushed release tag, vX.Y.Z. Why not
+# something simpler:
+# - Not on the tag push: the release workflow then waits for the maintainer's
+#   approvals, so the book would describe a version nobody can install yet, or
+#   one whose release was never approved.
+# - Not on the GitHub Release (`on: release`): the release workflow creates it
+#   with GITHUB_TOKEN, and events made with GITHUB_TOKEN start no workflows.
+# Pre-releases (v1.2.3-rc.1) and the release workflow's pull request runs
+# publish nothing. The book is built from the commit the release was made
+# from, not from main.
+#
+# A manual run publishes the branch or tag it's run on: main, for the first
+# publish or a docs fix between releases, or a release tag, to publish that
+# release's book again. Other branches are refused.
+#
+# GitHub always takes this file from main, for both triggers, so a change to
+# it applies to the next run, whatever the tag.
+name: Book
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+# Actions are pinned to full commit SHAs, as in ci.yml; Dependabot proposes
+# updates. The comment gives the version. mdBook's version and checksum are
+# updated by hand, as in ci.yml's book job.
+jobs:
+  release:
+    name: Check what to publish
+    # Not for the release workflow's pull request runs, or runs that failed
+    # or were never approved. Pull request runs can come from forks: nothing
+    # here ever checks out or runs their code.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          # The ref and commit a manual run was started on.
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          # The release run's tag and commit, for workflow_run.
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # A full release: v1.2.3, without a pre-release part.
+          release='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF" != refs/heads/main ] && ! [[ "$REF" =~ ^refs/tags/ && "${REF#refs/tags/}" =~ $release ]]; then
+              echo "::error::Run this on main or on a release tag (vX.Y.Z), not $REF."
+              exit 1
+            fi
+            echo "Publishing $REF ($SHA)."
+            commit="$SHA"
+          else
+            if [ "$RUN_REPOSITORY" != "$REPOSITORY" ]; then
+              echo "::error::The release run was for $RUN_REPOSITORY, not $REPOSITORY."
+              exit 1
+            fi
+            if ! [[ "$RUN_TAG" =~ $release ]]; then
+              echo "::notice::$RUN_TAG isn't a full release, so its book isn't published."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Publishing the book of $RUN_TAG ($RUN_SHA)."
+            commit="$RUN_SHA"
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the book
+    needs: release
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out the repository
+    env:
+      MDBOOK_VERSION: 0.5.4
+      # SHA-256 of mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+      MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          persist-credentials: false
+      - name: Install mdBook
+        run: |
+          url="https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/mdbook.tar.gz" "$url"
+          echo "${MDBOOK_SHA256}  $RUNNER_TEMP/mdbook.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$RUNNER_TEMP/bin" mdbook
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The links were checked by CI, which the release workflow runs too.
+      - run: mdbook build
+      # The demo GIF is kept once, in demo/; the book shows it from the site's
+      # root. mdbook build empties book/ first, so this comes after it.
+      - run: cp demo/demo.gif book/demo.gif
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: book
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Checks nothing out and runs none of the repository's code.
+    permissions:
+      pages: write # to deploy to Pages
+      id-token: write # to prove the deployment comes from this workflow (OIDC)
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # One deployment at a time, and one that has started always finishes. On
+    # this job rather than the workflow: every pull request's release run
+    # starts this workflow too, and a run waiting in the group would be
+    # replaced by the next one to arrive.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
