@@ -1,7 +1,8 @@
 # Commands and options
 
-Every command and option `subway` has, each linked to the chapter that explains it. `subway --help` and `subway help <command>` print the same options, with
-a longer description of each.
+This page lists every command and option `subway` has, each linked to the chapter
+that explains it. `subway --help` and `subway help <command>` print the same options,
+with a longer description of each.
 
 ## The `subway` command
 

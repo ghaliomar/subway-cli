@@ -59,9 +59,9 @@ man page.
 
 ## What it does
 
-- **[The board](board.md):** the next trains at any station. Give its name, matched
-  loosely, or its stop ID, and narrow it to some lines or one direction. Trains you
-  can't walk to in time are dimmed.
+- **[The board](board.md):** the next trains at any station, by its name, matched
+  loosely, or its stop ID, narrowed to some lines or one direction if you like. Trains
+  you can't walk to in time are dimmed.
   [`subway search`](board/stations.md#finding-stations-with-search) finds stations and
   their accessibility.
 - **[Favorites](favorites.md):** the stations you ride, saved under a short name with

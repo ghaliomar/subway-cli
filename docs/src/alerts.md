@@ -38,7 +38,7 @@ subway alerts --upcoming     # what starts in the next 7 days
 The alerts come from their own feed, so they can fail on their own. A board or a
 followed train still shows its trains, ends with `⚠ Couldn't load service alerts`
 and the reason, and exits 0. Without them `subway alerts` has nothing to show, so
-for it this is an error (exit 1). `subway alerts` exits 2 for a usage error, such as
+it treats this as an error (exit 1). `subway alerts` exits 2 for a usage error, such as
 `-d` with neither a station nor `-l`; [Exit codes](reference/exit-codes.md) has
 every case.
 

@@ -1,7 +1,7 @@
 # Reference
 
-These pages list what `subway` accepts, what it reads and writes, what it prints
-where, and what it promises to keep the same, for looking things up. The other
+These pages are for looking things up: what `subway` accepts, what it reads and
+writes, what it prints where, and what it promises to keep the same. The other
 chapters explain how to use each command.
 
 - [Commands and options](reference/commands.md): every command, option and value
