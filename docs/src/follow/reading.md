@@ -174,13 +174,13 @@ difference to it.
 From a few stops before yours to the third stop after it, the rows hold still: the
 stops keep their places on the screen, and the train moves down along them. Past the
 third stop after yours, your stop moves up to the top. With
-[`--watch`](watching.md), you find the train further down the same track each time you
-look, rather than a new drawing.
+[`--watch`](watching.md), each time you look, the track is the same and the train is
+further down it.
 
 ## The headline
 
-The line under the header is the answer in a sentence: how long until the train is at
-your stop, in bold, then where it is now.
+The line under the header says how long until the train is at your stop, in bold,
+then where it is now.
 
 | It says | When |
 |---|---|
@@ -331,11 +331,10 @@ Next 6 at your stop in 10 min
 ```
 
 `--no-alerts`, or `alerts = false` in the [settings](../config.md#settings), leaves them
-out
-(and `subway` doesn't fetch them); `--alerts` brings them back. Of the two options, the
-last one given wins.
+out (and `subway` doesn't fetch them); `--alerts` brings them back. Of the two options,
+the last one given wins.
 [How alerts are chosen](../alerts/how-it-works.md#alerts-for-a-followed-train)
-explains how alerts are chosen and shown.
+has the rules for choosing and showing them.
 
 ## Warnings about the data
 
@@ -351,5 +350,5 @@ wrong:
 
 Every feed is fetched, to find the train, but a feed that carries other lines says
 nothing about this one, so its warnings are left out. The
-[JSON](../json/follow.md#the-trip) names every
-feed that failed, in `warnings.failed_feeds`.
+[JSON](../json/follow.md#the-trip) names every feed that failed, in
+`warnings.failed_feeds`.

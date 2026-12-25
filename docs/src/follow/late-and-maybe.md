@@ -63,8 +63,8 @@ A warning in yellow, under the headline, says when a train may not come:
   train has been given the trip yet, as for a trip that hasn't started.
 
 Either can still come, so the headline says `Maybe`: `Maybe 7+ min to 14 St-Union Sq`.
-It's a warning, not a verdict. The minutes on the track are dim, with a `?`, as on a
-board (`7?`). This trip should have left Brooklyn Bridge seven minutes ago:
+The minutes on the track are dim, with a `?`, as on a board (`7?`). This trip should
+have left Brooklyn Bridge seven minutes ago:
 
 <!-- example: SUBWAY_FIXTURES=tests/fixtures/ghosts SUBWAY_NOW=1797648452 subway follow union sq -l 6 -d up --next 2 --no-alerts -->
 ```text

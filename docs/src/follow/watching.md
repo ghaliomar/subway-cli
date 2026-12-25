@@ -9,12 +9,11 @@ $ subway follow union sq -l L -d down --watch
 
 It refreshes every 30 seconds, or every `--interval` seconds (10 or more), or as often as
 the `interval` [setting](../config.md#settings) says. The service alerts under it are
-refreshed
-less often, as on a board. When the trip is over, it leaves the last view on the screen
-and exits 0. Ctrl-C stops it sooner, also with exit 0 and the last view left on the
-screen, as do SIGTERM and, on Unix, SIGHUP. [Watch mode](../watch.md) has what's common to boards and trains: terminals,
-redrawing, and output that isn't a terminal, where each view is printed after the last,
-as in the examples below.
+refreshed less often, as on a board. When the trip is over, it leaves the last view on
+the screen and exits 0. Ctrl-C stops it sooner, also with exit 0 and the last view left
+on the screen, as do SIGTERM and, on Unix, SIGHUP. [Watch mode](../watch.md) has what's
+common to boards and trains: terminals, redrawing, and output that isn't a terminal,
+where each view is printed after the last, as in the examples below.
 
 With `--json`, it prints one line of JSON for each refresh instead. See
 [`subway follow --json`](../json/follow.md).
@@ -210,8 +209,9 @@ says that the train got there.
 
 Otherwise, and when no train takes over, the train is missing. The headline says
 `Lost track of this train`, in yellow, with how long ago it was last seen, and where it
-was then, or with a station, when it was expected at your stop. The train stays on the track where it was, marked `last seen
-here`, and the stops lose their minutes, as nothing updates them:
+was then, or with a station, when it was expected at your stop. The train stays on
+the track where it was, marked `last seen here`, and the stops lose their minutes, as
+nothing updates them:
 
 <!-- example
 run: SUBWAY_FIXTURES=tests/fixtures/follow/lost/1:tests/fixtures/follow/lost/2:tests/fixtures/follow/lost/3 SUBWAY_NOW=1797641456,1797641666,1797641696 subway follow --trip 114200_E..N72R --watch --interval 10 --no-alerts

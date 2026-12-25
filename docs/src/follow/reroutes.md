@@ -150,8 +150,8 @@ No longer due at Jay St-MetroTech · at 34 St-Herald Sq
 ```
 
 The train is still in the MTA's data, so it stays on its track, with its minutes. The
-`Goes to` warning is dropped once the train won't stop at your station: the headline
-says what matters.
+`Goes to` warning is dropped once the train won't stop at your station, since the
+headline then says so.
 
 Where the data still has the train stop at your station but gives no time for it, the
 headline says `No time yet for` your station instead, and the train is followed as
@@ -163,8 +163,7 @@ won't stop at Jay St-MetroTech · next F there in 2 min`, and the command that f
 is under the track.
 
 In the [JSON](../json/follow.md#status), `status` is `"rerouted"` once the train won't
-stop at your
-station.
+stop at your station.
 
 ## The night L's last stop
 

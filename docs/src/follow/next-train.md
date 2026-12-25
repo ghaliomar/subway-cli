@@ -188,8 +188,8 @@ To follow the next one:
 
 The command is given only for a trip ID of letters, digits, `_` and `.`, as all of the
 MTA's are, which every shell takes as it is. The
-[JSON](../json/follow.md#next_at_station) has the trip ID of
-the next train in any case, in `next_at_station.trip_id`.
+[JSON](../json/follow.md#next_at_station) has the trip ID of the next train in any case,
+in `next_at_station.trip_id`.
 
 With `--watch`, the command is also in the last view, the one left on the screen when
 watching ends.
@@ -209,13 +209,13 @@ order of the times `subway follow` shows.
   the same base with a different ending, such as `038250_F..N54R` beside
   `038250_F..N21R`, is another train, and can be the next one.
 
-A next train that [may not come](late-and-maybe.md#trains-that-may-not-come) is `maybe`
-so, as in `next 6 there, maybe in 5 min`, as yours would be if you followed it. One that's
+A next train that [may not come](late-and-maybe.md#trains-that-may-not-come) gets a
+`maybe`, as in `next 6 there, maybe in 5 min`, as it would if you followed it. One that's
 [late](late-and-maybe.md#late-trains) has a `+`: at least that many minutes. Its minutes
 are the ones `subway follow` shows once you follow it.
 
 The next train is worked out again at each refresh. When the MTA's data for the line
-can't be loaded, nothing is said of it rather than something old. Where the data lists
+can't be loaded, nothing is said of it, so you never see an old one. Where the data lists
 no other train on the line due at your station, nothing is said either, and the JSON's
 `next_at_station` is `null`. Without a station, as with `--trip` alone, there's no next
 train.

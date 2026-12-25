@@ -208,7 +208,7 @@ its way there, pick it at an earlier stop, as in `subway follow L02 -l L -d up`
 for 6 Av.
 ```
 
-In the rare case that the next train has no trip ID the program can use, it says so
+If the next train has no trip ID the program can use, which is rare, it says so
 (exit 1) and suggests another with `--next`.
 
 ## Favorites
