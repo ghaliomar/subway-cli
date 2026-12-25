@@ -236,5 +236,5 @@ in `warnings.notes` on every line.
 `--bell <MINUTES>` rings the terminal's bell when a train gets that close, so you can
 watch the board in another window and still know when it's time to go. It needs
 `--watch` and one direction, from `-d up` or `-d down` or a favorite's saved
-direction, as in `subway home -d up -w --bell 5`. [The bell](watch/bell.md) says when
+direction, as in `subway home -w --bell 5` for a favorite saved with `-d`. [The bell](watch/bell.md) says when
 it rings, which trains count, what the line under the trains says, and what you hear.

@@ -140,7 +140,7 @@ redrawn in place, even on a terminal, and there's no bell: `--bell` with `--json
 usage error (exit 2).
 
 - A board refreshes every `--interval` seconds (30 by default, or the `interval`
-  [setting](config.md)) until you stop it.
+  [setting](config.md#settings)) until you stop it.
 - Ctrl-C, or SIGTERM or SIGHUP, ends watching with exit code 0, after the line being
   written: a reader never gets half a line.
 - `subway follow --watch --json` also ends by itself, with exit code 0, after the line
@@ -176,7 +176,7 @@ they read can't be loaded, they fail instead.
 A note is the text that follows `Note:` on stderr, without the `Note:` and on one
 line however stderr wrapped it. Notes say, for example, that the config file was
 skipped, that a favorite names a line that doesn't exist or is hidden by a command,
-or that a [setting](config.md) is left out. They're still written to stderr, so a
+or that a [setting](config.md#settings) is left out. They're still written to stderr, so a
 script can ignore stderr and read them here. Their wording is for people and may
 change.
 

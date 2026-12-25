@@ -92,7 +92,7 @@ default), counted from the start of each refresh. The alerts are fetched again o
 every 150 seconds, and if that fails, the last copy that loaded is kept. If no trip
 feed loads on a refresh, the board keeps counting down from the last data, and says
 it's retrying; once that data is more than 2 minutes old, it says how old. See
-[Watching](../watch.md).
+[Watch mode](../watch.md).
 
 ### Limits
 

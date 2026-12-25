@@ -1,10 +1,10 @@
 # How alerts are chosen
 
-This page explains the rules behind the alerts that [Service alerts](../alerts.md)
-shows: what an alert applies to, which ones count for a station, a line or a train,
-when an alert applies, what its label means, and how the MTA's text is cleaned
-before it reaches your terminal. The examples use the same saved alerts, from
-Saturday, November 14, 2026, at 11:23 AM.
+This page explains the rules behind the alerts that boards, followed trains and
+`subway alerts` show: what an alert applies to, which ones count for a station, a line
+or a train, when an alert applies, what its label means, and how the MTA's text is
+cleaned before it reaches your terminal. The examples use the same saved alerts as the
+rest of this chapter, from Saturday, November 14, 2026, at 11:23 AM.
 
 ## What an alert applies to
 

@@ -32,7 +32,7 @@ There are no aliases or hidden options.
 | `[STATION]...` | name, stop ID or favorite | The station. Left out, the default favorite. A stop ID comes first, then a favorite's name, then a station's name. |
 | `-l`, `--line <LINES>` | [lines](#lines) | Only these lines. Also picks among stations of the same name, as in `subway bergen st -l F`. Overrides a favorite's lines. |
 | `-d`, `--direction <DIRECTION>` | [direction](#directions) | Only one direction. Overrides a favorite's; `-d both` shows both. |
-| `-w`, `--watch` | | Keeps refreshing until Ctrl-C. See [Watching](../watch.md). |
+| `-w`, `--watch` | | Keeps refreshing until Ctrl-C. See [Watch mode](../watch.md). |
 | `--interval <SECONDS>` | 10 or more; default 30 | Seconds between refreshes. Only with `--watch`; ignored without it. |
 | `--window <MINUTES>` | 1 to 90; default 30 | How many minutes ahead to show. |
 | `--walk <MINUTES>` | 0 to 60 | Minutes to walk to the platform; sooner trains are dimmed. Overrides a favorite's; `0` turns it off. An error with a favorite of several stations. |

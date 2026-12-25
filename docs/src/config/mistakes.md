@@ -9,7 +9,7 @@ keep you from a station's trains. Each problem gets a note that says what's wron
 
 Notes start with `Note:` and go to stderr, so they never mix with a board or JSON on
 stdout. They come once per run, even with `--watch`. With `--json`, the same notes
-are also in the JSON's `warnings.notes` (see [JSON output](../json.md)).
+are also in the JSON's `warnings.notes` (see [JSON output](../json.md#warnings-and-notes)).
 
 - **Problems with the file as a whole**, and favorites hidden by a command or stop
   ID: wherever favorites are read, which is on every board, in `subway follow`, in

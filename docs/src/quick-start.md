@@ -235,8 +235,8 @@ subway -w
 ```
 
 That's your default favorite, as above, kept up to date. To hear when a train is
-close, add [`--bell`](watch/bell.md) and a number of minutes: `subway -w --bell 5` rings the terminal's
-bell when a train is 5 minutes away. The bell needs one direction at each station, as
+close, add [`--bell`](watch/bell.md) and a number of minutes: `subway -w --bell 5`
+rings the terminal's bell when a train is 5 minutes away. The bell needs one direction at each station, as
 this favorite has; on a board of both directions, add `-d up` or `-d down`.
 
 `subway follow -w` keeps following its train the same way, and stops by itself when the
