@@ -28,6 +28,9 @@ git-repository-url = "https://github.com/ghaliomar/subway-cli"
 # {path} is relative to this file, so it becomes docs/src/<page>.md. Edits go
 # to main, where the next release's book is written.
 edit-url-template = "https://github.com/ghaliomar/subway-cli/edit/main/{path}"
+# The front page's layout (docs/src/index.md). It applies only to a page that
+# contains <div class="landing"></div>; every other page keeps the default theme.
+additional-css = ["docs/theme/landing.css"]
 default-theme = "light"
 preferred-dark-theme = "navy"
 # On by default since mdBook 0.5, it would turn `--watch` written outside
