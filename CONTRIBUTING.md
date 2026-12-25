@@ -483,6 +483,24 @@ Small, focused commits make the history easy to review, bisect and revert.
 - Pull requests are merged with a **merge commit or a rebase, never squashed**, so the
   small commits survive in `main`'s history. (Squash merging is turned off.)
 - The `CI passed` check must be green before a merge.
+- Describe the change as [Writing in public](#writing-in-public) says. The pull
+  request template has the headings.
+
+## Writing in public
+
+Pull requests, issues, comments, commit messages and release notes are public and
+stay up after the work is done, so write them for someone who finds them later:
+
+- **A pull request describes its change**: what it does and why, how it was checked,
+  and what it leaves out. Name the issue it closes (`Closes #12`) and any pull request
+  it depends on ("Depends on #80"). Leave out notes to whoever merges it, status
+  updates, and the story of how it was written; say what the code does now.
+- **An issue says what's wrong or missing** and what should happen instead, with the
+  command and output that show it, and any open questions.
+- **Refer only to what a reader can see**: issues, pull requests, commits, files and
+  public pages. Leave out private notes, local paths and personal details.
+- **Write plainly**, as in the book: short, specific sentences, no marketing words
+  and no em dashes.
 
 ## Releases
 
