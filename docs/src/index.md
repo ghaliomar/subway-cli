@@ -23,7 +23,7 @@ API key or account. It runs on macOS, Linux and Windows.
 
 <div class="landing-demo">
 
-![subway in a terminal: the next trains at 14 St-Union Sq, the stations called 86 St, a favorite of the stations someone rides, and the service alerts across the system](demo.gif)
+![subway showing the next trains at 14 St-Union Sq, the six stations called 86 St and the 6 picking one, subway follow tracking a 6 up to 86 St with the next one after it, a favorite of two stations with a walking time, and the service alerts for the F](demo.gif)
 
 </div>
 
