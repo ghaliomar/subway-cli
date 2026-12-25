@@ -10,7 +10,7 @@ file's comments are lost then too. The others don't write it when nothing change
 
 ## What's lost: comments and layout
 
-The file is written in `subway`'s own layout, so **comments are lost**, along with
+The file is written in `subway`'s own layout, so comments are lost, along with
 blank lines, the order you wrote things in and how you spelled them in TOML. The
 first rewrite puts a comment at the top that says so:
 
@@ -24,7 +24,8 @@ rather than with `subway fav`.
 
 ## What's kept: everything else
 
-Nothing but the change you made changes meaning. The rewrite keeps:
+Apart from the change you asked for, the file means the same after a rewrite. It
+keeps:
 
 - `[settings]`, settings `subway` doesn't know or can't use included.
 - Tables and keys outside `[favorites]` and `[settings]`, such as those a later

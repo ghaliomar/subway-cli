@@ -152,36 +152,36 @@ uses only the list: a `station`, `name`, `lines`, `direction` or `walk` beside i
 such as `stations = []`, is skipped. [Mistakes in the config file](config/mistakes.md)
 lists these notes.
 
-A list of one station is fine too, and stays a list unless `subway fav` changes that
-favorite: saved again with `subway fav add`, or left with one station by `subway fav
-rm --station`, it's written as a favorite of one station, which means the same. How
-these favorites behave on the board, with `-l`, `-d`, `--walk` and alerts, is in
-[Favorites of several stations](favorites/several-stations.md#the-boards).
+A list of one station is fine too. It stays a list unless `subway fav` changes that
+favorite: if you save it again with `subway fav add`, or `subway fav rm --station`
+leaves it with one station, it's written as a favorite of one station, which means
+the same. How these favorites behave on the board, with `-l`, `-d`, `--walk` and
+alerts, is in [Favorites of several stations](favorites/several-stations.md#the-boards).
 
 ### Names
 
 The key in the table's header is the favorite's name.
 
-- **Quoting.** A name of only ASCII letters, digits, `_` and `-` can be written bare:
+- A name of only ASCII letters, digits, `_` and `-` can be written bare:
   `[favorites.home]`. Any other name needs double quotes: `[favorites."my place"]`,
   `[favorites."café"]`, `[favorites."a.b"]`. Without them, a dot makes tables inside
   tables: `[favorites.my.place]` is an entry `my` with no station, which is skipped
   without a note. `subway fav add` quotes every name it writes.
-- **Case.** Names are read in lowercase, so `[favorites.Home]` is `home`, and
+- Names are read in lowercase, so `[favorites.Home]` is `home`, and
   `subway home`, `subway Home` and `subway HOME` all show it. If two names differ
   only in case, the one that sorts last among those with a station is the favorite
   (usually the all-lowercase one, since capitals sort first), and the others are kept
   in the file but skipped, without a note.
-- **Words.** A name with spaces works as typed, without quotes on the command line:
+- A name with spaces works as typed, without quotes on the command line:
   `subway my place`.
-- **Hidden names.** A favorite named like a command (`show`, `alerts`, `follow`,
+- A favorite named like a command (`show`, `alerts`, `follow`,
   `search`, `fav`, `completions`, `help`) or a stop ID (`L08`) can't be shown by its
   name, since the command or station always wins. Wherever favorites are read, a note
   says so and asks you to rename it.
-- **Names `subway fav add` refuses**, such as one that starts with `-` or has
+- Names that `subway fav add` refuses, such as one that starts with `-` or has
   characters that don't show as themselves, still work if you write them by hand.
-  Notes about such a favorite say to rename it, since saving it again under that name
-  isn't possible. [Naming a favorite](favorites/names.md#names-that-are-refused)
+  Notes about such a favorite say to rename it, since you can't save it again under
+  that name. [Naming a favorite](favorites/names.md#names-that-are-refused)
   lists which names `subway fav add` refuses and why. A line break in a name shows as
   a space in notes and in `subway fav list`.
 
@@ -203,8 +203,8 @@ both Bedford Av.
 `-l` on the command line never changes a favorite's station, only the trains shown
 there.
 
-A `station` that isn't text in quotes, such as `station = 5` or `station = ["L08"]`,
-makes the favorite skipped, with a note.
+If `station` isn't text in quotes, such as `station = 5` or `station = ["L08"]`, the
+favorite is skipped, with a note.
 
 ### `lines`
 
@@ -307,7 +307,8 @@ applies; see [Mistakes in the config file](config/mistakes.md#a-setting-with-a-p
 
 ### One favorite
 
-The file `subway fav add home bedford av -l L -d up --walk 6` writes, from no file:
+What `subway fav add home bedford av -l L -d up --walk 6` writes when there's no file
+yet:
 
 <!-- example
 run: subway fav add home bedford av -l L -d up --walk 6
@@ -338,7 +339,7 @@ alerts = false
 
 ### A commute and a default
 
-What these four commands write, from no file:
+What these four commands write, starting with no file:
 
 ```sh
 subway fav add home bedford av -l L -d up --walk 6

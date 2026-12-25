@@ -29,16 +29,17 @@ that's a whole pasted file doesn't bury the note. A line break in a favorite's n
 shows as a space.
 
 Each note about a favorite ends with how to fix it: "Fix the favorite in the config
-file (subway fav list shows where), or save it again with subway fav add." It varies:
+file (subway fav list shows where), or save it again with subway fav add." The
+wording varies:
 
 - In `subway fav list`, "in the config file above"; with `--json`, "(its path is in
   the JSON's config_file)".
 - For one station of a favorite of several, the note starts `At Nassau Av, favorite
   "commute"`, and gives the command that saves that station again with everything
-  else it has, such as `subway fav add commute L08 -l L --walk 6 --append`, adding
-  what to give besides for the value it couldn't read (`(with --walk and the minutes
-  it takes)`). Where no command would replace that station's entry alone, it says to
-  fix the file only.
+  else it has, such as `subway fav add commute L08 -l L --walk 6 --append`. For a
+  value it couldn't read, it adds what else to give (`(with --walk and the minutes
+  it takes)`). Where no command would replace that station's entry alone, it only
+  says to fix the file.
 - For a favorite whose name `subway fav add` refuses, such as `-x` or a command's
   name, or whose name another favorite has in another case, it says to rename it in
   the file, and why.
@@ -158,8 +159,9 @@ isn't there, is skipped, or is hidden by a command or stop ID is covered in
 
 ## A favorite with a problem
 
-These keep the favorite, without what's wrong. `subway fav` keeps what you wrote
-when it rewrites the file, so the note stays until you fix it.
+With these problems the favorite is kept, and only what's wrong is left out.
+`subway fav` keeps what you wrote when it rewrites the file, so the note stays until
+you fix it.
 
 | Problem | What `subway` does | Note |
 |---|---|---|
