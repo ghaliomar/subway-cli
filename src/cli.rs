@@ -385,8 +385,9 @@ pub struct ShowArgs {
     /// Print the board as JSON, for scripts
     ///
     /// One object on one line, without colors or fitting to the terminal. With --watch,
-    /// one line per refresh (JSON Lines), never redrawn in place. The README describes
-    /// its fields. Errors are still text on stderr.
+    /// one line per refresh (JSON Lines), never redrawn in place. Its fields are
+    /// described at <https://ghaliomar.com/subway-cli/json.html>.
+    /// Errors are still text on stderr.
     #[arg(long = "json")]
     pub json: bool,
 }
@@ -525,8 +526,9 @@ pub struct AlertsArgs {
 
     /// Print the alerts as JSON, for scripts
     ///
-    /// One object on one line, without colors or fitting to the terminal. The README
-    /// describes its fields. Errors are still text on stderr.
+    /// One object on one line, without colors or fitting to the terminal. Its fields
+    /// are described at <https://ghaliomar.com/subway-cli/json.html>.
+    /// Errors are still text on stderr.
     #[arg(long = "json")]
     pub json: bool,
 }
@@ -650,8 +652,9 @@ pub struct FollowArgs {
     /// Print the trip as JSON, for scripts
     ///
     /// One object on one line, without colors or fitting to the terminal. With
-    /// --watch, one line per refresh (JSON Lines). The README describes its fields.
-    /// Errors are still text on stderr.
+    /// --watch, one line per refresh (JSON Lines). Its fields are described at
+    /// <https://ghaliomar.com/subway-cli/json.html>. Errors are still text on
+    /// stderr.
     #[arg(long = "json")]
     pub json: bool,
 }
@@ -698,8 +701,9 @@ pub struct SearchArgs {
 
     /// Print the stations as JSON, for scripts
     ///
-    /// One object on one line, without colors or fitting to the terminal. The README
-    /// describes its fields. Errors are still text on stderr.
+    /// One object on one line, without colors or fitting to the terminal. Its fields
+    /// are described at <https://ghaliomar.com/subway-cli/json.html>.
+    /// Errors are still text on stderr.
     #[arg(long = "json")]
     pub json: bool,
 }
@@ -833,8 +837,9 @@ impl FavAddArgs {
 pub struct FavListArgs {
     /// Print the favorites as JSON, for scripts
     ///
-    /// One object on one line, without colors or fitting to the terminal. The README
-    /// describes its fields. Errors are still text on stderr.
+    /// One object on one line, without colors or fitting to the terminal. Its fields
+    /// are described at <https://ghaliomar.com/subway-cli/json.html>.
+    /// Errors are still text on stderr.
     #[arg(long = "json")]
     pub json: bool,
 }

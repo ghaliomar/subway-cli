@@ -1,0 +1,49 @@
+# The user guide, built with mdBook (https://rust-lang.github.io/mdBook/), 0.5.x:
+# `mdbook build` writes the site to book/. CONTRIBUTING.md ("Docs") says how to
+# preview it, and .github/workflows/pages.yml publishes it to
+# https://ghaliomar.com/subway-cli/ after each release. mdBook 0.5 refuses
+# unknown keys, so a typo here fails the build.
+
+[book]
+title = "subway-cli"
+authors = ["Omar Boutaib"]
+# The <meta name="description"> of every page.
+description = "NYC Subway arrivals and service alerts in your terminal"
+language = "en"
+src = "docs/src"
+
+[build]
+build-dir = "book"
+# A page named in SUMMARY.md that doesn't exist fails the build, instead of
+# turning into an empty page.
+create-missing = false
+
+[output.html]
+# The site is a project page under the owner's domain, not the domain's root.
+# This makes the 404 page load its styles from /subway-cli/; the other pages
+# use relative links. Never set `cname`: the domain comes from the owner's
+# user site, and a domain of the project's own would override it.
+site-url = "/subway-cli/"
+git-repository-url = "https://github.com/ghaliomar/subway-cli"
+# {path} is relative to this file, so it becomes docs/src/<page>.md. Edits go
+# to main, where the next release's book is written.
+edit-url-template = "https://github.com/ghaliomar/subway-cli/edit/main/{path}"
+# The front page's layout (docs/src/index.md). It applies only to a page that
+# contains <div class="landing"></div>; every other page keeps the default theme.
+additional-css = ["docs/theme/landing.css"]
+default-theme = "light"
+preferred-dark-theme = "navy"
+# On by default since mdBook 0.5, it would turn `--watch` written outside
+# backticks into an en dash and "watch", and three dots into an ellipsis, which
+# the board itself prints. Prose should say exactly what you type.
+smart-punctuation = false
+# No "1.", "2.1" before the chapter names in the sidebar.
+no-section-label = true
+
+[output.html.search]
+# Every word must match, so "walk time" finds the page about walking time.
+use-boolean-and = true
+
+[output.html.playground]
+# No Rust code to run here: never show a "Run" button.
+runnable = false

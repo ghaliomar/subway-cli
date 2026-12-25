@@ -29,6 +29,9 @@ rust-version.workspace = true
 description = "NYC Subway arrivals and service alerts in your terminal"
 license.workspace = true
 repository.workspace = true
+# The user guide (docs/src), published after each release. crates.io links
+# to it rather than docs.rs, since the Rust library isn't a public interface.
+documentation = "https://ghaliomar.com/subway-cli/"
 readme = "README.md"
 keywords = ["nyc", "subway", "mta", "transit", "cli"]
 categories = ["command-line-utilities"]

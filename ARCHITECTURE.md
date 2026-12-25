@@ -1,8 +1,8 @@
 # Architecture
 
 How `subway` is put together, and why. This is for people who want to work on the
-code. For using the tool, see the [README](README.md); for setting up, testing and
-sending changes, see [CONTRIBUTING.md](CONTRIBUTING.md).
+code. For using the tool, see the [book](https://ghaliomar.com/subway-cli/), whose source is
+in `docs/src`; for setting up, testing and sending changes, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The module docs (`cargo doc --open`) go into more detail; this page is the map.
 

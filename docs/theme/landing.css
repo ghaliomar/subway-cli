@@ -1,0 +1,94 @@
+/*
+ * The front page (docs/src/index.md). Only index.md uses these classes, so the
+ * rest of the book keeps mdBook's default theme. print.html holds every page,
+ * the front page included, so they apply there too; the buttons aren't
+ * printed. Colors come from the theme's own variables, so the page follows the
+ * light and dark themes.
+ *
+ * Classes for index.md:
+ *   .landing          empty marker div, first thing on the page
+ *   .landing-hero     the title and the one-line pitch, centered
+ *   .landing-actions  a row of links shown as buttons (Install, Quick start…)
+ *   .landing-demo     the demo GIF, centered, at most the page's width
+ */
+
+html:has(.landing) #mdbook-content main {
+    max-width: 900px;
+}
+
+.landing-hero {
+    text-align: center;
+    margin-block: 2em 1em;
+}
+
+.landing-hero h1 {
+    font-size: 2.6em;
+    margin-block-end: 0.2em;
+}
+
+.landing-hero p {
+    font-size: 1.25em;
+    margin-block-start: 0;
+}
+
+/* Markdown puts the links in one <p>, so the row is laid out on it too. */
+.landing-actions,
+.landing-actions > p {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75em;
+}
+
+.landing-actions {
+    margin-block: 1.5em;
+}
+
+.landing-actions > p {
+    margin: 0;
+}
+
+.landing-actions a,
+.landing-actions a:visited {
+    display: inline-block;
+    padding: 0.5em 1.2em;
+    border: 1px solid var(--links);
+    border-radius: 6px;
+    color: var(--links);
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.landing-actions a:first-child {
+    background: var(--links);
+    color: #fff;
+}
+
+/* Ayu's link color is light, so its first button takes the dark background. */
+.ayu .landing-actions a:first-child {
+    color: var(--bg);
+}
+
+.landing-actions a:hover {
+    text-decoration: none;
+    background: var(--theme-hover);
+    color: var(--links);
+}
+
+.landing-demo {
+    text-align: center;
+    margin-block: 1.5em;
+}
+
+.landing-demo img {
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--table-border-color);
+    border-radius: 6px;
+}
+
+@media print {
+    .landing-actions {
+        display: none;
+    }
+}

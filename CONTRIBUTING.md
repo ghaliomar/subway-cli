@@ -1,9 +1,9 @@
 # Contributing
 
 Thanks for your interest in `subway`. This page covers setting up, running the
-checks, working with the tests and their fixtures, and how commits and pull requests
-are put together. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the code is
-organized and why.
+checks, working with the tests and their fixtures, writing the user guide, and how
+commits and pull requests are put together. [ARCHITECTURE.md](ARCHITECTURE.md)
+explains how the code is organized and why.
 
 To report a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).
 
@@ -90,6 +90,7 @@ as arguments, so most tests just call them with saved data.
 | Golden-file tests | `tests/*_golden.rs`, checking many cases against `tests/golden/` |
 | Command-line tests | `tests/cli.rs`, running the real `subway` binary |
 | Watch mode tests | `tests/watch.rs`, running `subway --watch` on a pseudo-terminal (Unix), with a model terminal in `tests/support/` |
+| Book examples | `tests/book_examples.rs`, running every example in the book and the README again (see [Examples in the book](#examples-in-the-book)) |
 
 ### Fixtures
 
@@ -284,6 +285,156 @@ version, so the number stays honest. You can use anything the current minimum su
 If your change needs a newer release, raise `rust-version` in the same pull request,
 with a CHANGELOG note, and say why.
 
+## Docs
+
+The user guide is a book made with [mdBook](https://rust-lang.github.io/mdBook/),
+published at <https://ghaliomar.com/subway-cli/>. Its chapters are Markdown files in
+`docs/src/`, in the order `docs/src/SUMMARY.md` lists them. `book.toml` configures
+the book, and `docs/theme/landing.css` styles its front page, `docs/src/index.md`.
+The README stays a short introduction that links into the book; this file and
+ARCHITECTURE.md stay where they are, and the book links to them.
+
+To preview it, install mdBook 0.5.4, the version CI uses, then build the book and
+open `book/index.html` in a browser:
+
+```sh
+cargo install --locked --version =0.5.4 mdbook
+mdbook build && cp demo/demo.gif book/
+```
+
+mdBook copies only what's in `docs/src/`, so the demo GIF, kept once in `demo/`, is
+copied in after each build. For the same reason, the GIF on the front page shows only
+in the built book, not when you read `docs/src/index.md` on GitHub. `mdbook serve`
+rebuilds the book as you edit it, but each rebuild empties `book/` and drops the GIF:
+run `cp demo/demo.gif book/` again after a rebuild to see it.
+
+CI builds the book on every pull request, and checks every link between its pages,
+and every `#anchor`, with [lychee](https://lychee.cli.rs/). Links to other sites
+aren't checked. To run the same check after a build:
+
+```sh
+cargo install --locked --version =0.24.2 lychee
+lychee --offline --include-fragments --exclude-path 'book/404\.html' book
+```
+
+### Keeping the book up to date
+
+The book documents everything a user can rely on, so it changes with the code:
+
+- **Update it in the same commit as the code**, as with the CHANGELOG entry, for any
+  change a user would notice. That means the chapter that explains the feature, and
+  the page that lists what changed:
+  - an option: `reference/commands.md`;
+  - an exit code, environment variable, file, URL or limit: its page under
+    `reference/`;
+  - a JSON field: the command's page under `json/`;
+  - a config key or setting: `config.md`.
+- **Give each fact one home.** Chapters explain how to do things; the reference pages,
+  `json/` and `config.md` list every option, field and key. A page that needs a fact
+  from another page links to it.
+- **Keep the README an introduction**: what `subway` is, how to install it, a quick
+  start, a line or two per chapter, and the data's attribution. A new feature gets a
+  line there at most; the rest goes in the book.
+- **Document the whole public interface** before it merges (see
+  [Releases](#releases)): every option, setting, exit code and JSON field. Removing or
+  renaming one needs a CHANGELOG entry, and for JSON, a new `schema`.
+- **Show new output in an example** where a reader would want to see it, made as
+  [Examples in the book](#examples-in-the-book) says. Skip an example only with a
+  reason.
+- **Fix the links when you rename a heading.** Other pages link to its anchor, and the
+  link check finds the ones you miss.
+- **Change help and the man page too.** `--help` comes from `src/cli.rs`, and the man
+  page's ENVIRONMENT, FILES, EXIT STATUS and SEE ALSO sections from
+  `xtask/src/man.rs`.
+- **Write plainly**: short, specific sentences in the second person, headings in
+  sentence case, and no marketing words. Use bold only for labels a reader scans for,
+  and a contrast ("X, not Y") only where a reader would otherwise assume Y.
+
+### Examples in the book
+
+Every example of the program's output in the book and the README is real output, made
+from the saved feeds in `tests/fixtures` with the test hooks (see "Test hooks for the
+command-line tests" above), never typed or edited by hand. An HTML comment above each
+example says how it was made, and `tests/book_examples.rs` runs every example again and
+fails if the program's output no longer matches its block, byte for byte, naming the
+file and line where they differ. It runs with the other tests under `--all-features`,
+so CI checks the examples on Linux, macOS and Windows.
+
+The comment is one command, as you'd type it in the repository's root:
+
+```markdown
+<!-- example: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway union sq -->
+```
+
+The block right under it holds `$ ` and the command, without its variables, and on the
+lines after that everything the command wrote to stdout and stderr, in the order it
+wrote them. Words are quoted as in a POSIX shell: `'union sq'`, `"..."`, and
+`$'ho\u200bme'` for a character you can't see.
+
+For anything more, the comment is `<!-- example` alone on its line, then a
+`key: value` on each line, then `-->` on a line of its own:
+
+```markdown
+<!-- example
+setup: subway fav add home bedford av -l L -d up --walk 6
+run: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435 subway home
+-->
+```
+
+| Key | What it does |
+|---|---|
+| `run: <command>` | A command whose output the block shows, after its `$` line. Several run in order, each with its `$` line. |
+| `setup: <command>` | A command run first, whose output isn't shown. It must succeed. |
+| `env: NAME=value ...` | Variables for every command of the example. |
+| `config-file: above` | The config file holds the last `toml` block above the comment, before the first command runs. |
+| `config-line: <text>` | A line of the config file, for a file the page doesn't show. One per line of the file, in order. |
+| `views: <n>` | A watch run, stopped after its first `n` views (lines, with `--json`). |
+| `shows: stdout`, `stderr` or `config-file` | The block holds only stdout, only stderr, or the config file as the commands left it, rather than both streams (`output`, the default). |
+| `prompt: none` | No `$` lines: the block is only output. `prompt: <line>` shows that line in place of the command (with one `run:` only), as in `$ COLUMNS=40 subway bedford av \| cat`. |
+| `filter: jq .` | Each line of output is JSON, shown laid out as `jq .` lays it out. |
+| `tail: <n>` | Only the last `n` lines of output. |
+| `path: <text>` | How the config file's path is shown (see below). |
+| `skip: <reason>` | The example isn't checked, and why: output on a terminal, through `jq`, or from another program. Its other keys still say how it was made, for people. |
+| `note: <text>` | Anything else a reader should know. The test ignores it. |
+
+Every command runs in the repository's root with `COLUMNS=80` and `NO_COLOR=1`, unless
+its variables say otherwise, and with a config directory of its own: `HOME`,
+`XDG_CONFIG_HOME` and `APPDATA` all point at a new temporary directory, so examples
+never see or change your favorites. Without `SUBWAY_FIXTURES`, the feeds are read from
+an empty directory, so no example reaches the network. Wherever the config file's path
+is printed, it's shown as `~/.config/subway/config.toml`, or as `path:` says.
+`SUBWAY_FIXTURES` separates its folders with `:` on every system; the test changes that
+to `;` on Windows.
+
+The test lists the examples it skips, with their reasons, when it fails or when run
+with `-- --nocapture`. Keep them few: an example the test runs can't go stale.
+
+When a change alters output the book shows, have the test rewrite the blocks from what
+the program now prints, as with the golden files, then review the diff and commit it
+with the change:
+
+```sh
+SUBWAY_UPDATE_GOLDEN=1 cargo test --all-features --test book_examples
+git diff README.md docs/src/
+```
+
+To add an example, write its comment and an empty block under it, a ` ```text ` line
+and a ` ``` ` line, and fill the block the same way.
+
+### Publishing
+
+The site is published by `.github/workflows/pages.yml` when the release workflow
+succeeds for a release tag, `vX.Y.Z` (pre-releases publish no book), and it's built
+from the tagged commit. So a change to the book merged to `main` goes live with the
+next release. The maintainer can also
+publish `main`'s book in between, by running the workflow by hand. The mdBook and
+lychee versions are pinned, with checksums, in `ci.yml` and `pages.yml`; Dependabot
+doesn't update them.
+
+Re-running the release workflow for an older tag, to retry a job say, publishes that
+older release's book again, over the newest one. To put the newest back, run the Book
+workflow by hand on the newest release tag.
+
 ## Commits
 
 Small, focused commits make the history easy to review, bisect and revert.
@@ -327,9 +478,29 @@ Small, focused commits make the history easy to review, bisect and revert.
 - Update the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for anything a user
   would notice. It follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   and becomes the release notes.
+- Update the book for anything a user would notice, in the same commits as the code
+  (see [Keeping the book up to date](#keeping-the-book-up-to-date)).
 - Pull requests are merged with a **merge commit or a rebase, never squashed**, so the
   small commits survive in `main`'s history. (Squash merging is turned off.)
 - The `CI passed` check must be green before a merge.
+- Describe the change as [Writing in public](#writing-in-public) says. The pull
+  request template has the headings.
+
+## Writing in public
+
+Pull requests, issues, comments, commit messages and release notes are public and
+stay up after the work is done, so write them for someone who finds them later:
+
+- **A pull request describes its change**: what it does and why, how it was checked,
+  and what it leaves out. Name the issue it closes (`Closes #12`) and any pull request
+  it depends on ("Depends on #80"). Leave out notes to whoever merges it, status
+  updates, and the story of how it was written; say what the code does now.
+- **An issue says what's wrong or missing** and what should happen instead, with the
+  command and output that show it, and any open questions.
+- **Refer only to what a reader can see**: issues, pull requests, commits, files and
+  public pages. Leave out private notes, local paths and personal details.
+- **Write plainly**, as in the book: short, specific sentences, no marketing words
+  and no em dashes.
 
 ## Releases
 
@@ -375,7 +546,8 @@ change that breaks a release build shows up before a tag does.
 
 Versions follow [Semantic Versioning](https://semver.org/). Until 1.0, minor versions
 may change the command line. The command line, the config file format, the exit codes
-and the JSON output (`--json`, documented field by field in the README) are the public
+and the JSON output (`--json`, documented field by field in the book's
+[JSON chapter](https://ghaliomar.com/subway-cli/json.html)) are the public
 interface; the Rust library inside the crate isn't, and can change in any release. The
 JSON has a `schema` version of its own: adding a field keeps it, while removing or
 renaming one, or changing what one means, raises it, with a CHANGELOG entry.
