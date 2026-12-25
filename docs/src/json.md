@@ -32,8 +32,7 @@ $ subway bedford av -d up --window 4 --json
 
 Pipe it to a JSON tool to read it or pick out what you need. With
 [jq](https://jqlang.org/), `subway bedford av --json | jq .` lays it out over several
-lines, and this prints how many minutes away the next train down the L, to Canarsie,
-is:
+lines, and this prints the minutes until the next L down to Canarsie:
 
 <!-- example
 skip: uses jq
@@ -108,7 +107,8 @@ or counts from elsewhere, so it can say a minute more; each command page says wh
 
 ### Text from the MTA's feeds
 
-The MTA's feeds aren't trusted, and their text is checked as it is for the board:
+Text from the MTA's feeds isn't trusted, and goes through the same checks as on the
+board:
 
 - Alert text has its control characters, bidi controls and invisible characters
   (zero-width spaces, bidi marks and the like) removed, and picture placeholders such
