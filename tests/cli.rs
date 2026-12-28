@@ -5180,6 +5180,42 @@ fn default_favorite_gone() {
          with `subway fav default <name>`, or clear the default with `subway fav default\n\
          --clear`.\n",
     );
+    let skipped_note = "the default favorite \"gone\" isn't one of your favorites, and those \
+                        in the config file are skipped. Fix one, then make it the default with \
+                        subway fav default <name>, or clear the default with subway fav default \
+                        --clear.";
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert!(
+        text(&run.stderr)
+            .replace('\n', " ")
+            .ends_with(&format!("Note: {skipped_note} "))
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"][1], skipped_note);
+    assert_eq!(json["favorites"], serde_json::json!([]));
+
+    sandbox.write_config(
+        "[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n\n[favorites.work]\nstation = \"L08\"\n",
+    );
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert!(
+        text(&run.stderr)
+            .replace('\n', " ")
+            .ends_with(&format!("Note: {note} "))
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"][1], note);
+    assert_eq!(json["favorites"][0]["default"], false);
     sandbox.write_config("[settings]\ndefault = \"gone\"\n");
     let note = "the default favorite \"gone\" isn't one of your favorites; clear it with \
                 subway fav default --clear, or make one the default with subway fav default \

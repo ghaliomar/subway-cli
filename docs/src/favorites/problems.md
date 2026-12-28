@@ -205,8 +205,8 @@ the default with subway fav default <name>, or clear it with subway fav default
 --clear.
 ```
 
-With no favorites at all, the message says to save one first, then make it the
-default; with only skipped ones, it says to fix one first.
+With no favorites at all, both commands say to save one first, then make it the
+default; with only skipped ones, both say to fix one first or clear the default.
 
 If the default favorite is there but skipped, `subway` alone gives the note about it,
 then says it can't show it (exit 1):

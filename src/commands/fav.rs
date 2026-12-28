@@ -234,8 +234,8 @@ fn config_notes(config: &Config, path: PathShown) -> Vec<Text> {
 /// ```
 ///
 /// With no favorites at all, there's no other one to make the default yet, so the note
-/// says to clear it, or to make one the default once it's added. Where the favorites
-/// can't be read, since `favorites` isn't a table, the default may well be among them,
+/// says to clear it, or to make one the default once it's added. With only skipped
+/// favorites, it says to fix one first. Where the favorites can't be read, since `favorites` isn't a table, the default may well be among them,
 /// so there's no such note: the one about the favorites says what's wrong.
 ///
 /// A default that's in the file, but skipped for having no station, isn't gone: its
@@ -262,11 +262,22 @@ fn default_gone_note(config: &Config) -> Option<Text> {
         "the default favorite \"{name}\" isn't one of your favorites"
     ));
     if config.favorites().is_empty() {
-        text.push("; clear it with ", plain)
-            .push("subway fav default --clear", bold)
-            .push(", or make one the default with ", plain)
+        if config.stationless().is_empty() {
+            text.push("; clear it with ", plain)
+                .push("subway fav default --clear", bold)
+                .push(", or make one the default with ", plain)
+                .push("subway fav default <name>", bold)
+                .push(" once you've added it.", plain);
+        } else {
+            text.push(
+                ", and those in the config file are skipped. Fix one, then make it the default with ",
+                plain,
+            )
             .push("subway fav default <name>", bold)
-            .push(" once you've added it.", plain);
+            .push(", or clear the default with ", plain)
+            .push("subway fav default --clear", bold)
+            .push(".", plain);
+        }
     } else {
         text.push(". Make another one the default with ", plain)
             .push("subway fav default <name>", bold)

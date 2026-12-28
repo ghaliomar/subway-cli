@@ -19,6 +19,11 @@ versions may change the command-line interface.
   manual. The `--json` help of each command points to the guide's JSON chapter, and the
   man page's SEE ALSO to the guide.
 
+### Fixed
+
+- When every saved favorite is skipped, `subway fav list` now says to fix one
+  before making it the default, or to clear the default, in text and JSON.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
