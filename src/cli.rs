@@ -16,7 +16,7 @@ use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use crate::arrivals::{EXPRESS_ROUTES, feed_trip_id, is_line, line_names};
 use crate::config::Settings;
 use crate::direction::{self, Direction};
-use crate::stations::routes;
+use crate::stations::{MAX_QUERY, query_too_long, routes};
 
 /// NYC Subway arrivals and service alerts in your terminal.
 ///
@@ -1216,7 +1216,25 @@ pub fn parse(
         args.push(OsString::from("show"));
     }
     let matches = command.try_get_matches_from_mut(args)?;
-    Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
+    let cli = Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))?;
+    // The limit is on the words together. A value parser sees only one at a time
+    // and would repeat the whole value in its error.
+    let query = match &cli.command {
+        Command::Show(args) => args.query(),
+        Command::Alerts(args) => args.query(),
+        Command::Follow(args) => args.query(),
+        Command::Search(args) => Some(args.query()),
+        Command::Fav(FavCommand::Add(args)) => Some(args.query()),
+        Command::Fav(FavCommand::Rm(args)) => args.station_query(),
+        Command::Fav(_) | Command::Completions(_) => None,
+    };
+    if query.as_deref().is_some_and(query_too_long) {
+        return Err(command.error(
+            clap::error::ErrorKind::ValueValidation,
+            format!("use at most {MAX_QUERY} characters for a station query"),
+        ));
+    }
+    Ok(cli)
 }
 
 #[cfg(test)]
@@ -1318,6 +1336,18 @@ mod tests {
             args.filters.direction.unwrap().direction,
             Some(Direction::North)
         );
+    }
+
+    /// CLI-4: even a query longer than the system lets a process receive gives a
+    /// short usage error, without the query itself.
+    #[test]
+    fn long_station_query_isnt_repeated() {
+        let query = "x".repeat(50_000);
+        let Err(error) = parse_args(&[&query, "-l", "F"]) else {
+            panic!("accepted a 50,000-character query");
+        };
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().len() < 300);
     }
 
     /// CLI-5: `-l` can be repeated, and takes commas or spaces.

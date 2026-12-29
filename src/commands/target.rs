@@ -29,7 +29,7 @@ use crate::config::{
 };
 use crate::direction::Direction;
 use crate::render::{Span, Style, Text};
-use crate::stations::{self, Complex, Resolution};
+use crate::stations::{self, Complex, MAX_QUERY, Resolution};
 
 use super::error::UnclearFavorite;
 use super::fav::{SavedBoard, refused_name};
@@ -85,9 +85,9 @@ pub struct UserConfig {
     /// What the reader left out or ignored of each favorite that has anything, by
     /// name ([`Config::favorite_problems`]), for the notes when it's used.
     favorite_problems: BTreeMap<String, FavoriteProblems>,
-    /// The entries skipped because their `stations` has no station, or their `station`
-    /// isn't text ([`Config::stationless`]), by name, in lowercase, with their keys as
-    /// written and why, for the note when one's name is used.
+    /// The entries skipped for having no usable station ([`Config::stationless`]),
+    /// by name, in lowercase, with their keys as written and why, for the note when
+    /// one's name is used.
     stationless: BTreeMap<String, (String, Stationless)>,
     /// The settings; none if the file couldn't be read.
     settings: Settings,
@@ -435,7 +435,8 @@ pub(crate) fn favorite_notes(
     // Saving the favorite again would leave it one station and no other entry: one of
     // several, or with an entry that's left out, is fixed in the file, or one station
     // at a time.
-    let several = favorite.stations.len() > 1 || problems.skipped_stations > 0;
+    let several =
+        favorite.stations.len() > 1 || problems.skipped_stations > 0 || problems.long_stations > 0;
     let whole = if several {
         Fix::File
     } else {
@@ -450,6 +451,21 @@ pub(crate) fn favorite_notes(
             &whole,
         ))
         .collect();
+    if problems.long_stations > 0 {
+        let message = match problems.long_stations {
+            1 => format!(
+                "Favorite \"{name}\" has a station longer than {MAX_QUERY} characters, \
+                 so it's left out."
+            ),
+            count => format!(
+                "Favorite \"{name}\" has {count} stations longer than {MAX_QUERY} characters, \
+                 so they're left out."
+            ),
+        };
+        let mut text = note(&message);
+        push_fix_favorite(&mut text, path, &whole);
+        notes.push(text);
+    }
     let directions = by_station(&problems.invalid_directions);
     let walks = by_station(&problems.invalid_walks);
     // Looked up for the first note that needs them, if any does: a station's name is
@@ -790,6 +806,7 @@ fn skipped_stations_note(name: &str, count: usize, path: PathShown, fix: &Fix) -
 /// ```
 pub(crate) fn stationless_note(key: &str, why: &Stationless, taken: bool, path: PathShown) -> Text {
     let problem = match why {
+        Stationless::TooLong => format!("has a station longer than {MAX_QUERY} characters"),
         Stationless::EmptyList => "has no station in stations".to_owned(),
         Stationless::Missing => "has no station".to_owned(),
         Stationless::NotATable(value) => {

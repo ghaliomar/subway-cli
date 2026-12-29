@@ -70,6 +70,8 @@ Usage errors, which start with `error:` and end with `For more information, try
 '--help'.`:
 
 - An unknown command or option, or a missing argument (`subway search` alone).
+- More than 200 characters for a station, counting the spaces between words. This
+  goes for `subway search` and `subway fav rm --station` too.
 - A value out of range or not understood: a line that doesn't exist, a direction
   word, `--window`, `--interval`, `--walk`, `--bell`, `--next` or `--days` outside
   its range, or a `--trip` that isn't a trip ID. See
