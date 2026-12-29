@@ -206,7 +206,37 @@ the default with subway fav default <name>, or clear it with subway fav default
 ```
 
 With no favorites at all, both commands say to save one first, then make it the
-default; with only skipped ones, both say to fix one first or clear the default.
+default. With only skipped ones, both say to fix one first, or to clear the default:
+
+```toml
+[settings]
+default = "gone"
+
+[favorites.home]
+stations = []
+```
+
+<!-- example
+config-file: above
+env: SUBWAY_FIXTURES=tests/fixtures SUBWAY_NOW=1794673435
+run: subway
+run: subway fav list
+-->
+```text
+$ subway
+The default favorite "gone" isn't one of your favorites, and those in the config
+file are skipped (`subway fav list` says why). Fix one, then make it the default
+with `subway fav default <name>`, or clear the default with `subway fav default
+--clear`.
+$ subway fav list
+No favorites to list; see the notes below.
+~/.config/subway/config.toml
+Note: Favorite "home" has no station in stations, so it's skipped. Fix the
+favorite in the config file above, or save it again with subway fav add.
+Note: the default favorite "gone" isn't one of your favorites, and those in the
+config file are skipped. Fix one, then make it the default with subway fav
+default <name>, or clear the default with subway fav default --clear.
+```
 
 If the default favorite is there but skipped, `subway` alone gives the note about it,
 then says it can't show it (exit 1):
