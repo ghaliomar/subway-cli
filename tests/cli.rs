@@ -5204,6 +5204,64 @@ fn default_favorite_gone() {
     assert_eq!(json["favorites"], serde_json::json!([]));
 }
 
+/// CLI-3, CFG-2, OUT-5: where the default names no favorite and every favorite in the
+/// file is skipped, `fav list` gives the note about each skipped one, then says to fix
+/// one, then make it the default, or to clear the default, as `subway` alone does, in
+/// the JSON too. A working favorite beside a skipped one gets the note it would get
+/// alone.
+#[test]
+fn default_favorite_gone_with_only_skipped_favorites() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n");
+    let skipped = "Favorite \"home\" has no station in stations, so it's skipped. Fix the \
+                   favorite in the config file above, or save it again with subway fav add.";
+    let note = "the default favorite \"gone\" isn't one of your favorites, and those in the \
+                config file are skipped. Fix one, then make it the default with subway fav \
+                default <name>, or clear the default with subway fav default --clear.";
+    let run = sandbox
+        .run(&["fav", "list"])
+        .success()
+        .stdout(format!(
+            "No favorites to list; see the notes below.\n{}\n",
+            sandbox.config_path().display()
+        ))
+        .get_output()
+        .clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {skipped} Note: {note} ")
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"][1], note);
+    assert_eq!(json["favorites"], serde_json::json!([]));
+
+    sandbox.write_config(
+        "[settings]\ndefault = \"gone\"\n\n[favorites.home]\nstations = []\n\n\
+         [favorites.work]\nstation = \"L08\"\n",
+    );
+    let note = "the default favorite \"gone\" isn't one of your favorites. Make another one the \
+                default with subway fav default <name>, or clear it with subway fav default \
+                --clear.";
+    let run = sandbox.run(&["fav", "list"]).success().get_output().clone();
+    assert_eq!(
+        text(&run.stderr).replace('\n', " "),
+        format!("Note: {skipped} Note: {note} ")
+    );
+    let run = sandbox
+        .run(&["fav", "list", "--json"])
+        .success()
+        .get_output()
+        .clone();
+    let json: serde_json::Value = serde_json::from_str(&json_line(&run.stdout)).unwrap();
+    assert_eq!(json["warnings"]["notes"][1], note);
+    assert_eq!(json["favorites"][0]["default"], false);
+}
+
 /// CLI-18, CFG-2: where every favorite is skipped, `fav list` says there are none to
 /// list and points to the notes below, as many as there are: one for a favorite
 /// skipped, and one more for a default that names none of the favorites.
