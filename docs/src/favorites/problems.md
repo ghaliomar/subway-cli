@@ -110,7 +110,8 @@ A note shows only the first 60 characters or so of a value, with `…` where it'
 ## Favorites that are skipped
 
 A favorite `subway` can't show at all is skipped: one with `stations = []`, or none of
-whose `stations` has a `station`, or whose `station` isn't text in quotes, such as
+whose `stations` has a `station`, or whose `station` (or every entry in its `stations`)
+is longer than 200 characters, or whose `station` isn't text in quotes, such as
 `station = 5` or `station = ["L08"]`. Its name then matches no station, and the note
 says why. A table with neither `station` nor `stations` is skipped without a note,
 unless it's the default favorite. `subway fav rm` and `subway fav default` don't take

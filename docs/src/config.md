@@ -148,9 +148,9 @@ lines = ["G"]
 Each station has its own lines, direction and walking time. A favorite with a list
 uses only the list: a `station`, `name`, `lines`, `direction` or `walk` beside it in
 `[favorites.commute]` itself is ignored, with a note. An entry of the list without a
-`station` is left out, with a note, and a favorite whose list has no station at all,
-such as `stations = []`, is skipped. [Mistakes in the config file](config/mistakes.md)
-lists these notes.
+`station`, or with one longer than 200 characters, is left out, with a note, and a
+favorite whose list has no usable station at all, such as `stations = []`, is skipped.
+[Mistakes in the config file](config/mistakes.md) lists these notes.
 
 A list of one station is fine too. It stays a list unless `subway fav` changes that
 favorite: if you save it again with `subway fav add`, or `subway fav rm --station`
@@ -203,8 +203,8 @@ both Bedford Av.
 `-l` on the command line never changes a favorite's station, only the trains shown
 there.
 
-If `station` isn't text in quotes, such as `station = 5` or `station = ["L08"]`, the
-favorite is skipped, with a note.
+If `station` isn't text in quotes, such as `station = 5` or `station = ["L08"]`, or is
+longer than 200 characters, the favorite is skipped, with a note.
 
 ### `lines`
 

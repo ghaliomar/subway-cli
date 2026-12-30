@@ -4639,22 +4639,51 @@ fn long_station_in_a_favorite() {
     let long = "x".repeat(50_000);
     sandbox.write_config(&format!(
         "[favorites.home]\nstation = \"{long}\"\n\n\
-         [favorites.commute]\nstations = [{{ station = \"{long}\" }}, {{ station = \"L08\" }}]\n"
+         [favorites.all_long]\nstations = [{{ station = \"{long}\" }}, {{ station = \"{long}\" }}]\n\n\
+         [favorites.commute]\nstations = [{{ station = \"{long}\" }}, {{ station = \"L08\" }}]\n\n\
+         [favorites.two_long]\nstations = [{{ station = \"{long}\" }}, {{ station = \"{long}\" }}, {{ station = \"L08\" }}]\n"
     ));
     let list = sandbox.run(&["fav", "list", "--json"]).success();
     let output = list.get_output();
     let skipped = "Favorite \"home\" has a station longer than 200 characters, so it's skipped.";
+    let all_long_skipped =
+        "Favorite \"all_long\" has a station longer than 200 characters, so it's skipped.";
     let left_out =
-        "Favorite \"commute\" has a station longer than 200 characters, so it's left out.";
+        "Favorite \"commute\" has an entry in stations longer than 200 characters; it's left out.";
+    let two_left_out = "Favorite \"two_long\" has 2 entries in stations longer than 200 characters; they're left out.";
     let notes = joined_stderr(output);
-    assert!(notes.contains(skipped) && notes.contains(left_out));
+    assert!(notes.contains(skipped), "{notes}");
+    assert!(notes.contains(all_long_skipped), "{notes}");
+    assert!(
+        !notes.contains("all_long\" has no station in stations"),
+        "{notes}"
+    );
+    assert!(notes.contains(left_out), "{notes}");
+    assert!(notes.contains(two_left_out), "{notes}");
     assert!(!notes.contains("xxxx"));
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["favorites"].as_array().unwrap().len(), 1);
-    let commute = &json["favorites"][0];
-    assert_eq!(commute["name"], "commute");
+    let favorites = json["favorites"].as_array().unwrap();
+    assert_eq!(favorites.len(), 2);
+    let commute = favorites.iter().find(|f| f["name"] == "commute").unwrap();
     assert_eq!(commute["stations"].as_array().unwrap().len(), 1);
     assert_eq!(commute["station"]["stop_id"], "L08");
+
+    // Using `commute` directly shows the left-out note pointing to the config file
+    // (verifying `long_stations` is included in `is_empty` and `several`).
+    #[cfg(feature = "test-hooks")]
+    {
+        let commute_run = sandbox.run(&["commute", "--no-alerts"]).success();
+        let commute_stderr = joined_stderr(commute_run.get_output());
+        assert!(
+            commute_stderr.contains(left_out)
+                && commute_stderr.contains("Fix the favorite in the config file"),
+            "{commute_stderr}"
+        );
+        assert!(
+            !commute_stderr.contains("save it again with subway fav add"),
+            "{commute_stderr}"
+        );
+    }
 
     // As for other skipped favorites, the name itself is then tried as a station.
     let run = sandbox.run(&["home"]).code(1).stdout("");
@@ -4662,9 +4691,44 @@ fn long_station_in_a_favorite() {
     assert!(message.contains(skipped) && message.contains("No station matches home."));
     assert!(!message.contains("xxxx"));
 
+    // `subway fav add` refuses a favorite name longer than 200 characters (exit 2)
+    // without saving it or repeating the name.
+    let long_name = "y".repeat(201);
+    let bad_name = sandbox
+        .run(&["fav", "add", &long_name, "L08"])
+        .code(2)
+        .stdout("");
+    let bad_name_err = joined_stderr(bad_name.get_output());
+    assert!(
+        bad_name_err.contains("at most 200 characters"),
+        "{bad_name_err}"
+    );
+    assert!(!bad_name_err.contains("yyyy"), "{bad_name_err}");
+
+    // Subcommands print their own usage when station words exceed 200 characters.
+    let bad_search = sandbox.run(&["search", &long_name]).code(2).stdout("");
+    let bad_search_err = text(&bad_search.get_output().stderr);
+    assert!(
+        bad_search_err.contains("Usage: subway search"),
+        "{bad_search_err}"
+    );
+    assert!(!bad_search_err.contains("yyyy"), "{bad_search_err}");
+
+    let bad_add = sandbox
+        .run(&["fav", "add", "ok", &long_name])
+        .code(2)
+        .stdout("");
+    let bad_add_err = text(&bad_add.get_output().stderr);
+    assert!(
+        bad_add_err.contains("Usage: subway fav add"),
+        "{bad_add_err}"
+    );
+    assert!(!bad_add_err.contains("yyyy"), "{bad_add_err}");
+
     sandbox.run(&["fav", "add", "work", "635"]).success();
     let written = std::fs::read_to_string(sandbox.config_path()).unwrap();
-    assert_eq!(written.matches(&long).count(), 2);
+    assert_eq!(written.matches(&long).count(), 6);
+    assert!(!written.contains(&long_name));
 }
 
 /// CFG-2, CFG-5: a favorite whose `station` isn't text is skipped, after a note that

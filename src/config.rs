@@ -489,7 +489,8 @@ pub struct FavoriteProblems {
     /// How many entries of its `stations` aren't a table with a `station` string, so
     /// they're left out.
     pub skipped_stations: usize,
-    /// How many other entries have a `station` too long to look up.
+    /// How many entries of its `stations` have a `station` longer than
+    /// [`crate::stations::MAX_QUERY`] characters, so they're left out.
     pub long_stations: usize,
     /// Each `walk` that isn't a whole number of minutes from 0 to [`MAX_WALK`], such
     /// as `90` or `"6"`, so that station has no walking time: the station's index in

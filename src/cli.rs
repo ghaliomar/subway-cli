@@ -1229,9 +1229,24 @@ pub fn parse(
         Command::Fav(_) | Command::Completions(_) => None,
     };
     if query.as_deref().is_some_and(query_too_long) {
-        return Err(command.error(
+        let mut active = &mut command;
+        let mut current = &matches;
+        while let Some((name, sub_matches)) = current.subcommand() {
+            if active.find_subcommand(name).is_some() {
+                active = active
+                    .find_subcommand_mut(name)
+                    .expect("subcommand existence was just checked");
+                current = sub_matches;
+            } else {
+                break;
+            }
+        }
+        return Err(active.error(
             clap::error::ErrorKind::ValueValidation,
-            format!("use at most {MAX_QUERY} characters for a station query"),
+            format!(
+                "use at most {MAX_QUERY} characters for a station, counting the spaces between \
+                 words"
+            ),
         ));
     }
     Ok(cli)
@@ -1339,7 +1354,7 @@ mod tests {
     }
 
     /// CLI-4: even a query longer than the system lets a process receive gives a
-    /// short usage error, without the query itself.
+    /// short usage error, without the query itself, and prints the subcommand's usage.
     #[test]
     fn long_station_query_isnt_repeated() {
         let query = "x".repeat(50_000);
@@ -1348,6 +1363,19 @@ mod tests {
         };
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().len() < 300);
+
+        let long = "x".repeat(MAX_QUERY + 1);
+        let Err(search_err) = parse_args(&["search", &long]) else {
+            panic!("accepted a long search query");
+        };
+        assert_eq!(search_err.exit_code(), 2);
+        assert!(search_err.to_string().contains("Usage: subway search"));
+
+        let Err(fav_add_err) = parse_args(&["fav", "add", "home", &long]) else {
+            panic!("accepted a long fav add station");
+        };
+        assert_eq!(fav_add_err.exit_code(), 2);
+        assert!(fav_add_err.to_string().contains("Usage: subway fav add"));
     }
 
     /// CLI-5: `-l` can be repeated, and takes commas or spaces.

@@ -421,8 +421,9 @@ pub(crate) struct Used {
 /// found in it, saying the config file's path is where `path` says, for what of it
 /// is `used` (CFG-2): that the station in its own table is ignored for its list
 /// ([`ignored_note`]), that entries of its list without a station are left out
-/// ([`skipped_stations_note`]), then for each station, in order, that it names lines
-/// that don't exist ([`unknown_lines_note`]), that its `direction` can't be read
+/// ([`skipped_stations_note`]), that entries of its list whose `station` is longer than
+/// [`MAX_QUERY`] characters are left out, then for each station, in order, that it names
+/// lines that don't exist ([`unknown_lines_note`]), that its `direction` can't be read
 /// ([`invalid_direction_note`]) and that its `walk` isn't valid
 /// ([`invalid_walk_note`]).
 pub(crate) fn favorite_notes(
@@ -454,12 +455,12 @@ pub(crate) fn favorite_notes(
     if problems.long_stations > 0 {
         let message = match problems.long_stations {
             1 => format!(
-                "Favorite \"{name}\" has a station longer than {MAX_QUERY} characters, \
-                 so it's left out."
+                "Favorite \"{name}\" has an entry in stations longer than {MAX_QUERY} characters; \
+                 it's left out."
             ),
             count => format!(
-                "Favorite \"{name}\" has {count} stations longer than {MAX_QUERY} characters, \
-                 so they're left out."
+                "Favorite \"{name}\" has {count} entries in stations longer than {MAX_QUERY} \
+                 characters; they're left out."
             ),
         };
         let mut text = note(&message);

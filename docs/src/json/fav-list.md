@@ -189,11 +189,13 @@ only the note saying so. Otherwise it has, in this order:
 
 1. one note for each favorite hidden by a command or a stop ID;
 2. then, for each favorite: one if it has a station in its own table that its list of
-   stations overrides, one if its list has entries without a station, and for each of
-   its stations, one if it names lines that don't exist, one if its `direction` can't
-   be read and one if its `walk` isn't valid;
+   stations overrides, one if its list has entries without a station, one if its list
+   has entries whose `station` is longer than 200 characters, and for each of its
+   stations, one if it names lines that don't exist, one if its `direction` can't be
+   read and one if its `walk` isn't valid;
 3. then one for each favorite skipped because its list has no station, its `station`
-   isn't text, or it's the default and has neither;
+   is longer than 200 characters, its `station` isn't text, or it's the default and has
+   neither;
 4. then one if the default names no favorite, or one that's skipped.
 
 ## Errors

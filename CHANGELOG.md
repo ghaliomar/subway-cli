@@ -15,6 +15,12 @@ versions may change the command-line interface.
 
 ### Changed
 
+- A station's words, or `subway search`'s, longer than 200 characters, counting the
+  spaces between them, are now a usage error (exit 2) that doesn't repeat them, rather
+  than a search that could take seconds. A favorite's `station` that long, in its own
+  table or in its `stations` list, is skipped or left out with a note, as one without
+  a station is, and kept as written when `subway fav` rewrites the file. A favorite's
+  name longer than 200 characters is refused by `subway fav add` (exit 2).
 - The README is a short introduction that links into the guide, rather than the whole
   manual. The `--json` help of each command points to the guide's JSON chapter, and the
   man page's SEE ALSO to the guide.
