@@ -815,9 +815,6 @@ fn check_name(name: &str) -> Result<String, CliError> {
         return Err(CliError::HiddenCharacters { found });
     }
     let key = name.to_lowercase();
-    if query_too_long(&key) {
-        return Err(CliError::LongName);
-    }
     if config::is_reserved(&key) {
         return Err(CliError::ReservedName {
             name: name.to_owned(),

@@ -98,9 +98,9 @@ Not enough to go on:
 - `subway alerts -d up` or `-d down` without a station, a favorite or `-l`.
 - `subway follow` at a station with several lines, or trains both ways, without the
   `-l` or `-d` to pick one; or with a favorite of several stations.
-- `subway fav add` with a name that's empty, a command's name (`show`, `alerts`,
-  `follow`, `search`, `fav`, `completions`, `help`), a stop ID, starts with `-`, or
-  has a character that doesn't show as itself.
+- `subway fav add` with a name that's empty, longer than 200 characters, a command's
+  name (`show`, `alerts`, `follow`, `search`, `fav`, `completions`, `help`), a stop
+  ID, starts with `-`, or has a character that doesn't show as itself.
 - `subway fav rm --station` with a station the favorite has more than once, with other
   lines, and no `-l` to pick one; or with words that could mean several of its
   stations.

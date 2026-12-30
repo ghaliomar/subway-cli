@@ -1205,6 +1205,11 @@ fn is_top_level(arg: &OsStr) -> bool {
 ///
 /// `clap`'s error for a usage error, and also for `--help` and `--version`, whose
 /// [kind](clap::Error::kind) says so; its message is the help or version text.
+///
+/// # Panics
+///
+/// If the error for a station's words that are too long can't find the subcommand that
+/// was used. It looks for it only once `find_subcommand` has, so this can't happen.
 pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     help_width: usize,

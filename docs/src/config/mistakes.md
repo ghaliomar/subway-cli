@@ -184,7 +184,7 @@ and `subway fav list` leaves them out of its table. If none is left, it says
 | Entry | Note |
 |---|---|
 | `stations` with no station in it: `stations = []`, a list of entries without `station`, or a `[favorites.home.stations]` table rather than `[[...]]` | `Favorite "home" has no station in stations, so it's skipped.` |
-| `station` longer than 200 characters, or `stations` whose entries all have one that long | `Favorite "home" has a station longer than 200 characters, so it's skipped.` |
+| `station` longer than 200 characters, or `stations` whose entries with a `station` all have one that long | `Favorite "home" has a station longer than 200 characters, so it's skipped.` |
 | `station = 5`, or anything else that isn't text or a list | `Favorite "home" has station = 5, which isn't a station's name or stop ID in quotes, so it's skipped.` |
 | `station = ["L08"]` | `Favorite "home" has station = ["L08"], which is a list, not one station in quotes, so it's skipped.` |
 | Neither `station` nor `stations`, such as only `lines`, or a slip like `Station = "L08"` | None, unless it's the default favorite: `Favorite "home" has no station, so it's skipped.` |
