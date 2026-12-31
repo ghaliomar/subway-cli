@@ -30,7 +30,7 @@ use crate::config::{
 use crate::direction::Direction;
 use crate::json;
 use crate::render::{Span, Style, Text, is_unsafe};
-use crate::stations::{self, Complex};
+use crate::stations::{self, Complex, MAX_QUERY, query_too_long};
 
 /// Runs a `fav` subcommand.
 ///
@@ -796,7 +796,8 @@ pub fn add(args: &FavAddArgs, output: &mut Output) -> Result<(), CliError> {
 ///
 /// # Errors
 ///
-/// [`CliError::EmptyName`] if nothing's left, [`CliError::HiddenCharacters`] if it has
+/// [`CliError::EmptyName`] if nothing's left, [`CliError::LongName`] if it's longer
+/// than [`MAX_QUERY`] characters, [`CliError::HiddenCharacters`] if it has
 /// characters that don't show as themselves ([`hidden_characters`]),
 /// [`CliError::ReservedName`] for a command's name, [`CliError::StopIdName`] for a
 /// stop ID ([`station_by_stop_id`]), and [`CliError::OptionName`] for one that starts
@@ -805,6 +806,9 @@ fn check_name(name: &str) -> Result<String, CliError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(CliError::EmptyName);
+    }
+    if query_too_long(name) {
+        return Err(CliError::LongName);
     }
     let found = hidden_characters(name);
     if !found.is_empty() {
@@ -840,6 +844,7 @@ pub(super) fn refused_name(name: &str) -> Option<String> {
         Ok(saved) if saved == name.to_lowercase() => None,
         Ok(_) => Some("a name can't have spaces around it".to_owned()),
         Err(CliError::EmptyName) => Some("a favorite needs a name".to_owned()),
+        Err(CliError::LongName) => Some(format!("a name can be at most {MAX_QUERY} characters")),
         Err(CliError::ReservedName { name }) => Some(format!("{name} is a subway command")),
         Err(CliError::StopIdName { stop_id, .. }) => Some(format!(
             "{stop_id} is a stop ID, which always means its station"

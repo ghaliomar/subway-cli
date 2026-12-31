@@ -22,7 +22,7 @@ use crate::config::ConfigError;
 use crate::direction::Direction;
 use crate::feeds::{FeedSource, FetchError};
 use crate::render::{Span, Style, Text, terminal_safe};
-use crate::stations::{Complex, Platform, best_where, complexes, normalize};
+use crate::stations::{Complex, MAX_QUERY, Platform, best_where, complexes, normalize};
 
 /// The most of a favorite's stations [`CliError::NotInFavorite`]'s message lists; it
 /// says how many more there are.
@@ -317,6 +317,10 @@ pub enum CliError {
     /// A favorite's name can't be empty or only whitespace (CLI-16): `subway ''` would
     /// show it.
     EmptyName,
+    /// A favorite's name can't be longer than [`MAX_QUERY`] characters (CLI-16):
+    /// `subway <name>` rejects station words that long, so it could never show the
+    /// favorite.
+    LongName,
     /// A favorite can't have this name, because `subway <name>` runs a command (CLI-16,
     /// CFG-4).
     ReservedName {
@@ -570,6 +574,7 @@ impl CliError {
             | CliError::WalkForSeveral { .. }
             | CliError::BellWithoutWatch
             | CliError::EmptyName
+            | CliError::LongName
             | CliError::ReservedName { .. }
             | CliError::HiddenCharacters { .. }
             | CliError::StopIdName { .. }
@@ -637,6 +642,7 @@ impl CliError {
                 vec![Text::from("No matching accessible stations.")]
             }
             CliError::EmptyName
+            | CliError::LongName
             | CliError::ReservedName { .. }
             | CliError::HiddenCharacters { .. }
             | CliError::StopIdName { .. }
@@ -697,6 +703,12 @@ impl CliError {
                 ("home", bold),
                 (".", plain),
             ]),
+            CliError::LongName => line(&[(
+                &format!(
+                    "A favorite's name can be at most {MAX_QUERY} characters; pick another name."
+                ),
+                plain,
+            )]),
             CliError::ReservedName { name } => line(&[
                 (name, bold),
                 (" is a subway command; pick another name.", plain),

@@ -380,6 +380,16 @@ static LINE_ENDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The longest station query, in characters, including the spaces between words.
+/// No station name comes close, and a longer query would be compared with every
+/// station's words.
+pub const MAX_QUERY: usize = 200;
+
+/// Whether a query is too long to look up, before trimming or normalizing it.
+pub(crate) fn query_too_long(query: &str) -> bool {
+    query.chars().take(MAX_QUERY + 1).count() > MAX_QUERY
+}
+
 /// The most results [`search`] returns (STN-7).
 pub const MAX_RESULTS: usize = 10;
 
@@ -476,7 +486,8 @@ static INDEX: LazyLock<Vec<IndexEntry>> = LazyLock::new(|| {
 ///   forgives typos.
 ///
 /// Results are sorted by score, ties in data order. At most [`MAX_RESULTS`] are kept,
-/// then any under [`MIN_SCORE`] are dropped. An empty query finds nothing.
+/// then any under [`MIN_SCORE`] are dropped. An empty query or one longer than
+/// [`MAX_QUERY`] characters finds nothing.
 #[must_use]
 pub fn search(query: &str) -> Vec<Match> {
     search_where(query, |_| true)
@@ -494,6 +505,9 @@ pub fn search(query: &str) -> Vec<Match> {
 /// ```
 #[must_use]
 pub fn search_where(query: &str, keep: impl Fn(&Complex) -> bool) -> Vec<Match> {
+    if query_too_long(query) {
+        return Vec::new();
+    }
     let query = normalize(query);
     if query.is_empty() {
         return Vec::new();
@@ -546,6 +560,9 @@ pub enum Resolution {
 /// result within one point of the best score is a candidate.
 #[must_use]
 pub fn resolve(query: &str) -> Resolution {
+    if query_too_long(query) {
+        return Resolution::NotFound;
+    }
     if let Some(complex) = complex_for_stop(query.trim()) {
         return Resolution::Found(complex);
     }
@@ -594,6 +611,9 @@ pub fn resolve(query: &str) -> Resolution {
 /// ```
 #[must_use]
 pub fn resolve_preferring(query: &str, prefer: impl Fn(&Complex) -> bool) -> Resolution {
+    if query_too_long(query) {
+        return Resolution::NotFound;
+    }
     if let Some(complex) = complex_for_stop(query.trim()) {
         return Resolution::Found(complex);
     }
@@ -692,7 +712,7 @@ fn resolution(candidates: Vec<&'static Complex>) -> Resolution {
 /// ```
 #[must_use]
 pub fn named_exactly(query: &str) -> Vec<&'static Complex> {
-    if complex_for_stop(query.trim()).is_some() {
+    if query_too_long(query) || complex_for_stop(query.trim()).is_some() {
         return Vec::new();
     }
     let query = normalize(query);
@@ -1512,6 +1532,35 @@ mod tests {
     fn search_empty_query() {
         assert_eq!(search(""), []);
         assert_eq!(search(" -/ "), []);
+    }
+
+    /// STN-7: a long query never reaches a complex, so there's no fuzzy scoring.
+    /// Count visits before scoring, keeping just one station even if this regresses.
+    #[test]
+    fn long_station_queries_do_no_scoring() {
+        let visits = std::cell::Cell::new(0);
+        let keep = |station: &Complex| {
+            visits.set(visits.get() + 1);
+            station.has_stop("L08")
+        };
+        let query = format!("bedfrod av{}", "é".repeat(190));
+        assert_eq!(search_where(&query, keep).len(), 1);
+        assert!(visits.replace(0) > 0);
+        assert_eq!(search_where(&"x".repeat(50_000), keep), []);
+        assert_eq!(visits.get(), 0);
+    }
+
+    /// STN-8: trimming a stop ID or normalizing a name can't bring an overlong
+    /// query back within the limit.
+    #[test]
+    fn long_station_queries_before_normalizing() {
+        let id = format!("L08{}", " ".repeat(198));
+        assert_eq!(resolve(&id), Resolution::NotFound);
+        assert_eq!(resolve_preferring(&id, |_| true), Resolution::NotFound);
+        let name = format!("bedford av{}", ".".repeat(191));
+        assert_eq!(named_exactly(&name), Vec::<&Complex>::new());
+        assert_eq!(search(&name), []);
+        assert_eq!(best_where(&name, |_| true), Vec::<&Complex>::new());
     }
 
     /// STN-7: at most 10 results, none under 70.

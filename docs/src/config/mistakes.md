@@ -170,6 +170,7 @@ you fix it.
 | `walk` isn't a whole number from 0 to 60, such as `90` or `"6"` | No walking time | `Favorite "home" has walk = 90, which isn't a whole number of minutes from 0 to 60, so it's ignored.` |
 | A favorite with a `stations` list also has `station`, `name`, `lines`, `direction` or `walk` in its own table | Uses the list, ignores those | `Favorite "commute" lists its stations, so station and walk in its own table are ignored.` |
 | An entry of `stations` has no `station` text | Leaves the entry out | `Favorite "commute" has an entry in stations without a station; it's left out.` |
+| An entry of `stations` has a `station` longer than 200 characters | Leaves the entry out | `Favorite "commute" has an entry in stations longer than 200 characters; it's left out.` |
 
 A value of the wrong type for `name`, and a `lines` entry that isn't text or a whole
 number, are ignored without a note.
@@ -183,6 +184,7 @@ and `subway fav list` leaves them out of its table. If none is left, it says
 | Entry | Note |
 |---|---|
 | `stations` with no station in it: `stations = []`, a list of entries without `station`, or a `[favorites.home.stations]` table rather than `[[...]]` | `Favorite "home" has no station in stations, so it's skipped.` |
+| `station` longer than 200 characters, or `stations` whose entries with a `station` all have one that long | `Favorite "home" has a station longer than 200 characters, so it's skipped.` |
 | `station = 5`, or anything else that isn't text or a list | `Favorite "home" has station = 5, which isn't a station's name or stop ID in quotes, so it's skipped.` |
 | `station = ["L08"]` | `Favorite "home" has station = ["L08"], which is a list, not one station in quotes, so it's skipped.` |
 | Neither `station` nor `stations`, such as only `lines`, or a slip like `Station = "L08"` | None, unless it's the default favorite: `Favorite "home" has no station, so it's skipped.` |

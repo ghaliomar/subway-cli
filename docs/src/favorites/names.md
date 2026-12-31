@@ -10,6 +10,8 @@ emoji.
 `subway fav add` refuses these names, with a usage error (exit 2), and saves nothing:
 
 - **An empty name.** `subway ''` would then show it.
+- **A name longer than 200 characters.** `subway <name>` refuses station words that
+  long, so it could never show the favorite.
 - **A command's name:** `show`, `alerts`, `follow`, `search`, `fav`, `completions`
   or `help`, in any case. The command would run instead.
 - **A stop ID,** such as `L08` or `635`, in any case. A stop ID always means its

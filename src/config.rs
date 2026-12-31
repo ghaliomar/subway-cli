@@ -62,7 +62,9 @@
 //! ([`Config::favorites_not_a_table`]). Only a file that isn't TOML at all is an error
 //! ([`ConfigError::Malformed`]), and it says where the problem is.
 //!
-//! In `stations`, an entry without a `station` string is left out, with a warning
+//! A `station` longer than [`crate::stations::MAX_QUERY`] characters is skipped with
+//! a warning, in a favorite's own table or in its `stations` list. In `stations`, an
+//! entry without a `station` string is left out too, with a warning
 //! ([`FavoriteProblems::skipped_stations`]); a favorite whose `stations` has no
 //! station at all, such as `stations = []`, is skipped, as one without a `station`
 //! is, with a warning too ([`Config::stationless`]), and so is one whose own `station`
@@ -119,6 +121,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::arrivals::{is_line, line_names};
 use crate::cli::{MAX_WALK, MAX_WINDOW, MIN_INTERVAL};
 use crate::direction::{self, Direction};
+use crate::stations::query_too_long;
 
 /// The config directory's name, inside the user's config directory.
 const APP_DIR: &str = "subway";
@@ -486,6 +489,9 @@ pub struct FavoriteProblems {
     /// How many entries of its `stations` aren't a table with a `station` string, so
     /// they're left out.
     pub skipped_stations: usize,
+    /// How many entries of its `stations` have a `station` longer than
+    /// [`crate::stations::MAX_QUERY`] characters, so they're left out.
+    pub long_stations: usize,
     /// Each `walk` that isn't a whole number of minutes from 0 to [`MAX_WALK`], such
     /// as `90` or `"6"`, so that station has no walking time: the station's index in
     /// [`Favorite::stations`], and the value, as TOML.
@@ -502,6 +508,7 @@ impl FavoriteProblems {
     pub fn is_empty(&self) -> bool {
         self.ignored.is_empty()
             && self.skipped_stations == 0
+            && self.long_stations == 0
             && self.invalid_walks.is_empty()
             && self.invalid_directions.is_empty()
     }
@@ -511,6 +518,8 @@ impl FavoriteProblems {
 /// skipped ([`Config::stationless`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stationless {
+    /// It has a `station` too long to look up, and no other station it can show.
+    TooLong,
     /// Its `stations` has no station in it, as when it's empty or isn't a list.
     EmptyList,
     /// Its `station` is a list, as in `station = ["L08"]`: the value, as TOML, plain ASCII
@@ -595,7 +604,7 @@ enum StationEntry {
         /// The keys the reader doesn't know, as read.
         unknown: toml::Table,
     },
-    /// An entry that isn't a table with a `station` string, as read.
+    /// An entry without a `station` string or with one too long to look up, as read.
     Skipped(toml::Value),
 }
 
@@ -767,16 +776,22 @@ impl Config {
                 ..FavoriteProblems::default()
             };
         }
+        let mut skipped_stations = 0;
+        let mut long_stations = 0;
+        for item in &entry.stations {
+            match item {
+                StationEntry::Skipped(value) if has_long_station(value) => long_stations += 1,
+                StationEntry::Skipped(_) => skipped_stations += 1,
+                StationEntry::Station { .. } => {}
+            }
+        }
         FavoriteProblems {
             ignored: FAVORITE_KEYS
                 .into_iter()
                 .filter(|key| entry.kept.contains_key(*key))
                 .collect(),
-            skipped_stations: entry
-                .stations
-                .iter()
-                .filter(|entry| matches!(entry, StationEntry::Skipped(_)))
-                .count(),
+            skipped_stations,
+            long_stations,
             invalid_walks,
             invalid_directions,
         }
@@ -784,7 +799,7 @@ impl Config {
 
     /// The keys of the entries of `[favorites]` skipped because they list `stations`
     /// without a station in it, such as `stations = []`, or have a `station` that isn't
-    /// text, such as `station = 5`, in sorted order, each with which it is: favorites
+    /// text or is too long, in sorted order, each with which it is: favorites
     /// someone meant to have, which get a warning (CFG-2). Any other entry without a
     /// station is skipped without a word, as a later release may read it, but for one
     /// that the settings name as the default, in any case, where none of the favorites
@@ -800,7 +815,11 @@ impl Config {
             .filter_map(|(key, entry)| {
                 let has = |field| entry.as_table().and_then(|entry| entry.get(field));
                 let why = match (has(STATIONS_KEY), has("station")) {
+                    (Some(toml::Value::Array(items)), _) if items.iter().any(has_long_station) => {
+                        Stationless::TooLong
+                    }
                     (Some(_), _) => Stationless::EmptyList,
+                    (None, Some(toml::Value::String(_))) => Stationless::TooLong,
                     (None, Some(list @ toml::Value::Array(_))) => {
                         Stationless::List(toml_value(list))
                     }
@@ -1267,13 +1286,24 @@ fn parse_favorite(entry: &toml::Value) -> Option<(Favorite, FavoriteEntry)> {
     Some((Favorite { stations: stops }, parts))
 }
 
+/// Whether an entry left out of a `stations` list has a station too long to look up.
+fn has_long_station(entry: &toml::Value) -> bool {
+    entry
+        .get("station")
+        .and_then(toml::Value::as_str)
+        .is_some_and(query_too_long)
+}
+
 /// The station in a favorite's own table, or an entry of its `stations`, and the
 /// fields in it whose values aren't what the station's would be written as
-/// ([`FavoriteEntry::kept`]), or `None` if it has no `station` string.
+/// ([`FavoriteEntry::kept`]), or `None` if it has no `station` string or it's too long.
 fn parse_stop(entry: &toml::Table) -> Option<(Stop, toml::Table)> {
     let Some(toml::Value::String(station)) = entry.get("station") else {
         return None;
     };
+    if query_too_long(station) {
+        return None;
+    }
     let lines = match entry.get("lines") {
         Some(toml::Value::Array(items)) => items.iter().filter_map(text_of).collect(),
         Some(value) => text_of(value).into_iter().collect(),
@@ -3753,6 +3783,7 @@ station = 635
             FavoriteProblems {
                 ignored: vec!["station", "name", "walk"],
                 skipped_stations: 1,
+                long_stations: 0,
                 invalid_walks: Vec::new(),
                 invalid_directions: Vec::new(),
             }

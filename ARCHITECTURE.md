@@ -606,6 +606,10 @@ The `rapidfuzz` Rust crate has the right formula, but its latest release dates f
 single-pair one. Station words are short, so a plain longest-common-subsequence table
 is fast enough: `fuzzy::ratio` is about twenty lines with no dependency.
 
+The query is compared with every station, so `stations` checks its length before
+normalizing it. Over 200 characters (`stations::MAX_QUERY`), the command line gives
+a usage error and the config reader skips the station with a note.
+
 Search scores are pinned down to the last bit, because results within one point of
 the best count as ties, so a last-bit difference could change which station a query
 finds. The ratio does its arithmetic in rapidfuzz's order, and word scores are summed

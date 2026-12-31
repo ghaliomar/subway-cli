@@ -16,7 +16,7 @@ use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use crate::arrivals::{EXPRESS_ROUTES, feed_trip_id, is_line, line_names};
 use crate::config::Settings;
 use crate::direction::{self, Direction};
-use crate::stations::routes;
+use crate::stations::{MAX_QUERY, query_too_long, routes};
 
 /// NYC Subway arrivals and service alerts in your terminal.
 ///
@@ -1205,6 +1205,11 @@ fn is_top_level(arg: &OsStr) -> bool {
 ///
 /// `clap`'s error for a usage error, and also for `--help` and `--version`, whose
 /// [kind](clap::Error::kind) says so; its message is the help or version text.
+///
+/// # Panics
+///
+/// If the error for a station's words that are too long can't find the subcommand that
+/// was used. It looks for it only once `find_subcommand` has, so this can't happen.
 pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     help_width: usize,
@@ -1216,7 +1221,40 @@ pub fn parse(
         args.push(OsString::from("show"));
     }
     let matches = command.try_get_matches_from_mut(args)?;
-    Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
+    let cli = Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))?;
+    // The limit is on the words together. A value parser sees only one at a time
+    // and would repeat the whole value in its error.
+    let query = match &cli.command {
+        Command::Show(args) => args.query(),
+        Command::Alerts(args) => args.query(),
+        Command::Follow(args) => args.query(),
+        Command::Search(args) => Some(args.query()),
+        Command::Fav(FavCommand::Add(args)) => Some(args.query()),
+        Command::Fav(FavCommand::Rm(args)) => args.station_query(),
+        Command::Fav(_) | Command::Completions(_) => None,
+    };
+    if query.as_deref().is_some_and(query_too_long) {
+        let mut active = &mut command;
+        let mut current = &matches;
+        while let Some((name, sub_matches)) = current.subcommand() {
+            if active.find_subcommand(name).is_some() {
+                active = active
+                    .find_subcommand_mut(name)
+                    .expect("subcommand existence was just checked");
+                current = sub_matches;
+            } else {
+                break;
+            }
+        }
+        return Err(active.error(
+            clap::error::ErrorKind::ValueValidation,
+            format!(
+                "use at most {MAX_QUERY} characters for a station, counting the spaces between \
+                 words"
+            ),
+        ));
+    }
+    Ok(cli)
 }
 
 #[cfg(test)]
@@ -1318,6 +1356,31 @@ mod tests {
             args.filters.direction.unwrap().direction,
             Some(Direction::North)
         );
+    }
+
+    /// CLI-4: even a query longer than the system lets a process receive gives a
+    /// short usage error, without the query itself, and prints the subcommand's usage.
+    #[test]
+    fn long_station_query_isnt_repeated() {
+        let query = "x".repeat(50_000);
+        let Err(error) = parse_args(&[&query, "-l", "F"]) else {
+            panic!("accepted a 50,000-character query");
+        };
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().len() < 300);
+
+        let long = "x".repeat(MAX_QUERY + 1);
+        let Err(search_err) = parse_args(&["search", &long]) else {
+            panic!("accepted a long search query");
+        };
+        assert_eq!(search_err.exit_code(), 2);
+        assert!(search_err.to_string().contains("Usage: subway search"));
+
+        let Err(fav_add_err) = parse_args(&["fav", "add", "home", &long]) else {
+            panic!("accepted a long fav add station");
+        };
+        assert_eq!(fav_add_err.exit_code(), 2);
+        assert!(fav_add_err.to_string().contains("Usage: subway fav add"));
     }
 
     /// CLI-5: `-l` can be repeated, and takes commas or spaces.

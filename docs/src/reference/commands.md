@@ -198,6 +198,12 @@ For more information, try '--help'.
 `--trip` takes a trip ID as `subway <station> --trips` shows it: 1 to 64 printable
 ASCII characters, without spaces, such as `068150_L..S`.
 
+### Station words
+
+A station's words, or `subway search`'s, can be at most 200 characters, counting the
+spaces between them. Longer values are a usage error (exit code 2) that doesn't repeat
+them.
+
 ## Options that go together
 
 clap, the command-line parser, refuses these as usage errors (exit code 2):
